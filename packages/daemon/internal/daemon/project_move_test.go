@@ -362,11 +362,14 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		defer func() {
 			if t.Failed() && holds != "" {
 				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
+				t.Logf("the launch pass of %s reads: %s", m.turn.key, m.launchPassReading(t, turnToken, m.turn))
 			}
 		}()
+		reads := m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt)
 		moveEventually(t, "the claim whose turn the release cut in a turn on that turn's task again", func() bool {
-			holds = m.taskLaunchRows(t, turnToken) + ", prompted " +
-				fmt.Sprint(len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts) + " times since the release"
+			holds = fmt.Sprintf("%s, prompted %d times since the release, %d workflow reads of that attempt when the wait began and %d now",
+				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
+				reads, m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt))
 			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt) && m.inTurnOnItsTask(t, turnToken)
 		})
 	}

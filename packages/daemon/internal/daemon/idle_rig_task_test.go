@@ -66,8 +66,6 @@ func (w *idleRigTaskWork) launchOf(path string) (string, string, uint64, bool) {
 	return "", "", 0, false
 }
 
-// launchesOf answers the launches the rig confirmed for the attempt, as Dispatch's workflow names
-// every launch of an attempt it confirmed, with the binding and the placement it gave each one.
 func (w *idleRigTaskWork) launchesOf(issue, attempt string) []dispatch.WorkflowLaunch {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -80,7 +78,6 @@ func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
 	return slices.Clone(w.held[issue])
 }
 
-// foldsOf counts the workflow reads the rig answered for the issue with that attempt in its task slot.
 func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -309,8 +306,6 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 }
 
-// renew gives the issue's task of that role a new attempt at a newer revision, as Dispatch does when work
-// arrives for a task that already ran, and returns the attempt it shows from then on.
 func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue string, role claim.Role, text string) string {
 	t := w.rig.t
 	t.Helper()

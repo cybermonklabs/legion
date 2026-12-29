@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -496,8 +497,6 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
 	}
 }
 
-// giveTaskWork gives the issue's task a newer attempt while the release is open, as Dispatch does when a
-// reviewer asks for a change, and returns that attempt with the work it carries.
 func (m *projectMove) giveTaskWork(t *testing.T, issue idleRigIssue) (string, string) {
 	t.Helper()
 	r := m.rig
@@ -589,6 +588,94 @@ func (m *projectMove) inTurnOnItsTask(t *testing.T, token claim.Token) bool {
 		t.Fatalf("read the task delivery %s holds: %v", token, err)
 	}
 	return held
+}
+
+func (m *projectMove) workflowRead(key string) (dispatch.WorkflowSnapshot, error) {
+	var snapshot dispatch.WorkflowSnapshot
+	asked, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+		m.rig.cfg.DispatchURL+"/api/v2/issues/"+key+"/workflow", nil)
+	if err != nil {
+		return snapshot, err
+	}
+	answer, err := http.DefaultClient.Do(asked)
+	if err != nil {
+		return snapshot, err
+	}
+	defer answer.Body.Close()
+	if answer.StatusCode != http.StatusOK {
+		return snapshot, fmt.Errorf("the task front answered %s", answer.Status)
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&snapshot); err != nil {
+		return snapshot, err
+	}
+	return snapshot, nil
+}
+
+func (m *projectMove) launchPassReading(t *testing.T, token claim.Token, issue idleRigIssue) string {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, m.rig.cfg.PostgresDSN)
+	if err != nil {
+		return fmt.Sprintf("the store would not open: %v", err)
+	}
+	defer st.Close()
+	held, err := st.TaskClaimLaunches(ctx, token)
+	if err != nil {
+		return fmt.Sprintf("the task launches of %s would not be read: %v", token, err)
+	}
+	var launch store.SavedTaskLaunch
+	for _, saved := range held {
+		if saved.EndedAt == nil && saved.Launch >= launch.Launch {
+			launch = saved
+		}
+	}
+	if launch.Launch == 0 {
+		return "the claim holds no open task launch"
+	}
+	c, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		return fmt.Sprintf("the claim %s would not be read: found %t: %v", token, found, err)
+	}
+	snapshot, err := m.workflowRead(issue.key)
+	if err != nil {
+		return fmt.Sprintf("the workflow of %s would not be read: %v", issue.key, err)
+	}
+	attempt, named := taskAttemptOf(snapshot, launch.Attempt)
+	if !named {
+		return fmt.Sprintf("the workflow of %s names no attempt %s", issue.key, launch.Attempt)
+	}
+	var slot dispatch.WorkflowTaskSlot
+	for _, task := range snapshot.Tasks {
+		if task.Attempt == launch.Attempt {
+			slot = task
+			break
+		}
+	}
+	rows := []string{}
+	for _, row := range attempt.Launches {
+		place := "no placement"
+		if row.Placement != nil {
+			place = fmt.Sprintf("%s/%s in %s", row.Placement.Workspace, row.Placement.PlaceKey, row.Placement.Repository)
+		}
+		rows = append(rows, fmt.Sprintf("launch %d session %q retired %t ended %t route %q %s",
+			row.Number, row.Session, row.Retired, row.EndedAt != nil, row.ReportWriteRoute, place))
+	}
+	pending := ""
+	if c.Pending != nil {
+		pending = c.Pending.ID
+	}
+	binding := taskLaunchBinding(snapshot, attempt, slot, launch, string(c.Role))
+	working := ""
+	if c.WorkingRepository != nil {
+		working = c.WorkingRepository.String()
+	}
+	return fmt.Sprintf("the claim is %s holding %q, session %q, working repository %q, process %t ended %t at generation %d; "+
+		"its open launch %d holds session %q at generation %d, located %t; the workflow names %d launches of the attempt [%s]; "+
+		"the binding takes repository %q revision %q pull %d; the placement matches %t",
+		c.State, pending, c.Session, working, c.Locator != nil, !c.ProcessEndedAt().IsZero(), c.Generation,
+		launch.Launch, launch.Session, launch.ProcessGeneration, launch.ProcessLocator != nil, len(attempt.Launches), strings.Join(rows, "; "),
+		binding.Repository, binding.Revision, binding.PullRequest,
+		taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository))
 }
 
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
