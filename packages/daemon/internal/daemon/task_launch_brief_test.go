@@ -132,6 +132,17 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			t.Errorf("the first review received instructions from a different occurrence of the audit task:\n%s", got)
 		}
 	})
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		t.Run(string(role)+" has no preceding review", func(t *testing.T) {
+			work := strings.Replace(input, `"role":"reviewer","agent":"brief-worker"`,
+				`"role":"`+string(role)+`","agent":"brief-worker"`, 1)
+			got := deliverTaskBriefForTest(t, work, role)
+			briefParagraphWith(t, got, "Work on task LEGION-209/plan-md#audit@1 of LEGION-209 as "+string(role))
+			if strings.Contains(got, reference) || strings.Contains(got, "1111111111111111111111111111111111111111") {
+				t.Errorf("the %s received the preceding review:\n%s", role, got)
+			}
+		})
+	}
 }
 
 func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
