@@ -507,6 +507,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      loads: ["issue-threads"],
+      route: "/issues/:key/*",
+      shows: (page) => [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)],
+      url: `${issue}/threads?threads=1`,
+    },
+    {
       loads: ["issue-map"],
       route: "/issues/:key/*",
       shows: (page) => [
