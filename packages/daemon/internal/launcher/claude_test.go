@@ -835,6 +835,15 @@ func (r *runKeeperRig) save(k *claudeKeeper) {
 	k.save(ctx)
 }
 
+func (r *runKeeperRig) row(path string) string {
+	r.t.Helper()
+	got, _, err := ompsessions.Read(context.Background(), r.conn, path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(got)
+}
+
 func (r *runKeeperRig) wantRow(path, want, when string) {
 	r.t.Helper()
 	got, ok, err := ompsessions.Read(context.Background(), r.conn, path)
@@ -1136,12 +1145,15 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
+	// The opening of the later generation leaves a line of its own in the row of the conversation it
+	// took, so what the old launcher must not change is what stands once that opening is done.
 	r.takeClaim(k, "role-b", 2)
+	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")
 	appendTo(t, second, "{\"m\":2}\n")
 	r.save(k)
-	r.wantRow(second, "{\"m\":1}\n", "after a later generation took the claim")
-	r.wantRow(first, "{\"n\":1}\n", "after a later generation took the claim")
+	r.wantRow(second, held[second], "after a later generation took the claim")
+	r.wantRow(first, held[first], "after a later generation took the claim")
 	if log := r.log.String(); !strings.Contains(log, "stops saving") {
 		t.Errorf("the keeper logged %q, want that it stops saving for the rest of the generation", log)
 	}
