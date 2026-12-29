@@ -48,6 +48,13 @@ const records = [{get name() {
   return 'A & <B> "C"';
 }}, {name: 'other'}];
 test.each(records)('row $name', () => { throw new Error('each body ran'); }, 11000);
+describe('nested rows', () => {
+  test.each(['north', 'south'])('nested %s', () => { throw new Error('nested table body ran'); }, 9000);
+  test.each([{get name() {
+    test('from title getter', () => { throw new Error('getter test body ran'); });
+    return 'getter';
+  }}])('nested $name', () => { throw new Error('nested getter row ran'); }, 11500);
+});
 setDefaultTimeout(12000);
 test.if(false)('conditional', () => { throw new Error('conditional body ran'); });
 test('unbounded', () => { throw new Error('unbounded body ran'); }, 0);
@@ -295,6 +302,18 @@ assert.equal(find("unbounded").timeout, 0);
 assert.equal(find("todo").operand, null);
 assert.equal(find("row A & <B> \"C\"").timeout, 11000);
 assert.equal(find("row other").timeout, 11000);
+assert.deepEqual(
+  ["nested north", "nested south", "nested getter", "from title getter"].map((name) => {
+    const row = find(name);
+    return [row.name, row.suite.map((scope) => scope.title), row.operand];
+  }),
+  [
+    ["nested north", ["nested rows"], 9000],
+    ["nested south", ["nested rows"], 9000],
+    ["nested getter", ["nested rows"], 11500],
+    ["from title getter", ["nested rows"], null],
+  ],
+);
 assert.deepEqual(Object.keys(find("body")), ["entry", "kind", "name", "suite", "occurrence", "site", "caller", "operand", "default", "timeout", "preload"]);
 assert.deepEqual(find("body").site.slice(0, 2), ["pkg/a.test.ts", 6]);
 assert.deepEqual(find("body").suite[0].site.slice(0, 2), ["pkg/a.test.ts", 4]);

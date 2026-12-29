@@ -254,6 +254,8 @@ function installRecorder(): void {
   const scopes: RawScope[] = [];
   const rows: RawRow[] = [];
   const contexts = new AsyncLocalStorage<number>();
+  const nativeMarkerContext = AsyncLocalStorage.snapshot();
+  let markerScope: number | null = null;
   let ready = false;
   let suiteOrder = 0;
   let currentDefault = state.defaultTimeout;
@@ -293,6 +295,10 @@ function installRecorder(): void {
     return `${markerPrefix}${process.pid}_${++markerIndex}__`;
   }
 
+  function currentScope(): number | null {
+    return contexts.getStore() ?? markerScope;
+  }
+
   function record(kind: Row["kind"], name: string, options: unknown, table: RawRow["table"]): void {
     const entry = enter();
     const { site, caller } = origin();
@@ -302,7 +308,7 @@ function installRecorder(): void {
       default: currentDefault,
       timeout: operand ?? currentDefault,
       preload: !ready,
-      scope: contexts.getStore() ?? null,
+      scope: currentScope(),
       table,
     });
   }
@@ -315,7 +321,7 @@ function installRecorder(): void {
           const callback = args[callbackAt];
           enter();
           const source = origin();
-          const parent = contexts.getStore() ?? null;
+          const parent = currentScope();
           const title = table || typeof label === "function" ? null : normalizedTitle(label, "");
           const order = ++suiteOrder;
           if (typeof callback !== "function" && !(table && optional && callback == null)) {
@@ -343,7 +349,13 @@ function installRecorder(): void {
         } else if (table.length > 0) {
           const marker = nextMarker();
           record("row", name, options, { marker, count: table.length });
-          nativeEach(table)(`${marker} %# ${name}`, markerNoop);
+          const previousScope = markerScope;
+          markerScope = currentScope();
+          try {
+            nativeMarkerContext(() => nativeEach(table)(`${marker} %# ${name}`, markerNoop));
+          } finally {
+            markerScope = previousScope;
+          }
         }
       },
       get(target, property) {
