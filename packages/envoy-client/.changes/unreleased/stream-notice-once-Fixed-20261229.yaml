@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    `createConsumerDelivery` offers the snapshot to the host's `persist` as soon as a relay frame
+    tells the session of a retention gap or a replaced stream. The resume point names the new
+    stream and stays below a frame that the host still holds. A restart from that snapshot does not
+    tell of the same loss again.
+time: 2026-12-29T05:55:00Z
+custom:
+    Issue: INFRA-7923

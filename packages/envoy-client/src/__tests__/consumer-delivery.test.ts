@@ -2037,6 +2037,66 @@ describe("gaps", () => {
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
   });
+
+  const answerOn = (stream: string): DeliveryAnswer => ({
+    mode: "consumer",
+    subject: deliverSubject(SESSION),
+    stream_id: stream,
+    gap: false,
+  });
+  const savedSnapshot = (persisted: readonly ConsumerDeliverySnapshot[]) => {
+    const saved = persisted.at(-1);
+    if (saved === undefined) throw new Error("the delivery persisted no snapshot");
+    return saved;
+  };
+
+  test("a replacement told by a frame already written is persisted with its answer, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, clock } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-1" },
+    });
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true, reply: "_INBOX.1" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(handed).toEqual([]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 1 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([2]);
+  });
+
+  test("a replacement told by a frame still held is persisted below that frame, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, persisted, state, clock } = setup();
+    state.deliver = () => new Promise<void>(() => undefined);
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", reply: "_INBOX.3" }));
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2, reply: "_INBOX.3b" }));
+    delivery.receive(relay({ seq: 4, streamID: "stream-new", reply: "_INBOX.4" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(seqs(handed)).toEqual([3]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 2 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 2 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2 }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([3]);
+  });
 });
 
 describe("what the registration resumes at", () => {
