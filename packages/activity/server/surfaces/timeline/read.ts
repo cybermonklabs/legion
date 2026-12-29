@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Receipt } from "../../../shared/contract";
+import { issueTimelineVisibilitySource, type Receipt } from "../../../shared/contract";
 import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
@@ -9,6 +9,7 @@ import {
 import { HttpError } from "../../http";
 import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
+import { issueTimelineCheckpoint } from "../../model/issue-timeline";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   currentWorkHistory,
@@ -158,7 +159,13 @@ export class TimelineRead {
   constructor(model: ReadModel, selection: SelectionRead) {
     const { from, to } = selection;
     this.selection = selection;
-    this.receipt = { ...selection.receipt, workRule };
+    this.receipt = {
+      ...selection.receipt,
+      coverage: selection.receipt.coverage.filter(
+        ({ source }) => source !== issueTimelineVisibilitySource
+      ),
+      workRule,
+    };
     // Says on every Timeline page when its own rows are older than the generation, or when a
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
@@ -309,6 +316,18 @@ export class TimelineRead {
       periods,
       bindings: { ...this.bindings, ...population.values },
     });
+    if (
+      this.receipt.scope.kind !== "experiments" &&
+      issueTimelineCheckpoint(this.db)?.observedAt !== this.selection.observedAt
+    )
+      coverage.push({
+        source: issueTimelineVisibilitySource,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail:
+          "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
+      });
     return {
       ...this.receipt,
       coverage: [

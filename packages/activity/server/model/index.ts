@@ -1,9 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import {
-  issueTimelineVisibilitySource,
-  replicaStatusUnavailable,
-  sessionsBeingAddedSource,
-} from "../../shared/contract";
+import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -2412,15 +2408,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             });
           }
         }
-        if (sources.stageMarkers && !writeIssueTimeline)
-          coverage.run(
-            issueTimelineVisibilitySource,
-            null,
-            null,
-            "unknown",
-            "Visibility of stage visits and historical pull openings is unknown at this observation. The store supplies current visibility.",
-            null
-          );
         for (const [project, { since, cause, unread }] of stageGaps)
           coverage.run(
             "stage marks",

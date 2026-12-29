@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import {
-  issueTimelineVisibilitySource,
   type Receipt,
   type Scope,
   type Selection,
@@ -541,7 +540,7 @@ function resolveSelection(
     SELECT *, NULL AS versions FROM coverage
     WHERE CASE
       WHEN source IN ('experiment membership', 'legacy trial membership') THEN ?1
-      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'stage marks', 'pull_requests', '${issueTimelineVisibilitySource}')
+      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'stage marks', 'pull_requests')
         THEN NOT ?1 AND host IS NULL
       ELSE host IS NULL
     END

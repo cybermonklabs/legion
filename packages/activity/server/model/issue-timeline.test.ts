@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { withSelection } from "../selection";
 import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
 import { TimelineRead } from "../surfaces/timeline/read";
+import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel } from "./index";
 
 const signal = () => new AbortController().signal;
@@ -18,7 +19,7 @@ const checkpoint = (model: Model) =>
   model.db.query("SELECT cursor, observed_at FROM issue_timeline_checkpoint").get();
 
 test("the writer replaces both mark sets and the checkpoint only after a certified read", async () => {
-  const model = openModel(":memory:");
+  const model = openModel(":memory:", migrations);
   const cold = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   let mode: "initial" | "unchanged" | "stale" | "missing" | "empty" | "hide" = "initial";
@@ -65,12 +66,12 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
         scope: { kind: "all" },
         window: { from: new Date(first.from).toISOString(), to: new Date(first.to).toISOString() },
       },
-      ({ receipt }) => receipt
+      (selection) => new TimelineRead(model, selection).coverage()
     );
   const visibility = () =>
     receipt().coverage.find(({ source }) => source === "issue timeline visibility");
   try {
-    await model.refresh({ ...fixture, issueTimeline: undefined }, first, signal());
+    const legacy = await model.refresh({ ...fixture, issueTimeline: undefined }, first, signal());
     expect(marks(model)).toEqual(["pull-old-opened", "stage-history"]);
     expect(visibility()).toMatchObject({
       state: "unknown",
@@ -78,14 +79,29 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
       detail: expect.any(String),
     });
     expect(checkpoint(model)).toBeNull();
+    model.db.run("DELETE FROM coverage WHERE source = 'issue timeline visibility'");
+    model.db.run("SAVEPOINT before_timeline_migration");
+    model.db.run("DROP TABLE issue_timeline_checkpoint");
+    const legacyVisibility = visibility();
+    model.db.run("ROLLBACK TO before_timeline_migration");
+    model.db.run("RELEASE before_timeline_migration");
+    expect(legacyVisibility).toMatchObject({ state: "unknown", detail: expect.any(String) });
+
+    mode = "missing";
+    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is missing/i);
+    expect(model.current()?.id).toBe(legacy.id);
+    expect(marks(model)).toEqual(["pull-old-opened", "stage-history"]);
+    expect(receipt().generation).toBe(legacy.id);
+    expect(visibility()).toEqual(legacyVisibility);
+    mode = "initial";
     await model.refresh(fixture, first, signal());
-    expect(reads).toEqual([null]);
+    expect(reads).toEqual([null, null]);
     expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 200 });
     expect(visibility()).toBeUndefined();
 
     mode = "unchanged";
     const kept = await model.refresh(fixture, second, signal());
-    expect(reads).toEqual([null, "kept"]);
+    expect(reads).toEqual([null, null, "kept"]);
     expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
     mode = "stale";
     await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is stale/i);

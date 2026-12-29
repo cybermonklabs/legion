@@ -17,6 +17,8 @@ export class IssueTimelineReadError extends Error {
 }
 
 export function issueTimelineCheckpoint(db: Database): IssueTimelineCheckpoint | null {
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_timeline_checkpoint'").get())
+    return null;
   return db
     .query<IssueTimelineCheckpoint, []>(`
     SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt
