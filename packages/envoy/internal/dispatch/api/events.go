@@ -400,7 +400,10 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
-		return floor, err
+		if err != nil {
+			return floor, err
+		}
+		return s.highestEventID(ctx)()
 	}
 	polls := s.pollClock()
 	deadline := polls.Now().Add(eventFeedHeadWait)
@@ -409,7 +412,10 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
-			return floor, err
+			if err != nil {
+				return floor, err
+			}
+			return s.highestEventID(ctx)()
 		}
 	}
 	slog.Warn("dispatch: whoami has no event_head to answer: no horizon is proven yet and an event insert of this database has been open since before every mark", "wait", eventFeedHeadWait)
