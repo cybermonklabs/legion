@@ -10,7 +10,6 @@ import {
   type BarTargets,
   barTargets,
   issueOfPage,
-  readSelectedIssues,
   scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
@@ -41,17 +40,10 @@ export function useBarScope(): BarScope {
   const blockScope = cursor?.name;
   const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
-  const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
   const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(
-    address.pathname,
-    address.search,
-    documentName,
-    selectedIssues,
-    newPage
-  );
+  const pageScope = scopeOfPage(address.pathname, address.search, documentName, newPage);
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const narrows = blockScope !== undefined && scopeLevel !== "block";
