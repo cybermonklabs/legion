@@ -91,7 +91,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 		rollbackBounded(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
-	role.asOwner = true
+	role.asOwner, role.owner = true, rule
 	defer func() {
 		if role.asOwner {
 			role.asOwner = false
@@ -107,7 +107,10 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	return failed
 }
 
-type txRole struct{ asOwner bool }
+type txRole struct {
+	asOwner bool
+	owner   OwnerRule
+}
 type requestTx struct {
 	pgx.Tx
 	role          *txRole
@@ -271,19 +274,42 @@ type ownerSwitches struct{ to, back int }
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
-	b.queueAsOwner(queue)
+	b.queueAsOwner(rule, queue)
 }
 
-// QueueInOwnerOperation queues what needs the owner's view as a part of the declared owner operation that already runs
-// around it, and under rule where the request's own role would run it.
-func QueueInOwnerOperation(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
-	if !b.asOwner {
-		b.requestRules = append(b.requestRules, rule)
+// QueueAsOwnerWithin is QueueAsOwner for effects that the operations named by outer have as a part of theirs: inside
+// one of those, which its route has declared, rule needs no declaration of its own. Any other operation around it
+// gives it none.
+func QueueAsOwnerWithin(b *WriteBatch, rule OwnerRule, outer []OwnerRule, queue func(*WriteBatch)) {
+	switch {
+	case !b.asOwner:
+		b.nestedRules = append(b.nestedRules, nestedRule{rule: rule, outer: outer})
+	case b.owner != rule && !slices.Contains(outer, b.owner):
+		b.ownerRules = append(b.ownerRules, rule)
 	}
-	b.queueAsOwner(queue)
+	b.queueAsOwner(rule, queue)
 }
 
-func (b *WriteBatch) queueAsOwner(queue func(*WriteBatch)) {
+type nestedRule struct {
+	rule  OwnerRule
+	outer []OwnerRule
+}
+
+func (n nestedRule) check(ctx context.Context, tx pgx.Tx) error {
+	request, ok := unwrapped(tx).(*requestTx)
+	if !ok || request.role == nil {
+		return nil
+	}
+	if around := request.role.owner; request.role.asOwner && (around == n.rule || slices.Contains(n.outer, around)) {
+		return nil
+	}
+	return checkOwnerRule(ctx, n.rule)
+}
+
+func (b *WriteBatch) queueAsOwner(rule OwnerRule, queue func(*WriteBatch)) {
+	around := b.owner
+	b.owner = rule
+	defer func() { b.owner = around }()
 	if b.asOwner {
 		queue(b)
 		return

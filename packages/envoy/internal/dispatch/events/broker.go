@@ -251,7 +251,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		})
 	}
 	if takesEligibility {
-		store.QueueInOwnerOperation(batch, store.OwnerRecordsIssueWrites, insert)
+		store.QueueAsOwnerWithin(batch, store.OwnerRecordsIssueWrites, store.OwnersOfIssueEvents, insert)
 	} else {
 		insert(batch)
 	}
