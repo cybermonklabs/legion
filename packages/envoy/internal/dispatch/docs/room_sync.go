@@ -359,7 +359,10 @@ func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) bo
 }
 
 func (l *Ledger) knows(tx pgx.Tx) bool {
-	return l.tx == tx || l.writer == tx || (l.ownTx && l.writer == nil)
+	if l.writes == nil {
+		return l.tx == tx || l.ownTx
+	}
+	return l.tx == tx || l.writes.Tx() == tx
 }
 
 func (l *Ledger) noteRoomSyncSends(channel string, n int) {

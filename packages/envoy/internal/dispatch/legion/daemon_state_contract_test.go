@@ -695,7 +695,7 @@ func daemonContractLive(t *testing.T) {
 			if rank := daemonContractObject(t, public["rank"]); !bytes.Equal(rank["order"], []byte("[]")) {
 				t.Errorf("nil rank order = %s, want []", rank["order"])
 			}
-			stored := daemonContractObject(t, admissionValue(state.Admission))
+			stored := daemonContractObject(t, AdmissionValue(state.Admission))
 			if len(stored["held"]) == 0 || len(state.Admission.Held) != 1 {
 				t.Error("public admission marshal removed held from stored observation or mutated its source")
 			}

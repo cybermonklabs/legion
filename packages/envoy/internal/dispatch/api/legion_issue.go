@@ -223,6 +223,15 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 }
 
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
+	wait := daemonWaitOf(key, stored)
+	if wait == nil {
+		return nil
+	}
+	return &legionIssueWaitingOn{Kind: wait.Kind, Ask: wait.Ask, ArtifactID: wait.ArtifactID,
+		GateVersion: wait.GateVersion, Since: wait.Since, AnsweredAt: wait.AnsweredAt, AnsweredBy: wait.AnsweredBy}
+}
+
+func daemonWaitOf(key string, stored json.RawMessage) *legion.WaitDetail {
 	if stored == nil {
 		return nil
 	}
@@ -230,8 +239,7 @@ func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {
-			return &legionIssueWaitingOn{Kind: daemon.Kind, Ask: daemon.Ask, ArtifactID: daemon.ArtifactID,
-				GateVersion: daemon.GateVersion, Since: daemon.Since, AnsweredAt: daemon.AnsweredAt, AnsweredBy: daemon.AnsweredBy}
+			return &daemon
 		}
 		reason = "names no kind"
 	}
