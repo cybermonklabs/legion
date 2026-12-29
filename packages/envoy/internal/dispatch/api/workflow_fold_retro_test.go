@@ -197,6 +197,10 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 					releasePath+"/open", person, map[string]any{
 						"team_run": f.team, "release_id": release.ReleaseID, "ended": release.Launches, "verified_team_stop": true,
 					}), http.StatusOK)
+				wantStatus(t, "the person resumes the reopened child with a Todo: until then the fold's stop refuses the replacement's launch, "+
+					"and the stop fence names its take among the paths it will fence (dispatch://INFRA-3570/artifact/r35-custody81-stop-fence-contract-221b9026-md); "+
+					"whether a take under the stop is granted until then is dispatch://INFRA-10355",
+					f.call(t, http.MethodPatch, "", person, map[string]any{"status": "todo"}), http.StatusOK)
 				ready := taskSlotIn(t, f.workflow(t), slot.ID)
 				if ready.Attempt != "" || ready.ReleaseRequired || !ready.Ready {
 					t.Fatalf("the released slot must accept a replacement: %+v", ready)
