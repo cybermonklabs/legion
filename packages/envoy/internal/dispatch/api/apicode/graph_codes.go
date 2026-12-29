@@ -43,10 +43,22 @@ var (
 	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
 	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
 	NodeGone             = both("NODE_GONE", http.StatusConflict)
-	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
+	NodeNotProposed      = both("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
-	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
+	SettleNotPermitted   = both("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+)
+
+var (
+	// The refusals of POST /api/v2/issues/{key}/node-operations, which writes an issue's
+	// requirement and check nodes (conversationnodes.Apply).
+	NodeOperationInput   = v2Only("NODE_OPERATION_INPUT", http.StatusBadRequest)
+	NodeNeedsSource      = v2Only("NODE_NEEDS_SOURCE", http.StatusBadRequest)
+	NodeChanged          = v2Only("NODE_CHANGED", http.StatusConflict)
+	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict)
+	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict)
+	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden)
+	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict)
 )
