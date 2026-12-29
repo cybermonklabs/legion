@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms" +
+const promptListenerBuildFlags = "-X main.promptReconnectBuild=1" +
 	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
 
 func listenerTestBinary(t testing.TB, extraFlags string) string {

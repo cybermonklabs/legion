@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
@@ -69,10 +70,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	acks := watchHarnessAcks(t)
 	var inFlight atomic.Int64
 	handler := jetStreamDeliveryHandler(cfg)
-	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+	run := startEnvelopeDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
-		handler(msg)
+		handler(ctx, msg)
 	}, target, item)
 
 	testwait.Until(t, "the queued copy to be handed to "+target+"'s daemon", func() (uint64, bool) {
