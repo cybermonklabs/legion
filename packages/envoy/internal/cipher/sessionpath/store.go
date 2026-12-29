@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
-// Store holds the paths and their changes in the tables of Schema, which logindb makes.
+// Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
+// counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
+// can have 25, and in that hour a path that has lapsed would count again.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
@@ -23,8 +25,8 @@ type Store struct {
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
 const (
-	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
