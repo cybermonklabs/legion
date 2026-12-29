@@ -11,7 +11,7 @@ go build -o envoy-dispatch ./cmd/dispatch
 ```
 
 `bun run dispatch:local` empties and reseeds the local database `dispatch_local`.
-Where `DATABASE_URL` names a loopback address or a Unix socket, it empties the database behind that URL instead, even a remote one through a tunnel, and it refuses any other host.
+Where `DATABASE_URL` names a loopback address or a Unix socket, it empties the database behind that URL instead, even a remote one through a tunnel.
 Unset it unless you mean to erase that database.
 [Running locally](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md) says how to keep your data between runs.
 Run it from the repository root:
