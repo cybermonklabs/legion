@@ -2012,9 +2012,13 @@ test("a read and a question that carry their kind draw their own rows, and witho
     ),
   ];
   const drawn = async (described: boolean) => {
+    const user = userEvent.setup();
     answeringView(journal(described));
     const thread = await screen.findByTestId("agent-thread");
     const rows = await within(thread).findAllByTestId("agent-tool-call");
+    const [readRow] = rows as [HTMLElement];
+    await user.click(within(readRow).getByTestId("agent-tool-header"));
+    const output = (await within(readRow).findByTestId("agent-tool-result")).textContent;
     const read = rows.map((row) => ({
       kind: row.dataset.kind ?? null,
       question:
@@ -2026,20 +2030,26 @@ test("a read and a question that carry their kind draw their own rows, and witho
         .slice(0, 2),
     }));
     cleanup();
-    return read;
+    return { output, read };
   };
-  expect(await drawn(false)).toEqual([
-    { kind: null, question: null, words: ["read", "failed"] },
-    {
-      kind: null,
-      question: expect.stringContaining("Ship it?"),
-      words: ["Question from the agent", "running"],
-    },
-  ]);
-  expect(await drawn(true)).toEqual([
-    { kind: "read", question: null, words: ["notes.md", "failed"] },
-    { kind: "question", question: "Ship it?Yes", words: ["Question from the agent", "running"] },
-  ]);
+  expect(await drawn(false)).toEqual({
+    output: "a.ts\nb.ts",
+    read: [
+      { kind: null, question: null, words: ["read", "failed"] },
+      {
+        kind: null,
+        question: expect.stringContaining("Ship it?"),
+        words: ["Question from the agent", "running"],
+      },
+    ],
+  });
+  expect(await drawn(true)).toEqual({
+    output: "a.ts\nb.ts",
+    read: [
+      { kind: "read", question: null, words: ["notes.md", "failed"] },
+      { kind: "question", question: "Ship it?Yes", words: ["Question from the agent", "running"] },
+    ],
+  });
 });
 
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {

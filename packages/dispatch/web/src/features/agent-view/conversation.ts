@@ -29,7 +29,6 @@ import {
 } from "@legion/contracts/agent-stream";
 import {
   type AgentStreamToolCallView,
-  type AgentStreamToolEnd,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
@@ -477,7 +476,8 @@ export function mergeHistory(
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
 export interface ToolFields {
-  readonly kind: AgentStreamToolKind;
+  readonly kind?: AgentStreamToolKind;
+  readonly kindSent: boolean;
   readonly status: AgentStreamToolStatus;
   readonly startedAt?: number;
   readonly endedAt?: number;
@@ -489,17 +489,12 @@ export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
   readonly images?: AgentImagesData;
   readonly tool?: ToolFields;
-  readonly ended?: AgentStreamToolEnd;
 };
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
 
-function toolFields(
-  part: ToolCallPart,
-  result: AgentStreamToolResult | undefined
-): ToolFields | undefined {
+function toolFields(part: ToolCallPart, result: AgentStreamToolResult | undefined): ToolFields {
   const kind = readAgentStreamToolKind(part.kind);
-  if (kind === undefined) return undefined;
   const ended =
     result === undefined
       ? undefined
@@ -509,7 +504,8 @@ function toolFields(
   const startedAt = readAgentStreamToolTime(part.startedAt);
   const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
   return {
-    kind,
+    ...(kind === undefined ? {} : { kind }),
+    kindSent: part.kind !== undefined,
     status: ended ?? readAgentStreamToolStatus(part.status) ?? "in_progress",
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(endedAt === undefined ? {} : { endedAt }),
@@ -702,8 +698,6 @@ function threadParts(
     if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
     const result = results[part.toolCallId];
     const resultImages = shownImages(result?.images, result?.imagesOmitted, part.toolCallId);
-    const tool = toolFields(part, result);
-    const ended = tool === undefined ? readAgentStreamToolEnd(result?.status) : undefined;
     const call: ToolThreadPart = {
       argsText: part.argsText,
       isError: result?.isError ?? false,
@@ -713,11 +707,10 @@ function threadParts(
           : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
       toolCallId: part.toolCallId,
       toolName: part.toolName,
+      tool: toolFields(part, result),
       type: "tool-call",
       ...(part.title === undefined ? {} : { title: part.title }),
       ...(resultImages === undefined ? {} : { images: resultImages }),
-      ...(tool === undefined ? {} : { tool }),
-      ...(ended === undefined ? {} : { ended }),
     };
     return [call];
   });
