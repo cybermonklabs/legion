@@ -48,7 +48,12 @@ func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFu
 
 func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		outer, _ := r.Context().Value(mountKey{}).(*mount)
 		ctx := context.WithValue(r.Context(), mountKey{}, served)
+		if served.policy == nil && (outer == nil || outer.policy == nil) {
+			handler(w, r.WithContext(ctx))
+			return
+		}
 		chosen := served.policy
 		if goingMutation(ctx) != nil {
 			chosen = served.planWrite
@@ -71,14 +76,18 @@ func contextAPIVersion(ctx context.Context) apiVersion {
 	return apiV1
 }
 
+func (version apiVersion) refusalForm() apirefusal.Form {
+	if version == apiV2 {
+		return apirefusal.V2
+	}
+	return apirefusal.V1
+}
+
 func (route apiRoute) refusalForm() apirefusal.Form {
-	switch {
-	case route.Version != apiV2:
-		return apirefusal.V1
-	case route.RefusalForm == RefusalProblem:
+	if route.Version == apiV2 && route.RefusalForm == RefusalProblem {
 		return apirefusal.V2Problem
 	}
-	return apirefusal.V2
+	return route.Version.refusalForm()
 }
 
 func requestRefusalForm(r *http.Request) apirefusal.Form {
@@ -91,10 +100,8 @@ func requestRefusalForm(r *http.Request) apirefusal.Form {
 		return apirefusal.V1
 	case served.route != nil:
 		return served.route.refusalForm()
-	case served.version == apiV2:
-		return apirefusal.V2
 	}
-	return apirefusal.V1
+	return served.version.refusalForm()
 }
 
 func mountedRoute(ctx context.Context) (*apiRoute, bool) {

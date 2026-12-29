@@ -429,7 +429,7 @@ func applyRefusalForms(routes []apiRoute, registries routeRegistries) []string {
 	var faults []string
 	for index := range routes {
 		route := &routes[index]
-		if route.columns && route.RefusalForm == 0 {
+		if route.RefusalForm == 0 {
 			route.RefusalForm = registries.of(route.ref.module).defaults.RefusalForm
 		}
 		if route.RefusalForm == RefusalProblem && !route.decoded() {

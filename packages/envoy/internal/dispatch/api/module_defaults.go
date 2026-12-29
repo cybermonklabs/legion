@@ -2,5 +2,5 @@ package api
 
 var (
 	apiModuleDefaults      = Policy{RefusalForm: RefusalPlain}
-	v1LegacyModuleDefaults = Policy{}
+	v1LegacyModuleDefaults = Policy{RefusalForm: RefusalPlain}
 )

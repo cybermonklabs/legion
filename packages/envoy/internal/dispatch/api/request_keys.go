@@ -841,7 +841,7 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
-	case held.problem != nil && held.status != nil && *held.status >= 200 && *held.status <= 299:
+	case held.status != nil && *held.status/100 == 2 && !held.succeeded():
 		return keyAnswered
 	case route.resumes:
 		return held.resumedState()
@@ -873,8 +873,12 @@ func (held heldRequestKey) resumedState() keyState {
 	}
 }
 
+func (held heldRequestKey) succeeded() bool {
+	return held.status != nil && *held.status/100 == 2 && held.problem == nil
+}
+
 func (held heldRequestKey) storedSuccess() []byte {
-	if held.status == nil || *held.status < 200 || *held.status > 299 || !held.kept || held.problem != nil {
+	if !held.kept || !held.succeeded() {
 		return nil
 	}
 	return held.response
@@ -1224,7 +1228,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && held.problem == nil && *held.status >= 200 && *held.status < 300 &&
+		if route.authorizeStoredSuccess != nil && held.succeeded() &&
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
@@ -1239,23 +1243,17 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
-		if held.problem == nil {
-			if replayed := replayedBody(requestRefusalForm(r), *held.status, body); !bytes.Equal(replayed, body) {
-				headers = headers.Clone()
-				headers.Del("Content-Length")
-				headers.Set("Content-Type", apirefusal.ProblemContentType)
-				body = replayed
-			}
-			noteStoredRefusal(w, *held.status, body)
-		} else {
-			body, err = held.problem.Restore(*held.status, body)
-			if err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
-				return
-			}
+		var problem bool
+		if body, problem, err = replayedAnswer(requestRefusalForm(r), *held.status, body, held.problem); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if problem {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 			headers.Set("Content-Type", apirefusal.ProblemContentType)
+		}
+		if problem || *held.status/100 != 2 {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients
@@ -1281,13 +1279,6 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	}
 	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, contracts.IdempotencyKeyHeader)
 	s.refuseAnswerNotKept(w, r, route, held, message)
-}
-
-func noteStoredRefusal(w http.ResponseWriter, status int, body []byte) {
-	if status/100 == 2 {
-		return
-	}
-	apirefusal.NoteBodyCode(w, body)
 }
 
 func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, message string) {

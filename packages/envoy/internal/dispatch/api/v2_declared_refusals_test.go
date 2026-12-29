@@ -207,9 +207,9 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 }
 
 // The route table refuses a row in the problem form that the rules of /api/v2 do not bind (a row
-// OfINFRA979 marks), since that row has no problem document; it takes the plain form from the api
-// module's defaults for every row that states none, and keeps the problem form of a bound row that
-// states it.
+// OfINFRA979 marks), since that row has no problem document; it takes the form of the module's
+// defaults, the plain one for the api module, for every route that states none, a declaration's
+// test hook as well as a row, and keeps the problem form of a bound row that states it.
 func TestTheRouteTableHoldsEachRowsRefusalForm(t *testing.T) {
 	t.Parallel()
 	bound, infra979 := madeUpRow(), madeUpRow()
@@ -221,6 +221,9 @@ func TestTheRouteTableHoldsEachRowsRefusalForm(t *testing.T) {
 	for index := range routes {
 		routes[index].ref = RouteRef{module: moduleAPI, row: true}
 	}
+	hook := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/_test/probe-plain"}, Version: apiV2,
+		ref: RouteRef{module: moduleAPI}}
+	routes = append(routes, hook)
 	faults := applyRefusalForms(routes, packageRegistries())
 	if len(faults) != 2 || !strings.Contains(faults[0], "/probe-infra979") || !strings.Contains(faults[1], "/probe-infra979") {
 		t.Errorf("the table's faults are %q, want the OfINFRA979 row's two mounts alone", faults)

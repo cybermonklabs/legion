@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
+func routeOwnRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	codes := []apicode.Code{apicode.InternalError}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
@@ -22,6 +22,11 @@ func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	if facts.BodyNamesWriter && !facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
+	return codes
+}
+
+func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
+	codes := routeOwnRefusalCodes(p, facts)
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
