@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -35,7 +36,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client, cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	window, settler := ciRecordReaders(client, cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -128,9 +129,9 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 		t.Fatal(err)
 	}
 
-	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, cistore.Key(owner, repo, "7", sha))
+	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+cievidence.BucketName, cirecord.Key(owner, repo, "7", sha))
 	t.Cleanup(gate.Release)
-	readCtx, cancel := context.WithTimeout(ctx, 3*bus.RequestTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, 3*envoybustest.RequestTimeout)
 	defer cancel()
 	journalled := make(chan error, 1)
 	go func() {
@@ -193,11 +194,11 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 		if _, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{own, foreign}); err != nil {
 			t.Fatalf("record App %s's %s run beside another App's newer run: %v", row.app, row.name, err)
 		}
-		entry, err := bucket.Get(cistore.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
+		entry, err := bucket.Get(cirecord.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
 		if err != nil {
 			t.Fatalf("read the record of %s: %v", row.name, err)
 		}
-		var state cistore.State
+		var state cirecord.State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			t.Fatalf("decode the record of %s: %v", row.name, err)
 		}

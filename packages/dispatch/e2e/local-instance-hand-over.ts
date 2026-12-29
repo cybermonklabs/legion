@@ -24,6 +24,7 @@ export function handOverMessage(handOver: HandOver): string {
   ].filter((variable) => env[variable] !== undefined);
   const harnessEnvironment = [
     `DATABASE_URL=${shellQuote(database.url)}`,
+    ...(handOver.supplied && env.PGPORT ? [`PGPORT=${shellQuote(env.PGPORT)}`] : []),
     ...Object.entries(handOver.ports).map(([variable, port]) => `${variable}=${port}`),
     ...switches.map((variable) => `${variable}=${shellQuote(env[variable] ?? "")}`),
   ].join(" ");
