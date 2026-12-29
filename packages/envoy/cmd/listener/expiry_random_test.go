@@ -252,7 +252,7 @@ func (s *randomSchedule) notKept(host *randomHost, sequence uint64) bool {
 
 func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *randomListener {
 	t.Helper()
-	l := &randomListener{misses: &missedReads{}, probe: &bucketWriteProbe{}, clock: clocktest.New(time.Now()), tokens: map[string]string{}}
+	l := &randomListener{misses: &missedReads{}, clock: clocktest.New(time.Now()), tokens: map[string]string{}}
 	server := testnats.StartPublishRewriteRelayOn(t, url, storedReads, l.misses.rewrite)
 	server.ShiftTimes(at)
 	client := relayRigClient(t, server.URL(), bus.WithKeepInterval(backgroundReadsHeld))
@@ -273,6 +273,7 @@ func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *
 
 func (l *randomListener) open(t *testing.T) {
 	t.Helper()
+	l.probe = &bucketWriteProbe{}
 	l.rig.serve(openKnownSessionsOn(t, l.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(l.probe.wrap)))
 	l.rig.relays.expiry.revision, l.rig.relays.expiry.stopped, l.rig.relays.expiry.floors = 0, session.ExpiryKey{}, nil
 	l.rig.relays.expiry.marks.Store(nil)
