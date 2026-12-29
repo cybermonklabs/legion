@@ -139,6 +139,25 @@ func TestMeaningVectorRepairKeepsRepeatQueueAndDerivedColumns(t *testing.T) {
 	}
 }
 
+func TestMeaningVectorRepairOfAnUnknownOwnerDeletesNoOthersCopies(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 3)
+	finishRepairs(t, ctx, db)
+	if n := repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1`, repairedDocument); n != 3 {
+		t.Fatalf("the document has %d copies before the test, want 3", n)
+	}
+	execFixture(t, ctx, db, "embed a window whose owner names the document behind a slash", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select kind, 'document/' || $1 || '#bad', text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at
+		from embeddings where kind = 'document_block' and id = $1 || '#b01'`, repairedDocument)
+	execFixture(t, ctx, db, "queue that owner", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', 'document/' || $1) on conflict do nothing`, repairedDocument)
+	finishRepairs(t, ctx, db)
+	if n := repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1`, repairedDocument); n != 3 {
+		t.Errorf("the repair of an owner that does not exist left the document %d copies, want 3", n)
+	}
+}
+
 func TestMeaningVectorRepairWithNoRequestedOwnersDoesNoWork(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, -1} {

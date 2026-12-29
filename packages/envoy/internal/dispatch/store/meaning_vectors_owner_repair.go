@@ -167,10 +167,13 @@ func (repair *meaningVectorOwnerRepair) batch(ctx context.Context, pool *Pool, h
 func (repair *meaningVectorOwnerRepair) copyUntil(ctx context.Context, tx pgx.Tx, until time.Time) (after string, done bool, err error) {
 	after = repair.after
 	probe, column := repair.owner+"#", repair.owner
-	if repair.kind == "issue" {
+	switch repair.kind {
+	case "issue":
 		probe = repair.owner
-	} else if _, item, found := strings.Cut(repair.owner, "/"); found {
-		column = item
+	case "document_block":
+	default:
+		_, item, _ := strings.Cut(repair.owner, "/")
+		column, _, _ = strings.Cut(item, "/")
 	}
 	stale, err := tx.Exec(ctx, `with stale as materialized (
 			select v.project_key, v.kind, v.id from public.meaning_vectors v
