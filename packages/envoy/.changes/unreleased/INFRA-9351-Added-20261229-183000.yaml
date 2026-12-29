@@ -1,5 +1,6 @@
 kind: Added
 body: |
-  Resolve Dispatch loss events against current held authority and retain event-scoped completion guards.
-  Allow the NATS closer to evaluate pure connection predicates without changing its authenticated
-  candidate, age or server-coverage rules.
+  When Dispatch takes a project, a membership or a person away, the auth service can find
+  the connections at the hub that still act on it and end them.
+  A connection that has the right again stays.
+  This is not switched on yet; configuration and the running access-list follower are not wired in.

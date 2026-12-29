@@ -2,9 +2,9 @@
 //
 // It knows no cause and no database. Its caller gives each look the open rows, each a record as the hub
 // shows it among a connection's labels and the time since the row was found, and learns what still stands
-// in the way of each. Label matches require a connection older than the row. Predicate matches also
-// admit a connection whose sign-in was over before the snapshot read. Ages use each server's own
-// clock, so no two clocks have to agree. An inquiry asks which servers hold a session and ends none.
+// in the way of each. Label matches require a connection older than the row. Predicate matches can
+// also select a connection whose sign-in was over before the snapshot read. Ages use each server's
+// own clock, so no two clocks have to agree. An inquiry asks which servers hold a session and ends none.
 //
 // A sign-in that was judged just before the record ended shows no label until the hub has its answer,
 // which is within the hub's auth_timeout. So a list finishes a row only where it was asked for at least
