@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +12,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const protectedDeliveryRepo = "acme/widgets"
@@ -89,6 +92,127 @@ func storeDeliveryHead(t *testing.T, rig taskWorkflowRig, issue string, number i
 	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, head); err != nil {
 		t.Fatalf("store %s#%d %s into %s: %v", protectedDeliveryRepo, number, state, base, err)
 	}
+}
+
+func TestAProtectedTaskMergeIsRecordedWhileItsIssueIsStopped(t *testing.T) {
+	t.Parallel()
+	const number = 84
+	const base = "main"
+	headSHA, mergeSHA := deliveryHeadSHA(number), strings.Repeat("a", 40)
+	rig := newTaskWorkflowRig(t)
+	issue := rig.issue.Key
+	rig.serveTaskPullIdentity(protectedDeliveryRepo, number)
+	setDefaultRepository(t, rig.handler, legionProjectOf(issue), protectedDeliveryRepo)
+	writeMergeWindowRepository(t, rig.database, base)
+	setIssueStatus(t, rig.handler, issue, "todo")
+	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+	wantStatus(t, "register a task with production verification",
+		f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
+			"source": "default", "generation": 1, "production_check_role": "tester",
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
+		}), http.StatusOK)
+
+	openedAt := time.Now().UTC().Add(-time.Minute)
+	pull := withTestPullIDs(delivery.PullRequestHead{
+		Repo: protectedDeliveryRepo, Number: number, HeadSHA: headSHA, HeadRef: "legion/" + issue,
+		BaseRef: base, State: "open", IssueKey: &issue, AttributionComplete: true, AttributionSource: "branch",
+		VerifiedHeadRepository: protectedDeliveryRepo, EventAt: &openedAt, CheckedAt: &openedAt,
+	})
+	recordPull := func(pull delivery.PullRequestHead) {
+		t.Helper()
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, pull); err != nil {
+			t.Fatalf("record %s pull request #%d: %v", pull.State, pull.Number, err)
+		}
+	}
+	recordPull(pull)
+	sourceID := reportTaskPull(t, rig, "work", f.team, f.worker(t, "session-stopped-merge-author"), number)
+	before := f.workflow(t)
+	source := taskAttemptIn(t, before, sourceID)
+	checkKey := workflowstore.GeneratedProductionTaskKey(1, source.TaskKey)
+	if got := before.Pull(protectedDeliveryRepo, number); got == nil || got.State != "open" ||
+		got.Head != headSHA || got.Merge != "" || got.Protected || source.Delivered {
+		t.Fatalf("before the stop: pull %+v, delivered %t, want the exact open head without delivery", got, source.Delivered)
+	}
+	if slices.ContainsFunc(before.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Key == checkKey && slot.Ready }) {
+		t.Fatal("the open pull already permits its production check")
+	}
+
+	lifecycle := func(wantStopped bool) int64 {
+		t.Helper()
+		var id int64
+		var stopped bool
+		err := f.database.Pool.QueryRow(t.Context(), `select id, stops_work from workflow_task_issue_lifecycle
+			where issue_key = $1 order by seq desc limit 1`, issue).Scan(&id, &stopped)
+		if err != nil || stopped != wantStopped {
+			t.Fatalf("last lifecycle event for %s = %d, stops_work %t (%v), want stops_work %t", issue, id, stopped, err, wantStopped)
+		}
+		return id
+	}
+	setIssueStatus(t, f.handler, issue, "backlog")
+	stopID := lifecycle(true)
+
+	mergedAt := time.Now().UTC()
+	pull.State, pull.MergeCommitSHA = "merged", mergeSHA
+	pull.MergedAt, pull.EventAt, pull.CheckedAt = &mergedAt, &mergedAt, &mergedAt
+	recordPull(pull)
+
+	requireProtectedMerge := func(w workflowstore.TaskWorkflow) {
+		t.Helper()
+		got := w.Pull(protectedDeliveryRepo, number)
+		if got == nil || got.State != "merged" || got.Head != headSHA || got.Merge != mergeSHA || !got.Protected ||
+			!taskAttemptIn(t, w, sourceID).Delivered {
+			t.Fatalf("the task must retain protected merge %s of %s, got %+v", mergeSHA, headSHA, got)
+		}
+		var count int
+		err := f.database.Pool.QueryRow(t.Context(), `select count(*) from events
+			where issue_key = $1 and id > $2 and type = $3
+			  and payload @> jsonb_build_object('repository', $4::text, 'number', $5::int, 'head', $6::text,
+				'merge', $7::text, 'base', $8::text, 'state', 'merged', 'protected', true)`,
+			issue, stopID, delivery.FinalizedEventType, protectedDeliveryRepo, number, headSHA, mergeSHA, base).Scan(&count)
+		if err != nil || count != 1 {
+			t.Fatalf("protected finalizations of %s#%d after stop = %d (%v), want one", protectedDeliveryRepo, number, count, err)
+		}
+	}
+	stopped := f.workflow(t)
+	requireProtectedMerge(stopped)
+	if status := readTestIssue(t, f.handler, issue).Status; status != "backlog" {
+		t.Fatalf("issue status after the merge = %q, want backlog", status)
+	}
+	if current := lifecycle(true); current != stopID {
+		t.Fatalf("the merge changed the issue's latest lifecycle event from %d to %d", stopID, current)
+	}
+	check := taskSlotIn(t, stopped, checkKey)
+	if !check.Ready || check.ReadinessRevision < 1 {
+		t.Fatalf("the protected merge did not supply ready work for its production check: %+v", check)
+	}
+	take := "/tasks/" + url.PathEscape(checkKey) + "/take"
+	requireRefused(t, f.call(t, http.MethodPost, take, f.daemon,
+		takeTaskBody(f.team, uuid.NewString(), check.ReadinessRevision)), http.StatusForbidden, apicode.RunReportForbidden.Name())
+	refused := f.workflow(t)
+	if len(refused.Attempts) != 1 || len(taskAttemptIn(t, refused, sourceID).Launches) != 1 {
+		t.Fatalf("stopped issue acquired an attempt or a launch: %+v", refused.Attempts)
+	}
+
+	setIssueStatus(t, f.handler, issue, "todo")
+	if resumeID := lifecycle(false); resumeID <= stopID {
+		t.Fatalf("resume event %d does not follow stop event %d", resumeID, stopID)
+	}
+	resumed := f.workflow(t)
+	requireProtectedMerge(resumed)
+	attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, resumed, checkKey))
+	worker := f.worker(t, "session-stopped-merge-tester")
+	launch := "/runs/" + attempt + "/launches/1"
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm production work after resume",
+		f.call(t, http.MethodPut, launch, f.daemon, map[string]any{
+			"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"repository": protectedDeliveryRepo, "pull_request": number, "revision": mergeSHA,
+			"readiness_revision": f.launchRevision(t, attempt),
+		}), http.StatusOK))
+	if pin := confirmed.Placement; pin == nil || pin.Repository != protectedDeliveryRepo || pin.PullRequest != number || pin.Revision != mergeSHA {
+		t.Fatalf("resumed production launch placement %+v, want the retained merge %s of pull #%d", pin, mergeSHA, number)
+	}
+	wantStatus(t, "let the bound worker receive production work after resume",
+		f.call(t, http.MethodGet, launch+"?task="+url.QueryEscape(checkKey), worker, nil), http.StatusOK)
 }
 
 // newDeliveryWaiter is an issue Legion would admit but for its one blocker.
