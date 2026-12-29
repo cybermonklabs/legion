@@ -98,6 +98,7 @@ type lateCompletionLive struct {
 	retained, testerRetained                       retainedLaunch
 	implementRecord, testRecord                    handoffRecord
 	implementReceipt, testReceipt                  report.Receipt
+	implementMark                                  time.Time
 	testerRefusal                                  lateAnswer
 	implementerRepeat, testerRepeat                lateAnswer
 }
@@ -573,6 +574,7 @@ func (r *lateCompletionLive) implementerCompletes() {
 	if r.twoTreeInputs != nil {
 		line = r.settledAnswer("the implementer's completion", mark, implementer)
 	} else {
+		r.implementMark = mark
 		r.noOperatorDeliveryReached(implementer)
 		line = r.oneAnsweredInTheTurn("the implementer's completion", mark, implementer)
 	}
@@ -614,6 +616,18 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	lines := r.answersAfterTurn(mark, implementer)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
+	}
+	if r.twoTreeInputs == nil {
+		whole := r.answersSince(r.implementMark, implementer)
+		if len(whole) != 1 {
+			described := make([]string, 0, len(whole))
+			for _, line := range whole {
+				described = append(described, answeredLine(line))
+			}
+			t.Fatalf("the daemon answered %d requests for the implementer's claim over the whole turn the engine's task began, want the one its completion carried:\n%s",
+				len(described), strings.Join(described, "\n"))
+		}
+		r.note("read back: the turn the engine's task began has ended, and the daemon answered one request in it, the completion of step 1: %s", answeredLine(whole[0]))
 	}
 	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
 	if r.twoTreeInputs == nil {
