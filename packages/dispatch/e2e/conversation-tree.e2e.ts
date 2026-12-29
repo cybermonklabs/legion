@@ -570,7 +570,9 @@ test("tree-cursor: a cursor the server refuses reads the tree again from the fir
   await watchRows(page);
   const before = held.cursors.length;
   held.unwritten = 1;
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+  );
   await expect.poll(() => held.cursors.slice(before)).toEqual(["first", UNWRITTEN_CURSOR, "first"]);
   expect(held.refusals, "the server refuses the cursor").toEqual([400]);
   await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);

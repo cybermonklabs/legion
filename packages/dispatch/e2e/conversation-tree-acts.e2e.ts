@@ -191,51 +191,105 @@ test("tree-answer-focus: after Answer the focus stays on the answer row, and the
   await expect(proposal, "Accept by mouse leaves the focus on its row").toBeFocused();
 });
 
-// SLOW(>=2s): one page load; a person presses an option, then sends the answer, while every frame is measured.
-test("tree-answer-still: an open question draws its answer field at load, so pressing an option moves nothing, and the answer row takes the field's place at the same height", async ({
+const DESCRIBED = [
+  { description: "09:00 in my time zone, before the first build of the day", label: "Morning" },
+  { description: "17:00 in my time zone, after the last build of the day", label: "Evening" },
+] as const;
+
+const SHAPES = [
+  { option: DESCRIBED[1].label, shape: "an option only", words: "" },
+  { option: undefined, shape: "words only", words: "Neither; at noon." },
+  { option: DESCRIBED[0].label, shape: "an option and words", words: "The first, for now." },
+] as const;
+
+// SLOW(>=2s): one page load; three answers sent, one of each shape, while every frame is measured.
+test("tree-answer-still: an open question draws its answer field at load, so pressing an option moves nothing, and its answer row takes the field's place at the same height, for an option only, words only, and both", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
   const key = await newIssue("An answer that keeps its place");
   const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
-  const id = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?", OPTIONS);
-  const after = await comment(key, `dispatch://${key}`, "A post after the question.");
+  const ids: string[] = [];
+  for (const { shape } of SHAPES) {
+    const response = await send(
+      `/api/v2/issues/${key}/asks`,
+      {
+        options: DESCRIBED,
+        question: `When do we meet, for ${shape}?`,
+        under: `dispatch://${key}/comment/${post}`,
+      },
+      "session"
+    );
+    expect(response.status, `a session's ask: ${await response.clone().text()}`).toBe(201);
+    ids.push(((await response.json()) as { readonly id: string }).id);
+  }
+  const after = await comment(key, `dispatch://${key}`, "A post after the questions.");
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const question = rowOf(page, `ask/${id}`);
   const below = rowOf(page, `comment/${after}`);
-  const field = question.locator("[data-ask-answer]");
-  await expect(field, "the field is drawn before any press").toBeVisible();
-  await expect(field, "the field takes no focus at load").not.toBeFocused();
+  await expect(below).toBeVisible();
+  for (const id of ids) {
+    const field = rowOf(page, `ask/${id}`).locator("[data-ask-answer]");
+    await expect(field, "the field is drawn before any press").toBeVisible();
+    await expect(field, "the field takes no focus at load").not.toBeFocused();
+  }
   const before = await topOf(below);
   await page.evaluate((selector) => {
     const row = document.querySelector(selector);
     const tops: number[] = [];
     const read = () => {
       if (row !== null) tops.push(row.getBoundingClientRect().top);
-      requestAnimationFrame(read);
+      requestAnimationFrame(() => setTimeout(read, 0));
     };
     read();
     Object.assign(window, { belowTops: tops });
   }, `[data-tree-row="comment/${after}"]`);
-  await question.locator("[data-tree-options] li").filter({ hasText: OPTIONS[1] }).click();
-  await expect(question.getByRole("radio", { name: OPTIONS[1] })).toHaveAttribute(
-    "aria-checked",
-    "true"
-  );
-  await expect(field).toBeFocused();
-  await page.waitForTimeout(200);
-  expect(Math.abs((await topOf(below)) - before), "pressing an option moved nothing").toBeLessThan(
-    1
-  );
-  await field.fill("The second, for now.");
-  await field.press("Control+Enter");
-  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
-  await expect(field).toHaveCount(0);
-  await page.waitForTimeout(300);
-  const tops = await page.evaluate(() => (window as unknown as { belowTops: number[] }).belowTops);
-  const moved = tops.filter((top) => Math.abs(top - before) >= 1);
-  expect(moved, "no frame drew the row below anywhere else").toEqual([]);
+  for (const [index, { option, shape, words }] of SHAPES.entries()) {
+    const id = ids[index] ?? "";
+    const question = rowOf(page, `ask/${id}`);
+    const field = question.locator("[data-ask-answer]");
+    if (option !== undefined) {
+      const line = question.locator("[data-tree-options] li").filter({ hasText: option });
+      await expect(line, "the option's description stands on its line").toContainText(
+        DESCRIBED.find((each) => each.label === option)?.description ?? ""
+      );
+      const label = line.locator("[data-tree-option-label]").locator("..");
+      const width = await label.evaluate((element) => element.getBoundingClientRect().width);
+      await line.click();
+      await expect(question.getByRole("radio", { name: option })).toHaveAttribute(
+        "aria-checked",
+        "true"
+      );
+      expect(
+        await label.evaluate((element) => element.getBoundingClientRect().width),
+        `the chosen label keeps its width (${shape})`
+      ).toBe(width);
+    } else {
+      await field.click();
+    }
+    await expect(field).toBeFocused();
+    await page.waitForTimeout(200);
+    expect(
+      Math.abs((await topOf(below)) - before),
+      `starting the answer moved nothing (${shape})`
+    ).toBeLessThan(1);
+    if (words !== "") await field.fill(words);
+    await field.press("Control+Enter");
+    const answer = rowOf(page, `ask/${id}/answer`);
+    await expect(answer).toBeVisible();
+    const answerLine = answer.locator("[data-tree-answer-line]");
+    for (const part of [option ?? "", words]) {
+      if (part !== "") await expect(answerLine).toContainText(part);
+    }
+    await expect(field).toHaveCount(0);
+    await page.waitForTimeout(300);
+    const tops = await page.evaluate(() => {
+      const seen = (window as unknown as { belowTops: number[] }).belowTops;
+      return seen.splice(0, seen.length);
+    });
+    const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
+    expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
+  }
 });
 
 // SLOW(>=2s): one page load, answered with keys only.

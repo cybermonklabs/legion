@@ -251,7 +251,8 @@ test("opening the answer moves no row of the window unless the field would be ou
           height + 1
         );
         await page.keyboard.press("Escape");
-        await expect(field).toHaveCount(0);
+        await expect(field, "Escape leaves the field standing").toBeVisible();
+        await expect(question, "Escape gives the row the focus").toBeFocused();
       }
     });
   }

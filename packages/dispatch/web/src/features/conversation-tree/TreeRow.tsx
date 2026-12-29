@@ -667,12 +667,18 @@ function TreeRowView({
         // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its edit field are both 16 px
         className={`col-start-2 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
       >
-        {row.kind === "answer" && row.chosen.length > 0 ? (
-          <div className="font-semibold text-page-decision">{row.chosen.join(", ")}</div>
-        ) : null}
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} />
+        ) : row.kind === "answer" ? (
+          <div className="flow-root min-w-0" data-tree-answer-line="">
+            {row.chosen.length > 0 ? (
+              <span className="float-left mr-1.5 font-semibold text-page-decision">
+                {row.chosen.join(", ")}
+              </span>
+            ) : null}
+            <Words issueKey={issueKey} near={isNear} row={row} />
+          </div>
         ) : (
           <Words issueKey={issueKey} near={isNear} row={row} />
         )}
