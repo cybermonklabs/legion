@@ -34,6 +34,8 @@ export interface PartialWrite {
 export interface HistoryPart {
   write: WriteGeneration;
   completeFrom: number | null;
+  /** A part writes more rows while other pending rows still require the same frontier. */
+  keepsFrontier?: true;
   unavailableReplicaSources?: readonly string[];
 }
 

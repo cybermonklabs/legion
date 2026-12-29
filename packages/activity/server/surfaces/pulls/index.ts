@@ -27,7 +27,7 @@ import {
   pulledCut,
   pullRow,
 } from "./read";
-import { pullsSurface } from "./schema";
+import { pullsHistoryRevision, pullsSurface } from "./schema";
 
 export { migrations } from "./schema";
 export { refresh } from "./storage";
@@ -100,7 +100,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         };
       },
       param(url, "generation", identifier),
-      { name: pullsSurface }
+      { name: pullsSurface, revision: () => pullsHistoryRevision(model.db) }
     );
   }
 
@@ -134,7 +134,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         };
       },
       param(url, "generation", identifier, true),
-      { name: pullsSurface }
+      { name: pullsSurface, revision: () => pullsHistoryRevision(model.db) }
     );
   }
 

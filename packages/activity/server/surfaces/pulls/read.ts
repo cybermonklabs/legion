@@ -32,6 +32,7 @@ import {
   failedQueueAction,
   pullsSurface,
   statesAtSql,
+  pullsHistoryRevision,
   statusSeenAtSql,
 } from "./schema";
 import { unitUrl } from "./units";
@@ -78,7 +79,7 @@ const keyOf = (repo: string, number: number) => `${repo}#${number}`;
 
 function preparedPulls(db: Database, read: SelectionRead) {
   const checkpoint = surfacePreparation(db, pullsSurface)?.completeFrom ?? "complete";
-  const version = JSON.stringify([read.receipt.generation, checkpoint]);
+  const version = JSON.stringify([read.receipt.generation, checkpoint, pullsHistoryRevision(db)]);
   if (prepared?.version !== version) {
     const pulls = new Map<string, Prepared>();
     for (const row of db.query<Prepared, []>("SELECT * FROM pulls_pull").all())

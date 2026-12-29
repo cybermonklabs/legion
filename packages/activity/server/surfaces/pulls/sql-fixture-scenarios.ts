@@ -387,6 +387,23 @@ export const storageStates: Record<string, () => StoreRows> = {
       jobRow("9003", "802", at(61), { rank: 1, status: "queued", conclusion: "" }),
     ],
   }),
+  "same-observation window change": () => ({
+    credits: [credit(73), credit(78), credit(79)],
+    deliveries: [
+      pullDelivery(73, at(30)),
+      pullDelivery(78, at(115)),
+      pullDelivery(79, at(115)),
+      checksDelivery(73, at(10), [["90173", "only-check-73", "failure"]]),
+      checksDelivery(78, at(10), [["90178", "only-check-78", "failure"]]),
+    ],
+    runs: [
+      runRow("8123", at(5), { rank: 3, status: "completed", event: "merge_group", pulls: [] }),
+    ],
+    jobs: [
+      jobRow("90173", "8123", at(119), { created: at(100), conclusion: "failure" }),
+      jobRow("90178", "8123", at(110), { created: at(95), conclusion: "failure" }),
+    ],
+  }),
   queue: () => ({
     credits: [credit(50)],
     deliveries: [
@@ -676,6 +693,10 @@ export const storageSequences = {
   "waiting and pending": [{ state: "waiting and pending", cut: oneRefresh }],
   workflow: [{ state: "workflow", cut: oneRefresh }],
   links: [{ state: "links", cut: oneRefresh }],
+  "same-observation window change": [0, 20, 0].map((from) => ({
+    state: "same-observation window change",
+    cut: { from: at(from), to: at(180) },
+  })),
   queue: [{ state: "queue", cut: oneRefresh }],
   heads: [{ state: "heads", cut: oneRefresh }],
   "a failed refresh": [

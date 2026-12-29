@@ -376,6 +376,58 @@ describe("one refresh", () => {
     }
   });
 
+  test("a window roll and expansion replace loaded check jobs when the newest receipt stays fixed", async () => {
+    const observedKeys: number[][] = [];
+    const observed: States = (state) => async (sql, params) => {
+      const answer = await states(state)(sql, params);
+      if (sql === queries.newestListed) {
+        observedKeys.push(
+          answer
+            .trim()
+            .split("\n")
+            .map((row) => JSON.parse(row).number)
+            .sort()
+        );
+      }
+      return answer;
+    };
+    const steps = storageSequences["same-observation window change"];
+    const writer = pullsWriter(observed, routes);
+    const captures: unknown[] = [];
+    try {
+      for (const step of steps) {
+        const generation = await writer.publish(step);
+        expect(
+          writer.db.query("SELECT window_from FROM pulls_load WHERE number = 79").get()
+        ).toEqual({ window_from: at(0) });
+        const detail = pullsDetailSchema.parse(
+          await pullsRoute(writer, "/api/pulls/detail", "DEMO-2", step.cut, {
+            repo,
+            number: "78",
+            generation: generation.id,
+          })
+        );
+        captures.push({
+          newest: writer.db.query("SELECT newest FROM pulls_newest WHERE number = 78").get(),
+          stored: events(writer.db, 78).some((row) => (row as UnitLink).id === "job:90178"),
+          jobs: detail.events.filter((row) => row.kind === "job").map((row) => row.id),
+          completed: writer.kept()?.completeFrom,
+        });
+      }
+      expect(captures).toEqual([
+        { newest: { newest: at(115) }, stored: true, jobs: ["job:90178"], completed: null },
+        { newest: { newest: at(115) }, stored: false, jobs: [], completed: null },
+        { newest: { newest: at(115) }, stored: true, jobs: ["job:90178"], completed: null },
+      ]);
+      expect(observedKeys).toEqual([
+        [73, 78],
+        [73, 78],
+      ]);
+    } finally {
+      await writer.close();
+    }
+  });
+
   test("links a job through its run or a check ID, and resolves a check once its job is known", async () => {
     await only("links", (db) => {
       expect(events(db, 6)).toEqual([
@@ -626,15 +678,15 @@ describe("the surface step contract", () => {
         if (!names)
           throw new Error("The changed-pulls read did not select GitHub repository names.");
         const bound = new Map(params);
-        const selection = names.replace(
-          /fromUnixTimestamp64Milli\(\{(\w+):Int64\}, 'UTC'\)/g,
-          (_, name: string) => {
+        const selection = names
+          .replace(/fromUnixTimestamp64Milli\(\{(\w+):Int64\}, 'UTC'\)/g, (_, name: string) => {
             const value = bound.get(name);
             if (value === undefined || !/^\d+$/.test(value))
               throw new Error(`The changed-pulls read did not bind ${name} to a time.`);
             return value;
-          }
-        );
+          })
+          .replaceAll("least(", "min(")
+          .replaceAll("greatest(", "max(");
         expect(lookup.query(selection).values().flat().toSorted()).toEqual(
           [latelyWritten, repo].toSorted()
         );
@@ -718,7 +770,7 @@ describe("the surface step contract", () => {
     }
   });
 
-  test("a history part loads the newest receipts first, and a refresh during the fill keeps its checkpoint", async () => {
+  test("history loads the newest receipts first and a refresh retracts coverage for newer unloaded credits", async () => {
     const { credited, receivedSince } = historyRows();
     const filled = await historyFills.keeps(states);
     const checkpoint = filled.part.completeFrom;
@@ -728,7 +780,8 @@ describe("the surface step contract", () => {
     expect(
       receivedSince(checkpoint).filter((number) => !filled.part.loaded.includes(number))
     ).toEqual([]);
-    expect(filled.refreshed).toBe(checkpoint);
+    expect(filled.refreshed).toBe(at(110) + 1);
+    expect(filled.refreshed).toBeGreaterThan(checkpoint);
     expect(filled.after).toBeNull();
     expect(filled.tables).toEqual(await fresh("new credits beyond one budget"));
   });
@@ -750,12 +803,12 @@ describe("the surface step contract", () => {
     });
   });
 
-  test("a refresh after history passed the window start keeps the fill going until every pull request is loaded", async () => {
+  test("keeps the frontier at the window edge while an earlier pull still needs to load", async () => {
     const { credited } = historyRows();
     const filled = await historyFills.pastWindow(states);
-    expect(filled.part.completeFrom).toBeLessThan(historyCut.from);
+    expect(filled.part.completeFrom).toBe(historyCut.from + 1);
     expect(filled.part.loaded.length).toBe(credited.length - 1);
-    expect(filled.refreshed.completeFrom).toBeGreaterThan(historyCut.from);
+    expect(filled.refreshed.completeFrom).toBe(filled.part.completeFrom);
     expect(filled.refreshed.loaded).toEqual(filled.part.loaded);
     expect(filled.after).toEqual({ completeFrom: null, loaded: credited });
   });
@@ -979,6 +1032,39 @@ describe("a failed store read", () => {
     expect(failed.kept?.generation).toBe(failed.first);
     expect(failed.kept?.reason).toEndWith(readFailureCause(decoding));
     expect(failed.kept?.reason).not.toEndWith(readFailureCause(new Error("A read failed.")));
+  });
+
+  test("a truncated listed newest answer keeps the previous preparation and retries", async () => {
+    let truncate = false;
+    const writer = pullsWriter(
+      (state) => (sql, params) =>
+        truncate && sql === queries.newestListed ? "" : states(state)(sql, params)
+    );
+    try {
+      await writer.publish(filled);
+      const before = writer.kept();
+      const newest = () =>
+        writer.db.query("SELECT * FROM pulls_newest ORDER BY repo, number").all();
+      const saved = newest();
+      expect(saved.length).toBeGreaterThan(0);
+      truncate = true;
+      await writer
+        .publish({ ...changed, pullsFails: false, history: false })
+        .catch(() => undefined);
+      expect(writer.kept()).toMatchObject({
+        generation: before?.generation,
+        observedAt: before?.observedAt,
+        completeFrom: before?.completeFrom,
+        reason: expect.any(String),
+      });
+      expect(newest()).toEqual(saved);
+      truncate = false;
+      const retry = await writer.publish(changed);
+      expect(writer.kept()).toMatchObject({ generation: retry.id, reason: null });
+      expect(newest()).not.toEqual(saved);
+    } finally {
+      await writer.close();
+    }
   });
 });
 

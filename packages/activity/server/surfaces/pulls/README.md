@@ -124,38 +124,41 @@ Each holds continuation binds its generation, scope, window bounds, cutoff, `sin
 
 Each refresh first reads again the loaded pull requests changed since the Pulls step's own last kept preparation, and those behind.
 A changed pull request has a receipt written or received after that preparation's observation, less 15 minutes for insert buffering and replication.
-A pull request is also changed when its census record changed, when a changed workflow attempt names it or named it, when its recorded head is the commit of a changed `pull_request` attempt or of a changed head delivery, or when the window start passed its earliest receipt.
+A pull request also changes when its credit changes, when a changed workflow attempt names it or named it, or when its recorded head is the commit of a changed `pull_request` attempt or changed head delivery.
+When the window start moves, the refresh also checks the receipt times between the two starts and uses the saved coverage to find affected pulls.
+It rebuilds loaded units for those pulls even if their newest receipt stays the same.
 It reads them within the 60-second budget, newest receipt first.
-A refresh never takes away what was prepared: a changed pull request that does not fit keeps its last rows and is recorded as behind in `pulls_behind`, with the observation time of the step's last kept preparation as the earliest change (`changed_at`).
+A changed pull request that does not fit keeps its last rows and is recorded as behind in `pulls_behind`, with the previous preparation's observation as the earliest change (`changed_at`).
 The list and the detail each say how many pull requests in the selection are behind and the earliest change among them (`behind`).
 Each row of either says whether it is one of them (`behind` on the row), so a reader who opens a behind pull request sees that its counts, state, decision and events are the ones last prepared.
 A refresh or history part that reads one again clears its record.
 A pull request's newest receipt comes from its GitHub deliveries, linked workflow attempts and jobs, using receipts at or before the observation cutoff.
-A job counts through a linked attempt or when a checks delivery by the cutoff lists its job ID in the same repository.
-The first refresh after a writer that omitted jobs linked only by check ID rereads the newest receipts for all credited pull requests.
-The refresh loads no pull request it has not loaded before: it writes the credit census and the prepared row of every credited pull request, so one not loaded yet, a new credit included, is listed with every unit unknown.
-Its write is complete from 1 millisecond after the newest receipt of a pull request not loaded, because a pull request whose newest receipt is before that time has no unit with a native time at or after it.
-While the fill is not complete the core keeps the earlier checkpoint.
-The core counts a checkpoint at or before the window start as complete, so while a pull request is behind or not loaded the refresh writes a checkpoint at least 1 millisecond after the window start.
-When the last checkpoint is at or before the window start, the refresh sets `invalidates` so that the core keeps its later checkpoint and the next wait still runs.
-Once all are loaded and none is behind, each refresh re-reads, within the budget, the pull requests loaded longest ago whose newest receipt is on the latest day among them, so a receipt the store showed too late for its refresh is repaired.
+A check links a positive job ID in the same repository when the check receipt is from the window start through the observation, inclusive.
+The linked job can move the newest receipt only through a receipt at or before that observation.
+The refresh saves the newest map with its eligibility version, window bounds and observation.
+An older writer clears that proof when it rewrites the map.
+The refresh rebuilds the whole map and discards unproved loaded units if there is no compatible preparation.
+It refuses a newest answer that omits a requested pull or gives it twice.
+The refresh writes the credit census and prepared rows even for pulls waiting to load, which are listed with their units unknown.
+The checkpoint is one millisecond after the latest receipt among pulls still behind or waiting to load, with a minimum of one millisecond after the window start.
+The refresh replaces the old checkpoint with the one it can prove, including when it must retract coverage.
+Once all pulls are loaded and none is behind, a refresh at a later observation re-reads, within the budget, the pulls loaded longest ago whose newest receipt is on the latest day among them.
+This recovers receipts the store showed too late for an earlier refresh.
 
 The history step works in the writer's wait between two refreshes (`prepareHistory`), one part at a time at the published cut.
 Each part first reads again the pull requests behind, newest receipt first, then loads those not loaded yet, newest receipt first.
-A part that the pull requests behind fill still loads the next group of those not loaded, so that its checkpoint moves earlier; with none left to load, it moves the checkpoint 1 millisecond earlier until none is behind.
-Each part reads up to 400 pull requests at first, then as many as make its write take about 3 seconds, and moves the checkpoint to 1 millisecond after the newest receipt of the next pull request not loaded.
-A part takes along every pull request with the same newest receipt as its last one, so each part moves the checkpoint earlier.
-The last part also marks loaded every pull request with no receipt at the cutoff, without a read, because the store has no record of it to read.
+A part that reads only some of the pending pulls can keep the same checkpoint if another pending pull still sets that boundary.
+Each part advances the saved history revision, which also invalidates cached rows and continuations.
+It reads up to 400 pull requests at first, then sizes parts for about three seconds of writes.
+It reads pulls without a confirmed receipt as well, since a post-observation workflow row can still show an unknown unit.
 A part does not start when its reads and write would not end before the wait does, and a part whose read fails writes nothing; the next wait goes on from the same checkpoint.
-There is no periodic full refresh.
-A store query reads at most 2,000 pull requests.
+Listed queries read at most 2,000 pull requests per batch.
 Each write recomputes the prepared values and cells of every pull request it read in one pass (`preparePulls`).
 
 Each refresh reads the newest row the store holds of each workflow attempt and job, also when that row came after the cutoff, because once the store merges an attempt's rows, the row it held at the cutoff is gone.
 An attempt or job that started by the cutoff and whose newest row came after it is unknown at the cutoff, from its start until that row's receipt, as at an earlier cutoff.
 The next refresh, whose cutoff is after that receipt, reads the row as known.
-A refresh reads the checks deliveries that can list a changed job from that job's creation less 60 minutes.
-GitHub lists a check run only after it creates the job, and the 60 minutes cover the clocks of GitHub and of the delivery's issuer.
+The change read looks for changed jobs using all check links eligible in the window.
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
 The read of changed pull requests selects those names only among the deliveries it reads, not among every delivery the store holds.
@@ -186,7 +189,7 @@ For a pull request with a record received or superseded after the cutoff, that r
 A pull request with no record received or superseded after the cutoff has its prepared values at that cutoff.
 For the others, only those with a state or review receipt at or before the cutoff read their state and decision records.
 The list reads them for the rows of its page, and for every row only when it filters by state or text or sorts by update.
-Each read worker keeps the prepared rows of the last generation and checkpoint it read, because a history part changes them only with the checkpoint.
+Each read worker keeps the prepared rows for the last generation and history revision it read.
 The list and detail pass the surface to `withPage`, so a continuation from before a history part is stale.
 The detail reads one pull request's rows in key order, dated rows first, and stops after one page.
 For a pull request with a record received or superseded after the cutoff, the `all` view also reads all of its dated rows to find the unknown versions by their start, and sorts those.

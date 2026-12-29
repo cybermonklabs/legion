@@ -35,7 +35,7 @@ function publishHistory(
   generation: Generation,
   surface: string,
   before: SurfacePreparation,
-  { write, completeFrom, unavailableReplicaSources = [] }: HistoryPart,
+  { write, completeFrom, keepsFrontier, unavailableReplicaSources = [] }: HistoryPart,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
@@ -53,7 +53,8 @@ function publishHistory(
         completeFrom !== null &&
         (!Number.isSafeInteger(completeFrom) ||
           before.completeFrom === null ||
-          completeFrom >= before.completeFrom)
+          completeFrom > before.completeFrom ||
+          (completeFrom === before.completeFrom && !keepsFrontier))
       )
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();

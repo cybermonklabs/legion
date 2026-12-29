@@ -659,8 +659,8 @@ export const historyFills = {
     }
   },
   /**
-   * One part that loads every pull request with a receipt in the window, so its checkpoint falls
-   * before the window start, then a refresh, then the wait that loads the rest.
+   * A part loads every pull request with a receipt in the window, leaving one earlier pull
+   * for a wait after the next foreground refresh.
    */
   async pastWindow(states: States) {
     const writer = pullsWriter(states, undefined, {
@@ -720,8 +720,9 @@ export const historyFills = {
 };
 
 async function readClickHouse(tq: string, sql: string) {
+  const settings = /\n\s+SETTINGS\b/.test(sql) ? ", " : "\nSETTINGS ";
   const child = Bun.spawn([tq, "sql", "--format", "JSONEachRow", "-"], {
-    stdin: new Blob([`${sql}\nSETTINGS max_execution_time = 30, max_memory_usage = 1500000000`]),
+    stdin: new Blob([`${sql}${settings}max_execution_time = 30, max_memory_usage = 1503238553`]),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -742,18 +743,14 @@ function stateRows(state: string) {
   return rows();
 }
 
-if (import.meta.main) {
-  const tq = Bun.which("tq");
-  assert(
-    tq,
-    "Install tq and sign in to the transcript store, then run `bun server/surfaces/pulls/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
-  );
+/** Record the exact SQL of each Pulls scenario against a ClickHouse fixture runner. */
+export async function recordPullsSql(run: (sql: string) => Promise<string>) {
   const recorders = new Map<string, ReturnType<typeof recordSql>>();
   const live: States = (state) => {
     let recorder = recorders.get(state);
     if (!recorder) {
       const rows = stateRows(state);
-      recorder = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params, rows)));
+      recorder = recordSql((sql, params) => run(syntheticQuery(sql, params, rows)));
       recorders.set(state, recorder);
     }
     return recorder.read;
@@ -774,6 +771,13 @@ if (import.meta.main) {
           pullsPerRead: fillPullsPerRead,
         })
     ),
+    () =>
+      publishSteps(
+        live,
+        storageSequences["new credits beyond one budget"],
+        () => undefined,
+        fillSizes
+      ),
     ...Object.values(historyFills).map((fill) => () => fill(live)),
   ];
   await Promise.all(
@@ -781,9 +785,18 @@ if (import.meta.main) {
       for (let task = tasks.shift(); task; task = tasks.shift()) await task();
     })
   );
-  const recorded = Object.fromEntries(
+  return Object.fromEntries(
     [...recorders].sort(([a], [b]) => (a < b ? -1 : 1)).map(([state, r]) => [state, r.recordings()])
   );
+}
+
+if (import.meta.main) {
+  const tq = Bun.which("tq");
+  assert(
+    tq,
+    "Install tq and sign in to the transcript store, then run `bun server/surfaces/pulls/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
+  );
+  const recorded = await recordPullsSql((sql) => readClickHouse(tq, sql));
   await Bun.write(
     new URL("./recorded-sql.json", import.meta.url),
     `${JSON.stringify(recorded, null, 2)}\n`
