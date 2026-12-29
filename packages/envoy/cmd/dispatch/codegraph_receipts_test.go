@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,6 +90,72 @@ func TestCodegraphTerminalReceiptJoin(t *testing.T) {
 			}
 			if !reflect.DeepEqual(result.Receipts, wantReceipts) || result.Outcome != "" {
 				t.Fatalf("receipts = %v, outcome = %q, want %v and regional outcomes", result.Receipts, result.Outcome, wantReceipts)
+			}
+		})
+	}
+}
+
+func TestCodegraphTerminalReceiptChecksMediaGenerationAtSchedulerStartup(t *testing.T) {
+	for _, responseGeneration := range []string{"17", "18"} {
+		t.Run(responseGeneration, func(t *testing.T) {
+			object := receiptPrefix + receiptPodWest + ".json"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				xmlPath := "/" + receiptWest + "/" + object
+				jsonPath := "/storage/v1/b/" + receiptWest + "/o/" + object
+				if r.Method != http.MethodGet || r.URL.Query().Get("generation") != "17" ||
+					(r.URL.Path != xmlPath && (r.URL.Path != jsonPath || r.URL.Query().Get("alt") != "media")) {
+					t.Errorf("expected the terminal receipt media at generation 17, got %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Goog-Generation", responseGeneration)
+				err := json.NewEncoder(w).Encode(map[string]any{
+					"job": receiptJob, "attempt": 2, "repositoryId": receiptRepoID,
+					"podUID": receiptPodWest, "generation": receiptGenWest,
+					"cluster": "proof-worker", "kubernetesServiceAccount": "proof-builds/proof-builder",
+					"googleAccount": "proof@example.iam.gserviceaccount.com",
+					"buckets":       map[string]any{"us-west1": map[string]string{"result": "ok", "entry": receiptGenWest}},
+				})
+				if err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+			kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+			if err := os.WriteFile(kubeconfig, fmt.Appendf(nil, `apiVersion: v1
+kind: Config
+clusters:
+- name: fixture
+  cluster:
+    server: %s
+contexts:
+- name: fixture
+  context:
+    cluster: fixture
+    user: fixture
+current-context: fixture
+users:
+- name: fixture
+  user: {}
+`, server.URL), 0600); err != nil {
+				t.Fatal(err)
+			}
+			backend, err := openCodegraphBackend(t.Context(), codegraphConfig{kubeconfig: kubeconfig, namespace: "proof-builds"}, nil, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = backend.store.Client.Close() })
+			payload, err := backend.readTerminalPayload(t.Context(), receiptWest, receiptRequest(), receiptPodWest, 17)
+			if responseGeneration == "17" {
+				if err != nil || payload.PodUID != receiptPodWest {
+					t.Fatalf("matching media generation returned Pod %q, %v", payload.PodUID, err)
+				}
+				return
+			}
+			if !errors.Is(err, codegraphbases.ErrObjectIntegrity) || payload.PodUID != "" {
+				t.Fatalf("mismatched media generation returned Pod %q, %v; want object generation refusal", payload.PodUID, err)
 			}
 		})
 	}
@@ -261,6 +330,24 @@ func TestCodegraphRetireReceiptRequiresBothIndexesToHaveNoListedGenerations(t *t
 	}
 }
 
+func TestCodegraphRetireReceiptRefusesMisCasedIndexEntries(t *testing.T) {
+	f := newReceiptStorage(t)
+	f.centralIndexEmpty = true
+	f.centralIndexEntriesField = "Entries"
+	request := receiptRequest()
+	request.Kind = codegraphsched.KindRetire
+	f.centralReceipt["buckets"] = map[string]any{"us-central1": map[string]string{"result": "ok"}}
+
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil {
+		t.Fatalf("retirement observation = %+v, %v", result, err)
+	}
+	central := result.Buckets["us-central1"]
+	if central.Result != "unresolved" || !strings.Contains(strings.ToLower(central.Reason), "entries") {
+		t.Fatalf("retirement with a mis-cased index = %+v; want unreadable entries", central)
+	}
+}
+
 func TestCodegraphHeadRequiresTheEnrolledRepositoryIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name, fullName string
@@ -321,6 +408,7 @@ type receiptStorage struct {
 	centralSequence                                        int64
 	refuseCentral, missingCentralVersion, withdrawnCentral bool
 	centralIndexEmpty                                      bool
+	centralIndexEntriesField                               string
 }
 
 func newReceiptStorage(t *testing.T) *receiptStorage {
@@ -421,9 +509,13 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 			if central && f.centralIndexEmpty {
 				entries = []map[string]any{}
 			}
+			entriesField := "entries"
+			if central && f.centralIndexEntriesField != "" {
+				entriesField = f.centralIndexEntriesField
+			}
 			write(map[string]any{
-				"engine":  map[string]any{"hash": receiptEngine, "release": "v1.2.3", "settings": map[string]string{}},
-				"entries": entries, "withdrawn": []string{}, "retired": []string{},
+				"engine":     map[string]any{"hash": receiptEngine, "release": "v1.2.3", "settings": map[string]string{}},
+				entriesField: entries, "withdrawn": []string{}, "retired": []string{},
 			})
 			return
 		}

@@ -4,9 +4,13 @@ go_test(
     name = "codegraphsched_test",
     srcs = [
         "admin_test.go",
+        "disk_profile_test.go",
+        "holds_test.go",
         "maintenance_test.go",
         "probe_test.go",
+        "receipt_reconcile_test.go",
         "scheduler_test.go",
+        "source_bundle_identity_test.go",
         "source_bundle_test.go",
     ],
     embed = [":codegraphsched"],
@@ -22,7 +26,10 @@ go_library(
     name = "codegraphsched",
     srcs = [
         "admin.go",
+        "disk_profile.go",
+        "holds.go",
         "maintenance.go",
+        "registration.go",
         "results.go",
         "scheduler.go",
         "source_bundle.go",
@@ -32,8 +39,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/codegraphsched",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@io_k8s_apimachinery//pkg/util/validation",
+        "@io_k8s_sigs_json//:json",
     ],
 )
