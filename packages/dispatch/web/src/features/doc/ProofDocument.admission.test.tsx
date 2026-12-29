@@ -1,9 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import type { RowWriter } from "@legion/proof-editor/pending-rows";
 import {
   discardPendingEdits,
   openPendingEdits,
-  type RowWriter,
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
