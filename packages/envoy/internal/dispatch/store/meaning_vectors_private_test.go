@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -84,11 +85,13 @@ func (p partitionedProject) jobs(t *testing.T) {
 	}
 }
 
+const recordSwitchSQL = `with changed as (update projects set visibility = $2 where key = $1)
+	insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+	values ($1, $3, $4, 'alice@example.test', now())`
+
 func (p partitionedProject) record(t *testing.T, visibility string, revision int, state string) {
 	t.Helper()
-	execFixture(t, t.Context(), p.db, "record the switch", `with changed as (update projects set visibility = $2 where key = $1)
-		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-		values ($1, $3, $4, 'alice@example.test', now())`, p.key, visibility, revision, state)
+	execFixture(t, t.Context(), p.db, "record the switch", recordSwitchSQL, p.key, visibility, revision, state)
 }
 
 func (p partitionedProject) step(t *testing.T) {
@@ -98,8 +101,13 @@ func (p partitionedProject) step(t *testing.T) {
 
 func (p partitionedProject) stepOf(t *testing.T, batch int) {
 	t.Helper()
+	p.stepFrom(t, batch, &meaningVectorWalk{})
+}
+
+func (p partitionedProject) stepFrom(t *testing.T, batch int, walk *meaningVectorWalk) {
+	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), p.db.Pool, func(tx pgx.Tx) error {
-		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key, batch)
+		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key, batch, walk)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -209,7 +217,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 		p.attach(t)
 		p.requireVectors(t, "before the move", p.partition, "", "")
 		p.holdsKey(t, "before the move", true)
-		if err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch); !errors.Is(err, errProjectNotHidden) {
+		if _, err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch, &meaningVectorWalk{}, time.Now().Add(time.Hour)); !errors.Is(err, errProjectNotHidden) {
 			t.Errorf("the partition of a public project was dropped: %v", err)
 		}
 		p.record(t, "private", 1, "preparing")
@@ -226,7 +234,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 		p.jobs(t)
 		p.holdsKey(t, "after the job that comes when the preparation has ended", false)
 		p.requireVectors(t, "after the job that comes when the preparation has ended", inDefault, embedded, deleted)
-		if err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch); err != nil {
+		if _, err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch, &meaningVectorWalk{}, time.Now().Add(time.Hour)); err != nil {
 			t.Errorf("a second drop: %v", err)
 		}
 		p.settled(t, "with a private project that has no partition", true)
