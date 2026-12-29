@@ -1,0 +1,112 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -5,9 +5,15 @@
+   "main": "./cjs/nats.js",
+   "module": "./esm/nats.js",
+   "exports": {
+-    "types": "./lib/src/mod.d.ts",
+-    "require": "./cjs/nats.js",
+-    "import": "./esm/nats.js"
++    ".": {
++      "types": "./lib/src/mod.d.ts",
++      "require": "./cjs/nats.js",
++      "import": "./esm/nats.js"
++    },
++    "./transport": {
++      "types": "./lib/src/ws_transport.d.ts",
++      "default": "./lib/src/ws_transport.js"
++    }
+   },
+   "types": "lib/src/mod.d.ts",
+   "files": [
+diff --git a/lib/src/ws_transport.js b/lib/src/ws_transport.js
+--- a/lib/src/ws_transport.js
++++ b/lib/src/ws_transport.js
+@@ -55,7 +55,6 @@ class WsTransport {
+     }
+     connect(server, options) {
+         return __awaiter(this, void 0, void 0, function* () {
+-            const connected = false;
+             const connLock = (0, internal_mod_1.deferred)();
+             // ws client doesn't support TLS setting
+             if (options.tls) {
+@@ -72,5 +71,5 @@ class WsTransport {
+             else {
+                 this.encrypted = u.indexOf("wss://") === 0;
+-                this.socket = new WebSocket(u);
++                this.socket = new WebSocket(u, { tls: { rejectUnauthorized: true } });
+             }
+             this.socket.binaryType = "arraybuffer";
+@@ -127,4 +126,9 @@ class WsTransport {
+                     reason = new Error(evt.reason);
+                 }
++                if (!this.connected) {
++                    connLock.reject(reason || internal_mod_1.NatsError.errorForCode(internal_mod_1.ErrorCode.Disconnect));
++                    this.discard();
++                    return;
++                }
+                 this._closed(reason);
+             };
+@@ -136,6 +140,6 @@ class WsTransport {
+                 const evt = e;
+                 const err = new internal_mod_1.NatsError(evt.message, internal_mod_1.ErrorCode.Unknown, new Error(evt.error));
+-                if (!connected) {
++                if (!this.connected) {
+                     connLock.reject(err);
+                 }
+                 else {
+@@ -153,26 +157,21 @@ class WsTransport {
+             if (this.isDiscarded()) {
+                 return;
+             }
+-            if (!this.connected)
+-                return;
+             if (this.done)
+                 return;
+             this.closeError = err;
+-            if (!err) {
+-                while (!this.socketClosed && this.socket.bufferedAmount > 0) {
+-                    yield (0, internal_mod_1.delay)(100);
+-                }
+-            }
+             this.done = true;
+             try {
+-                // 1002 endpoint error, 1000 is clean
+-                this.socket.close(err ? 1002 : 1000, err ? err.message : undefined);
++                // A dead peer may never drain buffered data or answer a close handshake.
++                if (typeof this.socket?.terminate === "function") {
++                    this.socket.terminate();
++                }
++                else {
++                    this.socket?.close();
++                }
+             }
+-            catch (err) {
+-                // ignore this
+-            }
+-            if (internal) {
+-                this.closedNotification.resolve(err);
+-            }
++            catch (err) {}
++            this.signal.resolve();
++            this.closedNotification.resolve(err);
+         });
+     }
+@@ -222,6 +221,6 @@ class WsTransport {
+         }
+         try {
+-            this.socket.send(frame.buffer);
++            this.socket.send(frame);
+             if (this.options.debug) {
+                 console.info(`< ${(0, internal_mod_1.render)(frame)}`);
+             }
+@@ -258,6 +257,8 @@ class WsTransport {
+     // an additional transport running. With this
+     discard() {
+         var _a;
++        if (this.done) return;
+         this.done = true;
++        this.signal.resolve();
+         try {
+             (_a = this.socket) === null || _a === void 0 ? void 0 : _a.close();

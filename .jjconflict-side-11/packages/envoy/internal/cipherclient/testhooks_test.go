@@ -1,0 +1,33 @@
+package cipherclient
+
+import (
+	_ "embed"
+	"go/build/constraint"
+	"strings"
+	"testing"
+)
+
+//go:embed testhooks.go
+var testHooksSource string
+
+func TestTheTestHooksAreOnlyInTheTaggedBuild(t *testing.T) {
+	var lines []string
+	for _, line := range strings.Split(testHooksSource, "\n") {
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if constraint.IsGoBuild(line) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("testhooks.go has %d //go:build lines before its package clause (%q), want one", len(lines), lines)
+	}
+	expr, err := constraint.Parse(lines[0])
+	if err != nil {
+		t.Fatalf("testhooks.go's %q does not parse: %v", lines[0], err)
+	}
+	if tag, ok := expr.(*constraint.TagExpr); !ok || tag.Tag != "cipher_test_backoff" {
+		t.Errorf("testhooks.go's %q is not exactly the tag cipher_test_backoff, so a build without that tag could hold the setter", lines[0])
+	}
+}
