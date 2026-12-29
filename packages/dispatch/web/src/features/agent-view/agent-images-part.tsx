@@ -1,7 +1,7 @@
 import type { DataMessagePartComponent } from "@assistant-ui/react";
 import { createContext, lazy, type ReactNode, Suspense, useContext } from "react";
 
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textSecondaryOnSurfaceMuted } from "../../theme/classes";
 import type { AgentImagesData } from "./conversation";
 
 export interface PictureReadReports {
@@ -31,7 +31,7 @@ export function AgentImagesBlock({ images, omitted, row }: AgentImagesData): Rea
         </Suspense>
       )}
       {omitted === undefined ? null : (
-        <p className={`w-full text-xs ${textMutedOnCanvas}`}>
+        <p className={`w-full text-xs ${textSecondaryOnSurfaceMuted}`}>
           {omitted} {omitted === 1 ? "image" : "images"} not shown
         </p>
       )}

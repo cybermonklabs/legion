@@ -30,7 +30,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { textMutedOnCanvas } from "../../../theme/classes";
+import { textSecondaryOnSurfaceMuted } from "../../../theme/classes";
 import {
   borderDefault,
   surfaceMutedBg,
@@ -118,7 +118,7 @@ export function ImagePreview({ alt, src }: { alt: string; src: string }): ReactN
 export function ImageFilename({ children }: { children: ReactNode }): ReactNode {
   return (
     <span
-      className={`block truncate px-2 py-1 text-xs ${textMutedOnCanvas}`}
+      className={`block truncate px-2 py-1 text-xs ${textSecondaryOnSurfaceMuted}`}
       data-slot="image-filename"
     >
       {children}
