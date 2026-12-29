@@ -4,7 +4,7 @@
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-held-person/bound-to-the-listener-alone/on-none
 --- a/packages/envoy/internal/ciphertoken/hub.go
 +++ b/packages/envoy/internal/ciphertoken/hub.go
-@@ -25,8 +25,6 @@
+@@ -28,8 +28,6 @@
  		return ErrNoExpiry
  	case !native.ValidSubjectToken(answer.Session):
  		return ErrSessionName
@@ -12,4 +12,4 @@
 -		return ErrPersonHeld
  	}
  	valid, err := ValidFor(answer)
- 	if err == nil && valid <= 0 {
+ 	if err == nil && valid <= took {

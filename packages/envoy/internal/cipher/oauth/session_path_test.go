@@ -827,7 +827,8 @@ func (p *tablePaths) connects(t *testing.T, session string, on sessionpath.Path)
 // Each reason for which the hub would refuse a session's token stores no first path when a listener says
 // that it serves the session, and the same token without that reason stores legacy. A token that its
 // entry binds to the listener alone, which the hub refuses for that, is judged by the same reasons and by
-// no other. A path that is stored already is renewed whatever the reason.
+// no other. One that is bound to another listener is not live to this one and stores nothing. A path that
+// is stored already is renewed whatever the reason.
 func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 	t.Parallel()
 	told := func(path, problem string) func(*oauthstore.MintedGrant) {
@@ -835,12 +836,19 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, []string{"legacy", "native"}
 		}
 	}
+	actor := func(path string) func(*oauthstore.MintedGrant) {
+		return func(g *oauthstore.MintedGrant) {
+			g.Claims.Path, g.Claims.ActorUID, g.Claims.Owner, g.Claims.BindingGeneration = path, pilotUID, pilotOwner, 1
+		}
+	}
 	for _, row := range []struct {
 		name   string
 		suffix string
+		closed bool
 		token  func(*oauthstore.MintedGrant)
 		person func(*holdDispatch)
 		ahead  time.Duration
+		took   time.Duration
 		serves bool
 		reads  bool
 		ended  bool
@@ -848,12 +856,17 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		{name: "no-reason", serves: true},
 		{name: "told-legacy", token: told("legacy", ""), serves: true},
 		{name: "a-person-who-is-not-held", person: func(*holdDispatch) {}, serves: true},
+		{name: "a-deadline-still-ahead", person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(time.Hour)) }, serves: true},
 		{name: "a-held-person", person: func(d *holdDispatch) { d.hold(person) }},
 		{name: "a-passed-deadline", person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(-time.Hour)) }},
 		{name: "within-a-second-of-its-end", ahead: time.Hour - 500*time.Millisecond},
+		{name: "a-lookup-as-long-as-its-answer-holds", ahead: time.Hour - 7*time.Second, took: 6 * time.Second},
+		{name: "a-lookup-shorter-than-its-answer-holds", ahead: time.Hour - 7*time.Second, took: time.Second, serves: true},
 		{name: "a-name-that-is-no-subject-token", suffix: ".box"},
 		{name: "told-native", token: told("native", "")},
 		{name: "told-to-try-again", token: told("", "try_again")},
+		{name: "an-actor-before-the-offer", closed: true, token: actor("legacy"), serves: true},
+		{name: "an-actor-told-native", token: actor("native")},
 		{name: "only-reads", reads: true, token: func(g *oauthstore.MintedGrant) {
 			g.Scopes = []string{oauthwire.ScopeRead}
 			g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
@@ -863,9 +876,20 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
+			if row.closed {
+				paths.rules = sessionpath.Rules{}
+			}
+			lookedUp := false
 			f := newExchangeFixture(t, func(c *oauth.Config) {
 				paths.configure(c)
-				c.IntrospectionNow = func() time.Time { return time.Now().Add(row.ahead) }
+				c.IntrospectionNow = func() time.Time {
+					now := time.Now().Add(row.ahead)
+					if !lookedUp {
+						lookedUp = true
+						return now.Add(-row.took)
+					}
+					return now
+				}
 				if row.person != nil {
 					d := newHoldDispatch(t, nil, person)
 					d.configure(c)
@@ -875,7 +899,9 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
 			for binding, readers := range map[string][]string{
 				"bound-to-nobody": nil, "bound-to-the-listener-and-the-hub": spelled(testReader, theHub), "bound-to-the-listener-alone": spelled(testReader),
+				"bound-to-another-listener": spelled(identity.Account{Kind: testReader.Kind, Address: "system:serviceaccount:example-ns:another-listener"}),
 			} {
+				live := !row.ended && binding != "bound-to-another-listener"
 				for _, stands := range []string{"none", "legacy"} {
 					t.Run(binding+"/on-"+stands, func(t *testing.T) {
 						session := binding + "-" + stands + row.suffix
@@ -894,15 +920,16 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 						if err != nil {
 							t.Fatalf("mint the token: %v", err)
 						}
+						lookedUp = false
 						answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
-						if err != nil || answer.Active == row.ended {
-							t.Fatalf("the listener is told %+v, %v; want a token that is live: %t", answer, err, !row.ended)
+						if err != nil || answer.Active != live {
+							t.Fatalf("the listener is told %+v, %v; want a token that is live: %t", answer, err, live)
 						}
-						path, renewed := stands, !row.reads && !row.ended
-						if row.serves {
+						path, renewed := stands, !row.reads && live
+						if row.serves && live {
 							path = "legacy"
 						}
-						if !row.ended && (answer.StoredPath != path || path == "none" && answer.PathProblem != "try_again" || row.serves && answer.PathProblem != "") {
+						if live && (answer.StoredPath != path || path == "none" && answer.PathProblem != "try_again" || row.serves && answer.PathProblem != "") {
 							t.Errorf("the listener is told %q and the problem %q, want %s, with try_again beside none and no problem for a token without a fault", answer.StoredPath, answer.PathProblem, path)
 						}
 						want := path

@@ -468,7 +468,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		}
 		return Decision{}, refuse(labelKeyMismatch, "key mismatch")
 	}
-	if err := ciphertoken.HubRefusal(answer); err != nil {
+	if err := ciphertoken.HubRefusal(answer, deps.clock().Now().Sub(sent)); err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
 	grant, err := natsgrant.Session(caller.Session)
@@ -480,9 +480,6 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		return Decision{}, sessionRefusal(err)
 	}
 	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
-	if refused := valid.refusal(deps.clock().Now()); refused != nil {
-		return Decision{}, refused
-	}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -502,7 +499,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	return onStoredPath(ctx, deps, valid, decision)
 }
 
-// sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's.
+// sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's or Exhausted's.
 func sessionRefusal(err error) *Refusal {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNoExpiry):
@@ -515,6 +512,8 @@ func sessionRefusal(err error) *Refusal {
 		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return refuse(labelTokenNotLive, "token not live")
+	case ciphertoken.RanOut(err):
+		return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
 	}
 	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
 }
@@ -536,11 +535,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	if now.Before(d.at) {
 		return nil
 	}
-	err := ciphertoken.Exhausted(d.answer)
-	if errors.Is(err, ciphertoken.ErrStandingLapsed) || errors.Is(err, ciphertoken.ErrNotActive) {
-		return sessionRefusal(err)
-	}
-	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
+	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
