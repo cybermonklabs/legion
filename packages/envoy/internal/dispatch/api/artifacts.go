@@ -1714,6 +1714,11 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	m := goingMutation(r.Context())
+	if err := m.keepRecordDone(r.Context(), tx, artifact.ID, http.StatusCreated); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

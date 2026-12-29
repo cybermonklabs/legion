@@ -425,6 +425,11 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	appended = append(appended, reviewEvents...)
+	m := goingMutation(r.Context())
+	if err := m.keepRecordDone(r.Context(), tx, artifact.ID, http.StatusCreated); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -626,6 +631,18 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
+	status = http.StatusOK
+	for _, event := range appended {
+		if event.Type != "ask.follower_added" {
+			status = http.StatusCreated
+			break
+		}
+	}
+	m := goingMutation(r.Context())
+	if err := m.keepRecordDone(r.Context(), tx, artifact.ID, status); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -636,13 +653,6 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	if ask != nil {
 		s.storeDisplayTrees(r.Context(), ask.ID, ask.Question)
-	}
-	status = http.StatusOK
-	for _, event := range appended {
-		if event.Type != "ask.follower_added" {
-			status = http.StatusCreated
-			break
-		}
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
@@ -1051,6 +1061,11 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	m := goingMutation(r.Context())
+	if err := m.keepRecordDone(r.Context(), tx, artifact.ID, http.StatusCreated); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

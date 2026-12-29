@@ -80,6 +80,11 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		}
 		published = append(published, event)
 	}
+	m := goingMutation(r.Context())
+	if err := m.keepRecordDone(r.Context(), tx, artifact.ID, http.StatusOK); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
