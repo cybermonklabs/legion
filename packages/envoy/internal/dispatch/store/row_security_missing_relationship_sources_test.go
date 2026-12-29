@@ -3,8 +3,8 @@ package store
 import "maps"
 
 const (
-	unstoredRepository  = "acme/widgets"
-	unstoredPullRequest = 9
+	unstoredRepository        = "acme/widgets"
+	unstoredPullRequestNumber = 9
 )
 
 func unstoredRelationshipSources() []unstoredSource {
@@ -97,7 +97,7 @@ func unstoredRelationshipSources() []unstoredSource {
 
 	base := tableRow{"merge_window_repositories", columnValues{"repo": unstoredRepository, "default_branch": "main", "base_sha": "base", "required_checks": []string{}}}
 	head := func(commit, issue string) tableRow {
-		return tableRow{"pull_request_heads", columnValues{"repo": unstoredRepository, "number": unstoredPullRequest, "head_sha": commit, "head_ref": "work", "base_ref": "main", "title": issue + " Words", "state": "open"}}
+		return tableRow{"pull_request_heads", columnValues{"repo": unstoredRepository, "number": unstoredPullRequestNumber, "head_sha": commit, "head_ref": "work", "base_ref": "main", "title": issue + " Words", "state": "open"}}
 	}
 	knownHead, lateHead := head("known", "KXB-1"), head("late", "KXB-1")
 	repository := func(table, name string, values columnValues, source tableRow, before ...tableRow) *unstoredSource {
@@ -110,14 +110,14 @@ func unstoredRelationshipSources() []unstoredSource {
 		"merge_window_events", "merge_window_label_writes", "pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads",
 		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_checks", "pull_request_window_facts", "pull_request_window_files",
 	} {
-		values := columnValues{"number": unstoredPullRequest}
+		values := columnValues{"number": unstoredPullRequestNumber}
 		switch table {
 		case "ci_merged_head_runs":
-			values = columnValues{"pull_request": unstoredPullRequest, "head_sha": "late", "check_key": "unit"}
+			values = columnValues{"pull_request": unstoredPullRequestNumber, "head_sha": "late", "check_key": "unit"}
 		case "delivery_changes":
 			values = columnValues{"kind": "pull_request", "ref": "9"}
 		case "delivery_runs":
-			values = columnValues{"run_id": 9, "pr_number": unstoredPullRequest, "head_sha": "late", "event": "pull_request"}
+			values = columnValues{"run_id": 9, "pr_number": unstoredPullRequestNumber, "head_sha": "late", "event": "pull_request"}
 		case "merge_bot_pull_request_claims":
 			values["body_issue_key"] = ""
 		case "merge_bot_staging_left":
@@ -151,7 +151,7 @@ func unstoredRelationshipSources() []unstoredSource {
 	}
 	repository("delivery_runs", "its retained commit without a number", columnValues{"run_id": 9, "head_sha": "late", "pr_number": nil, "event": "pull_request"}, lateHead)
 	group := tableRow{"merge_window_merge_groups", columnValues{"repo": unstoredRepository, "head_sha": "built", "head_ref": "refs/heads/gh-readonly-queue/main/pr-9-base", "base_sha": "base"}}
-	staging := tableRow{"merge_bot_stagings", columnValues{"repo": unstoredRepository, "id": unstoredID, "members": []columnValues{{"number": unstoredPullRequest}}, "commits": []string{}, "sha": "built", "base_sha": "base"}}
+	staging := tableRow{"merge_bot_stagings", columnValues{"repo": unstoredRepository, "id": unstoredID, "members": []columnValues{{"number": unstoredPullRequestNumber}}, "commits": []string{}, "sha": "built", "base_sha": "base"}}
 	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs", "delivery_runs"} {
 		for _, source := range []tableRow{group, staging} {
 			values := columnValues{"head_sha": "built"}
@@ -164,7 +164,7 @@ func unstoredRelationshipSources() []unstoredSource {
 			repository(table, "its "+source.table, values, source, knownHead)
 		}
 	}
-	run := tableRow{"delivery_runs", columnValues{"repo": unstoredRepository, "run_id": 9, "pr_number": unstoredPullRequest, "head_sha": "built", "event": "pull_request"}}
+	run := tableRow{"delivery_runs", columnValues{"repo": unstoredRepository, "run_id": 9, "pr_number": unstoredPullRequestNumber, "head_sha": "built", "event": "pull_request"}}
 	repository("delivery_changes", "its run", columnValues{"kind": "run", "ref": "9"}, run, knownHead).reason = "the run's after-row trigger logs its change after that run is stored"
 	repository("delivery_changes", "its issue", columnValues{"repo": "KXB", "kind": "issue_facts", "ref": unstoredIssue}, tableRow{"issues", unstoredItems["issues"]})
 	repository("delivery_changes", "its project", columnValues{"repo": "KXC", "kind": "issue_filings", "ref": "KXC-1"}, tableRow{"projects", unstoredItems["projects"]}).reason =
@@ -188,15 +188,15 @@ func unstoredRelationshipSources() []unstoredSource {
 			tableRow{"deploys", columnValues{"id": 999, "repo": unstoredRepository, "program": "late", "commit_sha": "known", "source": "route"}}, base, knownHead).settleClaims = true
 	}
 	for _, kind := range []string{"issue.deployed", "merge_window.stack_lending_changed"} {
-		payload := columnValues{"repo": unstoredRepository, "number": unstoredPullRequest, "lending": []columnValues{{"lower": unstoredPullRequest, "lender": unstoredPullRequest}}}
+		payload := columnValues{"repo": unstoredRepository, "number": unstoredPullRequestNumber, "lending": []columnValues{{"lower": unstoredPullRequestNumber, "lender": unstoredPullRequestNumber}}}
 		add("events", kind, columnValues{"issue_key": "KXA-1", "seq": 5, "type": kind, "payload": payload}, lateHead, base).settleClaims = true
 	}
 	for _, table := range []string{"merge_bot_merges", "merge_bot_staging_cancels", "merge_bot_staging_pushes"} {
 		repository(table, "its staging", columnValues{"staging": unstoredID}, staging, knownHead)
 	}
-	repository("merge_bot_merges", "its listed pull request", columnValues{"layers": []columnValues{{"number": unstoredPullRequest}}}, lateHead)
+	repository("merge_bot_merges", "its listed pull request", columnValues{"layers": []columnValues{{"number": unstoredPullRequestNumber}}}, lateHead)
 	repository("merge_bot_run_causes", "its staging commit", columnValues{"group_sha": "built", "named": []int{}}, staging, knownHead)
-	repository("merge_bot_run_causes", "its named pull request", columnValues{"group_sha": "other", "named": []int{unstoredPullRequest}}, lateHead)
+	repository("merge_bot_run_causes", "its named pull request", columnValues{"group_sha": "other", "named": []int{unstoredPullRequestNumber}}, lateHead)
 	repository("merge_bot_run_causes", "its retained group commit", columnValues{"group_sha": "late", "named": []int{}}, lateHead)
 	ciRun := tableRow{"ci_workflow_runs", columnValues{"repo": unstoredRepository, "run_id": 9, "run_attempt": 1, "head_sha": "late", "event": "pull_request", "on_default_branch": false}}
 	repository("merge_bot_run_causes", "its run's retained commit", columnValues{"run": 9, "group_sha": "other", "named": []int{}}, lateHead, ciRun)
@@ -204,15 +204,15 @@ func unstoredRelationshipSources() []unstoredSource {
 		repository(table, "its run's pull request", columnValues{"run": 9}, lateHead, run)
 		repository(table, "its run's retained commit", columnValues{"run": 9}, lateHead, ciRun)
 	}
-	repository("merge_bot_stagings", "its listed pull request", columnValues{"members": []columnValues{{"number": unstoredPullRequest}}, "commits": []string{}, "sha": "built"}, lateHead)
+	repository("merge_bot_stagings", "its listed pull request", columnValues{"members": []columnValues{{"number": unstoredPullRequestNumber}}, "commits": []string{}, "sha": "built"}, lateHead)
 	repository("merge_bot_stagings", "its retained commit", columnValues{"members": []columnValues{}, "commits": []string{}, "sha": "late"}, lateHead)
-	repository("merge_bot_tree_checks", "its member pull request", columnValues{"members": []columnValues{{"number": unstoredPullRequest}}, "number": 0, "head_sha": "other"}, lateHead)
-	repository("merge_bot_tree_checks", "its numbered pull request", columnValues{"members": []columnValues{}, "number": unstoredPullRequest, "head_sha": "other"}, lateHead)
+	repository("merge_bot_tree_checks", "its member pull request", columnValues{"members": []columnValues{{"number": unstoredPullRequestNumber}}, "number": 0, "head_sha": "other"}, lateHead)
+	repository("merge_bot_tree_checks", "its numbered pull request", columnValues{"members": []columnValues{}, "number": unstoredPullRequestNumber, "head_sha": "other"}, lateHead)
 	repository("merge_window_merge_groups", "its queue branch's pull request", columnValues{"head_sha": "built", "head_ref": "refs/heads/gh-readonly-queue/main/pr-9-base", "base_sha": "base"}, lateHead)
 	repository("merge_window_merge_groups", "its retained commit", columnValues{"head_sha": "late", "head_ref": "", "base_sha": "base"}, lateHead)
 	repository("merge_window_merge_groups", "the group in front", columnValues{"head_sha": "behind", "head_ref": "", "base_sha": "built"}, group, knownHead)
 	for _, column := range []string{"lower_pr", "lender_pr"} {
-		repository("merge_window_stack_lending", column, columnValues{column: unstoredPullRequest, "lower_issue": "KXA-1", "lender_issue": "KXA-1"}, lateHead)
+		repository("merge_window_stack_lending", column, columnValues{column: unstoredPullRequestNumber, "lower_issue": "KXA-1", "lender_issue": "KXA-1"}, lateHead)
 	}
 	for _, column := range []string{"lower_issue", "lender_issue"} {
 		values := columnValues{"lower_issue": "KXA-1", "lender_issue": "KXA-1"}
@@ -226,10 +226,10 @@ func unstoredRelationshipSources() []unstoredSource {
 		repository("pull_request_attribution_moves", column, values, tableRow{"issues", unstoredItems["issues"]}).reason =
 			"no production writer stores a row in the retained attribution-moves table"
 	}
-	add("pull_request_item_heads", "its item", columnValues{"repo": unstoredRepository, "number": unstoredPullRequest, "head_sha": "former", "head_ref": "", "read_via": ""}, lateHead, base).settleClaims = true
+	add("pull_request_item_heads", "its item", columnValues{"repo": unstoredRepository, "number": unstoredPullRequestNumber, "head_sha": "former", "head_ref": "", "read_via": ""}, lateHead, base).settleClaims = true
 	rows[len(rows)-1].reason = "the item settlement stores the item before any of its retained heads"
 	for _, table := range []string{"pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
-		values := columnValues{"repo": unstoredRepository, "number": unstoredPullRequest}
+		values := columnValues{"repo": unstoredRepository, "number": unstoredPullRequestNumber}
 		var before []tableRow
 		switch table {
 		case "pull_request_heads":
