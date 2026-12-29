@@ -1,0 +1,9 @@
+log	path	case	records	classes	receipt	finding
+renovate-pin-metadata-git.git_rpc_403_curl_22.txt	renovate-pin-metadata-git	git_rpc_403_curl_22	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_429_curl_22.txt	renovate-pin-metadata-git	git_rpc_429_curl_22	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_403_curl_92.txt	renovate-pin-metadata-git	git_rpc_403_curl_92	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_429_curl_92.txt	renovate-pin-metadata-git	git_rpc_429_curl_92	1	git_transport|unclassified	1 whole	4
+litellm-source-archive.git_rpc_403_curl_22.txt	litellm-source-archive	git_rpc_403_curl_22	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_429_curl_22.txt	litellm-source-archive	git_rpc_429_curl_22	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_403_curl_92.txt	litellm-source-archive	git_rpc_403_curl_92	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_429_curl_92.txt	litellm-source-archive	git_rpc_429_curl_92	1	git_transport|unclassified	-	4
