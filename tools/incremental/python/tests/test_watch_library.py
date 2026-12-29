@@ -305,6 +305,21 @@ def test_an_open_that_failed_to_make_a_file_is_no_write(
     assert stage.kinds("w") == []
 
 
+@uses("open")
+def test_an_open_that_asks_for_a_directory_reads_no_file(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """`mv` and `cp` ask so whether their target is a directory, where it is there."""
+    (tmp_path / "file.txt").write_text("there")
+    (tmp_path / "folder").mkdir()
+    for name, answer in (("file.txt", "-1 20\n"), ("absent", "-1 2\n"), ("folder", "0 0\n")):
+        found = stage.run(programs["calls"], "open-directory", name, cwd=tmp_path)
+        assert found.stdout == answer
+    assert stage.kinds("s") == [str(tmp_path / "file.txt"), str(tmp_path / "absent")]
+    assert str(tmp_path / "folder") in stage.kinds("r")
+    assert str(tmp_path / "file.txt") not in stage.kinds("r")
+
+
 WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
 
 
@@ -415,6 +430,113 @@ def test_a_path_made_again_after_its_removal_is_noted_again(stage: Stage, progra
     assert stage.run(programs["calls"], "made-again", "again", cwd=tmp_path).stdout == "0 0\n"
     notes = [kind for kind, text in stage.read()[0] if text == str(tmp_path / "again")]
     assert notes == ["w", "g", "w", "g", "m", "g", "m"]
+
+
+# The names in a directory, from before a program changes them.
+
+
+@pytest.fixture
+def makes(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A directory whose names are older than the stage."""
+    made = tmp_path / "makes"
+    (made / "sub").mkdir(parents=True)
+    (made / "old.txt").write_text("old")
+    (made / "link").symlink_to("nowhere")
+    os.utime(made, (1, 1))
+    return made
+
+
+def names(stage: Stage) -> list[tuple[str, list[str]]]:
+    """Each directory whose names were noted, with these."""
+    found = [text.split("\0") for text in stage.kinds("n")]
+    assert all(end == "" for *_, end in found)
+    return [(folder, sorted(entries)) for folder, *entries, _ in found]
+
+
+OLD = ["dsub", "fold.txt", "llink"]
+MAKE_A_FILE = (
+    "open open64 openat openat64 __open __open64 creat creat64 fopen fopen64 freopen freopen64 "
+    "posix_spawn_file_actions_addopen syscall-open syscall-openat syscall-openat2 syscall-creat"
+).split()
+MAKE_A_NAME = (
+    "rename renameat renameat2 link linkat symlink symlinkat syscall-rename syscall-renameat2 "
+    "syscall-link syscall-symlinkat"
+).split()
+
+
+@pytest.mark.parametrize(
+    "function", [*MAKE_A_FILE, "mkdir", "mkdirat", "syscall-mkdir", *MAKE_A_NAME]
+)
+def test_the_names_from_before_a_new_one_are_noted(
+    function: str, stage: Stage, programs, makes: pathlib.Path
+):
+    (makes.parent / "aside").write_text("")
+    given = ("aside", "makes/new") if function in MAKE_A_NAME else ("makes/new", "new")
+    found = stage.run(programs["calls"], function, *given, cwd=makes.parent)
+    assert found.stdout == "0 0\n" and os.path.lexists(makes / "new")
+    assert names(stage) == [(str(makes), OLD)]
+
+
+@pytest.mark.parametrize(
+    "function",
+    "unlink unlinkat remove rmdir rename renameat renameat2 syscall-unlink syscall-unlinkat "
+    "syscall-rmdir syscall-rename syscall-renameat2".split(),
+)
+def test_the_names_from_before_one_is_taken_away_are_noted(
+    function: str, stage: Stage, programs, makes: pathlib.Path
+):
+    old = "sub" if "rmdir" in function else "old.txt"
+    found = stage.run(programs["calls"], function, f"makes/{old}", "aside", cwd=makes.parent)
+    assert found.stdout == "0 0\n" and not os.path.lexists(makes / old)
+    assert (str(makes), OLD) in names(stage)
+
+
+@uses("open", "mkdir")
+def test_the_names_are_noted_once_and_only_where_they_are_those_of_the_begin(
+    stage: Stage, programs, makes: pathlib.Path
+):
+    changed = makes.parent / "changed"
+    changed.mkdir()
+    stage.run(programs["calls"], "open", changed / "new", "new")
+    for name in ("one", "two"):
+        stage.run(programs["calls"], "open", makes / name, "new")
+    assert names(stage) == [(str(makes), OLD)]
+
+
+@uses("open", "mkdir")
+def test_no_names_are_noted_where_none_is_new(stage: Stage, programs, makes: pathlib.Path):
+    stage.run(programs["calls"], "open", makes / "old.txt", "new")
+    stage.run(programs["calls"], "open", makes / "absent")
+    stage.run(programs["calls"], "mkdir", makes / "sub")
+    assert names(stage) == []
+
+
+@uses("open")
+def test_the_names_in_a_directory_for_everybody_are_not_noted(
+    stage: Stage, programs, makes: pathlib.Path
+):
+    makes.chmod(0o1777)
+    os.utime(makes, (1, 1))
+    stage.run(programs["calls"], "open", makes / "new", "new")
+    assert names(stage) == []
+
+
+@uses("creat", "watch_note")
+def test_the_names_from_before_what_python_announces_are_not_noted(
+    library: str, makes: pathlib.Path
+):
+    """Its own hooks look at these. A process that the stage forked tells the library."""
+    for stage, noted in (
+        ("open('makes/new', 'w')", False),
+        ("ctypes.CDLL(None).creat(b'makes/new', 0o644)", True),
+        ("lib.watch_note(b'w', os.path.abspath('makes/new').encode())", True),
+        ("lib.watch_note(b'r', os.path.abspath('makes/new').encode())", False),
+    ):
+        (makes / "new").unlink(missing_ok=True)
+        os.utime(makes, (1, 1))
+        (notes, _), _ = host(library, makes.parent, stage)
+        folders = [text.split("\0")[0] for kind, text in notes if kind == "n"]
+        assert folders == [str(makes)] * noted, stage
 
 
 @pytest.mark.parametrize("function", ["getenv", "secure_getenv"])

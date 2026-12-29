@@ -195,6 +195,74 @@ def test_a_file_that_a_program_puts_in_its_place(root: pathlib.Path, stages: Sta
     assert one["files"] == []
 
 
+PUTS = {
+    "a shell": """
+        import subprocess
+        line = "echo $$ > notes/tmp; mv notes/tmp notes/own.txt; ls notes; test -e notes/no"
+        subprocess.run(["sh", "-c", line], capture_output=True)
+        """,
+    "a shell that lists first": """
+        import subprocess
+        line = "ls notes; test -e notes/no; echo $$ > notes/tmp; cp notes/tmp notes/own.txt; rm notes/tmp"
+        subprocess.run(["sh", "-c", line], capture_output=True)
+        """,
+    "a shell that removes it first": """
+        import subprocess
+        line = "rm -f notes/own.txt; ls notes; test -e notes/no; echo $$ > notes/own.txt"
+        subprocess.run(["sh", "-c", line], capture_output=True)
+        """,
+    "the stage after a program": """
+        import os, subprocess
+        subprocess.run(["touch", "notes/own.txt"])
+        os.listdir("notes"), os.path.exists("notes/no")
+        open("notes/own.txt", "w").write("own")
+        """,
+    "a forked process": """
+        import multiprocessing, os
+        def work():
+            open("notes/own.txt", "w").write("own")
+            os.listdir("notes"), os.path.exists("notes/no")
+        child = multiprocessing.get_context("fork").Process(target=work)
+        child.start(); child.join()
+        """,
+}
+
+
+@pytest.mark.parametrize("way", PUTS)
+def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
+    way: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """In its first run, and in a later one, which finds the file that it put there before."""
+    for _ in range(2):
+        os.utime(root / "notes", (1, 1))
+        (one,) = stages(PUTS[way])
+        assert (one["dirs"], one["made_in"]) == (["notes"], {"notes": ["own.txt"]})
+        assert (one["files"], one["left"], one["links"]) == ([], [], ["notes/no"])
+        assert one["as_of"].keys() == {"notes", "notes/no"}
+        assert one["missed"] == []
+
+
+@pytest.mark.parametrize("change", ["touch notes/other", "rm notes/one.txt"])
+def test_a_directory_that_somebody_else_changes_beside_a_program_is_not(
+    change: str, root: pathlib.Path, stages: Stages
+) -> None:
+    other = f"""
+        import subprocess, sys
+        line = "read go; {change}; echo done"
+        pipe = subprocess.PIPE
+        sys.other = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe)
+        """
+    text = """
+        import subprocess, sys
+        subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
+        assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
+        """
+    os.utime(root / "notes", (1, 1))
+    (one,) = stages(text, before=other)
+    assert one["dirs"] == one["wrote_in"] == ["notes"]
+    assert one["as_of"] == {}
+
+
 def test_a_variable_that_a_program_asks_for(root: pathlib.Path, stages: Stages) -> None:
     asks = compiled(
         root.parent, '#include <stdlib.h>\nint main(void) { return getenv("LEVEL") == 0; }\n'
