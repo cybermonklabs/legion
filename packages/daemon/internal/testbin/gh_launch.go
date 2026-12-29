@@ -39,19 +39,13 @@ const (
 // GitHubLaunchProbe runs a generated launcher command into a real worker shim.
 type GitHubLaunchProbe struct {
 	Dir, Legion, Script, Addr, AgentSecrets string
-	listener                                *net.UnixListener
 }
 
 func NewGitHubLaunchProbe(t *testing.T, legion string) *GitHubLaunchProbe {
 	t.Helper()
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "gh-launch")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	p := &GitHubLaunchProbe{Dir: dir, Legion: legion, Addr: "unix://" + socket, listener: listener,
+	p := &GitHubLaunchProbe{Dir: dir, Legion: legion, Addr: "unix://" + socket,
 		Script: filepath.Join(dir, "role"), AgentSecrets: filepath.Join(dir, "agent-secrets")}
 	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
 read -r prompt || exit 1
@@ -133,7 +127,12 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	if err := p.listener.SetDeadline(deadline); err != nil {
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: strings.TrimPrefix(p.Addr, "unix://"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
 	var direct atomic.Int64
@@ -154,7 +153,7 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 	}
 	finished := make(chan error, 1)
 	tmux := tmuxKeyDigest != ""
-	go func() { finished <- p.drive(deadline, boot, session, tmux) }()
+	go func() { finished <- driveGitHubLaunch(listener, deadline, boot, session, tmux) }()
 	if !tmux {
 		tmuxKeyDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(launchPodKey)))
 	}
@@ -168,7 +167,7 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 		"LEGION_GH_LAUNCH_REPLY=" + reply, "LEGION_GH_LAUNCH_WATCH=" + watch,
 	})
 	out, err := cmd.CombinedOutput()
-	if err := p.listener.SetDeadline(time.Now()); err != nil {
+	if err := listener.SetDeadline(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	shimErr := testwait.Receive(t, "the daemon to finish the role's launch", finished)
@@ -188,8 +187,8 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 		request: string(written), reply: string(body), watch: string(refusals), command: err, shim: shimErr}
 }
 
-func (p *GitHubLaunchProbe) drive(deadline time.Time, boot, session string, tmux bool) error {
-	conn, err := p.listener.Accept()
+func driveGitHubLaunch(listener *net.UnixListener, deadline time.Time, boot, session string, tmux bool) error {
+	conn, err := listener.Accept()
 	if err != nil {
 		return err
 	}

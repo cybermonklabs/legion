@@ -16,7 +16,7 @@
 -- drop function if exists legion_follow_github_role();
 -- alter table claims drop column if exists github_role;
 -- drop table if exists github_role_ends;
--- delete from schema_version where version = 20261229055251;
+-- delete from schema_version where version = 20261229220043;
 -- commit;
 create table github_role_ends (
     project text not null,
