@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+inventory=$1
+shift
+[[ $inventory == /* ]] || inventory=$TEST_SRCDIR/$inventory
+
+workspace_path() {
+  local path
+  path=$(realpath -ms --relative-to="$PWD" -- "$1")
+  if [[ $1 == /* || $path == .. || $path == ../* ]]; then
+    printf 'path must stay inside the workspace: %s\n' "$1" >&2
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
+under_testdata() {
+  [[ /$1 == */testdata/* ]]
+}
+
 declare -A place=()
 status=0
 while (($#)); do
@@ -8,18 +26,19 @@ while (($#)); do
     shift
     break
   fi
-  if [[ -n ${place[$1]:-} ]]; then
-    printf '%s: listed twice in TIDY_MODULES_OUTSIDE_WORK\n' "$1" >&2
+  dir=$(workspace_path "$1")
+  if [[ -n ${place[$dir]:-} ]]; then
+    printf '%s: listed twice in TIDY_MODULES_OUTSIDE_WORK\n' "$dir" >&2
     status=1
   fi
-  place[$1]=tidy
+  place[$dir]=tidy
   shift
 done
 
 go work edit -json go.work | jq -ej '.Use[] | .DiskPath + "\u0000"' > "$TEST_TMPDIR/workspace-uses"
 mapfile -d '' -t uses < "$TEST_TMPDIR/workspace-uses"
 for dir in "${uses[@]}"; do
-  dir=${dir#./}
+  dir=$(workspace_path "$dir")
   if [[ -n ${place[$dir]:-} ]]; then
     printf '%s: a module of go.work, also listed in TIDY_MODULES_OUTSIDE_WORK\n' "$dir" >&2
     status=1
@@ -30,14 +49,19 @@ done
 declare -A found=()
 in_work=0 tidy=0 untidy=0 testdata=0
 for path in "$@"; do
+  path=$(workspace_path "$path")
   [[ $path == go.mod || $path == */go.mod ]] || continue
-  if [[ /$path == */testdata/* ]]; then
-    testdata=$((testdata + 1))
-    continue
-  fi
   dir=.
   [[ $path == go.mod ]] || dir=${path%/go.mod}
-  found[$dir]=1
+  found[$path]=1
+  if under_testdata "$path"; then
+    testdata=$((testdata + 1))
+    if [[ ${place[$dir]:-} == tidy ]]; then
+      printf '%s: a testdata module, also listed in TIDY_MODULES_OUTSIDE_WORK\n' "$path" >&2
+      status=1
+    fi
+    continue
+  fi
   if [[ ${place[$dir]:-} == go.work ]]; then
     in_work=$((in_work + 1))
     continue
@@ -63,13 +87,26 @@ for path in "$@"; do
     fi
   fi
 done
-if ((${#found[@]} == 0)); then
+if ((in_work + tidy + untidy == 0)); then
   echo 'check-go-modules-listed: no go.mod outside a testdata directory was found, so nothing was compared' >&2
-  exit 1
+  status=1
 fi
+mapfile -d '' -t tracked < "$inventory"
+if ((${#tracked[@]} == 0)); then
+  echo 'check-go-modules-listed: the tracked go.mod inventory is empty' >&2
+  status=1
+fi
+for path in "${tracked[@]}"; do
+  if ! under_testdata "$path" && [[ -z ${found[$path]:-} ]]; then
+    printf '%s: tracked go.mod is missing from the Bazel test inputs\n' "$path" >&2
+    status=1
+  fi
+done
 for dir in "${!place[@]}"; do
-  if [[ -z ${found[$dir]:-} ]]; then
-    printf '%s: a module of %s, but the tree has no %s/go.mod\n' "$dir" "${place[$dir]/tidy/TIDY_MODULES_OUTSIDE_WORK}" "$dir" >&2
+  path=${dir#./}/go.mod
+  [[ $dir == . ]] && path=go.mod
+  if [[ -z ${found[$path]:-} ]]; then
+    printf '%s: a module of %s, but the tree has no %s\n' "$dir" "${place[$dir]/tidy/TIDY_MODULES_OUTSIDE_WORK}" "$path" >&2
     status=1
   fi
 done

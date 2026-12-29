@@ -12,7 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
-			"credential for itself, and a credential holding the person scope for any session; a bearer that holds no " +
+			"credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one " +
+			"a secrets-broker token proved last for another person (403 " +
+			"ACTOR_SESSION_MISMATCH); a bearer that holds no " +
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
