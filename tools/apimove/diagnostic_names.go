@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -77,6 +79,91 @@ func (rw *rewriter) rewriteIssueDependencyLabelNames(root string, out fileChange
 	}
 	out[path] = updated
 	return nil
+}
+
+func (rw *rewriter) rewriteRoutePolicyFields(root string, out fileChanges) error {
+	route, ok := rw.p.types.Scope().Lookup("apiRoute").(*types.TypeName)
+	if !ok || rw.dest[rw.p.declOf(route)] != "core" {
+		return nil
+	}
+	path := filepath.Join(root, "tests", "rest", "policy_hooks_test.go")
+	src, err := externalSource(path, out)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	maps := routePolicyMaps(file)
+	changed := false
+	seen := map[string]bool{}
+	for _, mapName := range []string{"compared", "excluded"} {
+		fields := maps[mapName]
+		if fields == nil || len(fields.Elts) == 0 {
+			return fmt.Errorf("%s: expected the route policy %s map", path, mapName)
+		}
+		for _, entry := range fields.Elts {
+			pair, ok := entry.(*ast.KeyValueExpr)
+			if !ok {
+				return fmt.Errorf("%s: expected a route policy map entry", fset.Position(entry.Pos()))
+			}
+			key, ok := pair.Key.(*ast.BasicLit)
+			if !ok || key.Kind != token.STRING {
+				return fmt.Errorf("%s: expected a route field name", fset.Position(pair.Key.Pos()))
+			}
+			name, err := strconv.Unquote(key.Value)
+			if err != nil {
+				return fmt.Errorf("%s: read route field name: %w", fset.Position(key.Pos()), err)
+			}
+			field, _, _ := types.LookupFieldOrMethod(route.Type(), false, rw.p.types, name)
+			if !isField(field) {
+				return fmt.Errorf("%s: no apiRoute field named %s", fset.Position(key.Pos()), name)
+			}
+			final := rw.renamed(field)
+			if seen[final] {
+				return fmt.Errorf("%s: route policy classifies %s twice", fset.Position(key.Pos()), final)
+			}
+			seen[final] = true
+			if final != name {
+				key.Value = strconv.Quote(final)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		var updated bytes.Buffer
+		if err := format.Node(&updated, fset, file); err != nil {
+			return fmt.Errorf("format route policy fields in %s: %w", path, err)
+		}
+		out[path] = updated.Bytes()
+	}
+	return nil
+}
+
+func routePolicyMaps(file *ast.File) map[string]*ast.CompositeLit {
+	fields := map[string]*ast.CompositeLit{}
+	for _, declaration := range file.Decls {
+		test, ok := declaration.(*ast.FuncDecl)
+		if !ok || test.Name.Name != "TestARowsPolicyKeepsEachGate" || test.Body == nil {
+			continue
+		}
+		for _, statement := range test.Body.List {
+			assignment, ok := statement.(*ast.AssignStmt)
+			if !ok || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+				continue
+			}
+			name, ok := assignment.Lhs[0].(*ast.Ident)
+			if ok && (name.Name == "compared" || name.Name == "excluded") {
+				fields[name.Name], _ = assignment.Rhs[0].(*ast.CompositeLit)
+			}
+		}
+	}
+	return fields
 }
 
 func (f *fragmentRewrite) rewriteRefusalSiteNames() {

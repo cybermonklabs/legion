@@ -191,6 +191,9 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 	if err := rw.rewriteIssueDependencyLabelNames(root, result); err != nil {
 		return nil, err
 	}
+	if err := rw.rewriteRoutePolicyFields(root, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
