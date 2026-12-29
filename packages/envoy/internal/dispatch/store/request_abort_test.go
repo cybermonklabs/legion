@@ -1145,7 +1145,7 @@ var abortInventory = map[string]struct {
 	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch, Acquire and Begin"},
 	"rooms":                   {requestStatements, "a document read's stamp (docs' read cache, PgVersioned.DocumentStamp) and the ask texts' stamps (PgVersioned.DocumentStamps)"},
 	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
-	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under the room's session lock, which closing the connection frees (docs' appendRoomTx)"},
+	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under its transaction lock, retaining the append pool's close-on-end behavior (docs' appendRoomTx)"},
 	"health":                  {closesOnEveryEnd, "the health probes, short reads under bounds of their own (HealthyOnBy, HealthyWithin, PingHealthWithin)"},
 	"listen":                  {closesOnEveryEnd, "Listener and Dedicated, whose connections leave the pool (Hijack) and never pass its release"},
 	"leases":                  {closesOnEveryEnd, "duty.Exclusive's leases and duty.Hold's holds, whose stopped passes leave the pool (LeasePool.detachStoppedPasses)"},
