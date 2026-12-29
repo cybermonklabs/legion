@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type sessionStreamState struct {
@@ -110,7 +111,9 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	if err != nil {
 		return sessionStreamState{}, err
 	}
-	return decodeStreamState(reply.Data)
+	state, err := decodeStreamState(reply.Data)
+	eventline.APIError("Client.readStreamState", "STREAM.INFO", err)
+	return state, err
 }
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
