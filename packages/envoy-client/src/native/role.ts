@@ -21,20 +21,17 @@ import {
   giveNext,
   type HandOver,
   hold,
-  hostIsDone,
-  hostSince,
   lose,
   newHandOver,
   pushed,
   readWanted,
-  refusedGapSince,
   repeatRead,
   startRead,
   takeAnswer,
   takeFailure,
   takePage,
 } from "./hand-over";
-import type { RoleItem, RoleNotice, RoleWord } from "./host";
+import type { HostWord, RoleItem, RoleNotice } from "./host";
 import {
   asked,
   awaited,
@@ -76,6 +73,8 @@ import {
   waitedFrom,
   want,
 } from "./lease";
+import { hostIsDone, hostSince, refusedSince } from "./row";
+import { type Standstill as Still, type Watched, watch } from "./standstill";
 import { ask, hurried, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export const END_MS = 10_000;
@@ -84,7 +83,6 @@ const ENDS_FIRST_MS = 5_000;
 const HOLDER_MS = 5_000;
 const ASKS_AGAIN_MS = 1_000;
 const LEAST_WAIT_MS = 1;
-const SILENT_MS = 2 * 60_000;
 const NEVER_ENDS = Number.POSITIVE_INFINITY;
 
 export type RoleRequest =
@@ -120,7 +118,7 @@ export type RoleEvent =
   | { readonly kind: "take"; readonly seen?: bigint }
   | { readonly kind: "let-go"; readonly mode: RoleReleaseMode }
   | { readonly kind: "who"; readonly ask: number }
-  | { readonly kind: "word"; readonly call: number; readonly word: RoleWord }
+  | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
   | { readonly kind: "push"; readonly epoch: bigint }
@@ -153,9 +151,8 @@ export type RoleAct =
       readonly moves: boolean;
     };
 
-interface Standstill {
+interface Standstill extends Still {
   readonly what: "host" | "refused-gap" | "answer" | "pause";
-  readonly since: number;
   readonly epoch: bigint | undefined;
 }
 
@@ -724,68 +721,54 @@ class Step {
   }
 
   #watch(): void {
-    const { barred, lease, silent, stuckHost } = this.#role;
-    const isOver = barred || lease.endedAfter !== undefined;
-    const nowSilent = isOver ? silent : this.#silence(silent);
-    if (nowSilent !== silent) {
-      if (nowSilent === undefined) this.#tell({ kind: "answers" });
-      else if (silent === undefined) this.#tell({ kind: "silent", since: nowSilent.since });
-      this.#line(nowSilent, silent);
-      this.#set({ silent: nowSilent });
+    const { barred, lease, silent, stuckHost, mail, lastEpoch: epoch } = this.#role;
+    if (!barred && lease.endedAfter === undefined) {
+      const watched = watch(silent, this.#serviceWaits(), this.#now);
+      if (watched.news?.kind === "moves") this.#tell({ kind: "answers" });
+      else if (watched.news?.kind === "stands") {
+        this.#tell({ kind: "silent", since: watched.news.of.since });
+      }
+      this.#watched(watched);
+      this.#set({ silent: watched.still });
     }
-    const nowStuck = this.#standstill(this.#hostWait(), stuckHost);
-    if (nowStuck !== stuckHost) {
-      this.#line(nowStuck, stuckHost);
-      this.#set({ stuckHost: nowStuck });
-    }
+    const watched = watch<Standstill>(
+      stuckHost,
+      [
+        { what: "refused-gap", since: refusedSince(mail) ?? NEVER_ENDS, epoch },
+        { what: "host", since: hostSince(mail) ?? NEVER_ENDS, epoch },
+      ],
+      this.#now,
+      ({ what }) => what === "refused-gap"
+    );
+    this.#watched(watched);
+    this.#set({ stuckHost: watched.still });
   }
 
-  #line(starts: Standstill | undefined, stops: Standstill | undefined): void {
-    const still = starts ?? stops;
-    if (still === undefined) return;
-    this.#acts.push({ kind: "line", ...still, moves: starts === undefined });
+  #watched({ at, news }: Watched<Standstill>): void {
+    if (at !== undefined) this.#due.push(at);
+    if (news !== undefined)
+      this.#acts.push({ kind: "line", ...news.of, moves: news.kind === "moves" });
   }
 
-  #standstill(wait: Standstill | undefined, told: Standstill | undefined): Standstill | undefined {
-    if (wait === undefined) return undefined;
-    const isRefusal = wait.what === "refused-gap";
-    const by = isRefusal ? wait.since : wait.since + SILENT_MS;
-    if (this.#now < by) {
-      this.#due.push(by);
-      return undefined;
-    }
-    return told !== undefined && (told.what === "refused-gap") === isRefusal ? told : wait;
-  }
-
-  #hostWait(): Standstill | undefined {
-    const { mail, lastEpoch: epoch } = this.#role;
-    const refused = refusedGapSince(mail);
-    if (refused !== undefined) return { what: "refused-gap", since: refused, epoch };
-    const since = hostSince(mail);
-    return since === undefined ? undefined : { what: "host", since, epoch };
-  }
-
-  #silence(told: Standstill | undefined): Standstill | undefined {
-    const { lease, readWait, endWaits, mail, offSince } = this.#role;
+  #serviceWaits(): readonly Standstill[] {
+    const { lease, readWait, endWaits, mail, offSince, silent } = this.#role;
     const epoch = epochOf(lease);
     const ends = mail.endings.map(({ copy }) => endWaits.get(copy));
     const waits = [...Object.values(lease.waits), ...(mail.held ? [readWait, ...ends] : [])].filter(
       (wait) => wait !== undefined
     );
     const off = offSince === undefined ? [] : [offSince];
-    const lost = this.#longest([...off, ...waits.map(({ missingSince }) => missingSince)]);
-    const paused = this.#longest([...off, ...waits.map(({ since }) => since)]);
-    if (lost !== undefined && told?.what !== "answer")
-      return { what: "answer", since: lost, epoch };
-    if (paused === undefined) return undefined;
-    return told ?? { what: "pause", since: paused, epoch };
-  }
-
-  #longest(times: readonly number[]): number | undefined {
-    const first = Math.min(...times);
-    if (first + SILENT_MS <= this.#now) return first;
-    const next = Math.min(...times.filter((time) => time + SILENT_MS > this.#now));
-    if (Number.isFinite(next)) this.#due.push(next + SILENT_MS);
-    return undefined;
+    return [
+      {
+        what: "answer",
+        since: Math.min(...off, ...waits.map(({ missingSince }) => missingSince)),
+        epoch,
+      },
+      {
+        what: silent?.what ?? "pause",
+        since: Math.min(...off, ...waits.map(({ since }) => since)),
+        epoch,
+      },
+    ];
   }
 }

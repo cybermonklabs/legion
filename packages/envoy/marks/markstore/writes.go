@@ -22,20 +22,11 @@ type publish = func(ctx context.Context, revision uint64) (uint64, error)
 // Set writes mark over what at found under its key, and returns the revision of the mark.
 func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, error) {
 	op := "set the mark of " + at.Session + " under " + at.Owner
-	key, err := native.MarkKey(at.Owner, at.Session)
+	key, write, err := markWrite(s.conn, at.Owner, at.Session, mark, s.endTTL)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	value, err := native.EncodeMark(mark)
-	if err != nil {
-		return 0, &Refused{Op: op, Err: err}
-	}
-	return s.write(ctx, op, at, key, at.Mark, func(ctx context.Context, revision uint64) (uint64, error) {
-		if mark.State == native.MarkStateEnded {
-			return kvpublish.UpdateExpiring(ctx, s.conn, keySubject+key, value, revision, s.endTTL)
-		}
-		return kvpublish.Update(ctx, s.conn, keySubject+key, value, revision)
-	})
+	return s.write(ctx, op, at, key, at.Mark, write)
 }
 
 // End ends the mark that at found, with one of the contract's reasons and the time of the end. A mark
@@ -43,64 +34,101 @@ func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, 
 // goes by itself after native.MarkEndedTTL.
 func (s *Store) End(ctx context.Context, at Reading, reason string, when time.Time) (uint64, error) {
 	standing, mark := at.Judge(nil)
-	switch {
-	case standing == marks.Stands:
-	case standing == marks.Unknown:
-		id := make([]byte, 16)
-		rand.Read(id)
-		mark.ID = hex.EncodeToString(id)
-	default:
-		return 0, &Refused{Op: "end the mark of " + at.Session + " under " + at.Owner, Err: fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)}
+	ended, err := endOf(standing, mark, reason, when)
+	if err != nil {
+		return 0, &Refused{Op: "end the mark of " + at.Session + " under " + at.Owner, Err: err}
 	}
-	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
-	return s.Set(ctx, at, mark)
+	return s.Set(ctx, at, ended)
 }
 
 // SetComplete writes that every mark of at's owner is right in the store that at found.
 func (s *Store) SetComplete(ctx context.Context, at Reading) (uint64, error) {
 	op := "write the complete key of " + at.Owner
-	key, err := native.CompleteKey(at.Owner)
+	key, write, err := completeWrite(s.conn, at.Owner, at.Store)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	value, err := native.EncodeComplete(native.Complete{Store: at.Store})
-	if err != nil {
-		return 0, &Refused{Op: op, Err: err}
-	}
-	return s.write(ctx, op, at, key, at.Complete, func(ctx context.Context, revision uint64) (uint64, error) {
-		return kvpublish.Update(ctx, s.conn, keySubject+key, value, revision)
+	return s.write(ctx, op, at, key, at.Complete, write)
+}
+
+func (s *Store) write(ctx context.Context, op string, at Reading, key string, found Value, write publish) (uint64, error) {
+	return written(op, s.conn, at.connection, func() (uint64, error) {
+		if found.Data == nil && !found.IsUnreadable {
+			var err error
+			if found, err = s.value(ctx, key); err != nil {
+				return 0, &Outage{Op: op, Err: err}
+			}
+			if found.Data != nil {
+				return 0, fmt.Errorf("%w: it holds a value at number %d", ErrChanged, found.Revision)
+			}
+		}
+		if found.IsUnreadable {
+			return 0, &bus.UnreadableSubjectError{Stream: stream, Subject: keySubject + key}
+		}
+		return write(ctx, found.Revision)
 	})
 }
 
-func (s *Store) write(ctx context.Context, op string, at Reading, key string, found Value, publish publish) (uint64, error) {
-	if err := s.checkConnection(at); err != nil {
-		return 0, &Outage{Op: op, Err: err}
+func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, endTTL time.Duration) (key string, write publish, err error) {
+	if key, err = native.MarkKey(owner, session); err != nil {
+		return "", nil, err
 	}
-	if found.IsUnreadable {
-		return 0, &Refused{Op: op, Err: &bus.UnreadableSubjectError{Stream: stream, Subject: keySubject + key}}
+	value, err := native.EncodeMark(mark)
+	if err != nil {
+		return "", nil, err
 	}
-	var revision uint64
-	var err error
-	isSent := found.Data != nil
-	if isSent {
-		revision, err = publish(ctx, found.Revision)
-	} else {
-		revision, err = bus.CreateIfAbsent(ctx, s.api, stream, keySubject+key, s.writer, func(ctx context.Context, revision uint64) (uint64, error) {
-			isSent = true
-			return publish(ctx, revision)
-		})
+	return key, func(ctx context.Context, revision uint64) (uint64, error) {
+		if mark.State == native.MarkStateEnded {
+			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, endTTL)
+		}
+		return kvpublish.Update(ctx, conn, keySubject+key, value, revision)
+	}, nil
+}
+
+func completeWrite(conn *nats.Conn, owner, store string) (key string, write publish, err error) {
+	if key, err = native.CompleteKey(owner); err != nil {
+		return "", nil, err
 	}
-	switch {
-	case err == nil:
-	case errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch):
-		return 0, &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrChanged, err)}
-	case kvpublish.IsOutage(err) || !isSent && !errors.Is(err, bus.ErrUnreadableSubject):
-		return 0, &Outage{Op: op, Err: err}
+	value, err := native.EncodeComplete(native.Complete{Store: store})
+	if err != nil {
+		return "", nil, err
+	}
+	return key, func(ctx context.Context, revision uint64) (uint64, error) {
+		return kvpublish.Update(ctx, conn, keySubject+key, value, revision)
+	}, nil
+}
+
+func endOf(standing marks.Standing, mark native.Mark, reason string, when time.Time) (native.Mark, error) {
+	switch standing {
+	case marks.Stands:
+	case marks.Unknown:
+		id := make([]byte, 16)
+		rand.Read(id)
+		mark.ID = hex.EncodeToString(id)
 	default:
-		return 0, &Refused{Op: op, Err: err}
+		return native.Mark{}, fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)
 	}
-	if err := s.checkConnection(at); err != nil {
+	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
+	return mark, nil
+}
+
+func written(op string, conn *nats.Conn, at connection, send func() (uint64, error)) (uint64, error) {
+	if connectionOf(conn) != at {
+		return 0, &Outage{Op: op, Err: ErrReconnected}
+	}
+	revision, err := send()
+	var outage *Outage
+	switch {
+	case errors.As(err, &outage):
+		return 0, err
+	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+		return 0, &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrChanged, err)}
+	case kvpublish.IsOutage(err):
 		return 0, &Outage{Op: op, Err: err}
+	case err != nil:
+		return 0, &Refused{Op: op, Err: err}
+	case connectionOf(conn) != at:
+		return 0, &Outage{Op: op, Err: ErrReconnected}
 	}
 	return revision, nil
 }
