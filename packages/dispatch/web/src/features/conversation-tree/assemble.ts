@@ -162,11 +162,19 @@ export function assembleTree(
       draft.children.push(answer.id);
     }
   }
+  const underKept: { readonly draft: Draft; readonly parent: string }[] = [];
   for (const draft of read) {
     const { node } = draft;
-    const readParent = node.parent === null ? null : rowIdOf(node.parent.kind, node.parent.id);
+    const readParent =
+      node.parent === null || node.parent.kind === "issue"
+        ? null
+        : rowIdOf(node.parent.kind, node.parent.id);
     const parentId =
       readParent === null && placed.has(draft.id) ? (placed.get(draft.id) ?? null) : readParent;
+    if (parentId !== null && !drafts.has(parentId) && kept.has(parentId)) {
+      underKept.push({ draft, parent: parentId });
+      continue;
+    }
     let parent =
       parentId !== null && drafts.has(parentId) && parentId !== draft.id ? parentId : null;
     if (parent !== null && draft.kind !== "post") {
@@ -202,6 +210,12 @@ export function assembleTree(
     drafts.set(id, draft);
     const siblings = childrenOf(parent);
     siblings.splice(Math.min(row.index, siblings.length), 0, id);
+  }
+  for (const { draft, parent } of underKept) {
+    const holder = drafts.get(parent);
+    draft.parent = holder === undefined ? null : parent;
+    const siblings = holder === undefined ? roots : holder.children;
+    if (!siblings.includes(draft.id)) siblings.push(draft.id);
   }
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];

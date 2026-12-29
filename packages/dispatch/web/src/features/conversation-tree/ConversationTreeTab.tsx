@@ -17,7 +17,6 @@ import { whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { whatScrolls } from "../doc/readers-place";
-import { AskInPlace } from "./AskInPlace";
 import {
   answerRowId,
   assembleTree,
@@ -347,7 +346,7 @@ export default function ConversationTreeTab({
       const target = place(parent, kind);
       if (target !== parent) held.move(key, { after: null, parent: target });
     };
-    const closeTo = (key: string, target: string | undefined) => {
+    const closeTo = (target: string | undefined) => {
       if (target === undefined) return;
       setSelected(target);
       requestAnimationFrame(() => focusRow(target, false));
@@ -405,11 +404,11 @@ export default function ConversationTreeTab({
           if (line.text.trim() === "" && line.stored === undefined) {
             const back = previousOf(key);
             held.remove(key);
-            closeTo(key, back);
+            closeTo(back);
             return;
           }
           held.leave(key);
-          closeTo(key, key);
+          closeTo(key);
           return;
         }
         if (
@@ -421,7 +420,7 @@ export default function ConversationTreeTab({
           event.preventDefault();
           const back = previousOf(key);
           held.remove(key);
-          closeTo(key, back);
+          closeTo(back);
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
@@ -606,11 +605,7 @@ export default function ConversationTreeTab({
                 if (row === undefined) return null;
                 return (
                   <TreeRowItem
-                    below={
-                      answering === row.id ? (
-                        <AskInPlace askId={row.node.id} issueKey={issueKey} />
-                      ) : undefined
-                    }
+                    answering={answering === row.id}
                     draft={editing?.row === item.id ? editing.draft : ""}
                     editing={editing?.row === item.id}
                     folded={folded.has(item.id)}

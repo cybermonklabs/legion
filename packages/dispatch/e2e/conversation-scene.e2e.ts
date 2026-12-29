@@ -33,7 +33,7 @@ interface ReadNode {
   readonly parent: { readonly kind: string; readonly id: string } | null;
   readonly state: string;
   readonly text: string;
-  readonly by?: { readonly kind: string; readonly id: string } | null;
+  readonly author?: readonly { readonly kind: string; readonly id: string }[];
   readonly answer?: { readonly selected?: readonly string[]; readonly text?: string } | null;
 }
 
@@ -111,7 +111,7 @@ function rowOf(page: Page, id: string): Locator {
 }
 
 function liveField(page: Page): Locator {
-  return treeOf(page).locator("textarea[data-tree-field]");
+  return treeOf(page).getByRole("textbox", { name: "Row words" });
 }
 
 function act(row: Locator, name: "Accept" | "Edit" | "Reject"): Locator {
@@ -164,8 +164,11 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
         (node) => node.kind === "comment" && node.text === WORDS.thoughts,
         "the person's post"
       );
-      expect(stored.parent, "the post stands at the top of the tree").toBeNull();
-      expect(stored.by?.kind).toBe("user");
+      expect(stored.parent, "the post stands at the top of the tree").toMatchObject({
+        id: key,
+        kind: "issue",
+      });
+      expect(stored.author?.[0]?.kind).toBe("user");
       await expect(rowOf(page, `comment/${stored.id}`)).toContainText(WORDS.thoughts);
       await expect(liveField(page)).toHaveCount(0);
       return stored;
@@ -278,12 +281,18 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await expect(liveField(page)).toBeFocused();
     await page.keyboard.type(WORDS.reason);
     await page.keyboard.press("Escape");
+    let reasonId: string | undefined;
     await expect
-      .poll(async () =>
-        (await storedComments(key)).some((comment) => comment.body === WORDS.reason)
-      )
+      .poll(async () => {
+        reasonId = (await storedComments(key)).find((comment) => comment.body === WORDS.reason)?.id;
+        return reasonId !== undefined;
+      })
       .toBe(true);
     await expect(tree.getByText(WORDS.reason)).toBeVisible();
+    await expect(rowOf(page, `comment/${reasonId}`)).toHaveAttribute(
+      "data-tree-parent",
+      nodeId(rejected.address)
+    );
 
     const next = await askUnder(key, askRef, WORDS.nextQuestion, ["One", "Many"]);
     const nextRow = rowOf(page, `ask/${next}`);
@@ -300,7 +309,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
       (node) => node.kind === "comment" && node.text === WORDS.branch,
       "the new branch"
     );
-    expect(branch.parent).toEqual({ id: post.id, kind: "comment" });
+    expect(branch.parent).toMatchObject({ id: post.id, kind: "comment" });
     await expect(rowOf(page, `comment/${branch.id}`)).toHaveAttribute(
       "data-tree-parent",
       `comment/${post.id}`

@@ -10,7 +10,7 @@ import {
   readConversationPage,
 } from "./conversation-wire";
 
-export const TREE_REFRESH_MS = 15_000;
+export const TREE_REFRESH_MS = 2_000;
 
 export const CURSOR_RESTARTS = 3;
 

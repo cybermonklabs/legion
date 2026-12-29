@@ -10,6 +10,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { AskInPlace } from "./AskInPlace";
 import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
@@ -65,7 +66,7 @@ export interface TreeRowProps {
   readonly siblings: number;
   readonly here: boolean;
   readonly parentNode: string | null;
-  readonly below?: ReactNode;
+  readonly answering: boolean;
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -407,7 +408,7 @@ function TreeRowView({
   siblings,
   here,
   parentNode,
-  below,
+  answering,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const hasChildren = row.children.length > 0;
@@ -497,9 +498,11 @@ function TreeRowView({
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>
-      {below === undefined ? null : (
-        <div className="col-start-2 -col-end-1 row-start-3 min-w-0">{below}</div>
-      )}
+      {answering ? (
+        <div className="col-start-2 -col-end-1 row-start-3 min-w-0">
+          <AskInPlace askId={row.node.id} issueKey={issueKey} />
+        </div>
+      ) : null}
     </div>
   );
 }
