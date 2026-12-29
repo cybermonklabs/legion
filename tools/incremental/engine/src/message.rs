@@ -667,7 +667,8 @@ pub struct Ran<Q = Question> {
     pub took_ms: u64,
     /// The time of each file system of its outputs when the engine got this line ([`crate::clock`]). The plug-in waited until
     /// the clock moved after the unit's last write, so an output with this time or a later one changed after the unit ended.
-    /// The engine sets it, or takes it when it hears of the end where nobody did.
+    /// The engine sets it, or takes it when it hears of the end where nobody did. It drops it where an output is in doubt, or
+    /// where the unit did not end well.
     #[serde(skip)]
     pub said_at: Option<Said>,
 }
