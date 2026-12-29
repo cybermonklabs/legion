@@ -428,7 +428,8 @@ the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS
 reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
 once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
 `src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
-still waits in it; a session switch does the same. It
+still waits in it; a session switch does the same. A renewal or a switch whose token a later one has
+replaced leaves the reconnect to that one. The reconnect
 flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
