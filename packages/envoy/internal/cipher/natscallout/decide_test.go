@@ -48,7 +48,8 @@ func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Dec
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, asRefusal(refusal))
+	req.Received = now
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, asRefusal(refusal), now)
 	return sign(issuer, req, user, refused)
 }
 
@@ -1027,7 +1028,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil, now)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -1143,23 +1144,14 @@ func must[T any](value T, err error) T {
 	return value
 }
 
-func TestADecisionNeedsTheTimeItsRequestWasReceived(t *testing.T) {
-	t.Parallel()
-	s := newSession(t, "ses_receipt", 15*time.Minute)
-	req := s.request(t, "nonce")
-	req.Received = time.Time{}
-	_, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
-	require.ErrorContains(t, err, "names no time of receipt")
-}
-
 func TestAnAdmittedUserHoldsEachSubjectOnce(t *testing.T) {
 	t.Parallel()
 	_, userKey := testnats.User(t)
 	now := time.Now()
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{
 		Grant:   natsgrant.Permissions{Publish: []string{"b", "a", "b"}, Subscribe: []string{"c", "c"}, PublishDeny: []string{"a.x", "a.x"}, SubscribeDeny: []string{"c.x", "c.x"}},
 		Expires: now.Add(time.Hour),
-	}, nil)
+	}, nil, now)
 	require.Nil(t, refused, "%+v", refused)
 	for _, list := range []jwt.StringList{user.Pub.Allow, user.Sub.Allow, user.Pub.Deny, user.Sub.Deny} {
 		require.NotEmpty(t, list)

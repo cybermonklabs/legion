@@ -36,10 +36,11 @@ func TestEarlyFamilyCallout(t *testing.T) {
 	_, userKey := testnats.User(t)
 	issue := func(t *testing.T, deps Deps, services []config.NATSService, req Request) []string {
 		t.Helper()
+		req.Received = now
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err)
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now)
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}

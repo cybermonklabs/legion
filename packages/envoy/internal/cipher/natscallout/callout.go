@@ -419,7 +419,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	default:
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, a.level, req, received.now, decision, refused)
+	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now())
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -498,7 +498,7 @@ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgran
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, received time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, decision Decision, refused *Refusal, now time.Time) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -509,7 +509,10 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires, live := loginEnd(req.IssuedAt, received, decision.Expires)
+	if !decision.Expires.After(now) {
+		return nil, refuse(labelTokenNotLive, "the login has no time left")
+	}
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
