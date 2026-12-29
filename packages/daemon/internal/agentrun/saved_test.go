@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -337,6 +338,119 @@ func TestReportCountsForItsOwnTurnOnly(t *testing.T) {
 				}
 				if len(ends[2].Saved) != 0 || len(r.prompts()) != 4 {
 					t.Fatalf("the work of the third turn is lost: the report of the first one, %s, counts for it (%q), so it gets no other try, and the prompts are %q", key, ends[2].Saved, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+type slowEar struct {
+	agentrun.Program
+	hears chan struct{}
+}
+
+func (p *slowEar) Update(update acpclient.Update) agentrun.Signal {
+	<-p.hears
+	return p.Program.Update(update)
+}
+
+func (p *slowEar) Extension(method string, params json.RawMessage) agentrun.Signal {
+	<-p.hears
+	return p.Program.Extension(method, params)
+}
+
+func TestReportCountsForTheTurnOfTheProgramThatCameBeforeAPrompt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		dies    bool
+		play    func(r *rig, key *string) agentruntest.Outcome
+		reasons []launcherwire.EndReason
+	}{
+		"and the program died before it took the prompt": {
+			dies:    true,
+			reasons: []launcherwire.EndReason{launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonInterrupted},
+		},
+		"and the turn of the prompt failed": {
+			play:    func(*rig, *string) agentruntest.Outcome { return agentruntest.Overloaded() },
+			reasons: []launcherwire.EndReason{launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted},
+		},
+		"and the turn of the prompt saved a report too": {
+			play: func(r *rig, key *string) agentruntest.Outcome {
+				*key = r.save(report())
+				return agentruntest.Outcome{}
+			},
+			reasons: []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				ear := &slowEar{hears: make(chan struct{})}
+				close(ear.hears)
+				r.wrap = func(inner agentrun.Program) agentrun.Program {
+					ear.Program = inner
+					return ear
+				}
+				var first, own, prompted string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "Earlier work.":
+						first = r.save(report())
+					case "Do it.":
+						return tc.play(r, &prompted)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				finish := make(chan struct{})
+				ear.hears = make(chan struct{})
+				go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Until(finish)
+					own = r.save(report())
+					outcome := agentruntest.Outcome{}
+					if tc.dies {
+						outcome.Then = func(turn *agentruntest.Turn) agentruntest.Outcome {
+							synctest.Wait()
+							r.host.die()
+							return turn.Hold()
+						}
+					}
+					return outcome
+				})
+				synctest.Wait()
+				r.turn("m1", "Do it.")
+				if len(r.prompts()) != 2 {
+					t.Fatal("no prompt is on its way while the program works in its own turn, so this test shows nothing")
+				}
+				close(ear.hears)
+				synctest.Wait()
+				close(finish)
+				if tc.dies {
+					if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+						t.Fatal(err)
+					}
+				} else {
+					pass(time.Hour)
+					if len(tc.reasons) >= len(r.daemon.ends()) {
+						r.turn("m2", "The next work.").next()
+						pass(time.Second)
+					}
+				}
+				wantReasons(t, r, append([]launcherwire.EndReason{launcherwire.EndReasonCompleted}, tc.reasons...)...)
+				var got [][]string
+				for _, end := range r.daemon.ends() {
+					got = append(got, slices.Clip(end.Saved))
+				}
+				want := [][]string{{first}, nil, {own}, nil}
+				if prompted != "" {
+					want[1] = []string{prompted}
+				}
+				if !slices.EqualFunc(got, want, slices.Equal) {
+					t.Fatalf("a report counts for another turn than the one that saved it: the ends have the keys %q, want %q for the earlier turn, the prompted one, the program's own and the last one", got, want)
 				}
 			})
 		})

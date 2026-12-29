@@ -282,6 +282,13 @@ func (r *runner) saveEnd(t *turn) error {
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
+	for _, later := range r.queue {
+		if later.counted {
+			later.keys = slices.Concat(later.keys, t.keys)
+			slices.Sort(later.keys)
+			later.keys = slices.Compact(later.keys)
+		}
+	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
 	if end.Reason == launcherwire.EndReasonFailed {

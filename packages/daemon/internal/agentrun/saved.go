@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,11 @@ func (r *runner) count(t *turn) error {
 		return nil
 	}
 	keys, err := r.savedKeys()
+	for _, before := range append(slices.Clone(r.queue), r.turn) {
+		if before != nil && before.counted {
+			keys = slices.DeleteFunc(keys, func(key string) bool { return slices.Contains(before.keys, key) && !r.journal.Given(key) })
+		}
+	}
 	t.keys, t.counted = keys, err == nil
 	return err
 }

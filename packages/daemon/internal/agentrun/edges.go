@@ -123,8 +123,8 @@ type State struct {
 // the oldest end first, and the next one only after that. An end comes only when each report and wait
 // that its turn saved has its final answer. Two kinds of them hold no end back: a wait for which
 // DeclareWait returned ErrWaitNotTaken, and a file that cannot be read. Their keys stand in the end.
-// The keys of an end are the keys that are there when the turn is over and that no earlier end has. When
-// such a file is gone later, its key stays in the end and holds nothing back.
+// An end has the keys that are there when its turn is over, without those of the turns that were over
+// before. When such a file is gone later, its key stays in the end and holds nothing back.
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
 //
