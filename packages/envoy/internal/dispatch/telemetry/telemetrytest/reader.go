@@ -219,6 +219,7 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	if s.reader.binary == "" {
 		t.Fatal("start the store's reader: neither TELEMETRY_READER_BIN nor TELEMETRY_READER_RUNFILE names a Redpanda Connect; the nats_event_store service of the test's bazel target gives one")
 	}
+	s.grantWriter(t)
 	s.reader.starts++
 	// A new store may have removed the directory of a reader this store kept (stopKeptReaders).
 	if err := os.MkdirAll(s.reader.dir, 0o750); err != nil {
