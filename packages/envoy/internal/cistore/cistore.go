@@ -1120,6 +1120,35 @@ func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 	return runs
 }
 
+// ShortSuite is a completed check suite that holds a head short of the runs GitHub counts in it
+// (HeadRecord.ShortFirstAttempts): its id, GitHub's count of its runs (latest_check_runs_count), and
+// how many of those runs the record holds.
+type ShortSuite struct {
+	ID      string
+	Counted int
+	Held    int
+}
+
+// ShortFirstAttempts names each completed check suite whose first attempt holds the head short of
+// the runs GitHub counts in it (suiteGaps), sorted by id. GitHub can list a job's check run some
+// time after the suite completed, so a read of the head can write fewer runs than the suite counts;
+// a later read lists the rest. A suite short in a later attempt is ShortReruns', whose runs a read
+// of the run's jobs places. A head whose check runs have not all ended, or that a suite holds, has
+// none.
+func (r HeadRecord) ShortFirstAttempts(verdictApp string) []ShortSuite {
+	if !readyButSuites(r.state) {
+		return nil
+	}
+	var short []ShortSuite
+	runs := suiteRuns(r.state, verdictApp)
+	for _, gap := range suiteGaps(r.state, verdictApp) {
+		if gap.reason == heldSuiteShort && gap.attempt <= 1 {
+			short = append(short, ShortSuite{ID: gap.suite, Counted: r.state.Suites[gap.suite].LatestRuns, Held: heldInAttempt(r.state, gap.suite, 1, runs[gap.suite])})
+		}
+	}
+	return short
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
 // and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out

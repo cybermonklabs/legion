@@ -242,11 +242,17 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 		if err != nil {
 			continue
 		}
+		// Each page of the list waits the pace, as every other request of the read does (pace).
+		seen := 0
+		r.pace(ctx, c)
 		err = r.GitHub.ListWorkflowRunJobs(ctx, head.owner, head.repo, run, runJobsPerPage, nil, func(body []byte) (int, int, error) {
 			c.restRequests++
 			jobs, total, err := delivery.DecodeJobsPage(body)
 			for _, job := range jobs {
 				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
+			}
+			if seen += len(jobs); err == nil && seen < total {
+				r.pace(ctx, c)
 			}
 			return len(jobs), total, err
 		})

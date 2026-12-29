@@ -87,6 +87,17 @@ const (
 	// once the request is gone.
 	verifyForget = time.Hour
 
+	// readShortTries is how many reads more a read request costs where the read leaves its head
+	// short of a completed suite's runs in the suite's first attempt (readShortAgain): GitHub can
+	// list a job's check run some time after the suite completed, and the reads at 1, 2 and 4
+	// minutes after the first (verifyRetryAfter) find it then. A head still short after them is
+	// left to the listener's asks.
+	readShortTries = 3
+	// readShortForget is how long the verify loop remembers the reads more it spent on a head that
+	// stays short (readShort), after the last of them: past the 6 hours the listener asks for such a
+	// head after its last event, so each of those asks costs one read.
+	readShortForget = 24 * time.Hour
+
 	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
 	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
 	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
@@ -362,14 +373,21 @@ func (r *Reconciler) listReadRequests(ctx context.Context, writer Writer) []cont
 	return reads
 }
 
-// forgetVerifyFailures drops every failed head whose last failure is verifyForget old.
+// forgetVerifyFailures drops every failed head whose last failure is verifyForget old, and every
+// head left short (readShort) whose last read is readShortForget old.
 func (r *Reconciler) forgetVerifyFailures() {
-	cutoff := r.clock().Add(-verifyForget)
+	now := r.clock()
+	cutoff := now.Add(-verifyForget)
 	for _, failures := range []map[string]verifyFailure{r.verifyFailed, r.readFailed} {
 		for key, failed := range failures {
 			if failed.at.Before(cutoff) {
 				delete(failures, key)
 			}
+		}
+	}
+	for key, tries := range r.readShort {
+		if tries.at.Before(now.Add(-readShortForget)) {
+			delete(r.readShort, key)
 		}
 	}
 }
@@ -392,9 +410,12 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 }
 
 // answer answers the verify requests (answerVerify) and then the read requests in turn (read),
-// until the pass's end or a limit on the App's budget.
+// until the pass's end or a limit on the App's budget. Every request to GitHub of the pass but its
+// first waits the pace after the one before (pace, counts.calledBefore), whichever request it
+// answers.
 func (r *Reconciler) answer(ctx, pass context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
 	ctx = githubrate.WithCaller(ctx, VerifyCaller)
+	r.verifyPassCalls = 0
 	goOn := func() bool {
 		return pass.Err() == nil && r.limited(pass, githubapp.AppScope) == nil && pass.Err() == nil
 	}
@@ -803,7 +824,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	} else {
 		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
 	}
-	var c counts
+	c := counts{paced: true, calledBefore: r.verifyPassCalls > 0}
+	defer func() { r.verifyPassCalls += c.restRequests }()
 	// The answer is written under the same lock as what GitHub answered (readRequested), once no
 	// check suite of the head holds it (judgeSuites). now was read before the GitHub read, so a read
 	// judged past a suite's quiet time began after it ended. The run ids are kept before the answer
@@ -1156,7 +1178,9 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 // longer installed on, gives up nothing: no read served the due the request stands for, so it waits
 // out the backoff and is read once access is back. Only a failed list of a re-run's jobs spends
 // that list's tries (verifyFailure.jobsFailures), so a request GitHub refused a token first still
-// reads the list rerunJobsTries times before passing it over.
+// reads the list rerunJobsTries times before passing it over. A read that leaves its head short of
+// a completed suite's runs in the suite's first attempt keeps the request for a read again on the
+// backoff (readShortAgain).
 func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) (goOn bool) {
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
@@ -1172,6 +1196,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		failed, held = verifyFailure{}, false
 	}
 	if held && now.Before(failed.retryAt) {
+		return true
+	}
+	if short, held := r.readShort[key]; held && now.Before(short.retryAt) {
 		return true
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
@@ -1209,9 +1236,10 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		r.doneReading(ctx, writer, request)
 		return true
 	}
-	var c counts
+	c := counts{paced: true, calledBefore: r.verifyPassCalls > 0}
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobsFailures+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
+	r.verifyPassCalls += c.restRequests
 	if !read.stopped && read.err == nil {
 		decided = true
 		delete(r.readFailed, key)
@@ -1230,8 +1258,8 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	r.readRequestsRead.Add(1)
-	r.doneReading(ctx, writer, request)
 	if read.changed {
+		r.doneReading(ctx, writer, request)
 		r.Logger.Info("ci verify wrote nothing of a held head it read: its pull request moved on while GitHub answered",
 			append(fields, "requests", c.restRequests)...)
 		return true
@@ -1239,6 +1267,52 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	// Its requests are on this line too: a process that answers read requests and runs no pass
 	// writes no pass line to count them on.
 	r.Logger.Info("ci verify read a held head from GitHub", append(fields, "requests", c.restRequests)...)
+	if !r.readShortAgain(writer, head, key, now, fields) {
+		r.doneReading(ctx, writer, request)
+	}
+	return true
+}
+
+// readShortAgain answers whether a read request whose read wrote its head stays in the bucket for a
+// read again: where the record after the write holds the head short of a completed suite's runs in
+// the suite's first attempt (cistore.HeadRecord.ShortFirstAttempts), as when GitHub lists a job's
+// check run some time after the suite completed. Such a head is read again on the backoff
+// (verifyRetryAfter, or VerifyEvery), with no webhook between, up to readShortTries reads more. A
+// head still short after them is logged with what each suite lacks, and left to the listener's
+// asks, which go on on the doubling wait for 6 hours after its last event (cistore's
+// readAsk.next): its request is deleted. The reads more are counted by head, whatever request they
+// answer, and forgotten readShortForget after the last read (forgetVerifyFailures), so each later
+// ask costs one read. A head no longer short forgets them at once. A record that cannot be read
+// back keeps nothing: the request is deleted, and the listener asks again.
+func (r *Reconciler) readShortAgain(writer Writer, head contracts.CIHead, key string, now time.Time, fields []any) bool {
+	record, err := writer.ReadHeadFromLeader(head.Owner, head.Repo, head.Number, head.SHA)
+	if err != nil {
+		r.Logger.Warn("ci verify did not read back the record of a held head it read; it leaves the head to the listener's asks", append(fields, "error", err)...)
+		return false
+	}
+	short := record.ShortFirstAttempts(r.VerdictAppID)
+	if len(short) == 0 {
+		delete(r.readShort, key)
+		return false
+	}
+	suites := make([]string, 0, len(short))
+	for _, suite := range short {
+		suites = append(suites, fmt.Sprintf("suite %s holds %d of %d runs", suite.ID, suite.Held, suite.Counted))
+	}
+	tries := r.readShort[key]
+	tries.at = now
+	if tries.failures >= readShortTries {
+		remember(&r.readShort, key, tries)
+		r.Logger.Warn("ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks",
+			append(fields, "reads_again", tries.failures, "suites", suites)...)
+		return false
+	}
+	tries.failures++
+	retry := r.every(verifyRetryAfter(tries.failures))
+	tries.retryAt = now.Add(retry)
+	remember(&r.readShort, key, tries)
+	r.Logger.Info("ci verify read a head GitHub lists short of a suite's runs; it reads the head again",
+		append(fields, "reads_again", tries.failures, "retry_in", retry.String(), "suites", suites)...)
 	return true
 }
 
