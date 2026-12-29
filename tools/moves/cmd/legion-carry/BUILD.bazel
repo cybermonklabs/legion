@@ -3,7 +3,8 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load(":native_clock.bzl", "native_clock_carried")
 load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
-load(":native_clock_inputs_test.bzl", "native_clock_inputs_test")
+load(":native_clock_carried_test.bzl", "go_module_repos_test", "name_go_modules_test")
+load(":native_clock_carry_inputs_test.bzl", "native_clock_carry_inputs_test")
 load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS")
 
 JJ_PATCH_TESTS = ["TestPatchConflictJJ"]
@@ -159,8 +160,8 @@ native_clock_carried(
     test = ":legion-carry_test_inner",
 )
 
-native_clock_inputs_test(
-    name = "native_clock_inputs_test",
+native_clock_carry_inputs_test(
+    name = "native_clock_carry_inputs_test",
     size = "small",
     programs = [
         ":legion-carry",
@@ -241,6 +242,16 @@ build_test(
     timeout = "short",
     tags = ["deadline:60"],
     targets = _NATIVE_CLOCK_BUILDS,
+)
+
+go_module_repos_test(
+    name = "go_module_repos_test",
+    size = "small",
+)
+
+name_go_modules_test(
+    name = "name_go_modules_test",
+    size = "small",
 )
 
 genquery(

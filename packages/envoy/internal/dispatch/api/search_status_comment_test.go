@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -137,11 +138,11 @@ func TestSearchStatusCommentSQLMatchesSharedProjection(t *testing.T) {
 				} {
 					t.Run(writing.name, func(t *testing.T) {
 						ctx := withHeldViewer(t.Context(), viewing.viewer)
-						if got := projectStatusComment(ctx, writing.author, body); got != writing.want {
+						if got := shownCommentBody(ctx, writing.author, body); got != writing.want {
 							t.Errorf("Go comment projection of %q = %q, want %q", body, got, writing.want)
 						}
 						var got string
-						if err := database.Pool.QueryRow(t.Context(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+						if err := database.Pool.QueryRow(t.Context(), `select `+refs.StatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
 							body, writing.author, access.VisibilityArgument(viewing.viewer)).Scan(&got); err != nil {
 							t.Fatal(err)
 						}
@@ -347,8 +348,8 @@ func TestSearchStatusCommentHasABoundedVerbosePlan(t *testing.T) {
 	}
 	var plan []byte
 	if err := tx.QueryRow(ctx, `explain (verbose, format json)
-		select `+searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", "$1"))+`
-		  from public.comments c where `+searchStatusCommentAuthorSQL("c.author"),
+		select `+searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", "$1"))+`
+		  from public.comments c where `+refs.StatusCommentAuthorSQL("c.author"),
 		access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&plan); err != nil {
 		t.Fatalf("explain the visible text of a generated comment: %v", err)
 	}
@@ -418,7 +419,7 @@ func TestStatusCommentSearchHasAnIndexForGeneratedCandidates(t *testing.T) {
 		var raw []byte
 		if err := tx.QueryRow(ctx, `explain (format json)
 			select c.id, c.body from public.comments c
-			where `+extra+searchStatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
+			where `+extra+refs.StatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		found := false

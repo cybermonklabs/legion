@@ -33,7 +33,7 @@ type indexedRevision struct {
 func (s *issueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.IssueTreeNode, allowance int) error {
 	if node.Kind == "comment" {
 		for _, author := range node.Author {
-			node.Text = projectStatusComment(ctx, author, node.Text)
+			node.Text = shownCommentBody(ctx, author, node.Text)
 		}
 	}
 	if !s.trees {

@@ -19,7 +19,7 @@ func TestAReenteredChildKeepsItsOwnPriority(t *testing.T) {
 	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
 		Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1, Priority: record.P1}
 	seedAt(t, pool, child, phase.Implementing)
-	child.Status = "todo"
+	child.Status, child.TodoMoveSeq = "todo", child.LastDispatchSeq
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.ReenterChild(ctx, tx, child, RecordedFact(child))
@@ -58,7 +58,7 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
 			Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1, Resolved: inherited}
 		seedAt(t, pool, child, phase.Implementing)
-		child.Status = "todo"
+		child.Status, child.TodoMoveSeq = "todo", child.LastDispatchSeq
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.ReenterChild(ctx, tx, child, RecordedFact(child))
