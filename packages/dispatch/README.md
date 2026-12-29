@@ -358,6 +358,12 @@ paths it reads from `web/test-reads.bzl`. For example, run
 The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
 `bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
+One build action, `:web_unit_closure_index`, reads the shared web sources
+(`:web_unit_closure_srcs`) and writes them and each module's imports to two files. Each group's
+own action takes those two files and its tests, walks its tests and preloads, and checks each
+module's reads by path against `web/test-reads.bzl`. An edit to a test runs only its group's
+action. An edit to a shared file runs the index and every group's action again, and a group whose
+files come out the same keeps its test's key.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsgo -b --clean`, then builds them with `tsgo -b` over `tsconfig.json`: the app

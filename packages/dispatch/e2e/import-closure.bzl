@@ -21,13 +21,19 @@ offers. A group's test key holds its directory's contents, not every file the ac
 to a shared module none of the group's files import runs the action again, which writes the same
 directory, and the test's key stays as it was.
 
-e2e_import_closure walks one root set alone. With stack "none", the roots are web unit tests and
-their preloads. The action also walks workspace package exports and copies the files listed in
-web/test-reads.bzl for each module.
+Web unit shards (web-test-shards.bzl) are split the same way. One e2e_unit_closure_index action
+reads the shared web sources and writes them and each shared module's imports, with every answer its
+walk took from the shared files: what it read, looked for, and listed under a directory a dynamic
+reader declares (web/test-reads.bzl), and the files the module reads by path. Each shard's
+e2e_group_closure (stack "none") takes those two files and its own tests, walks its tests and
+preloads, and takes a shared module's imports from the index when none of its tests is a file that
+walk read, looked for or listed. It checks every module's reads by path against the files declared
+for that module in web/test-reads.bzl and its own closure, and copies the closure and the declared
+files into its directory.
 
-With stack "runtime", the action checks that the rig's runtime imports and declared by-path
-reads are in its input set. The original files stay at their ordinary runfiles paths so the
-rig can start the shell launcher and resolve package imports from its copied checkout.
+e2e_import_closure checks that the rig's runtime imports and declared by-path reads are in its
+input set. The original files stay at their ordinary runfiles paths so the rig can start the shell
+launcher and resolve package imports from its copied checkout.
 """
 
 def _reads(ctx, files):
@@ -59,15 +65,14 @@ def _walk(ctx, request, inputs, outputs, progress_message, mnemonic = "E2eImport
 def _e2e_import_closure_impl(ctx):
     files = {file.short_path: file for file in ctx.files.srcs + ctx.files.specs}
     reads = _reads(ctx, files)
-    directory = ctx.attr.directory or ctx.label.package
+    directory = ctx.label.package
     prefix = directory + "/"
     specs = []
     for file in ctx.files.specs:
         if not file.short_path.startswith(prefix):
             fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, directory))
         specs.append(file.short_path[len(prefix):])
-    runtime_only = ctx.attr.stack == "runtime"
-    out = ctx.actions.declare_file(ctx.label.name + ".validated") if runtime_only else ctx.actions.declare_directory(ctx.label.name)
+    out = ctx.actions.declare_file(ctx.label.name + ".validated")
     request = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(request, json.encode({
         "directory": directory,
@@ -75,20 +80,13 @@ def _e2e_import_closure_impl(ctx):
         "out": out.path,
         "reads": reads,
         "specs": specs,
-        "stack": ctx.attr.stack,
-        "roots": ctx.attr.roots,
-        "workspaces": ctx.attr.workspaces,
-        "unit_reads": ctx.attr.unit_reads,
-        "dynamic_readers": ctx.attr.dynamic_readers,
     }))
     _walk(ctx, request, files.values(), [out], "Walking the imports of %{label}")
-    if runtime_only:
-        inputs = depset(files.values())
-        return [
-            DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
-            OutputGroupInfo(_validation = depset([out])),
-        ]
-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+    inputs = depset(files.values())
+    return [
+        DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
+        OutputGroupInfo(_validation = depset([out])),
+    ]
 
 _WALK_ATTRS = {
     "_bun": attr.label(
@@ -114,45 +112,31 @@ _WALK_ATTRS = {
 e2e_import_closure = rule(
     implementation = _e2e_import_closure_impl,
     attrs = _WALK_ATTRS | {
-        "directory": attr.string(
-            doc = "The directory, from the root, that holds the specs; this package's when empty.",
-        ),
         "reads": attr.label_keyed_string_dict(
             allow_files = True,
-            doc = "Each file or target a module reads by path, and the modules that read it, from the directory, separated by spaces.",
+            doc = "Each file or target a module reads by path, and the modules that read it, from the package, separated by spaces.",
         ),
-        "roots": attr.string_list(doc = "Web unit preloads, as paths from the package or workspace module specifiers."),
-        "workspaces": attr.string_dict(doc = "Unit-mode workspace package names and their directories from the root."),
-        "unit_reads": attr.string_list_dict(doc = "Unit-mode readers and their paths relative to the package. A trailing slash declares a directory."),
-        "dynamic_readers": attr.string_list(doc = "Unit-mode readers whose computed paths are accounted for in their declaration or at their caller."),
         "specs": attr.label_list(
             allow_files = [".ts", ".tsx"],
             mandatory = True,
-            doc = "The roots: web unit tests, or the rig's runtime modules; files under the directory.",
+            doc = "The rig's runtime modules, files under the package.",
         ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
             doc = "Every file an import may name: the walk reads these and the specs, and no other file.",
         ),
-        "stack": attr.string(
-            mandatory = True,
-            values = [
-                "none",
-                "runtime",
-            ],
-            doc = "Web unit mode, or runtime import validation without a copied directory.",
-        ),
     },
-    doc = "A web unit shard's import closure and the files it reads, copied into one directory, or a runtime import check.",
+    doc = "A check that the rig's runtime imports and declared by-path reads are among its files.",
 )
 
 E2eClosureIndexInfo = provider(
-    doc = "The import index and the sources file that an e2e_closure_index target writes.",
+    doc = "The import index and the sources file that an e2e_closure_index or e2e_unit_closure_index target writes.",
     fields = {
-        "directory": "The package, from the root, whose e2e/tsconfig.json the walks read.",
+        "directory": "The package, from the root, whose e2e/tsconfig.json the walks read, or whose web unit tests the walks start from.",
         "index": "Each shared module's imports and the files its walk read or looked for, as JSON.",
         "sources": "Each shared file's mode and bytes, as JSON.",
+        "unit": "True for a web unit index (e2e_unit_closure_index), whose groups have stack none.",
     },
 )
 
@@ -174,7 +158,7 @@ def _e2e_closure_index_impl(ctx):
     _walk(ctx, request, files.values(), [index, sources], "Indexing the imports of %{label}", "E2eClosureIndex")
     return [
         DefaultInfo(files = depset([index, sources])),
-        E2eClosureIndexInfo(directory = ctx.label.package, index = index, sources = sources),
+        E2eClosureIndexInfo(directory = ctx.label.package, index = index, sources = sources, unit = False),
     ]
 
 e2e_closure_index = rule(
@@ -193,8 +177,49 @@ e2e_closure_index = rule(
     doc = "The imports of every shared module and the shared files, written once for every browser spec group's walk.",
 )
 
+def _e2e_unit_closure_index_impl(ctx):
+    files = {file.short_path: file for file in ctx.files.srcs}
+    index = ctx.actions.declare_file(ctx.label.name + ".json")
+    sources = ctx.actions.declare_file(ctx.label.name + ".sources.json")
+    request = ctx.actions.declare_file(ctx.label.name + ".request.json")
+    ctx.actions.write(request, json.encode({
+        "directory": ctx.label.package,
+        "files": {path: file.path for path, file in files.items()},
+        "index": index.path,
+        "sources": sources.path,
+        "unit": {
+            "dynamic_readers": ctx.attr.dynamic_readers,
+            "roots": ctx.attr.roots,
+            "unit_reads": ctx.attr.unit_reads,
+            "workspaces": ctx.attr.workspaces,
+        },
+    }))
+    _walk(ctx, request, files.values(), [index, sources], "Indexing the imports of %{label}", "E2eClosureIndex")
+    return [
+        DefaultInfo(files = depset([index, sources])),
+        E2eClosureIndexInfo(directory = ctx.label.package, index = index, sources = sources, unit = True),
+    ]
+
+e2e_unit_closure_index = rule(
+    implementation = _e2e_unit_closure_index_impl,
+    attrs = _WALK_ATTRS | {
+        "dynamic_readers": attr.string_list(doc = "Readers whose computed paths are accounted for in their declaration or at their caller."),
+        "roots": attr.string_list(doc = "Web unit preloads, as paths from the package or workspace module specifiers."),
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file an import or a read may name beside a shard's own tests.",
+        ),
+        "unit_reads": attr.string_list_dict(doc = "Readers and their paths relative to the package. A trailing slash declares a directory."),
+        "workspaces": attr.string_dict(doc = "Workspace package names and their directories from the root."),
+    },
+    doc = "The imports of every shared web module and the shared files, written once for every web unit shard's walk.",
+)
+
 def _e2e_group_closure_impl(ctx):
     shared = ctx.attr.index[E2eClosureIndexInfo]
+    if shared.unit != (ctx.attr.stack == "none"):
+        fail("%s: stack %s does not match the index %s" % (ctx.label, ctx.attr.stack, ctx.attr.index.label))
     prefix = shared.directory + "/"
     specs = []
     for file in ctx.files.specs:
@@ -220,21 +245,22 @@ e2e_group_closure = rule(
         "index": attr.label(
             mandatory = True,
             providers = [E2eClosureIndexInfo],
-            doc = "The e2e_closure_index of the shared sources.",
+            doc = "The e2e_closure_index of the shared sources, or the e2e_unit_closure_index for stack none.",
         ),
         "specs": attr.label_list(
             allow_files = [".ts", ".tsx"],
             mandatory = True,
-            doc = "The group's specs, in order, files under the index's package.",
+            doc = "The group's specs, in order, or the shard's web unit tests; files under the index's package.",
         ),
         "stack": attr.string(
             mandatory = True,
             values = [
+                "none",
                 "real",
                 "stub",
             ],
-            doc = "The processes the specs run against: the real stack or the stub server.",
+            doc = "The processes the specs run against: the real stack or the stub server; none for web unit tests.",
         ),
     },
-    doc = "A browser spec group's import closure and the files it reads, copied into one directory named as the target.",
+    doc = "A browser spec group's or a web unit shard's import closure and the files it reads, copied into one directory named as the target.",
 )

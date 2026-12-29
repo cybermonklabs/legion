@@ -1,7 +1,7 @@
 """Dispatch web tests: one Bun target per directory, over their declared import and file inputs."""
 
 load("//bazel/bun:defs.bzl", "bun_test")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_group_closure", "e2e_unit_closure_index")
 load(":web/test-reads.bzl", "WEB_DYNAMIC_READERS", "WEB_READS", "WEB_WIDE_READS")
 
 _CONFIG = [
@@ -14,15 +14,12 @@ _CONFIG = [
     "web/tsconfig.test.json",
 ]
 
-def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = []):
-    """Run only the named files, with the closure copied at its workspace paths."""
-    closure = name + "_closure"
-    e2e_import_closure(
-        name = closure,
+def web_unit_closure_index(name, srcs):
+    """Index the imports of the shared web sources, srcs, once for every shard's closure."""
+    e2e_unit_closure_index(
+        name = name,
         testonly = True,
         srcs = srcs,
-        specs = files,
-        stack = "none",
         roots = [
             "web/src/__tests__/register-dom.ts",
             "web/src/__tests__/setup.ts",
@@ -39,6 +36,17 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
         dynamic_readers = WEB_DYNAMIC_READERS,
         unit_reads = WEB_READS,
     )
+
+def web_test_shard(name, files, index, tags = [], size = "medium", bun_args = []):
+    """Run only the named files, with the closure copied at its workspace paths."""
+    closure = name + "_closure"
+    e2e_group_closure(
+        name = closure,
+        testonly = True,
+        index = index,
+        specs = files,
+        stack = "none",
+    )
     bun_test(
         name = name,
         size = size,
@@ -50,7 +58,7 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
         tags = tags,
     )
 
-def web_test_shards(name, files, srcs, small = []):
+def web_test_shards(name, files, index, small = []):
     """Each file runs once; keep source-tree scans apart from their directory's other tests."""
     wide = sorted(WEB_WIDE_READS.keys())
     unknown = [file for file in wide if file not in files]
@@ -71,7 +79,7 @@ def web_test_shards(name, files, srcs, small = []):
         web_test_shard(
             name = target,
             files = sorted(tests),
-            srcs = srcs,
+            index = index,
             tags = ["cpu:4", "resources:memory:2800"],
             size = "small" if directory in small else "medium",
         )
@@ -79,7 +87,7 @@ def web_test_shards(name, files, srcs, small = []):
     web_test_shard(
         name = "bun_test_web_wide",
         files = wide,
-        srcs = srcs,
+        index = index,
         tags = ["cpu:4", "resources:memory:2800"],
     )
     native.test_suite(name = name, tests = sorted(labels + [":bun_test_web_wide"]))

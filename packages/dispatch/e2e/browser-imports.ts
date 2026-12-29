@@ -558,108 +558,10 @@ export function harnessModules(e2e: string): string[] {
 
 export interface ClosureRequest {
   readonly directory: string;
-  readonly stack: "none" | "runtime";
   readonly specs: readonly string[];
   readonly reads: Readonly<Record<string, readonly string[]>>;
-  readonly roots?: readonly string[];
-  readonly workspaces?: Readonly<Record<string, string>>;
-  readonly unit_reads?: Readonly<Record<string, readonly string[]>>;
-  readonly dynamic_readers?: readonly string[];
   readonly files: Readonly<Record<string, string>>;
   readonly out: string;
-}
-
-function webUnitInputs(
-  request: ClosureRequest,
-  root: string,
-  packageDir: string,
-  read: Read
-): string[] {
-  const workspaces = new Map(
-    Object.entries(request.workspaces ?? {}).map(([name, dir]) => [name, join(root, dir)])
-  );
-  const declared = request.unit_reads ?? {};
-  const dynamic = new Set(request.dynamic_readers);
-  const candidates = Object.keys(request.files).sort();
-  const contentsOf = (directory: string) => {
-    const prefix = directory ? `${directory}/` : "";
-    return candidates.filter((name) => name.startsWith(prefix));
-  };
-  const unit: UnitWalk = {
-    workspaces,
-    computedImports(path) {
-      const module = relative(packageDir, path);
-      if (!dynamic.has(module)) return [];
-      return (declared[module] ?? []).flatMap((named) => {
-        const name = relative(root, resolve(packageDir, named));
-        const files = named.endsWith("/")
-          ? contentsOf(name)
-          : Object.hasOwn(request.files, name)
-            ? [name]
-            : [];
-        return files
-          .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
-          .map((file) => `./${relative(dirname(path), join(root, file))}`);
-      });
-    },
-  };
-  const roots = [
-    ...request.specs.map((spec) => join(packageDir, spec)),
-    ...(request.roots ?? []).flatMap((preload) => {
-      if (!preload.startsWith("@")) return [join(packageDir, preload)];
-      const workspace = workspaces.get(workspaceName(preload));
-      if (workspace === undefined) throw new Error(`No workspace declared for preload ${preload}`);
-      return [...workspaceModule(preload, workspace, read)];
-    }),
-  ];
-  const closure = moduleClosure(roots, read, new Map(), () => bundler, unit);
-  const inputs = new Set(closure.map((file) => relative(root, file)));
-  const imported = new Set(inputs);
-  const errors: string[] = [];
-  for (const path of closure) {
-    const module = relative(packageDir, path);
-    const paths = declared[module];
-    const files = new Set<string>();
-    for (const pathRead of paths ?? []) {
-      const name = relative(root, resolve(packageDir, pathRead));
-      const matching = pathRead.endsWith("/")
-        ? contentsOf(name)
-        : Object.hasOwn(request.files, name)
-          ? [name]
-          : [];
-      if (!matching.length) errors.push(`${module}: declared input ${pathRead} matches no file`);
-      for (const file of matching) files.add(file);
-    }
-    if (/\.(?:[cm]?[jt]sx?)$/.test(path)) {
-      const source = read(path);
-      if (source !== undefined && MAY_READ_FILES.test(source)) {
-        if (paths === undefined) {
-          errors.push(`${module}: declare its filesystem or process inputs in web/test-reads.bzl`);
-        }
-        for (const found of fileReads(ts, source, path, packageDir, workspaces)) {
-          if ("unresolved" in found) {
-            if (!dynamic.has(module)) errors.push(`${module}: cannot resolve ${found.unresolved}`);
-            continue;
-          }
-          const name = relative(root, found.path);
-          if (name.startsWith("../")) continue;
-          if (found.listing) {
-            const required = contentsOf(name);
-            const missing = required.filter((entry) => !files.has(entry));
-            if (required.length === 0 || missing.length > 0) {
-              const needed = missing.length ? missing.join(", ") : "declared directory contents";
-              errors.push(`${module}: listing ${name} needs ${needed}`);
-            }
-          } else if (!files.has(name) && !imported.has(name)) {
-            errors.push(`${module}: ${name} is not among its declared reads or imports`);
-          }
-        }
-      }
-    }
-    for (const file of files) inputs.add(file);
-  }
-  if (errors.length > 0) throw new Error(`Web unit inputs:\n  ${errors.join("\n  ")}`);
-  return [...inputs].sort();
 }
 
 function closureInputs(
@@ -676,15 +578,14 @@ function closureInputs(
   return [...inputs].sort();
 }
 
-export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
+export function runtimeInputs(request: ClosureRequest, root: string, read: Read): string[] {
   const packageDir = join(root, request.directory);
-  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
   const specs = request.specs.map((spec) => join(packageDir, spec));
   const closure = moduleClosure(specs, read, undefined, undefined, undefined, true);
   return closureInputs(closure, request.reads, root, packageDir);
 }
 
-function writeGroupInputs(request: ClosureRequest, root: string): string[] {
+function writeRuntimeInputs(request: ClosureRequest, root: string): void {
   const sources = new Map<string, string | undefined>();
   const read: Read = (path) => {
     const name = relative(root, path);
@@ -694,18 +595,160 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
     }
     return sources.get(name);
   };
-  const inputs = groupInputs(request, root, read);
+  const inputs = runtimeInputs(request, root, read);
   for (const path of inputs) {
-    const file = request.files[path];
-    if (file === undefined)
+    if (request.files[path] === undefined)
       throw new Error(`${path} is read by the closure but is no input of the action`);
-    if (request.stack === "runtime") continue;
-    const target = join(root, request.out, path);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(root, file), target);
   }
-  if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
-  return inputs;
+  writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
+}
+
+const UNIT_MODULE = /\.(?:[cm]?[jt]sx?)$/;
+
+export interface UnitConfig {
+  readonly roots: readonly string[];
+  readonly workspaces: Readonly<Record<string, string>>;
+  readonly unit_reads: Readonly<Record<string, readonly string[]>>;
+  readonly dynamic_readers: readonly string[];
+}
+
+// The names of the files a web unit walk sees. Besides reading a file, the walk asks whether a name
+// is among them and which of them are under a directory.
+interface UnitView {
+  has(name: string): boolean;
+  contentsOf(directory: string): string[];
+}
+
+function unitView(names: Iterable<string>): UnitView {
+  const sorted = [...new Set(names)].sort();
+  const known = new Set(sorted);
+  return {
+    has: (name) => known.has(name),
+    contentsOf(directory) {
+      const prefix = directory ? `${directory}/` : "";
+      return sorted.filter((name) => name.startsWith(prefix));
+    },
+  };
+}
+
+function unitWalk(config: UnitConfig, root: string, packageDir: string, view: UnitView): UnitWalk {
+  const dynamic = new Set(config.dynamic_readers);
+  return {
+    workspaces: new Map(
+      Object.entries(config.workspaces).map(([name, dir]) => [name, join(root, dir)])
+    ),
+    computedImports(path) {
+      const module = relative(packageDir, path);
+      if (!dynamic.has(module)) return [];
+      return (config.unit_reads[module] ?? []).flatMap((named) => {
+        const name = relative(root, resolve(packageDir, named));
+        const files = named.endsWith("/") ? view.contentsOf(name) : view.has(name) ? [name] : [];
+        return files
+          .filter((file) => UNIT_MODULE.test(file) && !file.endsWith(".d.ts"))
+          .map((file) => `./${relative(dirname(path), join(root, file))}`);
+      });
+    },
+  };
+}
+
+// A module's reads by path, from the root. A read outside the root is left out: the check skips it.
+export type UnitRead =
+  | { readonly name: string; readonly listing: boolean }
+  | { readonly unresolved: string };
+
+function unitReads(
+  path: string,
+  source: string,
+  root: string,
+  packageDir: string,
+  workspaces: ReadonlyMap<string, string>
+): UnitRead[] | undefined {
+  if (!MAY_READ_FILES.test(source)) return undefined;
+  const reads: UnitRead[] = [];
+  for (const found of fileReads(ts, source, path, packageDir, workspaces)) {
+    if ("unresolved" in found) {
+      reads.push({ unresolved: found.unresolved });
+      continue;
+    }
+    const name = relative(root, found.path);
+    if (!name.startsWith("../")) reads.push({ name, listing: found.listing });
+  }
+  return reads;
+}
+
+type ReadsOf = (
+  path: string,
+  workspaces: ReadonlyMap<string, string>
+) => readonly UnitRead[] | undefined;
+
+// A web unit shard's inputs: the closure of its tests and preloads, and the files its modules read by
+// path. Each read must be declared in web/test-reads.bzl or be one of the closure's own files.
+function unitInputs(
+  config: UnitConfig,
+  specs: readonly string[],
+  root: string,
+  packageDir: string,
+  read: Read,
+  view: UnitView,
+  cache: ImportCache,
+  readsOf: ReadsOf
+): string[] {
+  const walk = unitWalk(config, root, packageDir, view);
+  const declared = config.unit_reads;
+  const dynamic = new Set(config.dynamic_readers);
+  const roots = [
+    ...specs.map((spec) => join(packageDir, spec)),
+    ...config.roots.flatMap((preload) => {
+      if (!preload.startsWith("@")) return [join(packageDir, preload)];
+      const workspace = walk.workspaces.get(workspaceName(preload));
+      if (workspace === undefined) throw new Error(`No workspace declared for preload ${preload}`);
+      return [...workspaceModule(preload, workspace, read)];
+    }),
+  ];
+  const closure = moduleClosure(roots, read, cache, () => bundler, walk);
+  const inputs = new Set(closure.map((file) => relative(root, file)));
+  const imported = new Set(inputs);
+  const errors: string[] = [];
+  for (const path of closure) {
+    const module = relative(packageDir, path);
+    const paths = declared[module];
+    const files = new Set<string>();
+    for (const pathRead of paths ?? []) {
+      const name = relative(root, resolve(packageDir, pathRead));
+      const matching = pathRead.endsWith("/")
+        ? view.contentsOf(name)
+        : view.has(name)
+          ? [name]
+          : [];
+      if (!matching.length) errors.push(`${module}: declared input ${pathRead} matches no file`);
+      for (const file of matching) files.add(file);
+    }
+    const reads = UNIT_MODULE.test(path) ? readsOf(path, walk.workspaces) : undefined;
+    if (reads !== undefined) {
+      if (paths === undefined) {
+        errors.push(`${module}: declare its filesystem or process inputs in web/test-reads.bzl`);
+      }
+      for (const found of reads) {
+        if ("unresolved" in found) {
+          if (!dynamic.has(module)) errors.push(`${module}: cannot resolve ${found.unresolved}`);
+          continue;
+        }
+        if (found.listing) {
+          const required = view.contentsOf(found.name);
+          const missing = required.filter((entry) => !files.has(entry));
+          if (required.length === 0 || missing.length > 0) {
+            const needed = missing.length ? missing.join(", ") : "declared directory contents";
+            errors.push(`${module}: listing ${found.name} needs ${needed}`);
+          }
+        } else if (!files.has(found.name) && !imported.has(found.name)) {
+          errors.push(`${module}: ${found.name} is not among its declared reads or imports`);
+        }
+      }
+    }
+    for (const file of files) inputs.add(file);
+  }
+  if (errors.length > 0) throw new Error(`Web unit inputs:\n  ${errors.join("\n  ")}`);
+  return [...inputs].sort();
 }
 
 const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
@@ -720,6 +763,34 @@ const CACHE_FREE_RESOLUTION = new Set([
 ]);
 
 const ROOT = "<root>";
+
+// A probe above the root counts how deep the sandbox sits, and no file of a group is there.
+const underRoot = (name: string) => name !== ".." && !name.startsWith("../");
+
+function sharedReader(root: string, files: Readonly<Record<string, string>>): Read {
+  const texts = new Map<string, string | undefined>();
+  return (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const file = files[name];
+      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return texts.get(name);
+  };
+}
+
+function writeSources(files: Readonly<Record<string, string>>, root: string, out: string): void {
+  const sources: Record<string, readonly [number, string | null]> = {};
+  for (const [name, file] of Object.entries(files)) {
+    const path = join(root, file);
+    const stat = statSync(path);
+    sources[name] = [
+      stat.mode & 0o7777,
+      stat.isDirectory() ? null : readFileSync(path).toString("base64"),
+    ];
+  }
+  writeFileSync(join(root, out), JSON.stringify(sources));
+}
 
 function listingKey(root: string, ...scanned: unknown[]): string {
   return JSON.stringify(scanned, (_, value) =>
@@ -773,15 +844,7 @@ export interface IndexRequest {
 export function writeIndex(request: IndexRequest, root: string): void {
   const packageDir = join(root, request.directory);
   const e2e = join(packageDir, "e2e");
-  const texts = new Map<string, string | undefined>();
-  const read: Read = (path) => {
-    const name = relative(root, path);
-    if (!texts.has(name)) {
-      const file = request.files[name];
-      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
-    }
-    return texts.get(name);
-  };
+  const read = sharedReader(root, request.files);
   const listings: Record<string, string[]> = {};
   const shared = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
     const found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
@@ -809,7 +872,7 @@ export function writeIndex(request: IndexRequest, root: string): void {
       // A package import looks for node_modules in every directory up to /, so the probes above the
       // root count how deep the sandbox sits. No spec is there, and a group action whose index
       // differs between sandboxes misses its cache: keep only the probes under the root.
-      probes: names(trace.probes).filter((probe) => probe !== ".." && !probe.startsWith("../")),
+      probes: names(trace.probes).filter(underRoot),
     };
   }
   const index: ClosureIndex = {
@@ -821,25 +884,151 @@ export function writeIndex(request: IndexRequest, root: string): void {
     modules,
   };
   writeFileSync(join(root, request.index), JSON.stringify(index));
-  const sources: Record<string, readonly [number, string | null]> = {};
-  for (const [name, file] of Object.entries(request.files)) {
-    const path = join(root, file);
-    const stat = statSync(path);
-    sources[name] = [
-      stat.mode & 0o7777,
-      stat.isDirectory() ? null : readFileSync(path).toString("base64"),
-    ];
-  }
-  writeFileSync(join(root, request.sources), JSON.stringify(sources));
+  writeSources(request.files, root, request.sources);
 }
 
-export interface GroupRequest {
+export interface UnitIndexEntry {
+  readonly direct: readonly string[];
+  readonly probes: readonly string[];
+  // The directories, as name prefixes, whose contents the walk took.
+  readonly listed: readonly string[];
+  // The module's reads by path, when its source may read files.
+  readonly reads?: readonly UnitRead[];
+}
+
+export interface UnitIndex {
+  readonly directory: string;
+  readonly unit: UnitConfig;
+  readonly modules: Readonly<Record<string, UnitIndexEntry>>;
+}
+
+export interface UnitIndexRequest {
+  readonly directory: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly unit: UnitConfig;
+  readonly index: string;
+  readonly sources: string;
+}
+
+// Each shared module's imports in a web unit walk over the shared files alone, with the answers that
+// a shard's files can change. A shard sees the shared files and its own tests, which are not shared:
+// every file the walk read is the same for every shard, so the imports hold for a shard when none of
+// its tests is a file the walk looked for and did not find, or is under a directory it listed.
+export function writeUnitIndex(request: UnitIndexRequest, root: string): void {
+  const packageDir = join(root, request.directory);
+  const read = sharedReader(root, request.files);
+  const shared = unitView(Object.keys(request.files));
+  let trace: (Trace & { readonly listed: Set<string> }) | undefined;
+  const view: UnitView = {
+    has(name) {
+      const found = shared.has(name);
+      if (trace) (found ? trace.touched : trace.probes).add(join(root, name));
+      return found;
+    },
+    contentsOf(directory) {
+      trace?.listed.add(directory ? `${directory}/` : "");
+      return shared.contentsOf(directory);
+    },
+  };
+  const walk = unitWalk(request.unit, root, packageDir, view);
+  const names = (paths: Iterable<string>) => [...paths].map((file) => relative(root, file));
+  const modules: Record<string, UnitIndexEntry> = {};
+  for (const name of Object.keys(request.files).sort()) {
+    if (!UNIT_MODULE.test(name)) continue;
+    const path = join(root, name);
+    const current = {
+      touched: new Set<string>(),
+      probes: new Set<string>(),
+      listed: new Set<string>(),
+    };
+    trace = current;
+    let direct: string[];
+    try {
+      direct = directImports(path, traced(read, current), () => bundler, walk, true);
+    } catch {
+      continue;
+    } finally {
+      trace = undefined;
+    }
+    const source = read(path);
+    const reads =
+      source === undefined ? undefined : unitReads(path, source, root, packageDir, walk.workspaces);
+    modules[name] = {
+      direct: names(direct),
+      probes: names(current.probes).filter(underRoot),
+      listed: [...current.listed].filter(underRoot),
+      ...(reads === undefined ? {} : { reads }),
+    };
+  }
+  const index: UnitIndex = { directory: request.directory, unit: request.unit, modules };
+  writeFileSync(join(root, request.index), JSON.stringify(index));
+  writeSources(request.files, root, request.sources);
+}
+
+interface GroupFields {
   readonly index: string;
   readonly sources: string;
   readonly specs: readonly string[];
   readonly spec_files: Readonly<Record<string, string>>;
-  readonly stack: Stack;
   readonly out: string;
+}
+
+export interface GroupRequest extends GroupFields {
+  readonly stack: Stack;
+}
+
+export interface UnitGroupRequest extends GroupFields {
+  readonly stack: "none";
+}
+
+// A group reads its own specs from their files and every other file from the sources file.
+function groupReader(
+  root: string,
+  sources: Sources,
+  specFiles: Readonly<Record<string, string>>,
+  own: (name: string) => boolean
+): Read {
+  const texts = new Map<string, string | undefined>();
+  return (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const shared = sources[name];
+      if (!own(name) && shared?.[1] === null)
+        throw new Error(`EISDIR: illegal operation on a directory, read '${name}'`);
+      texts.set(
+        name,
+        own(name)
+          ? readFileSync(join(root, specFiles[name]), "utf8")
+          : shared && Buffer.from(shared[1] ?? "", "base64").toString("utf8")
+      );
+    }
+    return texts.get(name);
+  };
+}
+
+function copyGroup(
+  paths: readonly string[],
+  root: string,
+  out: string,
+  sources: Sources,
+  specFiles: Readonly<Record<string, string>>,
+  own: (name: string) => boolean
+): void {
+  for (const path of paths) {
+    const shared = sources[path];
+    if (!own(path) && shared === undefined)
+      throw new Error(`${path} is read by the closure but is no input of the action`);
+    const target = join(root, out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    if (own(path)) {
+      copyFileSync(join(root, specFiles[path]), target);
+    } else if (shared !== undefined) {
+      if (shared[1] === null)
+        throw new Error(`${path} is a directory read by path; the closure copies only files`);
+      writeFileSync(target, Buffer.from(shared[1], "base64"));
+      chmodSync(target, shared[0]);
+    }
+  }
 }
 
 export function writeGroup(request: GroupRequest, root: string): void {
@@ -849,22 +1038,7 @@ export function writeGroup(request: GroupRequest, root: string): void {
   const e2e = join(packageDir, "e2e");
   const readFiles = new Set(index.read_files);
   const own = (name: string) => request.spec_files[name] !== undefined && !readFiles.has(name);
-  const texts = new Map<string, string | undefined>();
-  const read: Read = (path) => {
-    const name = relative(root, path);
-    if (!texts.has(name)) {
-      const shared = sources[name];
-      if (!own(name) && shared?.[1] === null)
-        throw new Error(`EISDIR: illegal operation on a directory, read '${name}'`);
-      texts.set(
-        name,
-        own(name)
-          ? readFileSync(join(root, request.spec_files[name]), "utf8")
-          : shared && Buffer.from(shared[1] ?? "", "base64").toString("utf8")
-      );
-    }
-    return texts.get(name);
-  };
+  const read = groupReader(root, sources, request.spec_files, own);
   const group = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
     const key = listingKey(root, directory, extensions, excludes, includes, depth);
     const shared = index.listings[key];
@@ -910,21 +1084,64 @@ export function writeGroup(request: GroupRequest, root: string): void {
     cache,
     group.optionsOf
   );
-  for (const path of closureInputs(closure, index.reads, root, packageDir)) {
-    const shared = sources[path];
-    if (!own(path) && shared === undefined)
-      throw new Error(`${path} is read by the closure but is no input of the action`);
-    const target = join(root, request.out, path);
-    mkdirSync(dirname(target), { recursive: true });
-    if (own(path)) {
-      copyFileSync(join(root, request.spec_files[path]), target);
-    } else if (shared !== undefined) {
-      if (shared[1] === null)
-        throw new Error(`${path} is a directory read by path; the closure copies only files`);
-      writeFileSync(target, Buffer.from(shared[1], "base64"));
-      chmodSync(target, shared[0]);
-    }
-  }
+  copyGroup(
+    closureInputs(closure, index.reads, root, packageDir),
+    root,
+    request.out,
+    sources,
+    request.spec_files,
+    own
+  );
+}
+
+// A web unit shard's walk over its own tests and the shared files. A shared module takes its imports
+// from the index when none of the shard's own tests is a file that module's walk looked for and did
+// not find, or is under a directory it listed, and its reads by path from the index. The shard checks
+// every read against its own files.
+export function writeUnitGroup(request: UnitGroupRequest, root: string): void {
+  const index = JSON.parse(readFileSync(join(root, request.index), "utf8")) as UnitIndex;
+  if (index.unit === undefined) throw new Error(`${request.index} is not a web unit index`);
+  const sources = JSON.parse(readFileSync(join(root, request.sources), "utf8")) as Sources;
+  const packageDir = join(root, index.directory);
+  const own = (name: string) =>
+    request.spec_files[name] !== undefined && sources[name] === undefined;
+  const read = groupReader(root, sources, request.spec_files, own);
+  const ownNames = Object.keys(request.spec_files).filter(own);
+  const walked = new Map<string, string[]>();
+  const cache: ImportCache = {
+    get(path) {
+      const found = walked.get(path);
+      if (found !== undefined) return found;
+      const entry = index.modules[relative(root, path)];
+      if (
+        entry === undefined ||
+        entry.probes.some(own) ||
+        entry.listed.some((prefix) => ownNames.some((name) => name.startsWith(prefix)))
+      )
+        return undefined;
+      return entry.direct.map((name) => join(root, name));
+    },
+    set(path, direct) {
+      walked.set(path, direct);
+    },
+  };
+  const readsOf: ReadsOf = (path, workspaces) => {
+    const entry = index.modules[relative(root, path)];
+    if (entry !== undefined) return entry.reads;
+    const source = read(path);
+    return source === undefined ? undefined : unitReads(path, source, root, packageDir, workspaces);
+  };
+  const inputs = unitInputs(
+    index.unit,
+    request.specs,
+    root,
+    packageDir,
+    read,
+    unitView([...Object.keys(sources), ...ownNames]),
+    cache,
+    readsOf
+  );
+  copyGroup(inputs, root, request.out, sources, request.spec_files, own);
 }
 
 if (import.meta.main) {
@@ -933,9 +1150,14 @@ if (import.meta.main) {
   const request = JSON.parse(readFileSync(requestPath, "utf8")) as
     | ClosureRequest
     | IndexRequest
-    | GroupRequest;
-  if ("sources" in request && "index" in request && "files" in request)
+    | UnitIndexRequest
+    | GroupRequest
+    | UnitGroupRequest;
+  if ("unit" in request) writeUnitIndex(request, process.cwd());
+  else if ("sources" in request && "index" in request && "files" in request)
     writeIndex(request, process.cwd());
-  else if ("sources" in request) writeGroup(request, process.cwd());
-  else writeGroupInputs(request, process.cwd());
+  else if ("sources" in request) {
+    if (request.stack === "none") writeUnitGroup(request, process.cwd());
+    else writeGroup(request, process.cwd());
+  } else writeRuntimeInputs(request, process.cwd());
 }
