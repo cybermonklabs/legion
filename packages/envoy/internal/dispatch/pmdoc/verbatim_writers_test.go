@@ -25,7 +25,7 @@ var spliceWriterFields = map[string][]string{
 	"callout":     {BlockIDAttr, "kind", "title"},
 	"ask":         {BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"},
 	"requirement": {BlockIDAttr, "about", "base", "kind", "removes", "supports", "under"},
-	"plan_task":   {BlockIDAttr, "attests", "docs", "issue", "merges", "needs", "owner", "parent", "pull_request", "serves", "size", "skills", "steps", "workspace"},
+	"plan_task":   {BlockIDAttr, "agent", "attests", "docs", "fixes_defect", "issue", "merges", "model", "needs", "owner", "parent", "pull_request", "role", "serves", "size", "skills", "steps", "workspace"},
 	"check":       {BlockIDAttr, "base", "branches", "ci_check", "ci_repo", "job", "negative_control", "procedure", "program", "removes", "run", "runner", "selector", "serves", "statement", "subject", "surface", "time_limit", "when"},
 	"decision":    {BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"},
 	"reading":     {BlockIDAttr}, "plan_role": {BlockIDAttr, "model", "type"},
@@ -80,7 +80,12 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 	for owner, attributes := range spliceWriterFields {
 		for _, attribute := range append([]string{""}, attributes...) {
 			fields++
-			for _, value := range []string{"\n~~~\n[x]: u\n- a", "~note", "`note", "`\n~~~", "~`", "https://example.com/probe"} {
+			planTaskString := owner == "plan_task" && (attribute == "role" || attribute == "agent" || attribute == "model" || attribute == "fixes_defect")
+			values := []string{"\n~~~\n[x]: u\n- a", "~note", "`note", "`\n~~~", "~`", "https://example.com/probe"}
+			if planTaskString {
+				values = append(values, "", "plain-value", "\"&<>\r\n\t\\ café 中文")
+			}
+			for _, value := range values {
 				block, ok := spliceWriterProbe(owner, attribute, value)
 				if !ok {
 					continue
@@ -92,9 +97,15 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 				if flag && VerbatimTextCause(block, false) == "" {
 					t.Errorf("%s.%s holding %q has no writer flag", owner, attribute, value)
 				}
+				if planTaskString && VerbatimTextCause(block, false) != "" {
+					t.Errorf("escaped plan_task.%s holding %q is flagged as verbatim text", attribute, value)
+				}
 				doc := blocksAlone([]*Node{paragraph("intro"), block, paragraph("sentinel")})
 				markdown, _, _, err := RenderWithLayout(doc)
 				if err != nil {
+					if planTaskString {
+						t.Errorf("plan_task.%s holding valid string %q does not render: %v", attribute, value, err)
+					}
 					continue
 				}
 				rendered++
@@ -108,6 +119,13 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 				last := whole.Children[len(whole.Children)-1]
 				if !flag && (last.Type != "paragraph" || TextContent(last) != "sentinel") {
 					t.Errorf("unlisted verbatim writer %s.%s swallowed its follower", owner, attribute)
+				}
+				if planTaskString {
+					if len(whole.Children) != 3 || whole.Children[1].Type != "plan_task" {
+						t.Errorf("plan_task.%s holding %q changed its block boundaries", attribute, value)
+					} else if got := whole.Children[1].Attrs.Block[attribute]; got != value {
+						t.Errorf("plan_task.%s reads back as %#v, want %q", attribute, got, value)
+					}
 				}
 			}
 		}
