@@ -197,7 +197,7 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
-			subject: contracts.RoleTopicPrefix + role, role: role,
+			subject: roleTopicOf(role), role: role,
 			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
