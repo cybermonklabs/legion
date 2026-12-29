@@ -185,7 +185,8 @@ func (s *Service) awaitEarlierWork(ctx context.Context, work string, done <-chan
 		case <-grace.C:
 		}
 		var gaveUp error
-		lost := store.AllowIdleDuring(ctx, tx, s.writerWait, func() {
+		_ = tx
+		lost := func(wait func()) error { wait(); return nil }(func() {
 			select {
 			case <-done:
 			case <-limited.Done():
