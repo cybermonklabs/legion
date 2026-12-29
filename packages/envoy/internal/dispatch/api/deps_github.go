@@ -23,7 +23,8 @@ type githubDeps struct {
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
 	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
 	// refreshes and revokes nothing.
-	GitHubOAuth *githuboauth.Client
+	GitHubOAuth          *githuboauth.Client
+	invalidateGitHubHead func(repository, head string, number int)
 }
 
 type GitHubDepsInput struct {
@@ -42,6 +43,8 @@ type GitHubDepsInput struct {
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate        *githubrate.Counter
 	GitHubConditional *githubapp.ConditionalReads
+	// InvalidateGitHubHead expires the proxy's cache on a local database notification.
+	InvalidateGitHubHead func(repository, head string, number int)
 }
 
 func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, error) {
@@ -72,7 +75,10 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, er
 	if database != nil && !input.GitHubTokenKeys.Empty() {
 		connections = store.NewGitHubConnections(database.Pool, input.GitHubTokenKeys)
 	}
-	return githubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
+	return githubDeps{
+		GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections,
+		GitHubOAuth: input.GitHubOAuth, invalidateGitHubHead: input.InvalidateGitHubHead,
+	}, nil
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.

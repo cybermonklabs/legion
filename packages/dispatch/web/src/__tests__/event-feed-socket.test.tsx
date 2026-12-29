@@ -429,22 +429,18 @@ test("check.state_changed refreshes the matching pull request and its current ch
   const client = newClient({ staleTime: Infinity });
   let head = PULL_HEAD;
   let conclusion: string | null = null;
-  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (path === "repos/Acme/Widgets/pulls/7") {
       return Response.json({ head: { sha: head }, state: "open", title: "Ship the header" });
     }
     if (path.startsWith("repos/Acme/Widgets/commits/")) {
-      const answer =
-        path.includes(NEXT_PULL_HEAD) && init?.headers?.["Cache-Control"] !== "no-cache"
-          ? "failure"
-          : conclusion;
       return Response.json({
         check_runs: [
           {
             id: 1,
             name: "build",
-            status: answer === null ? "in_progress" : "completed",
-            conclusion: answer,
+            status: conclusion === null ? "in_progress" : "completed",
+            conclusion,
           },
         ],
       });
@@ -494,7 +490,7 @@ test("check.state_changed refreshes the matching pull request and its current ch
     ]);
     expect(
       githubRest.mock.calls.slice(1).map(([, init]) => init?.headers?.["Cache-Control"])
-    ).toEqual(["no-cache", "no-cache"]);
+    ).toEqual([undefined, undefined]);
     expect(card.getByText("checks: success")).toBeDefined();
   } finally {
     view.unmount();
@@ -518,7 +514,7 @@ test.each([
     const pull = { head: { sha: NEXT_PULL_HEAD }, state: "open", title: "Ship the header" };
     const githubRest = spyOn(api, "githubRest")
       .mockReturnValueOnce(heldPull.promise)
-      .mockImplementation(async (path, init) => {
+      .mockImplementation(async (path) => {
         if (path === pullPath) return Response.json(pull);
         if (path === checkPath) {
           return Response.json({
@@ -527,7 +523,7 @@ test.each([
                 id: 1,
                 name: "build",
                 status: "completed",
-                conclusion: init?.headers?.["Cache-Control"] === "no-cache" ? "success" : "failure",
+                conclusion: "success",
               },
             ],
           });
@@ -562,8 +558,8 @@ test.each([
       await advance(1_200);
       const reads = checkListReads().map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
       const pair = [
-        [checkPath, "no-cache"],
-        [workflowPath, "no-cache"],
+        [checkPath, undefined],
+        [workflowPath, undefined],
       ];
       expect(reads).toEqual(flushedBeforeReply ? pair : [...pair, ...pair]);
       expect(within(view.container).getByText("checks: success")).toBeDefined();

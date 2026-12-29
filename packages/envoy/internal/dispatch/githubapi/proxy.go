@@ -210,6 +210,32 @@ func revalidateCache(header http.Header) bool {
 	return false
 }
 
+// InvalidateHead expires a head's proxy lists and, for a numbered notice, its pull reads.
+// The cache keeps validators for the next conditional read. A read started before the notice
+// can still answer its original callers, but cannot put its answer back in the cache.
+func InvalidateHead(repository, head string, number int) {
+	foldedHead := strings.ToLower(head)
+	proxyResponses.invalidate(func(target string) bool {
+		path, rawQuery, _ := strings.Cut(strings.TrimPrefix(target, "/"), "?")
+		match := readable.FindStringSubmatch(path)
+		if match == nil || !strings.EqualFold(match[1]+"/"+match[2], repository) {
+			return false
+		}
+		switch {
+		case match[checksGroup] != "":
+			return strings.HasPrefix(foldedHead, strings.ToLower(match[checksGroup]))
+		case match[runsGroup] != "":
+			values, err := url.ParseQuery(rawQuery)
+			return err == nil && strings.EqualFold(values.Get(workflowRunsCommit), head)
+		case number > 0 && (match[referenceGroup] == "pulls" || match[referenceGroup] == "issues"):
+			readNumber, err := strconv.Atoi(path[strings.LastIndexByte(path, '/')+1:])
+			return err == nil && readNumber == number
+		default:
+			return false
+		}
+	})
+}
+
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {

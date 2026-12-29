@@ -252,13 +252,17 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    api.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
-		DeliveryDepsInput:  opts.DeliveryDepsInput,
-		IdentityDepsInput:  opts.IdentityDepsInput,
-		AgentsDepsInput:    opts.AgentsDepsInput,
-		PostsDepsInput:     opts.PostsDepsInput,
-		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
+		GitHubDepsInput: api.GitHubDepsInput{
+			App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
+			GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate,
+			GitHubConditional: opts.GitHubConditional, InvalidateGitHubHead: githubapi.InvalidateHead,
+		},
+		DeliveryDepsInput: opts.DeliveryDepsInput,
+		IdentityDepsInput: opts.IdentityDepsInput,
+		AgentsDepsInput:   opts.AgentsDepsInput,
+		PostsDepsInput:    opts.PostsDepsInput,
+		ProjectsDepsInput: opts.ProjectsDepsInput,
+		GraphDepsInput:    api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

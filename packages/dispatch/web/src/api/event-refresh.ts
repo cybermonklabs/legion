@@ -1954,11 +1954,20 @@ export function githubHeadChangeTargets(
   ) return [];
   const refs = [{ repo, number }];
   expectPulls(client, refs, state === undefined ? { head } : { head, state });
+  const checks: RefreshTarget = {
+    queryKey: ["github-link-checks"],
+    match: pullRequestLinkMatch(refs, head),
+  };
+  if (state !== undefined) return [...pullRequestCardTargets(repo, number), checks];
+  const linkMatches = pullRequestLinkMatch(refs);
   return [
-    ...(state === undefined
-      ? [{ queryKey: ["github-link"], match: pullRequestLinkMatch(refs) }]
-      : pullRequestCardTargets(repo, number)),
-    { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
+    {
+      queryKey: ["github-link"],
+      match: (query) =>
+        linkMatches(query) &&
+        client.getQueryData<{ head?: { sha?: string } }>(query.queryKey)?.head?.sha !== head,
+    },
+    checks,
   ];
 }
 

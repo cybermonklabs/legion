@@ -7,14 +7,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const githubHeadNoticeChannel = "dispatch_github_head_changed"
 const githubHeadNoticeWait = 10 * time.Second
+const githubHeadVerdictLimit = 2048
 
 type githubHeadKey struct{ repo, head string }
 
@@ -38,10 +42,22 @@ func (head visibleGitHubHead) visibleTo(caller model.Actor) bool {
 }
 
 type githubHeadNotices struct {
-	server *server
-	mu     sync.Mutex
-	queued map[githubHeadKey]*githubHeadBatch
-	feeds  map[chan []visibleGitHubHead]struct{}
+	server   *server
+	mu       sync.Mutex
+	queued   map[githubHeadKey]*githubHeadBatch
+	feeds    map[chan []visibleGitHubHead]struct{}
+	verdicts map[githubHeadKey]sentGitHubCIVerdict
+	sent     uint64
+}
+
+type githubCIVerdict struct {
+	verdict string
+	whole   bool
+}
+
+type sentGitHubCIVerdict struct {
+	githubCIVerdict
+	order uint64
 }
 
 func (notices *githubHeadNotices) subscribe() (<-chan []visibleGitHubHead, func()) {
@@ -59,6 +75,74 @@ func (notices *githubHeadNotices) subscribe() (<-chan []visibleGitHubHead, func(
 	}
 }
 
+func githubCardCIVerdict(record cievents.Head) githubCIVerdict {
+	view := record.Checks()
+	suites := make(map[int64]cievents.Suite, len(view.Suites))
+	for _, suite := range view.Suites {
+		suites[suite.ID] = suite
+	}
+	type checkIdentity struct {
+		name, path, event string
+		app, suite        int64
+	}
+	latest := make(map[checkIdentity]cievidence.CheckRun)
+	for _, run := range view.Runs {
+		key := checkIdentity{name: run.Name}
+		suite := suites[run.CheckSuiteID]
+		switch {
+		case suite.Workflow != nil:
+			if suite.NewestAttempt > 1 && view.Placed[run.ID] != suite.NewestAttempt {
+				continue
+			}
+			switch suite.Workflow.Event {
+			case "deployment", "deployment_status", "pull_request", "pull_request_review", "pull_request_target", "push":
+				key.path, key.event = suite.Workflow.Path, suite.Workflow.Event
+			default:
+				continue
+			}
+		case run.CheckSuiteID != 0 && (run.AppID == 0 || run.AppID == cichecks.GitHubActionsAppID):
+			key.suite = run.CheckSuiteID
+		default:
+			key.app = run.AppID
+		}
+		if newest, ok := latest[key]; !ok || run.ID > newest.ID {
+			latest[key] = run
+		}
+	}
+	result := githubCIVerdict{whole: view.Known && view.Whole()}
+	for _, run := range latest {
+		switch run.Conclusion {
+		case cievidence.ConclusionActionRequired, cievidence.ConclusionCancelled, cievidence.ConclusionFailure, cievidence.ConclusionTimedOut:
+			result.verdict = "failure"
+			return result
+		}
+		if run.Conclusion == "" || run.Status != "completed" {
+			result.verdict = "pending"
+		} else if result.verdict == "" {
+			result.verdict = "success"
+		}
+	}
+	return result
+}
+
+func (notices *githubHeadNotices) rememberVerdict(key githubHeadKey, verdict githubCIVerdict) {
+	if notices.verdicts == nil {
+		notices.verdicts = make(map[githubHeadKey]sentGitHubCIVerdict)
+	}
+	if _, held := notices.verdicts[key]; !held && len(notices.verdicts) >= githubHeadVerdictLimit {
+		var oldestKey githubHeadKey
+		oldestOrder := notices.sent
+		for stored, last := range notices.verdicts {
+			if last.order <= oldestOrder {
+				oldestKey, oldestOrder = stored, last.order
+			}
+		}
+		delete(notices.verdicts, oldestKey)
+	}
+	notices.sent++
+	notices.verdicts[key] = sentGitHubCIVerdict{githubCIVerdict: verdict, order: notices.sent}
+}
+
 func (notices *githubHeadNotices) changed(payload string) {
 	var change struct {
 		Repo   string `json:"repo"`
@@ -69,6 +153,9 @@ func (notices *githubHeadNotices) changed(payload string) {
 		return
 	}
 	key := githubHeadKey{change.Repo, change.Head}
+	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {
+		invalidate(key.repo, key.head, change.Number)
+	}
 	notices.mu.Lock()
 	defer notices.mu.Unlock()
 	if len(notices.feeds) == 0 {
@@ -101,7 +188,7 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	delete(notices.queued, key)
 	needed := len(notices.feeds) != 0
 	notices.mu.Unlock()
-	if !needed {
+	if !needed || batch == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(notices.server.lifetime, 5*time.Second)
@@ -114,8 +201,38 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	if len(heads) == 0 {
 		return
 	}
+	var verdict githubCIVerdict
+	var haveVerdict bool
+	if batch.ci {
+		record, err := cievents.Read(ctx, notices.server.deps.Store.Pool, key.repo, key.head)
+		if err != nil {
+			notices.server.log().Warn("dispatch: read CI verdict for GitHub head change", "error", err)
+		} else {
+			verdict, haveVerdict = githubCardCIVerdict(record), true
+		}
+	}
 	notices.mu.Lock()
 	defer notices.mu.Unlock()
+	if haveVerdict {
+		previous, remembered := notices.verdicts[key]
+		if remembered && previous.verdict == verdict.verdict && (previous.whole || !verdict.whole) {
+			previous.whole = verdict.whole
+			notices.verdicts[key] = previous
+			heads = slices.DeleteFunc(heads, func(head visibleGitHubHead) bool { return head.frame.State == "" })
+		} else if len(notices.feeds) != 0 {
+			notices.rememberVerdict(key, verdict)
+		}
+	}
+	if len(heads) == 0 {
+		return
+	}
+	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {
+		for _, head := range heads {
+			if head.frame.Repo != key.repo {
+				invalidate(head.frame.Repo, key.head, 0)
+			}
+		}
+	}
 	for feed := range notices.feeds {
 		select {
 		case feed <- heads:

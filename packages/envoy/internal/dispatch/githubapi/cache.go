@@ -148,6 +148,11 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.pending[key] != pending {
+		pending.answer, pending.err = proxyRead{proxyResponse: answer}, err
+		close(pending.done)
+		return
+	}
 	if err == nil && answer.status == http.StatusOK && stales != nil && (held == nil || !bytes.Equal(held.body, answer.body)) {
 		for _, element := range c.entries {
 			if entry := element.Value.(*cachedResponse); entry.key.client == key.client && stales(entry.key.path) {
@@ -196,6 +201,21 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	pending.answer, pending.err = result, err
 	delete(c.pending, key)
 	close(pending.done)
+}
+
+func (c *responseCache) invalidate(matches func(string) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, element := range c.entries {
+		if matches(key.path) {
+			element.Value.(*cachedResponse).stale = true
+		}
+	}
+	for key := range c.pending {
+		if matches(key.path) {
+			delete(c.pending, key)
+		}
+	}
 }
 
 func (c *responseCache) remove(element *list.Element) {

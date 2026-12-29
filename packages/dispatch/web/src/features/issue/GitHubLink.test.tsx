@@ -117,7 +117,7 @@ test("a pull request's checks read from two sources are read again from GitHub a
       .map(([, init]) => init?.headers);
     const revalidate = { "Cache-Control": "no-cache" };
     const pinned = { ...revalidate, "X-Dispatch-Source": "github" };
-    expect(headers).toEqual([revalidate, revalidate, pinned, pinned]);
+    expect(headers).toEqual([{}, {}, pinned, pinned]);
   } finally {
     view.unmount();
     githubRest.mockRestore();
