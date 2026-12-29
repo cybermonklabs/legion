@@ -101,6 +101,7 @@ type listenerDeliveryHandlerConfig struct {
 	now                        func() time.Time
 	clock                      clock.Clock
 	keptScanMax                int
+	placeAge                   time.Duration
 	keptDrainMax               int
 }
 
