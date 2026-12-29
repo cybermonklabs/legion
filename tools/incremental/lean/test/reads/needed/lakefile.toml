@@ -1,0 +1,10 @@
+name = "needed"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["-L@OUTSIDE@", "-lfoo", "-Wl,-rpath,@OUTSIDE@"]
+
+[[lean_lib]]
+name = "X"

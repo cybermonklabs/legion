@@ -36,6 +36,13 @@ unless Lake's tree has it too: Lake leaves some files of an earlier build.
   loads the native code of `D`. `D` gets `precompileModules`, then its library becomes a plain shared library (two roots)
   and a plug-in again (one root), then it loses `precompileModules`.
 
+From case 17 on, the projects of `reads/` run native code that reads files which no argument of `lean` names: a file that
+a library needs, a header or a library that an argument of the C compiler or of the linker names, a library that a loaded
+one needs in turn, a C compiler that is a script, and a C compiler that is replaced while a step runs. Each project is
+built from nothing, and then each change comes after the one before it, with the units that have to run and those that
+have to be kept. After each change the tree is held against a build from nothing, as from case 9. `--only-reads` runs
+these alone, which is how they are run with an older `leanplug`: each case that says a unit has to run then fails.
+
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
 others run there.
@@ -156,6 +163,8 @@ class Builds:
             "LAKE_ARTIFACT_CACHE": "false",
             "LAKESIDE": str(self.bin / "lakeside"),
         }
+        # variables of one project's builds, beside those
+        self.extra = {}
 
     def start(self):
         shutil.rmtree(self.work, ignore_errors=True)
@@ -179,7 +188,7 @@ class Builds:
     def run(self, command, log, tree, who, check=True):
         """The output and how long it took. A command that fails ends the test where `check` says so."""
         began = time.monotonic()
-        env = self.env | {"XDG_CACHE_HOME": str(self.cache(who))}
+        env = self.env | self.extra | {"XDG_CACHE_HOME": str(self.cache(who))}
         with log.open("w") as out:
             done = subprocess.run(command, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT, check=False)
         took = time.monotonic() - began
@@ -295,7 +304,8 @@ def against_nothing(builds, cases, case, ours, lake, ends):
     fresh = f"fresh-{case}"
     shutil.copytree(builds.work / ours, builds.work / fresh, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
     _, _, their_failed = builds.lake(case, fresh, check=False)
-    our_failed = failed(ends)
+    # a module that fails here, and one that does not run because something below it failed, both leave no output
+    our_failed = sorted(unit for unit, end in ends.items() if end in ("failed", "no run"))
     print(f"   failed from nothing: {', '.join(their_failed) or 'none'}; in leanplug: {', '.join(our_failed) or 'none'}")
     for line in (builds.logs / f"{case}-{fresh}.log").read_text().splitlines():
         if "undefined symbol" in line or "native implementation" in line:
@@ -361,6 +371,142 @@ def loads(builds, cases, number):
     return number
 
 
+# The number of the first case of `READS`, after those of `LOADS`.
+FIRST_READ = 17
+
+# Projects in `reads/` whose native code reads files that no argument of `lean` names, each with its variables and its
+# changes, made one after the other. After each change the units of the first list have to run and those of the second
+# have to be kept; where a text is given, the line of the first unit that runs holds it. Then the tree is held against a
+# build from nothing of the same sources at the same path. `@OUTSIDE@` in a lakefile is a directory outside the project,
+# and `@TREE@` in a variable the path where all build. A change is an edit (file, old, new), the new text of a file
+# (file, text), a command in each tree ("sh", command) or once, in the sources, beside the directory `$OUTSIDE` ("once",
+# command), or a list of changes.
+SAME_BYTES = "cp {0} {0}.new && mv {0}.new {0}"
+NUMBER_4 = 'sed "s/n + 3/n + 4/" native/foo.c > "$OUTSIDE/foo.c"'
+READS = {
+    "needs": ({}, [
+        ("data.txt changes, which the code of D reads while X compiles", ["X"], ["Y"], ("data.txt", "2\n")),
+        ("data.txt is written again with the same bytes", [], ["X", "Y"], ("sh", SAME_BYTES.format("data.txt"))),
+    ]),
+    "script": ({"LEAN_CC": "@TREE@/tool/cc-flags"}, [
+        ("the C compiler, a script, takes other flags from tool/flags", ["D:c.o", "X"], [], ("tool/flags", "-DNUMBER=4\n")),
+        ("nothing changed: the steps of D, and X that loads their code, run again", ["D:c.o", "X"], [], None, "script"),
+    ]),
+    "include": ({}, [
+        ("native/other.h changes, which no compile includes", [], ["D:c.o", "D:shared", "X"],
+         ("native/other.h", "this file", "this file, which changed")),
+        ("a function of native/shim.h, which -include names, changes", ["D:c.o", "X"], [],
+         ("native/shim.h", "n + 3", "n + 4")),
+    ]),
+    "include-earlier": ({}, [
+        ("shim.h appears in native/a, which the compiler searches before native/b", ["D:c.o", "X"], [],
+         ("native/a/shim.h", "static inline unsigned shim_value(unsigned n) { return n + 4; }\n")),
+    ]),
+    "link-static": ({}, [
+        ("native/libfoo.a is made again from the same code", [], ["D:shared", "X"], ("sh", "sh setup.sh")),
+        ("native/libfoo.a is made from other code", ["D:shared", "X"], [],
+         [("native/foo.c", "n + 3", "n + 4"), ("sh", "sh setup.sh")]),
+    ]),
+    "link-earlier": ({}, [
+        ("libfoo.a appears in native/a, which the linker searches before native/b", ["D:shared", "X"], [],
+         ("sh", 'mkdir -p native/a && sed "s/n + 3/n + 4/" native/foo.c > native/a/foo.c && '
+                'cc -fPIC -c -o native/a/foo.o native/a/foo.c && ar rcsD native/a/libfoo.a native/a/foo.o')),
+    ]),
+    "version-script": ({}, [
+        ("exports.map is written again with the same bytes", [], ["D:shared", "X"], ("sh", SAME_BYTES.format("exports.map"))),
+        ("exports.map is no version script any more: the link of D fails, as from nothing", ["D:shared"], [],
+         ("exports.map", "wrong\n")),
+    ]),
+    "needed": ({}, [
+        ("nothing changed: X, which loads libfoo.so through the library of D, is kept", [], ["D:shared", "X"], None),
+        ("libfoo.so outside the project is made again from the same code", [], ["X"],
+         ("once", 'cc -shared -fPIC -o "$OUTSIDE/new.so" native/foo.c && mv "$OUTSIDE/new.so" "$OUTSIDE/libfoo.so"')),
+        ("libfoo.so is made from other code, and the library of D stays the same", ["X"], [],
+         ("once", f'{NUMBER_4} && cc -shared -fPIC -o "$OUTSIDE/new.so" "$OUTSIDE/foo.c" && '
+                  'mv "$OUTSIDE/new.so" "$OUTSIDE/libfoo.so"')),
+    ]),
+    "needed-earlier": ({}, [
+        ("nothing changed: X is kept", [], ["X"], None),
+        ("libfoo.so appears in a, the first directory where the loader looks for it", ["X"], [],
+         ("once", f'mkdir -p "$OUTSIDE/a" && {NUMBER_4} && cc -shared -fPIC -o "$OUTSIDE/a/libfoo.so" "$OUTSIDE/foo.c"')),
+    ]),
+    "replaced": ({"LEAN_CC": "@TREE@/tool/cc"}, [
+        ("the C compiler is replaced while the compile of D runs", ["D:c.o"], [],
+         [("D.lean", "def D.give", "def D.more : Nat := 1\n\ndef D.give"), ("sh", "touch tool/cc.swap")]),
+        ("the C compiler is put back: the object of D is made by it again", ["D:c.o", "X"], [],
+         ("sh", "rm -f tool/cc.swap && cp tool/cc.orig tool/cc.new && mv tool/cc.new tool/cc && "
+                "cp tool/cc.next.orig tool/cc.next")),
+    ]),
+}
+
+
+def change_trees(builds, change, trees, outside):
+    """Makes `change` in each of `trees`, the sources first."""
+    env = builds.env | {"OUTSIDE": str(outside)}
+    if change is None:
+        return
+    if isinstance(change, list):
+        for one in change:
+            change_trees(builds, one, trees, outside)
+    elif change[0] in ("sh", "once"):
+        for tree in trees if change[0] == "sh" else trees[:1]:
+            subprocess.run(["sh", "-c", change[1]], cwd=builds.work / tree, env=env, check=True)
+    elif len(change) == 3:
+        builds.edit(change, *trees)
+    else:
+        for tree in trees:
+            path = builds.work / tree / change[0]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(change[1])
+
+
+def reads(builds, cases, number):
+    """The projects of `READS`: from nothing, and then each change after the one before it."""
+    for project, (variables, steps) in READS.items():
+        source, outside = f"source-{project}", builds.work / f"outside-{project}"
+        shutil.rmtree(outside, ignore_errors=True)
+        shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+        lakefile = builds.work / source / "lakefile.toml"
+        lakefile.write_text(lakefile.read_text().replace("@OUTSIDE@", str(outside)))
+        if (builds.work / source / "setup.sh").exists():
+            change_trees(builds, ("once", "sh setup.sh"), [source], outside)
+        builds.extra = {name: value.replace("@TREE@", str(builds.tree)) for name, value in variables.items()}
+        ours, lake = f"ours-{number}", f"lake-{number}"
+        for who in (ours, lake):
+            shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+        _, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+        ends, _ = builds.leanplug(f"{number}", ours, check=False)
+        print(f"   Lake failed: {', '.join(lake_failed) or 'none'}; leanplug: {', '.join(failed(ends)) or 'none'}")
+        same = cases.files(number, builds.work / lake, builds.work / ours, messages=not lake_failed)
+        same = same and modules(lake_failed) == modules(failed(ends))
+        cases.say(number, f"{project}: from nothing, every file is the same", same)
+        number += 1
+        for title, must_run, must_keep, change, *text in steps:
+            change_trees(builds, change, [source, ours, lake], outside)
+            built, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+            ends, _ = builds.leanplug(f"{number}", ours, check=False)
+            units = lists(ends, built)
+            for unit in must_run + must_keep:
+                print(f"   {builds.said.get(unit, f'nothing about {unit}')[:400]}")
+            runs = [unit for unit in must_run if unit not in units]
+            kept = [unit for unit in must_keep if ends.get(unit) != "kept"]
+            told = not text or (bool(must_run) and text[0] in builds.said.get(must_run[0], ""))
+            for unit in runs:
+                print(f"   {unit} did not run")
+            for unit in kept:
+                print(f"   {unit} was not kept")
+            if not told:
+                print(f"   the line of {must_run[0]} does not say {text[0]!r}")
+            same = against_nothing(builds, cases, number, ours, lake, ends)
+            holds = None if same is None else same and not runs and not kept and told
+            cases.say(number, f"{project}: {title}", holds)
+            number += 1
+        builds.drop(ours, lake, source)
+        shutil.rmtree(outside, ignore_errors=True)
+        builds.extra = {}
+    return number
+
+
 def make_control(repo, rev, out):
     """Builds `leanplug` from the sources of `rev`, without the line that says what native code a module compile loads."""
     src = out / "src"
@@ -388,7 +534,15 @@ def main():
     parser.add_argument("--control", help="a leanplug that has to keep something wrongly in case 3 or 7")
     parser.add_argument("--build-control", metavar="DIR", help="builds the control in this directory")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--only-reads", action="store_true", help=f"only the projects of reads/, from case {FIRST_READ}")
     options = parser.parse_args()
+    if options.only_reads:
+        builds, cases = Builds(options, None), Cases()
+        builds.start()
+        last = reads(builds, cases, FIRST_READ)
+        good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
+        print(f"all: {cases.verdicts}")
+        return 0 if good else 1
     if bool(options.control) == bool(options.build_control):
         sys.exit("name a control with --control, or ask for one with --build-control")
     if options.build_control:
@@ -511,6 +665,8 @@ def main():
     cases.say(8, title, bool(caught) if from_nothing else None)
 
     last = loads(builds, cases, 9)
+    assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
+    last = reads(builds, cases, last)
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1

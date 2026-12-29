@@ -98,6 +98,19 @@ def lacks? (ws : Workspace) (m : Lake.Module) : IO (Option String) := do
       unless ← path.pathExists do return some s!"its library needs {path}, which is not there"
   return none
 
+/-- Each file and directory that this library needs (`inputPath?`), with whether it is a directory. Native code that a
+compile runs can read them, and no record of the compile says so: the plug-in asks for them for each module that loads
+such code. -/
+def needsOf (ws : Workspace) (lib : LeanLib) : Array Json :=
+  lib.config.needs.filterMap fun key => do
+    let path ← inputPath? ws lib key
+    let (p, t) ← match key with
+      | .packageTarget p t | .facet (.packageTarget p t) _ => some (p, t)
+      | _ => none
+    let pkg ← if p.isAnonymous then some lib.pkg else ws.findPackageByName? p
+    let isDir := (pkg.findConfigTarget? InputFile.configKind t).isNone
+    return Json.arr #[toJson path.toString, toJson isDir]
+
 /-- Why the plug-in does not build the native code of this library as Lake does: objects or libraries that it links
 beside its modules' own, or the LLVM backend. -/
 def nativeUnsupported? (lib : LeanLib) : Option String :=
@@ -330,6 +343,7 @@ def load (cache : FilePath) : IO Json := do
           ("in_server", toJson (importsAtServerLevel true m.leanOptions (m.weakLeanArgs ++ m.leanArgs))),
           ("elab_in_server", toJson (m.leanOptions.values.find? `Elab.inServer matches some (.ofBool true))),
           ("postpone_compile", toJson m.postponeCompile), ("unsupported", toJson (unsupported? ws m <|> (← lacks? ws m))),
+          ("needs", Json.arr (needsOf ws lib)),
           ("identity", identity), ("identity_flags", toJson flags), ("identity_flags_module", toJson flagsModule),
           ("native", ← nativeOf lib)]
         libIndex := libIndex.insert key (libs.size - 1)

@@ -1347,9 +1347,17 @@ fn reads_of(
         }
         let op = if op == "exec" && *path == solver { "open" } else { op.as_str() };
         let name = project.name(Path::new(path)).display().to_string();
+        // An object that the loader mapped after the compile began, such as a library that a loaded one needs, is in the
+        // record with its bytes (`dlopen`), and so is each place where the loader looked for it (`dlsearch`): nothing,
+        // the names in a `glibc-hwcaps` directory, or what is there. A search that the record could not bind has no
+        // device, and no question stands for it (Lake's `searchCheck`).
         let asked = match op {
-            "open" | "digest" | "exists" | "mmap" if state == "absent" => (0, name),
+            "open" | "digest" | "exists" | "mmap" | "dlopen" if state == "absent" => (0, name),
             "open" | "digest" | "exists" | "mmap" => (1, name),
+            "dlopen" if !read.is_empty() => (1, name),
+            "dlsearch" if dev.is_empty() && state == "absent" => (0, name),
+            "dlsearch" if !dev.is_empty() && state.starts_with("list:") => (2, name),
+            "dlsearch" if !dev.is_empty() && (!read.is_empty() || !state.starts_with("file:")) => (1, name),
             "readdir" => (2, name),
             _ => {
                 missing.push(format!("no question stands for `{op}` of {path}"));

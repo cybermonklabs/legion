@@ -7,6 +7,7 @@
 //! `Lake.CcIdentity`). Where that can not be told, the step has no identity, and so it runs each time.
 
 mod cc;
+mod reads;
 
 use crate::graph::{Graph, Node};
 use crate::project::{self, Header, Module, Project, sha256};
@@ -99,8 +100,10 @@ pub struct Linked {
     pub failed: Option<String>,
     /// Its file, as the engine names it: `c.o.export` or `so`.
     pub outputs: BTreeMap<String, Output>,
-    /// What it read beside what its identity holds: the outputs of other units.
+    /// What it read beside what its identity holds: the outputs of other units, and the files that its tool listed.
     pub asked: Vec<Asked>,
+    /// Why its record does not hold all that it read, where that is so.
+    pub missing: Vec<String>,
     /// How long it took.
     pub took_ms: u64,
 }
@@ -590,9 +593,8 @@ fn rsp_text(args: &[String]) -> String {
     args.iter().map(|arg| format!("\"{}\"\n", quoted(arg))).collect()
 }
 
-/// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
-/// environment of its tool, the toolchain, and what the compiler or linker is.
-pub fn identity(project: &Project, step: &Step) -> Result<String> {
+/// What the C compiler or the linker of a step is, and the arguments of a link that its response file holds.
+fn tool_of(project: &Project, step: &Step) -> Result<(cc::Identity, Vec<String>)> {
     let tools = tools(project)?;
     let lib = &project.libs[step.lib].native;
     if let Some(why) = &lib.unsupported {
@@ -600,12 +602,7 @@ pub fn identity(project: &Project, step: &Step) -> Result<String> {
     }
     let root = &project.root;
     let (tool, link) = match step.made {
-        Made::Object => {
-            let mut args = vec!["-I".to_owned(), tools.include_dir.display().to_string()];
-            args.extend(tools.cc_flags.iter().chain(&lib.weak_leanc_args).chain(&lib.leanc_args).cloned());
-            args.push("-DLEAN_EXPORTING".to_owned());
-            (cc::compiler(tools, &args, &project.sysroot, root), Vec::new())
-        }
+        Made::Object => (cc::compiler(tools, &compile_args(tools, lib), &project.sysroot, root), Vec::new()),
         Made::ModuleLib | Made::LibraryLib => {
             let mut opts = vec!["-shared".to_owned()];
             let link = link_args(project, step)?;
@@ -614,10 +611,44 @@ pub fn identity(project: &Project, step: &Step) -> Result<String> {
         }
     };
     let tool = tool.map_err(|why| Error::new(format!("what the C compiler is can not be told: {why}")))?;
+    Ok((tool, link))
+}
+
+/// The arguments of an object's compile that its identity holds: all but its input and output files.
+fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
+    let mut args = vec!["-I".to_owned(), tools.include_dir.display().to_string()];
+    args.extend(tools.cc_flags.iter().chain(&lib.weak_leanc_args).chain(&lib.leanc_args).cloned());
+    args.push("-DLEAN_EXPORTING".to_owned());
+    args
+}
+
+/// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
+/// environment of its tool, the toolchain, and what the compiler or linker is.
+pub fn identity(project: &Project, step: &Step) -> Result<String> {
+    let tools = tools(project)?;
+    let (tool, link) = tool_of(project, step)?;
     let command = command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?;
     let made = format!("{:?}", step.made);
-    let of = json!([VERSION, step.name, made, command, link, tools.env, project.toolchain_digest, tool]);
+    let of = json!([VERSION, step.name, made, command, link, tools.env, project.toolchain_digest, tool.hash]);
     Ok(sha256(of.to_string().as_bytes()))
+}
+
+/// Why no record of a step can hold all that made its output, where that is so: its C compiler or linker runs a script
+/// outside the toolchain ([`cc::script`]). A step whose identity can not be told has none, and runs each time anyway.
+pub fn unbound(project: &Project, step: &Step) -> Option<String> {
+    let (tool, _) = tool_of(project, step).ok()?;
+    cc::script(&tool.tools, &project.sysroot)
+}
+
+/// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a
+/// library that it loads, is not the one whose bytes this process read for the identities ([`cc::replaced`]).
+pub fn replaced() -> Option<String> {
+    let file = cc::replaced()?;
+    Some(format!(
+        "{} changed while this build ran, and a C compiler or linker runs or loads it: a step that ended after that may \
+         have run another one than its identity says",
+        file.display()
+    ))
 }
 
 /// The output `file` of a step, as the engine names it: in the place of this kind of the package that holds it.
@@ -636,12 +667,15 @@ fn on(path: &Path, error: impl std::fmt::Display) -> Error {
 
 /// Runs a step as Lake does: the tool writes a new file beside its output, which is then renamed over it
 /// (`writeNativeOutput`). An object's compile reads a private copy of the `.c`, whose directory the object's names map back
-/// to the `.c`'s own (`Internal.compileLeanO`).
+/// to the `.c`'s own (`Internal.compileLeanO`). Where an argument of the library can name a file ([`reads::is_closed`]),
+/// the tool also writes the list of the files that it read (`-MD`, `--dependency-file`), which its identity does not
+/// hold, and each of them is a question of the step ([`reads`]).
 pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     let start = Instant::now();
     let tools = tools(project)?;
     let took = |start: Instant| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if let Some(why) = &project.libs[step.lib].native.unsupported {
+    let lib = &project.libs[step.lib].native;
+    if let Some(why) = &lib.unsupported {
         return Ok(Linked { failed: Some(why.clone()), took_ms: took(start), ..Linked::default() });
     }
     let part = if step.made == Made::Object { "c" } else { "c.o.export" };
@@ -653,10 +687,27 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     let ext = if step.made == Made::Object { "export" } else { "so" };
     let tmp = PathBuf::from(format!("{}.{unique}.tmp.{ext}", step.output.display()));
     let rsp = PathBuf::from(format!("{}.{unique}.tmp.rsp", step.output.display()));
+    let dep = PathBuf::from(format!("{}.{unique}.tmp.d", step.output.display()));
     let src = project.libs[step.lib].stages.join(format!("native.{unique}.src"));
+    let own = match step.made {
+        Made::Object => lib.weak_leanc_args.iter().chain(&lib.leanc_args).cloned().collect::<Vec<_>>(),
+        Made::ModuleLib | Made::LibraryLib => lib.link_args.clone(),
+    };
+    // The toolchain's own flags name files, and its files are in its digest: only what the library adds can name one
+    // that no question holds.
+    let mut asks = !own.iter().all(|arg| reads::is_closed(arg));
     if let Some(dir) = step.output.parent() {
         std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
     }
+    let spawn = |args: &[String]| -> Result<std::process::Output> {
+        let driver =
+            cc::find_program(&tools.cc).ok_or_else(|| Error::new(format!("no program {} is found", tools.cc)))?;
+        let mut spawn = Command::new(driver);
+        spawn.arg0(&tools.cc).args(args).env_clear().envs(tools.env.iter().map(|(k, v)| (k, v)));
+        spawn.current_dir(&project.root).stdin(Stdio::null());
+        spawn.output().map_err(|error| Error::new(format!("{}: {error}", tools.cc)))
+    };
+    let mut missing = Vec::new();
     let ran = (|| -> Result<std::process::Output> {
         match step.made {
             Made::Object => {
@@ -670,16 +721,31 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
                 std::fs::write(&rsp, rsp_text(&link_args(project, step)?)).map_err(|error| on(&rsp, error))?;
             }
         }
+        // The list goes after all that the identity holds, and changes no byte of the output.
         let args = command(project, step, &tmp, &src, &rsp)?;
-        let driver =
-            cc::find_program(&tools.cc).ok_or_else(|| Error::new(format!("no program {} is found", tools.cc)))?;
-        let mut spawn = Command::new(driver);
-        spawn.arg0(&tools.cc).args(&args).env_clear().envs(tools.env.iter().map(|(k, v)| (k, v)));
-        spawn.current_dir(&project.root).stdin(Stdio::null());
-        spawn.output().map_err(|error| Error::new(format!("{}: {error}", tools.cc)))
+        let mut listing = args.clone();
+        match step.made {
+            Made::Object => listing.extend(["-MD", "-MF", &dep.display().to_string(), "-MT", "x"].map(str::to_owned)),
+            Made::ModuleLib | Made::LibraryLib => listing.push(format!("-Wl,--dependency-file={}", dep.display())),
+        }
+        if !asks {
+            return spawn(&args);
+        }
+        let output = spawn(&listing)?;
+        let refused = String::from_utf8_lossy(&output.stderr).contains("dependency-file");
+        if output.status.success() || !refused || step.made == Made::Object {
+            return Ok(output);
+        }
+        // A linker that can not write the list
+        asks = false;
+        missing
+            .push(format!("its linker can not list what it read: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        spawn(&args)
     })();
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_file(&rsp);
+    let listed = asks.then(|| std::fs::read_to_string(&dep).ok()).flatten();
+    let _ = std::fs::remove_file(&dep);
     let output = match ran {
         Ok(output) => output,
         Err(error) => {
@@ -702,8 +768,74 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
         Made::LibraryLib => ("so", pkg("native")),
     };
     let outputs = BTreeMap::from([(part.to_owned(), output_of(project, &kind, &step.output)?)]);
-    let asked = inputs.into_iter().map(Input::asked).collect();
-    Ok(Linked { failed: None, outputs, asked, took_ms: took(start) })
+    let mut asked: Vec<Asked> = inputs.into_iter().map(Input::asked).collect();
+    if asks {
+        match listed.map(|text| reads::depfile(&text)).filter(|listed| !listed.is_empty()) {
+            None => missing.push(format!("{} wrote no list of the files that it read", tools.cc)),
+            Some(listed) => {
+                let root = &project.root;
+                let listed: Vec<PathBuf> = listed.iter().map(|path| reads::lexical(root, Path::new(path))).collect();
+                match listed_asks(project, tools, step, &src, &own, &listed) {
+                    Ok((more, why)) => {
+                        asked.extend(more);
+                        missing.extend(why);
+                    }
+                    Err(why) => missing.push(why),
+                }
+                let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
+                for (arg, file) in reads::named_files(root, &own) {
+                    if !is_toolchain(&file) && !listed.contains(&file) {
+                        let tool = if step.made == Made::Object { "the C compiler" } else { "the linker" };
+                        missing.push(format!(
+                            "`{arg}` names {}, which {tool} does not list among what it read",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Linked { failed: None, outputs, asked, missing, took_ms: took(start) })
+}
+
+/// The questions of what a step read, from the list that its tool wrote ([`reads`]), and why that list leaves something
+/// with no question.
+fn listed_asks(
+    project: &Project,
+    tools: &Tools,
+    step: &Step,
+    src: &Path,
+    own: &[String],
+    listed: &[PathBuf],
+) -> std::result::Result<(Vec<Asked>, Vec<String>), String> {
+    let root = &project.root;
+    let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
+    let inputs: Vec<PathBuf> = step.inputs.iter().map(|input| reads::lexical(root, input)).collect();
+    // Where the units of this build write: no question of the engine says what is there.
+    let made: Vec<PathBuf> = project.places.iter().map(|(_, rel)| reads::lexical(root, Path::new(rel))).collect();
+    if step.made != Made::Object {
+        return Ok(reads::link_asked(root, &is_toolchain, &inputs, &made, own, listed));
+    }
+    let lib = &project.libs[step.lib].native;
+    let (dirs, gone) = cc::search_list(tools, &compile_args(tools, lib), root)
+        .map_err(|why| format!("where the C compiler looks for headers can not be told: {why}"))?;
+    let absolute = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::lexical(root, dir)).collect::<Vec<_>>();
+    let (dirs, gone) = (absolute(dirs), absolute(gone));
+    let hashed: Vec<&PathBuf> = dirs.iter().filter(|dir| cc::is_hashed(dir, &project.sysroot, root)).collect();
+    let is_hashed = |path: &Path| hashed.iter().any(|dir| path.starts_with(dir));
+    // `-iquote` names the directory of the `.c`, which a `#include "…"` looks at first
+    let quote = inputs[0].parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
+    let compile = reads::Compile {
+        root,
+        is_toolchain: &is_toolchain,
+        hashed: &is_hashed,
+        staged: &[reads::lexical(root, src), inputs[0].clone()],
+        dirs: &dirs,
+        gone: &gone,
+        includers: &[root.clone(), quote],
+        made: &made,
+    };
+    Ok(compile.asked(listed))
 }
 
 /// A file that another unit made, as a run gets it. The engine can not always tell that itself: other steps write into the same
