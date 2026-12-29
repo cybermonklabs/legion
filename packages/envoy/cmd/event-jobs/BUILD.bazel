@@ -97,11 +97,9 @@ LEAN_TEST_PARTS = {
     ],
     "mergeproofs_cli_hidden_macros_test": ["TestLeanHiddenPlaceholdersReachTheRow"],
     "mergeproofs_cli_hidden_terms_test": ["TestLeanHiddenPlaceholdersTerms"],
-    "mergeproofs_cli_imports_test": [
-        "TestLeanReadNotAModule",
-        "TestLeanReadStaleImportIsUncertain",
-        "TestUncertainSideIsNullNotZero",
-    ],
+    "mergeproofs_cli_imports_test": ["TestLeanReadNotAModule"],
+    "mergeproofs_cli_imports_stale_test": ["TestLeanReadStaleImportIsUncertain"],
+    "mergeproofs_cli_imports_uncertain_side_test": ["TestUncertainSideIsNullNotZero"],
     "mergeproofs_cli_lemma_option_test": ["TestLeanReadLemmaOptionOff"],
     "mergeproofs_cli_notation_test": ["TestLeanHiddenPlaceholdersNotation"],
     "mergeproofs_cli_package_pins_test": [
