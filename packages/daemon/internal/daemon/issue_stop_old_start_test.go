@@ -126,10 +126,13 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	}
 }
 
+// The root has begun work, so each move of it carries the read of its event log since its record,
+// as the issue worker reads it.
 func stopTheRootForOldStart(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.apply("root-stopped", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "backlog", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 3})
+		Status: "backlog", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 3,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: readIssue(rig.t, rig.pool, doorRoot).LastDispatchSeq, Through: 3}})
 	for _, key := range []string{doorRoot, doorChild} {
 		if got := readIssue(rig.t, rig.pool, key); got.StoppedBy != doorRoot || got.Phase != phase.Done {
 			rig.t.Fatalf("a person's root backlog left %s at %s, stopped by %q; want done, stopped by %s", key, got.Phase, got.StoppedBy, doorRoot)
@@ -139,8 +142,10 @@ func stopTheRootForOldStart(rig *childArchitectRig) {
 
 func resumeTheRootForOldStart(rig *childArchitectRig) {
 	rig.t.Helper()
+	resumeAsTheIssueWorker(rig.t, rig.pool, doorRoot)
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
-		Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 4})
+		Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 4,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: readIssue(rig.t, rig.pool, doorRoot).LastDispatchSeq, Through: 4}})
 	if got := readIssue(rig.t, rig.pool, doorRoot); got.StoppedBy != "" {
 		rig.t.Fatalf("the root after its person's todo is stopped by %q, want the stop cleared", got.StoppedBy)
 	}
@@ -157,10 +162,11 @@ func setTheChildToTodo(rig *childArchitectRig) {
 	if child.DispatchStatus == "todo" {
 		seq++
 		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq})
+			Status: "backlog", HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq})
 	}
+	resumeAsTheIssueWorker(rig.t, rig.pool, doorChild)
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq + 1, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq + 1})
+		Status: "todo", HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq + 1})
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot ||
 		got.Generation != child.Generation+1 || got.StoppedBy != "" {
 		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, stopped by %q; want it re-entered and not stopped in the tree of %s",

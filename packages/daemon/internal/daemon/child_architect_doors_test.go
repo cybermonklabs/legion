@@ -145,13 +145,14 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 // personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
 // issue.updated whose payload names the status as changed, with by as its actor, read as the
 // daemon's decode reads an event's actor (a session's ID as ActorSession, a user's as PersonActor).
+// The child carries the legion label, which its admission needs.
 func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
 	fact := intake.DispatchIssue{
 		Key: issue.Key, Status: issue.Status, Title: issue.Title, Parent: intake.ParentKey(issue.Parent),
 		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank,
-		Type: "issue.updated", StatusChanged: true,
+		Type: "issue.updated", StatusChanged: true, HandedOver: true,
 	}
 	switch by.Kind {
 	case "session":
@@ -292,7 +293,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Run("a person's todo under a live tree", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V"})
+			StatusChanged: true, Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
@@ -301,7 +302,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
 			Title: doorBlocker, Rank: "Z"})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
+			StatusChanged: true, Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, Blockers: []string{doorBlocker}})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
 			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
 		}
@@ -314,8 +315,8 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
+			t.Fatalf("the child stands at %s in %s once %s is done, want it admitted and in_progress", got.Phase, got.Status, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
@@ -354,7 +355,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil)
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {
