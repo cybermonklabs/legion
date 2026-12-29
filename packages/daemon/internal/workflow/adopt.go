@@ -212,7 +212,7 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 			return err
 		}
 	}
-	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
+	if err := e.CatchUpOnWhatTheTreeIsOwed(ctx, tx, root.Tree); err != nil {
 		return err
 	}
 	if err := e.notice(ctx, tx, issue.Key, joinedTheTree(issue.Key, root.Key, "the admission queue")); err != nil {
@@ -267,15 +267,17 @@ func joinedTheTree(issue, root, from string) record.Notice {
 		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
 }
 
-func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
+// CatchUpOnWhatTheTreeIsOwed queues a catch-up for the root of tree where something is owed to it that no
+// message holds.
+func (e *Engine) CatchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, tree string) error {
+	decisions, approvals, err := e.store.UnclaimedKept(ctx, tx, tree)
 	if err != nil {
 		return err
 	}
-	if len(decisions) == 0 && approval.Approved == 0 {
+	if len(decisions) == 0 && len(approvals) == 0 {
 		return nil
 	}
-	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{tree}, e.now())
 }
 
 func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue, root record.Issue, child intake.AdoptedChild) error {
@@ -288,7 +290,7 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 			return err
 		}
 	}
-	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
+	if err := e.CatchUpOnWhatTheTreeIsOwed(ctx, tx, root.Tree); err != nil {
 		return err
 	}
 	from, logged := "the closed tree of "+member.Tree, "workflow: a closed tree's member joined a live tree"
