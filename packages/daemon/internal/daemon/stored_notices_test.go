@@ -563,7 +563,10 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 				var last uint64
 				c.runner.records = claimsTakenOver{Store: c.runner.records, then: func(ctx context.Context) {
 					last = c.publish(ended)
-					c.awaitBlocked(ctx, "the stored notice waiting for the claims that the copy takes over", 1)
+					c.awaitBlocked(ctx, "the stored notice waiting for the copy that takes over the claims", 1)
+					if waiting := c.pool.FactGateWaiting(); waiting != 1 {
+						c.t.Errorf("%d writes wait for the tree lock of the copy, want the stored notice there, before it locks a row", waiting)
+					}
 				}}
 				timesOut(c)
 				if last == 0 {
