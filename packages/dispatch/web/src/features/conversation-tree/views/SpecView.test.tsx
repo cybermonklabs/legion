@@ -179,3 +179,32 @@ test("with no requirement in the tree the Spec says so", () => {
     view.unmount();
   }
 });
+
+test("a link to a place carries the row's address, a plain click opens it here, and a modified click is the browser's", () => {
+  const view = drawView("spec", { hrefOf: (row) => `/issues/CORE-1/conversation?row=${row}` });
+  const leftToBrowser: boolean[] = [];
+  const record = (event: Event): void => {
+    leftToBrowser.push(!event.defaultPrevented);
+    event.preventDefault();
+  };
+  window.addEventListener("click", record);
+  try {
+    const link = view
+      .part("data-view-source", VIEW_ROWS.answer1)
+      .querySelector<HTMLAnchorElement>(`a[data-view-open="${VIEW_ROWS.answer1}"]`);
+    if (link === null) throw new Error("the source has no link to its place");
+    expect(link.getAttribute("href")).toBe(`/issues/CORE-1/conversation?row=${VIEW_ROWS.answer1}`);
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
+    link.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, button: 0, cancelable: true, ctrlKey: true })
+    );
+    link.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, button: 0, cancelable: true, metaKey: true })
+    );
+    expect(view.opened).toEqual([VIEW_ROWS.answer1]);
+    expect(leftToBrowser).toEqual([false, true, true]);
+  } finally {
+    window.removeEventListener("click", record);
+    view.unmount();
+  }
+});

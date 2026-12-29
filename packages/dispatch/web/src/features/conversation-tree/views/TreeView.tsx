@@ -17,6 +17,7 @@ export interface TreeViewProps {
   readonly maySettle: boolean;
   /** Moves to a row's place in the conversation; the id is a key of tree.rows. */
   readonly onOpen: (rowId: string) => void;
+  readonly hrefOf?: (rowId: string) => string;
 }
 
 const VIEWS: Record<TreeViewName, () => ReactNode> = {
@@ -26,10 +27,17 @@ const VIEWS: Record<TreeViewName, () => ReactNode> = {
 };
 
 /** The Spec, Verification and Decisions of a conversation tree: queries on the tree, each laid out for what it shows. */
-export function TreeView({ view, tree, issueKey, maySettle, onOpen }: TreeViewProps): ReactNode {
+export function TreeView({
+  view,
+  tree,
+  issueKey,
+  maySettle,
+  onOpen,
+  hrefOf,
+}: TreeViewProps): ReactNode {
   const hands = useMemo(
-    () => ({ issueKey, maySettle, onOpen, tree }),
-    [issueKey, maySettle, onOpen, tree]
+    () => ({ hrefOf, issueKey, maySettle, onOpen, tree }),
+    [hrefOf, issueKey, maySettle, onOpen, tree]
   );
   const Drawn = VIEWS[view];
   return (

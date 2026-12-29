@@ -216,13 +216,15 @@ export function drawView(
   {
     maySettle = true,
     nodes = viewNodes(),
-  }: { maySettle?: boolean; nodes?: ConversationNode[] } = {}
+    hrefOf,
+  }: { maySettle?: boolean; nodes?: ConversationNode[]; hrefOf?: (rowId: string) => string } = {}
 ): DrawnView {
   const opened: string[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawn = render(
     <QueryClientProvider client={client}>
       <TreeView
+        hrefOf={hrefOf}
         issueKey={KEY}
         maySettle={maySettle}
         onOpen={(id) => opened.push(id)}

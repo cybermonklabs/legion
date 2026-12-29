@@ -367,6 +367,17 @@ export function conversationIsTree(search: string): boolean {
   return new URLSearchParams(search).get("conversation") === "tree";
 }
 
+const TREE_ROW = "row";
+
+export function treeRowPath(issueKey: string, rowId: string): string {
+  const query = new URLSearchParams({ conversation: "tree", [TREE_ROW]: rowId });
+  return `${buildIssuePath({ key: issueKey, kind: "conversation" })}?${query.toString()}`;
+}
+
+export function treeRowOf(search: string): string | null {
+  return conversationIsTree(search) ? new URLSearchParams(search).get(TREE_ROW) : null;
+}
+
 export function routeIsConversationTree(pathname: string, search = ""): boolean {
   return parseIssuePath(pathname, search)?.kind === "conversation" && conversationIsTree(search);
 }

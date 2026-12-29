@@ -33,6 +33,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import type { TreeViewName } from "../conversation-tree/views/TreeView";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -46,6 +47,8 @@ import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
+  treeRowOf,
+  treeRowPath,
   unknownToShell,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -71,6 +74,7 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
+const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -520,6 +524,32 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
+  const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
+  const treeViewPanel = (view: TreeViewName) => (
+    <div
+      aria-hidden={activeTab !== view}
+      aria-labelledby={`issue-${view}-tab`}
+      hidden={activeTab !== view}
+      id={`issue-${view}-panel`}
+      role="tabpanel"
+    >
+      {activatedTabs[view] ? (
+        <React.Suspense fallback={null}>
+          <TreeViewTab
+            hrefOf={treeRowHref}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onOpen={(rowId) => {
+              panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
+              navigate(treeRowHref(rowId));
+            }}
+            view={view}
+            visible={activeTab === view}
+          />
+        </React.Suspense>
+      ) : null}
+    </div>
+  );
 
   return (
     <section ref={page}>
@@ -571,42 +601,50 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </React.Suspense>
         ) : null}
       </div>
-      <div
-        aria-hidden={activeTab !== "spec"}
-        aria-labelledby="issue-spec-tab"
-        hidden={activeTab !== "spec"}
-        id="issue-spec-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <SpecDocument
-            artifact={spec}
-            askId={askId}
-            commentId={commentId}
-            highlightTerm={highlightTerm}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onToolbarChange={handleSpecToolbarChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            onVersionChange={(version) => {
-              setSpecShowDiff(false);
-              selectDocumentVersion(spec, version);
-            }}
-            showDiff={specShowDiff}
-            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-          />
-        ) : null}
-      </div>
-      <RoleDocumentPanel
-        Tab={VerificationTab}
-        activated={activatedTabs.verification}
-        active={activeTab === "verification"}
-        artifact={drawn.verification}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="verification"
-      />
+      {conversationTree ? (
+        treeViewPanel("spec")
+      ) : (
+        <div
+          aria-hidden={activeTab !== "spec"}
+          aria-labelledby="issue-spec-tab"
+          hidden={activeTab !== "spec"}
+          id="issue-spec-panel"
+          role="tabpanel"
+        >
+          {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+            <SpecDocument
+              artifact={spec}
+              askId={askId}
+              commentId={commentId}
+              highlightTerm={highlightTerm}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onToolbarChange={handleSpecToolbarChange}
+              owner={{ key: issueKey, kind: "issue" }}
+              onVersionChange={(version) => {
+                setSpecShowDiff(false);
+                selectDocumentVersion(spec, version);
+              }}
+              showDiff={specShowDiff}
+              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+            />
+          ) : null}
+        </div>
+      )}
+      {conversationTree ? (
+        treeViewPanel("verification")
+      ) : (
+        <RoleDocumentPanel
+          Tab={VerificationTab}
+          activated={activatedTabs.verification}
+          active={activeTab === "verification"}
+          artifact={drawn.verification}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onVersionChange={selectDocumentVersion}
+          tab="verification"
+        />
+      )}
       <RoleDocumentPanel
         Tab={PlanTab}
         activated={activatedTabs.plan}
@@ -630,6 +668,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               <ConversationTreeTab
                 isClosed={isClosed}
                 issueKey={issueKey}
+                target={treeRowOf(search)}
                 visible={activeTab === "conversation"}
               />
             </React.Suspense>
@@ -702,21 +741,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
       </div>
-      <div
-        aria-hidden={activeTab !== "decisions"}
-        aria-labelledby="issue-decisions-tab"
-        hidden={activeTab !== "decisions"}
-        id="issue-decisions-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.decisions ? (
-          <DecisionsPanel
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
-        ) : null}
-      </div>
+      {conversationTree ? (
+        treeViewPanel("decisions")
+      ) : (
+        <div
+          aria-hidden={activeTab !== "decisions"}
+          aria-labelledby="issue-decisions-tab"
+          hidden={activeTab !== "decisions"}
+          id="issue-decisions-panel"
+          role="tabpanel"
+        >
+          {activatedTabs.decisions ? (
+            <DecisionsPanel
+              artifacts={issue.data?.artifacts ?? []}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
+          ) : null}
+        </div>
+      )}
       <div
         aria-hidden={activeTab !== "collaborators"}
         aria-labelledby="issue-collaborators-tab"

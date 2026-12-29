@@ -15,6 +15,7 @@ export interface ViewHands {
   readonly issueKey: string;
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
+  readonly hrefOf?: (rowId: string) => string;
 }
 
 const ViewContext = createContext<ViewHands | null>(null);
@@ -51,14 +52,23 @@ export function OpenLink({
   readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const { onOpen } = useView();
+  const { onOpen, hrefOf } = useView();
   return (
     <a
       aria-label={label}
       className={className}
       data-view-open={id}
-      href={`#${rowDomId(id)}`}
+      href={hrefOf?.(id) ?? `#${rowDomId(id)}`}
       onClick={(event) => {
+        if (
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
         event.preventDefault();
         onOpen(id);
       }}
