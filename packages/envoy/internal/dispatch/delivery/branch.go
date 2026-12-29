@@ -128,20 +128,31 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // have stored (UpsertPullRequestHead).
 //
 // It also returns the comparison it asked GitHub for, or nil when it asked none, which a later
-// call can pass as fetched in place of asking again, and whether it stored the answer.
+// call can pass as fetched in place of asking again, and what it observed of the stored answer.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
-) (answer BranchAnswer, asked *BranchComparison, stored bool) {
+) (answer BranchAnswer, asked *BranchComparison, observed BranchObservation) {
 	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	observed = read.observed
 	if carry == nil && read.asked {
 		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
 		} else {
-			stored = true
+			observed = BranchObservation{Answer: read.answer, Read: true, Stored: true}
 		}
 	}
-	return read.answer, read.compared, stored
+	return read.answer, read.compared, observed
+}
+
+// BranchObservation is the stored membership a comparison read, before a merge the caller learned
+// supplies its own answer, or the answer it stored: what CloseBranchFact.Answer gives while the
+// row stays as it was. Read is false where the comparison read no row, as when the branch did not
+// resolve or the read failed; Stored is true where it stored GitHub's answer.
+type BranchObservation struct {
+	Answer BranchAnswer
+	Read   bool
+	Stored bool
 }
 
 func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
@@ -183,6 +194,7 @@ type branchRead struct {
 	branch   string
 	onBranch bool
 	compared *BranchComparison
+	observed BranchObservation
 }
 
 func (c *Branches) readCommitOnBranch(
@@ -204,16 +216,20 @@ func (c *Branches) readCommitOnBranch(
 		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	var observed BranchObservation
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
-	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
-		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
+	} else {
+		observed = BranchObservation{Answer: effectiveStoredBranchAnswer(stored, found, now), Read: true}
+		if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
+			stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
+		}
 	}
 	if found && stored.stands(now) {
-		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
+		return branchRead{answer: branchAnswerOf(stored.OnBranch), observed: observed}
 	}
 	if read != RepositoryReadable {
-		return branchRead{answer: BranchUnknown}
+		return branchRead{answer: BranchUnknown, observed: observed}
 	}
 	var answer bool
 	var compared *BranchComparison
@@ -226,11 +242,11 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
-			return branchRead{answer: BranchUnknown, compared: compared}
+			return branchRead{answer: BranchUnknown, compared: compared, observed: observed}
 		}
-		return branchRead{answer: BranchUnseen, compared: compared}
+		return branchRead{answer: BranchUnseen, compared: compared, observed: observed}
 	}
-	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer, compared: compared}
+	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer, compared: compared, observed: observed}
 }
 
 func branchAnswerOf(onBranch bool) BranchAnswer {

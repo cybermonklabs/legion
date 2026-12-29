@@ -156,6 +156,7 @@ type liveFacts struct {
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
 	storedShared      bool
+	observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer
 	fetched           map[[2]string]commitPullRead
 	request           *closeRequest
 	gateHeads         *gateOpenHeads
@@ -248,13 +249,19 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	s := f.server
 	request := f.requestOf(ctx)
 	key := [3]string{strings.ToLower(repo), branch, sha}
-	answer, asked, stored := s.branches.ApplyCommitOnBranch(
+	answer, asked, observed := s.branches.ApplyCommitOnBranch(
 		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
 		f.branchCarry(), repo, branch, sha, s.resultsNow(), request.branches[key])
 	if asked != nil && ctx.Err() == nil {
 		keepAnswer(&request.branches, key, asked)
 	}
-	if stored {
+	if observed.Read {
+		if f.observed == nil {
+			f.observed = map[delivery.CloseBranchQuery]delivery.BranchAnswer{}
+		}
+		f.observed[delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}] = observed.Answer
+	}
+	if observed.Stored {
 		f.storedShared = true
 	}
 	return answer
@@ -809,6 +816,7 @@ type storedFacts struct {
 	landings   map[[2]string][]delivery.MergedPullRequest
 	merged     map[mergeRow]delivery.MergedPullRequest
 	holds      map[[3]string]delivery.CloseHoldFact
+	observed   map[delivery.CloseBranchQuery]delivery.BranchAnswer
 	misses     closeMisses
 }
 
@@ -904,7 +912,11 @@ func (f *storedFacts) IssueRepository(_ context.Context, issue string) repositor
 }
 
 func (f *storedFacts) OnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	fact, held := f.branches[delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha}]
+	key := delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha}
+	if answer, observed := f.observed[key]; observed {
+		return answer
+	}
+	fact, held := f.branches[key]
 	if !held {
 		f.misses.keys.branch(repo, branch, sha)
 		return delivery.BranchUnknown
