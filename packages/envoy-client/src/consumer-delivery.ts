@@ -261,6 +261,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let gapDisplayQueued = false;
   const keyedGaps = new Set<string>();
   const displayedKeys = new Set<string>();
+  const pendingKeys = new Set<string>();
   const confirmedGaps: EnvoyGapKey[] = [];
   let registeredGap: EnvoyGapKey | undefined;
   let closed = false;
@@ -826,26 +827,24 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           const acceptance = tellGap(
             "retention_gap",
             () => {
-              if (gapGeneration === epoch) {
-                if (canSetFloor && pendingFloor === floor) {
-                  gapFloor = floor;
-                  pendingFloor = undefined;
-                }
-                persist();
+              if (keyId !== undefined ? !pendingKeys.delete(keyId) : gapGeneration !== epoch) return;
+              if (canSetFloor && pendingFloor === floor) {
+                gapFloor = floor;
+                pendingFloor = undefined;
               }
+              persist();
             },
             () => {
-              if (gapGeneration === epoch) {
-                if (keyId !== undefined) {
-                  keyedGaps.delete(keyId);
-                  displayedKeys.delete(keyId);
-                }
-                pendingFloor = undefined;
-                gapPending = true;
-                gapRestored = true;
-                gapDisplayQueued = false;
-                persist();
+              if (keyId !== undefined ? !pendingKeys.delete(keyId) : gapGeneration !== epoch) return;
+              if (keyId !== undefined) {
+                keyedGaps.delete(keyId);
+                displayedKeys.delete(keyId);
               }
+              pendingFloor = undefined;
+              gapPending = true;
+              gapRestored = true;
+              gapDisplayQueued = false;
+              persist();
             },
             answer.gap_key,
             canSetFloor ? floor : gapFloor,
@@ -859,6 +858,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapPending = false;
             gapDisplayQueued = false;
           } else if (acceptance === "pending") {
+            if (keyId !== undefined) pendingKeys.add(keyId);
             gapPending = true;
             gapDisplayQueued = true;
             persist();
@@ -1021,6 +1021,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       pendingFloor = undefined;
       keyedGaps.clear();
       displayedKeys.clear();
+      pendingKeys.clear();
       for (const id of restored.gap_keys ?? []) {
         displayedKeys.add(id);
         keyedGaps.add(id);
@@ -1030,7 +1031,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     },
     gapDisplayed() {
       if (host.durableGap === undefined) {
-        for (const id of keyedGaps) displayedKeys.add(id);
+        for (const id of keyedGaps) {
+          if (!pendingKeys.has(id)) displayedKeys.add(id);
+        }
       }
       if (gapPending) {
         gapPending = false;
@@ -1045,6 +1048,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       gapRestored = false;
       gapDisplayQueued = false;
       pendingFloor = undefined;
+      pendingKeys.clear();
       confirmedGaps.length = 0;
       queue.length = 0;
       const unsettled = [...entries.values()];

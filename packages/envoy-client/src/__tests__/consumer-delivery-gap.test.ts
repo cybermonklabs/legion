@@ -794,4 +794,61 @@ describe("keyed gaps", () => {
     await turn();
     expect(later.told.map((n) => n.key)).toEqual([SECOND]);
   });
+
+  for (const pendingFirst of [false, true]) {
+    for (const behavior of ["interrupted", "rejected"] as const) {
+      test(`${pendingFirst ? "first" : "second"} write ${behavior}: restart retries the lost key`, async () => {
+        const pending = pendingFirst ? FIRST : SECOND;
+        const shown = pendingFirst ? SECOND : FIRST;
+        const observed: ConsumerGapNotice[] = [];
+        const delayed = Promise.withResolvers<void>();
+        const writes: ConsumerDeliverySnapshot[] = [];
+        const prior = createConsumerDelivery({
+          sessionID: SESSION,
+          host: {
+            deliver: () => undefined,
+            gap: (n) => {
+              observed.push(n);
+              if (n.key?.sequence === pending.sequence) return delayed.promise;
+            },
+            log: () => undefined,
+          },
+          publish: () => undefined,
+          ledger: { delivered: () => false, liveFailed: async () => false },
+          persist: (x) => {
+            writes.push(x);
+            return true;
+          },
+          now: () => AT,
+        });
+        prior.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+        prior.registration();
+        prior.answered(answer(true, FIRST));
+        prior.registration();
+        prior.answered(answer(true, SECOND));
+        await turn();
+        expect(observed.map((n) => n.key)).toEqual([FIRST, SECOND]);
+
+        prior.gapDisplayed();
+        if (behavior === "rejected") {
+          delayed.reject(new Error("write failed"));
+          await turn();
+        }
+
+        const saved = JSON.parse(JSON.stringify(writes.at(-1)));
+        const later = setup();
+        later.delivery.restore(saved);
+        later.delivery.registration();
+        later.delivery.answered(answer(true, pending));
+        await turn();
+        expect(later.told.map((n) => n.key)).toEqual([pending]);
+
+        later.delivery.gapDisplayed();
+        later.delivery.registration();
+        later.delivery.answered(answer(true, shown));
+        await turn();
+        expect(later.told.map((n) => n.key)).toEqual([pending]);
+      });
+    }
+  }
 });
