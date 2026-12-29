@@ -276,7 +276,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			t.Fatalf("apply the owner's ready %s: %v", id, err)
 		}
 	}
-	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
+	put := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) error {
 		t.Helper()
 		c, found, err := r.st.ReadClaim(r.ctx, r.token)
 		if err != nil || !found {
@@ -289,7 +289,12 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			d.ConfirmedAt = base
 		}
 		c.Pending = &d
-		if _, err := recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d); err != nil {
+		_, err = recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d)
+		return err
+	}
+	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
+		t.Helper()
+		if err := put(t, r, confirmed, kept); err != nil {
 			t.Fatalf("write the owner's claim with its owner-step task: %v", err)
 		}
 	}
@@ -325,32 +330,36 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
 		}
 	})
-	t.Run("a task that holds a person's answer too", func(t *testing.T) {
-		t.Parallel()
-		r := newOwnerRig(t, idle)
-		answer := record.DecisionMark{Issue: r.issue.Key, Ref: "dispatch://" + r.issue.Key + "/ask/1", At: base,
-			Decision: record.DecisionAskAnswered, Actor: "user:alice"}
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.AddParkedDecision(ctx, tx, answer.Parked())
-		}); err != nil {
-			t.Fatalf("keep the person's answer: %v", err)
-		}
-		kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, r, false, kept)
-		write(t, r, true, kept)
-		var owed int
-		var session string
-		if err := r.pool.QueryRow(r.ctx, `select (select count(*) from parked_decisions), owner_told_session from retained_runs
-			where issue = $1 and kind = 'step' and place = 5 and starts = 1`, r.issue.Key).Scan(&owed, &session); err != nil {
-			t.Fatalf("read what the task told: %v", err)
-		}
-		if owed != 0 || session == "" {
-			t.Fatalf("the confirmed task leaves %d answers owed and records the step reached session %q, want none owed and the owner's session", owed, session)
-		}
-	})
+	for held, pass := range longPasses {
+		t.Run("a task that holds a person's answer too, during a pass "+held, func(t *testing.T) {
+			t.Parallel()
+			r := newOwnerRig(t, idle)
+			answer := record.DecisionMark{Issue: r.issue.Key, Ref: "dispatch://" + r.issue.Key + "/ask/1", At: base,
+				Decision: record.DecisionAskAnswered, Actor: "user:alice"}
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.AddParkedDecision(ctx, tx, answer.Parked())
+			}); err != nil {
+				t.Fatalf("keep the person's answer: %v", err)
+			}
+			kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, r, false, kept)
+			if err := duringAPass(t, r.st.Pool(), pass, func() error { return put(t, r, true, kept) }); err != nil {
+				t.Fatalf("confirm the owner's task: %v", err)
+			}
+			var owed int
+			var session string
+			if err := r.pool.QueryRow(r.ctx, `select (select count(*) from parked_decisions), owner_told_session from retained_runs
+				where issue = $1 and kind = 'step' and place = 5 and starts = 1`, r.issue.Key).Scan(&owed, &session); err != nil {
+				t.Fatalf("read what the task told: %v", err)
+			}
+			if owed != 0 || session == "" {
+				t.Fatalf("the confirmed task leaves %d answers owed and records the step reached session %q, want none owed and the owner's session", owed, session)
+			}
+		})
+	}
 }
 
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
