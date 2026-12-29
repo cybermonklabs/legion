@@ -73,7 +73,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	key := step.path.PathValue("key")
 	check, checkErr := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if checkErr != nil {
-		return nil, checkErr
+		return resultIndexAtCall(checkErr)
 	}
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
@@ -155,7 +155,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 	key := step.path.PathValue("key")
 	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if err != nil {
-		return nil, err
+		return resultIndexAtCall(err)
 	}
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
@@ -184,6 +184,15 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
+}
+
+func resultIndexAtCall(err error) (*ruleAtCall, error) {
+	var refusal *apiError
+	if errors.As(err, &refusal) && refusal.code == apicode.BlockIndexOwed {
+		return ruleAtCallOf(apicode.BlockIndexOwed,
+			"the result write retries a check whose block index is owed, and only that retry determines whether the index is ready"), nil
+	}
+	return nil, err
 }
 
 func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, caller ruleCaller, key, value string) (resolvedCheck, error) {
