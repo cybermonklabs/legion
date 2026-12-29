@@ -245,8 +245,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				t.Fatalf("the retained edit was decoded as %+v; want the title edit by session %s at sequence %d", update, session, edit.Seq)
 			}
 			testwait.Eventually(t, "the Dispatch consumer to acknowledge the committed edit", func() bool {
-				position, err := consumers.DispatchPosition(ctx)
-				return err == nil && position.Idle && position.AckFloorStream >= int64(ack.Sequence)
+				position, err := consumers.DispatchPosition(ctx, 0)
+				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			})
 			var got *record.Issue
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

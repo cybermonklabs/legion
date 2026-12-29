@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -25,34 +26,12 @@ type listedProofSnapshots struct {
 	dispatch.TaskIssueClient
 	mu       sync.Mutex
 	snapshot dispatch.WorkflowSnapshot
-	reads    map[string]int
-	applied  map[string]int
 }
 
-func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+func (s *listedProofSnapshots) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reads == nil {
-		s.reads = make(map[string]int)
-	}
-	s.reads[issue]++
 	return s.snapshot, nil
-}
-
-func (s *listedProofSnapshots) apply(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.applied == nil {
-		s.applied = make(map[string]int)
-	}
-	s.applied[hint.Issue+" "+hint.Kind]++
-	return nil
-}
-
-func (s *listedProofSnapshots) counts(read, applied string) (int, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reads[read], s.applied[applied]
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
@@ -68,6 +47,17 @@ type listedProofRig struct {
 	snaps *listedProofSnapshots
 }
 
+type listedProofHistory struct {
+	*eventLogDispatch
+}
+
+func (b listedProofHistory) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if err := b.logErrs[key]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, b.logs[key])
+}
+
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
 	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
@@ -77,7 +67,7 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	putOutboxIssue(t, w.pool, w.records, child)
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: child.LastDispatchSeq, Labeled: child.HandedOver, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
-	queue, err := newTaskIssueQueue(w, snaps, snaps.apply)
+	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,11 +235,6 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 	}
 }
 
-// TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook: writeChild and its sibling
-// CAPTURE-872 are held by the walk's mark of the stop of CAPTURE-860, and writeChild's notice at 3
-// is only in Dispatch's log. The first listing at 4 hands that notice to the issue worker, which
-// takes it and wakes the sibling. The second listing at 4 finds the notice taken: it offers the
-// issue worker no notice and wakes no other issue the stop holds.
 func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
 	t.Parallel()
 	const sibling = "CAPTURE-872"
@@ -268,22 +253,80 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 	for _, key := range []string{writeChild, sibling} {
 		r.mark(key)
 	}
-	notice := writeChild + " " + intake.StopReachedEventType
-
-	r.listing(4, true)
-	wakes, offers := r.snaps.counts(sibling, notice)
-	if wakes == 0 || offers == 0 {
-		t.Fatalf("after the first listing at 4, the issue worker read %s %d times and ran %d notices of %s; want the notice at 3 run and the sibling woken",
-			sibling, wakes, offers, writeChild)
+	for _, key := range []string{writeChild, sibling} {
+		worker, err := claim.NewToken("capture", key, claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.w.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session,
+			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'capture', $2, $3, $4, 2, $5, '/sessions/held.jsonl', 'idle', 0, 0, 0, 0)`,
+			string(worker), writeRoot, key, string(claim.RoleImplementer), "ses-"+key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.w.pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by, ended_at)
+			values ('CAPTURE', $1, now(), 'admission', now())`, key); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	r.listing(4, true)
-	if again, more := r.snaps.counts(sibling, notice); again != wakes || more != offers {
-		t.Fatalf("after the second listing at 4, the issue worker read %s %d times (%d before) and ran %d notices of %s (%d before); want no notice offered and no issue woken",
-			sibling, again, wakes, more, writeChild, offers)
+	r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
+	processed := func() bool {
+		t.Helper()
+		taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(1003)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taken[intake.DispatchEventID(1003)]
 	}
-	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
-		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",
-			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
+	retained := func(key string, includeIssue bool) string {
+		t.Helper()
+		var state string
+		if err := r.w.pool.QueryRow(t.Context(), `select jsonb_build_object(
+			'issue', case when $2 then (select to_jsonb(i) from issues i where key = $1) end,
+			'claims', (select jsonb_agg(to_jsonb(c) order by token) from claims c where issue = $1),
+			'flows', (select jsonb_agg(to_jsonb(f) order by id) from flow_runs f where issue = $1),
+			'receipts', (select jsonb_agg(to_jsonb(s) order by by_key) from issue_stops_seen s where issue = $1),
+			'effects', (select jsonb_agg(to_jsonb(o) order by id) from outbox o where issue = $1
+				and (kind = 'supervise' or kind = 'issue_suspend' or kind = 'dispatch_status'))
+		)::text`, key, includeIssue).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if processed() {
+		t.Fatal("the missed original notice was already processed before the listing")
+	}
+	before, siblingBefore := retained(writeChild, false), retained(sibling, true)
+	beforeActor := backlogStopActor(t, r.w.pool, writeChild)
+	requireTaken := func() {
+		t.Helper()
+		got := r.child()
+		var bySeq int64
+		if err := r.w.pool.QueryRow(t.Context(), `select by_seq from issue_stops_seen where issue = $1 and by_key = $2`,
+			writeChild, listedProofSource).Scan(&bySeq); err != nil {
+			t.Fatal(err)
+		}
+		if !processed() || got.StoppedBy != listedProofSource || got.StopSeq != 3 || got.LastDispatchSeq != 2 ||
+			got.Tree != writeRoot || got.Generation != 2 || got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 ||
+			backlogStopActor(t, r.w.pool, writeChild) != beforeActor || bySeq != 9 {
+			t.Fatalf("the listing did not settle original notice 1003 without resuming the held issue: issue=%+v processed=%t receipt=%d",
+				got, processed(), bySeq)
+		}
+		if retained(writeChild, false) != before || retained(sibling, true) != siblingBefore {
+			t.Fatal("settling an already-receipted notice changed retained work, receipt or stop effects")
+		}
+	}
+	r.listing(4, true)
+	requireTaken()
+	if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType,
+		Event: 1003, Revision: 3}); err != nil {
+		t.Fatalf("replay the settled notice through the listing's complete history: %v", err)
+	}
+	requireTaken()
+	after := retained(writeChild, true)
+	r.listing(4, true)
+	requireTaken()
+	if retained(writeChild, true) != after {
+		t.Fatal("the repeated listing changed durable state after the original notice settled")
 	}
 }

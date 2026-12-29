@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { AgentStreamHistoryPage } from "@legion/contracts";
+import { type AgentStreamHistoryPage, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
@@ -90,7 +90,11 @@ export class AgentStreamChildren {
       this.#drop(oldest);
     }
     if (child.pages?.sessionID !== sessionID) {
-      const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined });
+      const publisher = new AgentStreamPublisher({
+        now: Date.now,
+        publish: () => undefined,
+        transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      });
       const { source } = child;
       publisher.attachHistory(
         sessionID,

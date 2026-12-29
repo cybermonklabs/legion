@@ -18,6 +18,9 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	if err != nil || recorded == nil || recorded.Status == record.DoneStatus || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return err
 	}
+	if handled, err := q.catchUpIndependentRoot(ctx, snapshot, snapshot.Revision); handled || err != nil {
+		return err
+	}
 	issue, err := w.readTaskIssueFact(ctx, hint)
 	if err != nil {
 		return err
