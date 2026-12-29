@@ -1559,6 +1559,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/going/capability", {});
   }
 
+  nameGoingLine(input: Body<"/api/v2/going-lines", "post">, { deadlineMs }: RequestBounds = {}) {
+    return this.json<Json200<Op<"/api/v2/going-lines", "post">>>(
+      "/api/v2/going-lines",
+      {
+        body: JSON.stringify(input),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      },
+      deadlineMs
+    );
+  }
+
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
     return this.post("/api/v2/going-requests", {}, input, bounds);
   }

@@ -109,6 +109,7 @@ import {
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
+import { type FirstLine, useFirstLine } from "./useFirstLine";
 import { useTieredSearch } from "./useTieredSearch";
 
 const GoingCard = lazy(() => import("./GoingCard"));
@@ -708,6 +709,7 @@ function PaletteDialog({
     readonly id: string | null;
     readonly picked: boolean;
   }>({ hits: "", id: null, picked: false });
+  const [kept, setKept] = useState<{ readonly line: FirstLine; readonly words: string }>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -790,25 +792,60 @@ function PaletteDialog({
     });
   const actionNamed = actionOptions.some((option) => option.leads);
   const canAnswer = answersQuestions(capability);
-  const asks =
-    canAnswer && capability?.can_change === true && configured === true && login !== undefined;
-  const question = nextStep(searchText, keyOrTitle) === "ask";
+  const named = keyOrTitle || actionNamed;
+  const canChange = capability?.can_change === true;
+  const asks = canAnswer && canChange && configured === true && login !== undefined;
+  const answered = useFirstLine({
+    asks: canChange && login !== undefined && !named,
+    context: scope.context,
+    paused: pausedAt !== undefined,
+    words: searchText,
+  });
+  const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
+  const fixedLine = nextStep(searchText, named);
+  const question = (answered ?? fixedLine) === "ask";
+  const newIssue = useNewIssueOffer({
+    firstMessage: !answerCard,
+    offered: ((showHits && results.length === 0) || answered === "file") && !question,
+    onOpen: (key) => {
+      navigate(buildIssuePath({ key, kind: "issue" }));
+      onClose();
+    },
+    project: scope.targets.project,
+    words: searchText,
+  });
+  const drawnLine: FirstLine =
+    answered === "file" && newIssue === undefined
+      ? scope.targets.project === undefined
+        ? "do"
+        : fixedLine
+      : (answered ?? fixedLine);
+  const line = !named && kept?.words === searchText ? kept.line : drawnLine;
+  const fileLeads = line === "file" && newIssue !== undefined;
   const changeBar = usePlanBar({
     asks,
-    canChange: capability?.can_change === true,
+    canChange,
     context: scope.context,
     inputRef,
-    keyOrTitle: keyOrTitle || actionNamed,
+    keyOrTitle: named,
+    line,
     login,
     onReturn: setQuery,
     typed: query,
     words: searchText,
   });
   const listed = changeBar.view === undefined;
-  const lead = changeBar.lead;
+  const lead: OfferRow | undefined = fileLeads ? newIssue?.row : changeBar.lead;
+  const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
   const leadRows = lead === undefined ? [] : [lead];
   const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
-  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed && lead?.line !== "do";
+  const answerAllowed =
+    answerCard &&
+    queryEnabled &&
+    !keyOrTitle &&
+    listed &&
+    !fileLeads &&
+    changeBar.lead?.line !== "do";
   const project = filters.project ?? "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
   cardInput.current.context = scope.context;
@@ -828,7 +865,6 @@ function PaletteDialog({
     searchText === ""
       ? recents.map((item) => ({ id: `search-option-recent-${item.path}`, item, kind: "recent" }))
       : [];
-  const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const shown = showHits ? search.data : undefined;
   const placeOf = new Map<SearchResult, number>();
   for (const [place, result] of results.entries()) {
@@ -870,16 +906,6 @@ function PaletteDialog({
       : groups.find((group) => group.results.length > 1)?.results[1];
   const allHitsRows: AllHitsRow[] =
     firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
-  const newIssue = useNewIssueOffer({
-    firstMessage: !answerCard,
-    offered: showHits && results.length === 0 && !question,
-    onOpen: (key) => {
-      navigate(buildIssuePath({ key, kind: "issue" }));
-      onClose();
-    },
-    project: scope.targets.project,
-    words: searchText,
-  });
   const sendToAgent = useSendToAgentOffer({
     block: scope.targets.block,
     issue: scope.targets.issue,
@@ -915,7 +941,11 @@ function PaletteDialog({
       })),
     },
   ];
-  const newIssueSection = offerSection(NEW_ISSUE_GROUP_ID, "New issue", newIssue);
+  const newIssueSection = offerSection(
+    NEW_ISSUE_GROUP_ID,
+    "New issue",
+    fileLeads ? undefined : newIssue
+  );
   const sendToAgentSection = offerSection(
     SEND_TO_AGENT_GROUP_ID,
     "This issue's agent",
@@ -951,7 +981,7 @@ function PaletteDialog({
   const firstPick =
     exact !== -1
       ? exact
-      : lead === undefined || changeBar.marked
+      : lead === undefined || leadMarked
         ? 0
         : rows.length - footRows > 1
           ? 1
@@ -1078,12 +1108,13 @@ function PaletteDialog({
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
+      if (kept?.words !== searchText) setKept({ line, words: searchText });
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (activeRow !== undefined) selectRow(activeRow);
     }
   };
-  const stepOption = (row: (typeof leadRows)[number], marked: boolean) => (
+  const stepOption = (row: OfferRow, marked: boolean) => (
     <PaletteOption
       active={activeRow?.id === row.id}
       id={row.id}
@@ -1091,11 +1122,11 @@ function PaletteDialog({
       marked={marked}
       onSelect={() => selectRow(row)}
     >
-      <StepWords
-        active={activeRow?.id === row.id}
-        verb={row.line === "ask" ? "Ask" : "Do"}
-        words={row.words}
-      />
+      {row.step === undefined ? (
+        <CommandLabel label={row.label} />
+      ) : (
+        <StepWords active={activeRow?.id === row.id} verb={row.step.verb} words={row.step.words} />
+      )}
     </PaletteOption>
   );
   const leadActive = lead !== undefined && activeRow?.id === lead.id;
@@ -1129,7 +1160,6 @@ function PaletteDialog({
   const restRows = rows.length - leadRows.length;
   const runOpen = changeBar.box !== undefined;
   const listShown = listed && (rows.length > 0 || answer !== null);
-  const leadMarked = lead !== undefined && changeBar.marked;
   const showOperators =
     listed && !leadMarked && (operators.length > 0 || OPERATOR_WORDS.test(searchText));
   const hitsHead = hitGroups.every((group) => group.head.status !== undefined)

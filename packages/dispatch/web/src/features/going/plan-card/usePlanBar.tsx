@@ -11,8 +11,8 @@ import {
 import { isRefusal } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
-import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
+import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
 import {
@@ -73,6 +73,7 @@ export interface PlanBarInput {
   readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
+  readonly line: FirstLine;
   readonly login: string | undefined;
   readonly onReturn: (typed: string) => void;
   readonly typed: string;
@@ -598,11 +599,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               words,
             });
           },
+          step: { verb: line === "ask" ? "Ask" : "Do", words },
           words,
         }
       : undefined;
   const row = step("do");
-  const chosen = nextStep(words, input.keyOrTitle);
+  const chosen = input.line;
   const doLeads = row !== undefined && chosen === "do";
   const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
   const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
