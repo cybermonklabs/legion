@@ -185,7 +185,15 @@ export async function handOver(issue: Tracked): Promise<void> {
 export async function admit(issue: Tracked): Promise<void> {
   const api = await dispatchApi();
   await api.patchIssue(issue.key, { status: "in_progress" }, DAEMON);
-  await api.claimIssue(issue.key, agent(issue.key, "architect"));
+  const architect = agent(issue.key, "architect");
+  await api.claimIssue(issue.key, architect);
+  const url = new URL(`/api/v1/issues/${issue.key}/role-holders`, api.baseUrl);
+  const { fakeLegionSessionHeaders } = await import("@legion/dispatch-e2e/fake-broker-helpers");
+  const headers = await fakeLegionSessionHeaders(PROJECT, DAEMON.actor.id, "PUT", url);
+  await api.putIssueRoleHolders(issue.key, [{ role: "architect", session: architect.actor.id }], {
+    ...DAEMON,
+    headers,
+  });
 }
 
 export async function writeDesign(issue: Tracked, example: Example): Promise<void> {
@@ -253,9 +261,16 @@ export async function linkPullRequest(issue: Tracked, example: Example): Promise
 
 export const PHASE_STATUSES = ["testing", "needs_review"] as const;
 
-export async function setStatus(issue: Tracked, status: string): Promise<void> {
+export async function setStatus(
+  issue: Tracked,
+  status: (typeof PHASE_STATUSES)[number]
+): Promise<void> {
   const api = await dispatchApi();
-  await api.patchIssue(issue.key, { status }, DAEMON);
+  const architect = agent(issue.key, "architect");
+  const url = new URL(`/api/v1/issues/${issue.key}`, api.baseUrl);
+  const { fakeLegionSessionHeaders } = await import("@legion/dispatch-e2e/fake-broker-helpers");
+  const headers = await fakeLegionSessionHeaders(PROJECT, architect.actor.id, "PATCH", url);
+  await api.patchIssue(issue.key, { status }, { ...architect, headers });
 }
 
 export const statusOf = (page: Page) => page.locator("[data-issue-status]");
@@ -267,8 +282,7 @@ export async function accept(issue: Tracked, example: Example): Promise<void> {
 }
 
 export async function enterVerifying(issue: Tracked): Promise<void> {
-  const api = await dispatchApi();
-  await api.patchIssue(issue.key, { status: "testing" }, DAEMON);
+  await setStatus(issue, "testing");
 }
 
 export async function closeOnChecks(issue: Tracked): Promise<void> {

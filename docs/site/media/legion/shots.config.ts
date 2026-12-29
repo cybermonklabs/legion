@@ -150,7 +150,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "status-events",
-      alt: "The issue after the phases ran: Retro in its header, and its Activity tab newest first: the Legion daemon's status updates, the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
+      alt: "The issue in Retro, with the daemon's move to Retro, the architect's acceptance and phase updates, the implementer's update, and alice's spec approval in Activity.",
       route: activity,
       viewport: "desktop",
       theme: "light",

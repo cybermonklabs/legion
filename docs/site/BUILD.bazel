@@ -23,6 +23,7 @@ bun_script_test(
     ]) + [
         "repo-paths.ts",
         "tsconfig.tools.json",
+        "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
@@ -69,6 +70,7 @@ bun_script_test(
         ":reference_binaries",
         "//:.github/scripts/repo-paths.sh",
         "//:deploy_kubernetes",
+        "//packages/cipher-client:srcs",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon/internal/config:keytable.go",

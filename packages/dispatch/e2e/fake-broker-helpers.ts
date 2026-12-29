@@ -1,3 +1,4 @@
+import { newDpopKey } from "@legion/cipher-client/dpop";
 import { test } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
@@ -9,8 +10,41 @@ import type {
   FakePendingRequest,
   FakeSignIn,
 } from "./fake-broker";
+import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
+
+export async function fakeLegionSessionHeaders(
+  project: string,
+  session: string,
+  method: "PATCH" | "PUT",
+  url: URL
+): Promise<Record<string, string>> {
+  if (
+    process.env.DISPATCH_E2E_AGENT_SECRETS_URL !== undefined ||
+    process.env.PLAYWRIGHT_BASE_URL ||
+    url.origin !== `http://127.0.0.1:${harnessPorts().dispatch.port}`
+  ) {
+    throw new Error("Legion fixture credentials require the local fake broker");
+  }
+  const key = await newDpopKey();
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 60,
+    jkt: await jwkThumbprint(key.publicJwk),
+    person: "alice",
+    project_scope: "named",
+    projects: [project],
+    ...(session === `legion-daemon:${project}` ? { scope: "legion-status" } : {}),
+    session,
+    valid_for: 8,
+  });
+  return {
+    Authorization: `DPoP ${token}`,
+    DPoP: await key.proof({ accessToken: token, method, url: url.href }),
+  };
+}
 
 async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
   const response = await fetch(
