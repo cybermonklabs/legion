@@ -14,10 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -479,5 +482,73 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, pull.Repository, pull.Number, pull.Head)
 	if got := notices(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
 		t.Fatalf("the failed check queued %q, want a notice beginning %q", got, want)
+	}
+}
+
+// A pull request that Dispatch hides from the project reaches its daemon alone, and the daemon passes
+// on its address and commits. The title, the text and the branch can each name the hidden issue.
+func TestARepairOfAHiddenPullRequestIsToldItsAddressAndNoneOfItsWords(t *testing.T) {
+	t.Parallel()
+	const job, log = "Linux / build", "https://example.invalid/runs/123/job/456"
+	const words = "HHH-7-concealed"
+	attempt := report.TaskAttempt{ID: "repair", Task: "work", TaskKey: "default/work", Current: true, FixCheck: reloadFailureCheck,
+		Definition: report.AttemptPlanTask{ID: "work", Role: "implementer"}}
+	failure := report.TaskCIFailure{Source: "earlier", Fix: attempt.ID, Round: "round", Repository: liveRepo, Head: reloadFailureHead,
+		Check: reloadFailureCheck, Serial: 1, JobName: new(job), LogURL: new(log)}
+	encoded, err := json.Marshal(report.TaskWorkflow{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Tasks:    []report.TaskSlot{{ID: "work", Key: attempt.TaskKey, Role: "implementer", Attempt: attempt.ID}},
+		Attempts: []report.TaskAttempt{attempt},
+		PullRequests: []report.TaskPull{{Repository: liveRepo, Number: reloadFailurePull, RepositoryID: 100, PullID: 200, Head: reloadFailureHead,
+			State: "open", Base: "main", OriginalBranch: words, OriginalAuthor: words, HiddenFromProject: true}},
+		Checks: []report.TaskCheckSet{{Repository: liveRepo, Head: reloadFailureHead, Serial: 1, Current: true,
+			Checks: []report.TaskCheck{{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 1}}}},
+		CIFailures: []report.TaskCIFailure{failure}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(encoded, &answer); err != nil {
+		t.Fatal(err)
+	}
+	pull := answer["pull_requests"].([]any)[0].(map[string]any)
+	pull["title"], pull["body"], pull["head_ref"] = words, words, words
+	if encoded, err = json.Marshal(answer); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(encoded, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "work", Role: "implementer"}}}
+
+	brief := renderTaskLaunchBrief(snapshot, snapshot.Attempts[0],
+		store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: "work", Attempt: attempt.ID, Launch: 1}},
+		report.Confirmation{Placement: &report.Placement{Repository: liveRepo, PullRequest: reloadFailurePull, Revision: reloadFailureHead, RepositoryID: 100, PullID: 200}}, false)
+	for _, want := range []string{
+		fmt.Sprintf("Assigned pull request: %s#%d.", liveRepo, reloadFailurePull),
+		fmt.Sprintf("CI check %s failed in %s at revision %s on job %s.\n[Job log](%s)", reloadFailureCheck, liveRepo, reloadFailureHead, job, log),
+	} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("the repair's start text omits %q:\n%s", want, brief)
+		}
+	}
+	if strings.Contains(brief, words) {
+		t.Errorf("the repair's start text passes on the hidden pull request's words:\n%s", brief)
+	}
+
+	st := taskCustodyTestStore(t)
+	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), bootStore: st, log: quietLogger()}
+	if err := w.tellTaskCheckFailures(t.Context(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	if err := st.Pool().QueryRow(t.Context(), `select array(select payload->>'body' from outbox where issue = $1 and kind = $2 order by id)`,
+		custodyTestIssue, string(record.OutboxKindRoleMessage)).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
+		reloadFailureCheck, liveRepo, reloadFailurePull, reloadFailureHead, custodyTestIssue, reloadFailureCheck)
+	if !slices.Equal(notices, []string{want}) {
+		t.Errorf("the failed check queued %q, want only %q", notices, want)
 	}
 }
