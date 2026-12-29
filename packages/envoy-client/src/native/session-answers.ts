@@ -13,7 +13,6 @@ import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
   lane,
-  newestHandled,
   type Queued,
   remove,
   type SessionAnswer,
@@ -282,11 +281,7 @@ function receiptAnswered(
       readOpen,
       attempt.request.mailbox_id
     ),
-    handledAnswered: newestHandled(
-      turn.state.handledAnswered,
-      attempt.request.handled,
-      result.log_id
-    ),
+    handledAnswered: attempt.request.handled ?? turn.state.handledAnswered,
     attempts: turn.state.attempts.map((open) =>
       open.kind === "mail" ? { ...open, read: confirmIn(open.read, attempt.request.gaps) } : open
     ),
