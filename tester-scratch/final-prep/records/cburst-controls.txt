@@ -1,0 +1,7 @@
+Same own run/head as the observation, each control executed once as a Go overlay of the final head; no product files changed.
+
+1. Lane window=1 instead of 200 in the real fixture. TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond fails BOTH numerical assertions: T(200)=4.517631660s, want at most 1s; T(200)-T(50)=3.392513093s, want less than 750ms. T(50)=1.125118567s. No compile error, timeout, missing case or skip.
+2. Only the owner's topic family goes in windows; every other destination goes alone. TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond fails BOTH bounds: T(200)=2.412603282s, growth=1.801412957s. Last topic=1.307762094s, last parent wake=2.412603282s; 200 sequential parent round trips. T(50)=611.190325ms.
+3. Same owner-only mutant, TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond fails BOTH bounds: T(200)=2.447020320s, growth=1.828565285s. Last topic=1.320193063s, last session copy=2.447020320s; 200 sequential copy round trips. T(50)=618.455035ms.
+
+The control runner aggregated bound-message counts; I did not rely on that count. Each root's own output separately prints its two numerical failed assertions: lane_window_test.go:26 (window1), :33 (parent) and :38 (session). There is no data race or test timeout. The raw output is retained in the same artifact as the observation; no second execution was needed.

@@ -1,0 +1,16 @@
+{
+  "join-run-list.md": "3564031be23724d8f625f3c4d50a26904282310d8c463785de76474b71e68f1a",
+  "final-carry-reader-result.txt": "84356e42fcef941ab1d502ec23d1d1499960ca3c68801a9a0009e9e545d98c4d",
+  "launch-final.py": "f4ed8bde2ed7091441b2a701469a1482f791502d14e5310d13df89ffdaa3c682",
+  "burst-final.py": "fe4f0a2060a7decc5c07ea1253c62e7abf45dca03183019593e92e8f3de55721",
+  "launch-roll27.py": "81a9f2fb224f0709675e5d03356ca53688c342cf0a8578ab484cb1804b677e29",
+  "roll-join.py": "8a4399c4abaf1528434bd4332dde21239aadbfe8e2df5bcfd3246c3f09cdc6a5",
+  "burst-join.py": "4f8103438cf47a349b274739e57294f5a1396598a0aba84ef0e538dbf00d654d",
+  "launch-label-final.py": "270adfb70bde64fcff04c50d65c2c5b1f8629982f835e5cf93e3408e832500b8",
+  "records/cburst-observed.txt": "f8978b10e3e2efc64e2d7d850428d5e2fd84912ee14277995e4d4f7da5723be1",
+  "records/cburst-controls.txt": "23f117a8f6792ec6b68fb8f2666ec7e0980057b6904b2b4c00e40796cdf8af26",
+  "records/f36-control-diagnosis.txt": "5c2739e2b76e6813ade4b13ba1ac99d74f9013977aede2726560f95345eeffd8",
+  "records/corder-failed-observed.txt": "f831bc30fa6eff3d5a6187625b8d38e0e1fa765e6b6dc30eca2d61fd2c518d2c",
+  "records/completed-qualification.json": "c938d603ee8f7b7856484a6d696ebac549eea4825494091c06cd600315f173f4",
+  "records/outcome.md": "b82f7570d71f634cbbc963a06585941230254131eedc3c6bf0e514ab16ef3ebd"
+}

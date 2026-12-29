@@ -1,0 +1,277 @@
+[
+  {
+    "part": "outbox",
+    "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+    "rows": [
+      {
+        "label": "pos-outbox-order",
+        "qualified": true,
+        "observed": "rc=0 secs=128 pass=74 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "base-outbox",
+        "qualified": true,
+        "observed": "rc=0 secs=135 pass=341 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "base-outbox-testhooks",
+        "qualified": true,
+        "observed": "rc=0 secs=10 pass=4 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      }
+    ],
+    "artifact": [
+      "gs://theorem-build-io-us-central1/results/legion/20261229T073210Z-1d6e245b9722-dbc5/artifacts.tar.gz",
+      "1798529992015962",
+      "2985b563fda3276d719c84de26dc01c0c1d8c458ebd3a122f6f3fbb419f572ac"
+    ]
+  },
+  {
+    "part": "rest",
+    "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+    "rows": [
+      {
+        "label": "pos-natsgrant",
+        "qualified": true,
+        "observed": "rc=0 secs=34 pass=3 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "edited-natsgrant",
+        "qualified": true,
+        "observed": "rc=0 secs=2 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "edited-api",
+        "qualified": true,
+        "observed": "rc=0 secs=121 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "pos-containment",
+        "qualified": true,
+        "observed": "rc=0 secs=6 pass=2 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "pos-aws",
+        "qualified": true,
+        "observed": "rc=0 secs=116 pass=3 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "pos-gcp",
+        "qualified": true,
+        "observed": "rc=0 secs=16 pass=2 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "exit-deadline",
+        "qualified": true,
+        "observed": "rc=0 secs=9 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      }
+    ],
+    "artifact": [
+      "gs://theorem-build-io-us-central1/results/legion/20261229T073210Z-1d6e245b9722-a8ea/artifacts.tar.gz",
+      "1798530010271845",
+      "b9ebe90a516273f9fbee795d14905bde34a036c321668b1ae7479c5c840c58cb"
+    ]
+  },
+  {
+    "part": "ctl1",
+    "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+    "rows": [
+      {
+        "label": "counts",
+        "qualified": true,
+        "observed": "rc=0 secs=144 pass=2 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "c03",
+        "qualified": true,
+        "observed": "rc=1 secs=78 pass=0 fail=['TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_one_run', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_two_runs'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "c07",
+        "qualified": true,
+        "observed": "rc=1 secs=10 pass=0 fail=['TestALaneWindowKeepsItsOrderThroughAFailedSend', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/role_forward'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "x09",
+        "qualified": true,
+        "observed": "rc=1 secs=11 pass=0 fail=['TestALaneWindowKeepsItsOrderThroughAFailedSend', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/lost_answer'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "m1",
+        "qualified": true,
+        "observed": "rc=1 secs=11 pass=0 fail=['TestZZAStoppedWindowCountsEachEventOnce', 'TestZZAStoppedWindowCountsEachEventOnce/the_5th_message_lost_on_the_way', 'TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes', 'TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes/a_window_of_200'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "p2",
+        "qualified": true,
+        "observed": "rc=1 secs=11 pass=0 fail=['TestAStoredCopyKeepsTheOldFormsIdAndOrder', \"TestAStoredCopyKeepsTheOldFormsIdAndOrder/a_batch's_send_stores_every_form_under_the_old_form's_id,_on_one_chain\"] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f32",
+        "qualified": true,
+        "observed": "rc=1 secs=11 pass=0 fail=['TestALanesCopiesStayBehindATopicPublishThatWasLost'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f33",
+        "qualified": true,
+        "observed": "rc=1 secs=12 pass=0 fail=['TestAWakeWhoseAnswerWasLostGoesAgainAlone'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f35",
+        "qualified": true,
+        "observed": "rc=1 secs=12 pass=0 fail=['TestASendToAnyDestinationCountsItsEventAsSent', \"TestASendToAnyDestinationCountsItsEventAsSent/a_session's_copy_that_has_no_answer\", 'TestASendToAnyDestinationCountsItsEventAsSent/a_wake_that_arrived', 'TestASendToAnyDestinationCountsItsEventAsSent/a_wake_that_has_no_answer', 'TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f36u",
+        "qualified": true,
+        "observed": "rc=1 secs=11 pass=0 fail=['TestALaneRunEndsBeforeASendThatGoesAlone', 'TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_decided_behind_a_mention', 'TestALaneRunEndsBeforeASendThatGoesAlone/a_delivery_intent', 'TestALaneRunEndsBeforeASendThatGoesAlone/a_role_forward_to_the_same_session'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "n9",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestALaneRunEndsBeforeASendThatGoesAlone', \"TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_on_another_form_of_the_session's_name\"] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "gh1",
+        "qualified": true,
+        "observed": "rc=1 secs=10 pass=0 fail=['TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      }
+    ],
+    "artifact": [
+      "gs://theorem-build-io-us-central1/results/legion/20261229T073209Z-1d6e245b9722-603a/artifacts.tar.gz",
+      "1798530039747562",
+      "ebb4a50d123ca45997f0acf1664ac4b117971d341d23f15cf3b681cb182ab76e"
+    ]
+  },
+  {
+    "part": "ctl2",
+    "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+    "rows": [
+      {
+        "label": "fanout",
+        "qualified": true,
+        "observed": "rc=0 secs=172 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] database_skips=0"
+      },
+      {
+        "label": "c05",
+        "qualified": true,
+        "observed": "rc=1 secs=64 pass=0 fail=['TestALaneWindowKeepsItsOrderThroughAFailedSend', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/past_the_max_payload'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "c25",
+        "qualified": true,
+        "observed": "rc=1 secs=26 pass=0 fail=['TestABatchAnsweredAfterATakeOverMarksNothing'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "x02",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestABatchAnsweredAfterATakeOverMarksNothing', 'TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "m2",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestZZAStoppedWindowCountsEachEventOnce', 'TestZZAStoppedWindowCountsEachEventOnce/the_5th_message_lost_on_the_way', 'TestZZAStoppedWindowCountsEachEventOnce/the_stream_refuses_the_5th'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "tw1",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestATaskWakeGoesOutAsItsOwnEnvelope', 'TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f32u",
+        "qualified": true,
+        "observed": "rc=1 secs=8 pass=0 fail=['TestALaneRunEndsBeforeASendThatGoesAlone', 'TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_whose_topic_send_has_no_answer'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f34w",
+        "qualified": true,
+        "observed": "rc=1 secs=38 pass=0 fail=['TestAStoppedRunOfCopiesReplaysItsRestInOrder'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f36f",
+        "qualified": false,
+        "observed": "rc=0 secs=9 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False race=False why=['unfailed', 'unsaid', 'rc=0'] "
+      },
+      {
+        "label": "n2",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestAWakeWhoseAnswerWasLostGoesAgainAlone'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "c23",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestAnEventWhoseSinglePublishWentUnansweredGoesAlone'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "gh2",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      }
+    ],
+    "artifact": [
+      "gs://theorem-build-io-us-central1/results/legion/20261229T073207Z-1d6e245b9722-e574/artifacts.tar.gz",
+      "1798530081234016",
+      "301a7ddc2d78585f558724198bf578d181700f6678da1a6b0409227ce30c8b9e"
+    ]
+  },
+  {
+    "part": "ctl3",
+    "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+    "rows": [
+      {
+        "label": "c06",
+        "qualified": true,
+        "observed": "rc=1 secs=66 pass=0 fail=['TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "c28",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing', 'TestAnEarlierTakeThatLandsLateEndsTheTurn'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "j01",
+        "qualified": false,
+        "observed": "rc=1 secs=49 pass=0 fail=[] missing=['TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut'] skipped=[] timeout=False build_failed=True race=False why=['build_failed', 'missing', 'unfailed', 'unasserted'] "
+      },
+      {
+        "label": "m3",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestZZAStoppedWindowCountsEachEventOnce', \"TestZZAStoppedWindowCountsEachEventOnce/the_commit's_answer_lost\", 'TestZZAStoppedWindowCountsEachEventOnce/the_stream_refuses_the_5th'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "tw2",
+        "qualified": true,
+        "observed": "rc=1 secs=8 pass=0 fail=['TestATaskWakeGoesOutAsItsOwnEnvelope', 'TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f32w",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f34c",
+        "qualified": true,
+        "observed": "rc=1 secs=31 pass=0 fail=['TestAStoppedRunOfCopiesReplaysItsRestInOrder'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "f36m",
+        "qualified": true,
+        "observed": "rc=1 secs=8 pass=0 fail=['TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "n4",
+        "qualified": true,
+        "observed": "rc=1 secs=9 pass=0 fail=['TestATaskWakeGoesOutAsItsOwnEnvelope', 'TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      },
+      {
+        "label": "x05",
+        "qualified": true,
+        "observed": "rc=1 secs=15 pass=0 fail=['TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass', 'TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass'] missing=[] skipped=[] timeout=False build_failed=False race=False why=[] "
+      }
+    ],
+    "artifact": [
+      "gs://theorem-build-io-us-central1/results/legion/20261229T073210Z-1d6e245b9722-c94c/artifacts.tar.gz",
+      "1798529924175944",
+      "c7d1203a515579f708406282214b2baf269f68e13f39ecf1d5f12521238de444"
+    ]
+  }
+]

@@ -1,0 +1,10 @@
+At head 1d6e245b972299516b633d2fd1dd0d8841238f46 (tree 8fe07022ddc1034b6495339793274a8219383adb), own before-merge run of Verification v57 c-burst. Native build-service run 20261229T072654Z-1d6e245b9722-ab42, no R2; command exits 0 and all three selected roots pass, with no skipped/missing root, failure or race. Each ran once with go test -race -count=1 -json, real isolated PostgreSQL 18.6 and nats-server 2.15.4, NATS memory store, proxy round trip 10 ms, stream provisioned by the listener's stream writer and explicitly set to allow batches. The fixture starts the actual outbox Run loop idle before committing each transaction.
+
+Measured at the stream acknowledgements, not the later database mark:
+- TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond: T(50)=63.899855ms, T(200)=203.156974ms, growth=139.257119ms.
+- TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond: T(50)=101.878881ms; 200 events' last topic acknowledgement=220.264132ms, last parent wake acknowledgement=266.938568ms, growth=165.059687ms. Four round trips to the parent for 50, eight for 200.
+- TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond: T(50)=106.339261ms; 200 events' last topic acknowledgement=262.358439ms, last session copy acknowledgement=313.657214ms, growth=207.317953ms. Four round trips to the session for 50, eight for 200.
+
+Each 200-event time is below 1s and each 200-minus-50 time below 750ms. Each case also reads the stream for all expected events once and in order and waits for every event's database mark. These are native build-service timings, not production or issue-pod timings. The load requirement remains c-burst-load after merge and is not passed here.
+
+Proof script: burst-final.py, its actual command snapshot in final/1d6e245b/burst.command.json. Logs: final/1d6e245b/burst.log and .launch. Durable raw JSON and script overlays: gs://theorem-build-io-us-central1/results/legion/20261229T072654Z-1d6e245b9722-ab42/artifacts.tar.gz generation 1798529522477961 sha256 be6c7fcf1669b1d7705fb6e5822a5a3e31b3d6e8f51a1809f92bca2896240b32.
