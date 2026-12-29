@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import {
@@ -11,6 +11,8 @@ import { readRenderableFrame } from "./renderable-frame";
 import { type EarlierTurns, type HistoryPageFrames, readHistoryPage } from "./useAgentStream";
 
 export type SubagentRead = "failed" | "loading" | "no-answer" | "read";
+
+const PAGES_BACK = 5;
 
 export interface SubagentTranscriptView {
   readonly conversation: AgentConversation;
@@ -60,10 +62,21 @@ function rowsBeside(frames: readonly unknown[], held: ReadonlySet<string>): unkn
   });
 }
 
+function heldInOrder(held: HeldRows): readonly unknown[] {
+  return held.newest === undefined ? held.older : [...held.older, ...held.newest];
+}
+
+function placeIn(rows: readonly unknown[], keys: ReadonlySet<string>): number {
+  return rows.findIndex((frame) => {
+    const key = rowKey(frame);
+    return key !== undefined && keys.has(key);
+  });
+}
+
 function withNewest(held: HeldRows, newest: HistoryPageFrames): HeldRows {
-  const shown = rowKeys(newest.frames);
-  const before = [...rowKeys(held.newest ?? [])].filter((key) => key.startsWith("m:"));
-  if (before.length > 0 && !before.some((key) => shown.has(key))) {
+  const ordered = heldInOrder(held);
+  const at = placeIn(ordered, rowKeys(newest.frames));
+  if (at < 0 && rowKeys(ordered).size > 0) {
     return {
       ...NOTHING_HELD,
       earlier: newest.earlier,
@@ -71,7 +84,7 @@ function withNewest(held: HeldRows, newest: HistoryPageFrames): HeldRows {
       replaced: held.replaced + 1,
     };
   }
-  const older = [...rowsBeside(held.newest ?? [], shown), ...rowsBeside(held.older, shown)];
+  const older = at < 0 ? [] : ordered.slice(0, at);
   return {
     ...held,
     earlier: older.length === 0 ? newest.earlier : held.earlier,
@@ -80,12 +93,32 @@ function withNewest(held: HeldRows, newest: HistoryPageFrames): HeldRows {
   };
 }
 
+async function readBackToHeld(
+  held: HeldRows,
+  newest: HistoryPageFrames,
+  readPage: (before: string) => Promise<HistoryPageFrames>
+): Promise<HistoryPageFrames> {
+  const ordered = heldInOrder(held);
+  if (rowKeys(ordered).size === 0) return newest;
+  let { earlier, frames } = newest;
+  const asked = new Set<string>();
+  for (let page = 0; page < PAGES_BACK; page += 1) {
+    if (placeIn(ordered, rowKeys(frames)) >= 0) return { earlier, frames };
+    if (typeof earlier !== "string" || asked.has(earlier)) break;
+    asked.add(earlier);
+    const older = await readPage(earlier);
+    frames = [...rowsBeside(older.frames, rowKeys(frames)), ...frames];
+    earlier = older.earlier;
+  }
+  return placeIn(ordered, rowKeys(frames)) >= 0 ? { earlier, frames } : newest;
+}
+
 function withEarlier(held: HeldRows, page: HistoryPageFrames): HeldRows {
   const have = rowKeys([...(held.newest ?? []), ...held.older]);
   return {
     ...held,
     earlier: page.earlier,
-    older: [...held.older, ...rowsBeside(page.frames, have)],
+    older: [...rowsBeside(page.frames, have), ...held.older],
     prepended: held.prepended + 1,
   };
 }
@@ -109,9 +142,11 @@ export function useSubagentTranscript(
   const reading = useRef<AbortController | null>(null);
   const earlierRequest = useRef<AbortController | null>(null);
   const heldNow = useRef(held);
-  useLayoutEffect(() => {
-    heldNow.current = held;
-  }, [held]);
+  const hold = useCallback((change: (previous: HeldRows) => HeldRows) => {
+    const next = change(heldNow.current);
+    heldNow.current = next;
+    setHeld(next);
+  }, []);
 
   const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
@@ -121,10 +156,18 @@ export function useSubagentTranscript(
     void api
       .getAgentStreamHistory(sessionId, cursor, request.signal)
       .then((answer) => readHistoryPage(answer, sessionId))
+      .then((newest) =>
+        readBackToHeld(heldNow.current, newest, async (before) =>
+          readHistoryPage(
+            await api.getAgentStreamHistory(sessionId, before, request.signal),
+            sessionId
+          )
+        )
+      )
       .then(
         (newest) => {
           if (request.signal.aborted) return;
-          setHeld((previous) => withNewest(previous, newest));
+          hold((previous) => withNewest(previous, newest));
           setRead("read");
         },
         (error: unknown) => {
@@ -137,7 +180,7 @@ export function useSubagentTranscript(
         reading.current = null;
         setReadFor(wanted);
       });
-  }, [cursor, front, readFor, sessionId, wanted]);
+  }, [cursor, front, hold, readFor, sessionId, wanted]);
 
   useEffect(
     () => () => {
@@ -163,7 +206,7 @@ export function useSubagentTranscript(
         if (request.signal.aborted) return;
         if (heldNow.current.replaced === replaced) {
           beforePrepend();
-          setHeld((previous) => withEarlier(previous, page));
+          hold((previous) => withEarlier(previous, page));
         }
         setEarlierLoad("idle");
       } catch {
@@ -172,7 +215,7 @@ export function useSubagentTranscript(
         if (earlierRequest.current === request) earlierRequest.current = null;
       }
     },
-    [sessionId]
+    [hold, sessionId]
   );
 
   const conversation = useMemo(() => conversationOf(held), [held]);
