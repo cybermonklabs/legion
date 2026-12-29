@@ -1,0 +1,6 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -402,1 +402,1 @@
+-		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.CopyKindGap && header.Kind != native.CopyKindGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {
++		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.CopyKindGap && header.Kind != native.CopyKindGap && header.LogID == source.LogID && header.LogSeq == source.Seq) {

@@ -1,0 +1,105 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
+load("@tar.bzl", "tar")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/images:oci_files.bzl", "oci_file")  # keep
+load("//bazel/images:tags.bzl", "built_image_tag")  # keep
+
+go_library(
+    name = "pace",
+    srcs = [
+        "day.go",
+        "limits.go",
+        "result.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "pace_unit_test",
+    size = "small",
+    srcs = [
+        "limits_test.go",
+        "result_test.go",
+    ],
+    embed = [":pace"],
+    deps = ["//packages/envoy/internal/fanout/fanouttest"],
+)
+
+# keep
+go_test(
+    name = "pace_test",
+    size = "small",
+    srcs = ["pace_test.go"],
+    args = ["-test.v"],
+    data = [
+        "BUILD.bazel",
+        "full-run-timeout.patch",
+        ":hub_nats_server",
+        "//:.bazelrc",
+        "//packages/envoy/internal/fanout/copywrite:copywrite.go",
+        "//packages/envoy/internal/fanout/copywrite:faults/one-copy-in-flight.patch",
+    ],
+    deadline = 60,
+    embed = [":pace"],
+    env = {
+        "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",
+        "PACE_REPLICA_IMAGE": built_image_tag("//packages/envoy/internal/fanout/fanouttest/pace:replica_image_built_load"),
+    },
+    env_inherit = [
+        "GITHUB_SHA",
+        "RT_INPUTS",
+    ],
+    images = [":replica_image_built_load"],
+    tags = [
+        "external",
+        "manual",
+        "requires-docker",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/testbridge",
+        "//packages/envoy/internal/testimage",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+    ],
+)
+
+# keep
+oci_file(
+    name = "hub_nats_server",
+    image = "@ci_nats_hub",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
+tar(
+    name = "replica_layer",
+    srcs = ["//packages/envoy/internal/fanout/fanouttest/cmd/pace"],
+    mtree = ["./usr/local/bin/pace uid=0 gid=0 mode=0755 time=0 type=file content=$(execpath //packages/envoy/internal/fanout/fanouttest/cmd/pace)"],
+)
+
+# keep
+oci_image(
+    name = "replica_image",
+    base = "@ci_busybox",
+    entrypoint = [
+        "/usr/local/bin/pace",
+        "replica",
+    ],
+    tars = [":replica_layer"],
+)
+
+# keep
+built_image_loader(
+    name = "replica_image",
+    image = ":replica_image",
+)

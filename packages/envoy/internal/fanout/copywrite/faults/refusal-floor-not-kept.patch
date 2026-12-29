@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -206,6 +206,7 @@
+ 	s.queue[0] = request{}
+ 	s.queue = s.queue[1:]
+ 	if len(s.queue) == 0 {
++		clear(s.floors)
+ 		s.queue = nil
+ 	}
+ 	s.blocked = result.Answer.Outcome == Unknown

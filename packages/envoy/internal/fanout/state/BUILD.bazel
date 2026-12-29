@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "state",
+    srcs = ["state.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/state",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "state_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "reads_live_test.go",
+        "size_live_test.go",
+        "state_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":state"],
+    tagged = "natslive",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

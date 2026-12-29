@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -48,7 +48,6 @@
+ 	w.text(gap.Reason)
+ 	w.seq(gap.Since)
+ 	w.text(logID)
+-	w.seq(change)
+ 	if gap.LastLostLogSeq != 0 {
+ 		w.seq(gap.LastLostLogSeq)
+ 	}

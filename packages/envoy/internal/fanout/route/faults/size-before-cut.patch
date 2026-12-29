@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -118,7 +118,7 @@
+ }
+ 
+ func (msg *mail) build(text []byte, item contracts.Envelope) built {
+-	size, tooLarge, err := measure(item)
++	size, tooLarge, err := measure(msg.envelope)
+ 	if err != nil {
+ 		return built{err: err}
+ 	}

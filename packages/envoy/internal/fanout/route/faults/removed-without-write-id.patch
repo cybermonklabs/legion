@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -60,7 +60,6 @@
+ 	w.text(KindProjectRemoved)
+ 	w.text(session)
+ 	w.text(project)
+-	w.text(writeID)
+ 	return w.sum()
+ }
+ 

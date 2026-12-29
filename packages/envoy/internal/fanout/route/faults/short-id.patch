@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -90,5 +90,5 @@
+ 
+ func (w idWriter) sum() string {
+ 	var out [sha256.Size]byte
+-	return hex.EncodeToString(w.hash.Sum(out[:0]))
++	return hex.EncodeToString(w.hash.Sum(out[:0])[:16])
+ }

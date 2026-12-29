@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -585,7 +585,7 @@
+ 		return
+ 	}
+ 	logSeq := r.Header.LogSeq
+-	gap := r.Header.Kind == native.CopyKindGap
++	gap := false
+ 	if gap {
+ 		logSeq = 0
+ 		if rs.row.Copy == 0 || (rs.row.LogID == r.Header.LogID && rs.row.Change == r.Header.Change) {

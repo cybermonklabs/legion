@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Add fan-out's pure route, ordered log reader, conditional mailbox writer and checkpoint store,
+  with an eight-slice pace harness. Copies keep the full body bound after recipient-specific cuts.
+  Refused mailbox writes retain same-stay and same-log coverage across waiting copies and gaps.
+  Reject private-list values outside Dispatch's stored form, and add independent fault controls
+  for routing, marker identities, refusal floors, pull budgets and stored row fields.
+time: 2026-12-29T21:00:00Z
+custom:
+  Issue: INFRA-8633

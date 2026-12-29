@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -135,7 +135,7 @@
+ 		}
+ 		if r.batch == nil {
+ 			fetchCtx, cancel := context.WithCancel(r.ctx)
+-			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second), jetstream.FetchMaxBytes(pullBatchBytes))
++			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second))
+ 			if err != nil {
+ 				cancel()
+ 				return route.Message{}, err

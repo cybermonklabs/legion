@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -209,6 +209,6 @@
+ 		holderEpoch: e.HolderEpoch, role: e.Role, traceID: e.TraceID,
+ 	}
+-	if !msg.namesAnotherProject() {
++	if true {
+ 		held.summary = e.PayloadSummary
+ 	}
+ 	if _, repo, named := contracts.SubjectProject(msg.Subject); named {

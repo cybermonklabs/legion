@@ -1,0 +1,114 @@
+load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "route",
+    srcs = [
+        "apply.go",
+        "body.go",
+        "chain.go",
+        "gap.go",
+        "id.go",
+        "index.go",
+        "route.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/route",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "route_test",
+    size = "small",
+    srcs = [
+        "assembly_test.go",
+        "bench_test.go",
+        "id_test.go",
+        "private_list_test.go",
+        "route_test.go",
+    ],
+    embed = [":route"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+# keep
+_ID_CONTROLS = [
+    ("copy-id-per-mailbox", "two copies of one message, of two kinds, give one id", "false", "true"),
+    ("gap-id-from-write-time", "a gap written again gets the same id", "false", "true"),
+    ("gap-without-change", "two stays", "true", "false"),
+    ("gap-without-last-lost", "a last lost number present and absent", "true", "false"),
+    ("gap-without-log-id", "one last lost number under two log identities", "true", "false"),
+    ("gap-without-reason", "two reasons", "true", "false"),
+    ("gap-without-session", "two sessions' gaps", "true", "false"),
+    ("gap-without-since", "two since values", "true", "false"),
+    ("log-number-in-id", "a message with an event id after a restore of the log", "false", "true"),
+    ("no-length-prefix", "a text moved across the subject's end gives another id", "true", "false"),
+    ("one-tag", "the message rule and the marker rule give two ids for equal fields", "true", "false"),
+    ("position-digest", "a stated sender with no Nats-Msg-Id after a restore of the log", "false", "true"),
+    ("removed-entry-number", "a project_removed word written back under a new log identity, number and time", "false", "true"),
+    ("removed-time-not-entry", "a project_removed word written back under a new log identity, number and time", "false", "true"),
+    ("removed-without-project", "two projects", "true", "false"),
+    ("removed-without-session", "two sessions' words", "true", "false"),
+    ("removed-without-write-id", "two removing entries", "true", "false"),
+]
+
+# keep
+_CONTROLS = [(
+    fault,
+    "TestMessageIDs",
+    "message id vector \"%s\": ids equal %s, want %s" % (vector, got, want),
+) for fault, vector, got, want in _ID_CONTROLS] + [
+    ("short-id", "TestMessageIDs", "message id vector \"a gap\": id is not 64 lowercase hex characters"),
+    ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
+    ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
+    ("dispatch-lane-by-interest", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [ses_b], want [ses_a]"),
+    ("unsafe-too-large-summary", "TestTooLargeWordKeepsOnlyASafeSummary", "too_large summary = \"a summary\", want \"\""),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = ":route",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":route_test",
+    )
+    for fault, case, message in _CONTROLS
+]
+
+# keep
+control_inventory_test(
+    name = "control_inventory_test",
+    size = "small",
+    timeout = "short",
+    controls = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/route/faults/"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/route/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

@@ -1,0 +1,44 @@
+# Route controls
+
+The message id patches break one property of route's `Envoy-Message-Id` (`id.go`).
+Apply it to a private repository copy with `patch --batch --forward --fuzz=0 -p1`, then run `go test ./internal/fanout/route/` from `packages/envoy`.
+Each identity control must fail in `TestMessageIDs`, at the row named below; the release source contains no fault switch.
+
+`short-id.patch` keeps 16 bytes of each hash that route writes.
+Each row with such a hash fails, `a gap` among them, since its id is not 64 lowercase hex characters.
+
+`copy-id-per-mailbox.patch` gives each copy main's per-mailbox copy id in place of the message's id.
+`two copies of one message, of two kinds, give one id` must fail.
+
+`log-number-in-id.patch` hashes the message's log number into the message rule.
+`a message with an event id after a restore of the log` and `a message with no event id after a restore of the log` must fail.
+
+`no-length-prefix.patch` writes each text without its length.
+`a text moved across the subject's end gives another id` and `a text moved across the session's end gives another word's id` must fail.
+
+`one-tag.patch` hashes markers under the message rule's tag.
+`the message rule and the marker rule give two ids for equal fields` must fail.
+
+`position-digest.patch` takes the publication digest for a stated sender with no Nats-Msg-Id, whose publication id is a log position.
+`a stated sender with no Nats-Msg-Id after a restore of the log` must fail.
+
+`gap-id-from-write-time.patch` hashes the time of the write into a gap's id.
+`a gap written again gets the same id` must fail.
+
+`gap-without-session.patch`, `gap-without-reason.patch`, `gap-without-since.patch`, `gap-without-log-id.patch`, `gap-without-change.patch` and `gap-without-last-lost.patch` each leave one field out of a gap's id.
+`two sessions' gaps`, `two reasons`, `two since values`, `one last lost number under two log identities`, `two stays` and `a last lost number present and absent` must fail, in that order.
+
+`removed-without-session.patch`, `removed-without-project.patch` and `removed-without-write-id.patch` each leave one field out of a project_removed word's id.
+`two sessions' words`, `two projects` and `two removing entries` must fail, in that order.
+
+`removed-time-not-entry.patch` hashes the word's time in place of its entry's write id, and `removed-entry-number.patch` its entry's log identity and number.
+`a project_removed word written back under a new log identity, number and time` and `route's project_removed word, from its entry's write id alone` must fail for each.
+
+`size-before-cut.patch` measures the original envelope instead of the recipient's cut.
+`TestRecipientCutPrecedesTheSizeDecision` must fail.
+
+`dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest.
+`TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
+
+`unsafe-too-large-summary.patch` keeps a summary when another project's absence cannot be established.
+`TestTooLargeWordKeepsOnlyASafeSummary` must fail.
