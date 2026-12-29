@@ -499,7 +499,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}

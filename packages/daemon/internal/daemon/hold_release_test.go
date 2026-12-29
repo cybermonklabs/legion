@@ -94,9 +94,13 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
+	tail, err := js.Publish(testwait.Context(t), "notifications.test.unrelated", nil)
+	if err != nil {
+		t.Fatalf("publish a stream position outside the Dispatch filters: %v", err)
+	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -111,7 +115,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root releases on the quiet stream's idle ticker", func() bool { return !admission.Held() })
+	testwait.Eventually(t, "the held root releases after the quiet stream's position is confirmed", func() bool { return !admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
@@ -287,6 +291,94 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
+func TestPollHoldReleaseKeepsAReplacementHoldAtTheSameTarget(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	log := quietLogger()
+	const project, root, target = "CAPTURE", "LEGION-EDGE", 10
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, project, log)
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: project, Title: "edge", Tree: root, Phase: phase.Admitted,
+		Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+	})
+	listing := []dispatch.IssueSummary{
+		{Key: root, ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
+	}
+	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
+	original, originalTarget := admission.HoldTarget()
+	if !admission.HoldsIssue(root) || original == 0 || originalTarget != target {
+		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d", original, originalTarget, root, target)
+	}
+
+	reader := gatedPositionReader{
+		targets: make(chan int64),
+		replies: make(chan intake.DispatchConsumerPosition, 1),
+	}
+	committed := make(chan struct{})
+	var firstCommit sync.Once
+	observe := applyFunc(func(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
+		pg.OnCommit(ctx, func() { firstCommit.Do(func() { close(committed) }) })
+		return intake.Result{}, nil
+	})
+	w := &workflowRuntime{
+		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, observe},
+		dispatchProject: project, bootID: t.Name(), log: log, holdPollInterval: 5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the hold-release poll to return after its cancel", done)
+	})
+
+	if got := testwait.Receive(t, "the poller's first position read", reader.targets); got != target {
+		t.Fatalf("first read asked for %d, want %d", got, target)
+	}
+	listing[0].LastSeq++
+	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
+	replacement, replacementTarget := admission.HoldTarget()
+	if !admission.HoldsIssue(root) || replacement == original || replacementTarget != target {
+		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d under a new version", replacement, replacementTarget, root, target)
+	}
+
+	position := intake.DispatchConsumerPosition{AckFloorStream: target - 1, CoveredThrough: target}
+	reader.replies <- position
+	testwait.Receive(t, "the first position fact to commit after admission", committed)
+	if !admission.HoldsIssue(root) {
+		t.Fatalf("the stale position read released the replacement hold for %s", root)
+	}
+
+	if got := testwait.Receive(t, "the poller's fresh position read", reader.targets); got != target {
+		t.Fatalf("fresh read asked for %d, want %d", got, target)
+	}
+	reader.replies <- position
+	testwait.Eventually(t, "the fresh position read to release the replacement hold", func() bool {
+		return !admission.HoldsIssue(root)
+	})
+}
+
+type gatedPositionReader struct {
+	targets chan int64
+	replies chan intake.DispatchConsumerPosition
+}
+
+func (r gatedPositionReader) DispatchPosition(ctx context.Context, target int64) (intake.DispatchConsumerPosition, error) {
+	select {
+	case r.targets <- target:
+	case <-ctx.Done():
+		return intake.DispatchConsumerPosition{}, ctx.Err()
+	}
+	select {
+	case position := <-r.replies:
+		return position, nil
+	case <-ctx.Done():
+		return intake.DispatchConsumerPosition{}, ctx.Err()
+	}
+}
+
 func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -365,7 +457,7 @@ type movingPositionReader struct {
 	reach int64
 }
 
-func (r *movingPositionReader) DispatchPosition(context.Context) (intake.DispatchConsumerPosition, error) {
+func (r *movingPositionReader) DispatchPosition(context.Context, int64) (intake.DispatchConsumerPosition, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.floor = min(r.floor+1, r.reach)
@@ -720,7 +812,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		t.Fatal("the backlog root was admitted, want only the todo root")
 	}
 }
-func (f *failingPositionReader) DispatchPosition(ctx context.Context) (intake.DispatchConsumerPosition, error) {
+func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (intake.DispatchConsumerPosition, error) {
 	f.mu.Lock()
 	gate := f.gate
 	f.mu.Unlock()
@@ -978,10 +1070,14 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t 
 	}); err != nil {
 		t.Fatalf("seed roots: %v", err)
 	}
+	tail, err := js.Publish(testwait.Context(t), "notifications.test.unrelated", nil)
+	if err != nil {
+		t.Fatalf("publish a stream position outside the Dispatch filters: %v", err)
+	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 
 	if !admission.Held() {
@@ -1005,7 +1101,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t 
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root takes the free slot once the quiet stream's idle ticker releases it", func() bool {
+	testwait.Eventually(t, "the held root takes the free slot after the quiet stream's position is confirmed", func() bool {
 		return slices.Contains(tickSlotted(t, pool), "LEGION-HELD")
 	})
 	cancel()
