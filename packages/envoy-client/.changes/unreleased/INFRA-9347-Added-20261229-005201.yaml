@@ -1,5 +1,5 @@
 kind: Added
-body: "`ENVOY_NATS_PING_INTERVAL_MS` and `ENVOY_NATS_DIAL_TIMEOUT_MS` can make a session's NATS ping interval and dial timeout shorter than their 10 s (`envoySettings` hands them as `inbound.natsTiming`, and `natsConnectionOptions` takes them as `timing`); a value of 10 s or more, or one that is not a positive number, keeps 10 s. `natsRecoveryBoundMs` gives the time a session is back within after a freeze for a timing: 50 s for the production values. The NATS stall tests set 2 s values and wait about 20 s rather than a minute; every assertion is unchanged."
+body: "`ENVOY_NATS_PING_INTERVAL_MS` and `ENVOY_NATS_DIAL_TIMEOUT_MS` can make a session's NATS ping interval and dial timeout shorter than their 10 s (`envoySettings` hands them as `inbound.natsTiming`, and `natsConnectionOptions` takes them as `timing`); a value of 10 s or more, or one that is not a positive number, keeps 10 s. `natsRecoveryBoundMs` gives, for a timing, the time a session that redials 2 s apart (a seed or no credential) is back within after a freeze whose first redial hangs: 50 s for the production values. The NATS stall tests set 2 s values and wait about 20 s rather than a minute; every assertion is unchanged."
 time: 2026-12-29T00:52:01Z
 custom:
     Issue: INFRA-9347

@@ -263,9 +263,18 @@ describe.skipIf(!envoyStackEnabled)(
             proxy.connections.some(
               (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
             ),
-          undefined,
+          frozenAt + natsRecoveryBoundMs(FREEZE_NATS_TIMING),
           "the session to subscribe again after the hung redial",
         )
+        const hung = proxy.connections[firstRedial]
+        expect(
+          hung?.closedAt,
+          "the hung redial's socket closed before the session subscribed again",
+        ).toBeDefined()
+        expect(
+          (hung?.closedAt ?? Number.POSITIVE_INFINITY) - (hung?.acceptedAt ?? 0),
+          "the hung redial gave up at its dial timeout",
+        ).toBeLessThan(FREEZE_NATS_TIMING.dialTimeoutMs + 3_000)
         server.kill("SIGTERM")
         await settled("the channel server's exit on SIGTERM", server.exited)
         ended.throwIfAborted()

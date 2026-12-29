@@ -363,9 +363,10 @@ timeout; without it the options use those two. `envoySettings` hands one as `inb
 only when `ENVOY_NATS_PING_INTERVAL_MS` or `ENVOY_NATS_DIAL_TIMEOUT_MS` makes a value shorter (a
 value of 10 s or more, or one that is not a positive number, keeps 10 s; one under 25 ms is 25 ms),
 so the stall tests wait seconds rather than a minute. `natsRecoveryBoundMs(timing)` is the time a
-session is back within after a freeze whose first redial hangs: three ping intervals, the dial
+session that redials 2 s apart (a seed or no credential, as in the stall tests) is back within after
+a freeze whose first redial hangs: three ping intervals, the dial
 timeout, the 2 s wait and 8 s of slack, which is 50 s for the production values, under the 60 s
-requirement.
+requirement. A broker-token session redials on `brokerRedialDelays` instead, which this bound does not cover.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
