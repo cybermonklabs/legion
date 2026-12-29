@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -411,7 +412,14 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 					owed = owed[:1]
 				}
 				c.ends(reason)
-				c.owes(reason, record.KeptApproval{}, owed...)
+				var kept record.KeptApproval
+				if row.gated && row.readmitted {
+					kept = record.KeptApproval{Step: record.DesignStepSpec, Artifact: c.review.Artifact, Approved: 7, Latest: 8}
+				}
+				if row.gated && row.readmitted && row.replaced {
+					kept.Approved, kept.Latest = 9, 10
+				}
+				c.owes(reason, kept, owed...)
 			})
 		}
 		for _, row := range []struct {
@@ -576,8 +584,8 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 				if err := c.runner.rehold(c.t.Context(), late.envelope(c.t)); err != nil {
 					c.t.Fatalf("apply the listener's late report: %v", err)
 				}
-				if copies := c.copiesOf(c.row.ID); copies != 1 {
-					c.t.Fatalf("the late report queued %d copies, want one", copies)
+				if copies := c.copiesOf(c.row.ID); copies != 0 {
+					c.t.Fatalf("the late report queued %d copies, want none: what the catch-up named is owed again by itself", copies)
 				}
 			},
 		} {
@@ -812,9 +820,18 @@ func (c *publishedCatchUp) next() *publishedCatchUp {
 
 func (c *publishedCatchUp) readmit() {
 	c.t.Helper()
-	c.generation()
-	c.write("clear the tree for its new admission", func(ctx context.Context, tx pgx.Tx) error {
-		return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", 1, c.clock)
+	c.write("admit the root again: raise its run, decide on its approval and clear the tree", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "update issues set generation = generation + 1, tree_generation = generation + 1 where key = 'INFRA-12'"); err != nil {
+			return err
+		}
+		root, err := c.runner.records.Issue(ctx, tx, "INFRA-12")
+		if err != nil || root == nil {
+			return fmt.Errorf("read the root: %v, %w", root, err)
+		}
+		if err := admit.KeepStaleApproval(ctx, tx, c.runner.records, c.runner.engine.GatedSteps(), *root); err != nil {
+			return err
+		}
+		return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", root.Generation-1, c.clock)
 	})
 }
 
@@ -1171,12 +1188,21 @@ func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
 	}
 }
 
-// A stored notice ends an ordinary notice, and then the listener reports a failed delivery of the same
-// attempt. The daemon records no end of such a notice, so the late report queues one copy, and the
-// same report again queues no second one.
+// A stored notice ends a notice that names no decision, and then the listener reports a failed delivery
+// of the same attempt. The daemon records no end of such a notice, so the late report queues one copy,
+// and the same report again queues no second one.
 func TestALateReportAfterAStoredNoticeQueuesOneCopyOfAnOrdinaryNotice(t *testing.T) {
 	t.Parallel()
-	for _, stored := range []storedNoticeCase{expiredNotice(), refusedNotice()} {
+	catchUp, err := json.Marshal(record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of INFRA-12",
+		CatchUp: &record.CatchUp{Generation: 1, Launch: 99}})
+	if err != nil {
+		t.Fatalf("encode a catch-up without decisions: %v", err)
+	}
+	withoutDecisions := expiredNotice().with(t, "a catch-up without decisions that expired", "a-stored-notice-of-a-plain-catch-up",
+		func(body *listenerwire.RoleLaneException) {
+			body.PayloadSummary, body.Payload = "catch-up on INFRA-12", string(catchUp)
+		})
+	for _, stored := range []storedNoticeCase{expiredNotice(), refusedNotice(), withoutDecisions} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoredNoticeRig(t)
