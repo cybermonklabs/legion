@@ -1,13 +1,34 @@
 #!/usr/bin/env bash
 
 ci_comparison_matches() {
-  local origin trusted_origin
-  [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${LEGION_BASE_KIND:-} == pull-request &&
-     -z ${LEGION_SELECT_ALL:-} && -n ${LEGION_TARGET_BAZEL:-} &&
-     ${BAZEL:-} == "$LEGION_TARGET_BAZEL" && -x $LEGION_TARGET_BAZEL ]] || return 1
-  [[ $(git rev-parse --verify HEAD) == "$TESTED_SHA" &&
-     $(git rev-parse --verify "$TESTED_SHA^1") == "$LEGION_BASE_SHA" &&
-     $(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD) == "$LEGION_BASE_SHA" ]] || return 1
+  local origin trusted_origin range first digest checksum
+  [[ -z ${LEGION_SELECT_ALL:-} && -n ${LEGION_TARGET_BAZEL:-} &&
+     ${BAZEL:-} == "$LEGION_TARGET_BAZEL" && -x $LEGION_TARGET_BAZEL &&
+     $(git rev-parse --verify HEAD) == "$TESTED_SHA" ]] || return 1
+  case "${GITHUB_EVENT_NAME:-}:${LEGION_BASE_KIND:-}" in
+    pull_request:pull-request)
+      [[ $(git rev-parse --verify "$TESTED_SHA^1") == "$LEGION_BASE_SHA" &&
+         $(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD) == "$LEGION_BASE_SHA" ]] || return 1
+      ;;
+    push:merged-range)
+      digest=${BAZELISK_VERIFY_SHA256:-}
+      [[ ${LEGION_MAIN_COMPARISON:-} == true && ${GITHUB_REF_PROTECTED:-} == true &&
+         ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_SHA:-} == "$TESTED_SHA" &&
+         ${GITHUB_WORKFLOW_SHA:-} == "$TESTED_SHA" &&
+         ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/main-cache.yaml@refs/heads/main" &&
+         $(git rev-parse --verify refs/remotes/origin/main) == "$TESTED_SHA" &&
+         $(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD) == "$TESTED_SHA" &&
+         $LEGION_BASE_SHA =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ &&
+         ${BAZELISK_HOME:-} == "$RUNNER_TEMP/bazelisk" &&
+         $BAZEL == "$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel" ]] || return 1
+      range=$(git rev-list --first-parent --parents --reverse "$LEGION_BASE_SHA..$TESTED_SHA") || return 1
+      read -r _ first _ <<< "$range"
+      [[ $first == "$LEGION_BASE_SHA" ]] || return 1
+      checksum=$(sha256sum -- "$BAZEL") || return 1
+      [[ ${checksum%% *} == "$digest" ]] || return 1
+      ;;
+    *) return 1 ;;
+  esac
   origin=$(git remote get-url origin) || return 1
   trusted_origin=$(git -C "$GITHUB_WORKSPACE" remote get-url origin) || return 1
   [[ ${origin%.git} == "https://github.com/$GITHUB_REPOSITORY" && ${trusted_origin%.git} == "${origin%.git}" ]]
