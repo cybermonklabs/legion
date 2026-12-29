@@ -8,7 +8,7 @@ import {
   gapSaved,
   heartbeat,
   type ListCall,
-  newFollows,
+  newFollows as makeFollows,
   nextList,
   reconnect,
   retryList,
@@ -18,6 +18,10 @@ import {
 } from "../native/follows";
 import { takeAnswer, wholeList } from "../native/list-answer";
 import type { TopicChange } from "../native/session-news";
+
+function newFollows(options: Omit<Parameters<typeof makeFollows>[0], "listConfirmedAt">): Follows {
+  return makeFollows({ listConfirmedAt: 0, ...options });
+}
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });

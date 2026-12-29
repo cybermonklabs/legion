@@ -1,5 +1,6 @@
 import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
-import { chain, type Follows, type ListCall, type PendingChange, withWhole } from "./follows";
+import type { Follows, ListCall } from "./follows";
+import { chain, type PendingChange, withWhole } from "./session-changes";
 import {
   isAnswerBeingSaved,
   listAt,
@@ -9,6 +10,8 @@ import {
   type TopicChange,
   unsavedRemovals,
 } from "./session-news";
+import { projectsBack, queueListNews, takeListWord } from "./session-projects";
+import { takeOwnList } from "./session-rights";
 import { pause } from "./wait";
 
 type Stored = Extract<SessionListResult, { readonly status: "stored" }>;
@@ -26,8 +29,9 @@ export function takeAnswer(
   if (answer === "list_too_large") return splitCall(counted(state, call), call);
   if (answer.status === "ended") return state;
   const { otherList, ...rest } = counted(state, call);
-  const next =
+  const known =
     otherList !== undefined && call.call <= otherList.after ? { ...rest, otherList } : rest;
+  const next = takeListWord(known, call.over, answer, now, random);
   const isKnown = next.due === "whole" && !call.whole;
   if (answer.status === "no_list") return isKnown ? next : askWhole(next, call);
   if (answer.status === "stored") return takeStored(state, next, call, answer, now, random);
@@ -101,7 +105,7 @@ function takeChanged(
     ...listNews(before, list),
   };
   if (due === undefined || !call.whole)
-    return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
+    return queueListNews(due === undefined ? adopted : { ...adopted, due }, news);
   return afterList({ ...adopted, due: "start" }, list, news);
 }
 
@@ -113,7 +117,7 @@ function afterList(
 ): Follows {
   const next: Follows = { ...state, whole: "none" };
   const isAddedBack = news.takenOn.some(({ topic }) => !topics.includes(topic));
-  return queueNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);
+  return queueListNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
@@ -149,16 +153,20 @@ function takeStored(
 ): Follows {
   const { due, recovery, ...adopted } = adopt(state, answer.list, true);
   const { changes, answered, made } = settle(before, call, answer, now, random);
-  return queueNews(
-    {
-      ...adopted,
-      ...(!call.signIn && due !== undefined ? { due } : {}),
-      changes,
-      saved: new Set([...state.saved].filter((topic) => !call.saved.includes(topic))),
-      isNew: false,
-      whole: "none",
-      split: state.split.filter((id) => !answered.includes(id)),
-    },
+  return queueListNews(
+    projectsBack(
+      {
+        ...adopted,
+        under: takeOwnList(state.under, answer.list, call),
+        ...(!call.signIn && due !== undefined ? { due } : {}),
+        changes,
+        saved: new Set([...state.saved].filter((topic) => !call.saved.includes(topic))),
+        isNew: false,
+        whole: "none",
+        split: state.split.filter((id) => !answered.includes(id)),
+      },
+      now
+    ),
     {
       answered,
       ...(made.length === 0 ? {} : { changes: made }),

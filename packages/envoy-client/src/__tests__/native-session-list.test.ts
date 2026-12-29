@@ -414,7 +414,11 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
     },
   });
   const before = rig.acts.length;
-  rig.answer("list", { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } });
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 12n, topics: ["U"] },
+  });
   expect(
     rig.acts.slice(before).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
   ).toEqual([]);
@@ -475,7 +479,11 @@ test("FO5: a first page that names only a gap which the host has saved already e
 
 test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
-  const lower = { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } };
+  const lower = {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 12n, topics: ["U"] },
+  };
   const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
   rig.answer("list", lower).event({
     kind: "whole",
@@ -508,7 +516,11 @@ test.each([
   { what: "no_list", answer: { status: "no_list" }, isAsked: false },
   {
     what: "a lower list",
-    answer: { status: "changed", list: { ...list, list_seq: 12n, topics: [] } },
+    answer: {
+      status: "changed",
+      context_id: "c",
+      list: { ...list, list_seq: 12n, topics: [] },
+    },
     isAsked: true,
   },
 ])(

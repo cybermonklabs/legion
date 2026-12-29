@@ -297,6 +297,45 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
+## Session mail
+
+One pure step (`step` in `session.ts`) decides the session's own mail: its mailbox, its list of topics, its receipts and its refusals.
+It makes no connection and asks for no token: it names what has to happen, and is told what did.
+
+- **A list can stand under other rights than the program's own,** since a second program of the session or the service can have stored it, and nobody can see which of the two rights are the newer ones.
+  So the step keeps the context of the list that it holds (`session-rights.ts`), and compares it with its own before each list that it sends, not only when an answer brings another list.
+  Where they differ, a token that is asked for after that list decides: the step says `sign-in-again`, waits for `signed-in-again`, states its list alone, and then sends its own changes.
+  A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
+  Its own last list needs none: rights that change once bring one list.
+
+- What the step owes only for other rights stands apart from `due`, which holds back every read.
+  So live mail, reads and receipts go on while a token fails.
+  Where the program's own start waits for that token, its mail does stand still, and the host hears it as `mail-silent`.
+
+- While the held list has the program's own context, another number in a heartbeat is asked about at once.
+  A list that carries nothing but rights waits ten minutes after the last such list for the same two rights that was stored, and is never dropped.
+  Else two programs with different rights for good would sign in and write the list in turn at every heartbeat.
+  Only a stored list begins that wait: one that is due and hears `changed` goes again on the new base after 5, 10, 20 and then 30 seconds, with the token that it has while the other rights stay the same.
+  Else a program that writes its list more often than every ten minutes would keep ours out for good.
+  A change of the agent, a word of the service that the host has saved, or a start that is owed ends either wait at once, with a sign-in of its own.
+
+- What such a list left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`).
+  A loss ends with the first list under the program's own rights that has the project again, and one of a project that those rights lack stays open.
+  A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
+
+- A loss begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
+  That start is fixed when the loss is first heard, and no later confirmation narrows it.
+  A host without a confirmation gives the time at which it found its record lost, or at which it first opened this mail, and mail can be missing from before that time too.
+  The library hands such a time back unchanged and says nothing of the doubt, so the host saves the doubt in the write that saves the time, and knows the time again by its value.
+
+- `listConfirmedAt` and `nothingMissingAt` are the times at which a heartbeat went out, and never those of its answer, so neither is ever too late.
+  A `stored` confirms nothing, since fan-out has not read that list yet.
+  An answer with a gap confirms nothing either, since a loss that is open would then count as told, and nor does one that comes while a list or a loss waits for its `save`.
+  The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
+
+The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
+`test/native/session-record.ts` is a host's disk: only a write that ended counts there, and a program that starts again gets nothing else.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
