@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,18 +27,22 @@ const Links = linkPrefix + ">"
 // Key is where the link stands.
 func (l Link) Key() string { return linkPrefix + l.Session + "." + l.Replaced }
 
+// ParseLinkKey reads the two sessions from the key of a link, and answers false for every other text.
+func ParseLinkKey(key string) (session, replaced string, ok bool) {
+	names, isLink := strings.CutPrefix(key, linkPrefix)
+	session, replaced, _ = strings.Cut(names, ".")
+	if !isLink || !native.ValidNativeSessionID(session) || !native.ValidNativeSessionID(replaced) {
+		return "", "", false
+	}
+	return session, replaced, true
+}
+
 // LinksOf is the filter of the links to the sessions that this one replaced.
 func LinksOf(session string) string { return linkPrefix + session + ".*" }
 
 // Over says that the link counts no longer, and that the clean-up deletes it: after 30 days, which is
 // longer than any message waits.
 func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
-
-// MayBeRestored says that the link can come from a backup that was put back at restoredAt: then the records that
-// stood beside it before are not there.
-func (l Link) MayBeRestored(restoredAt time.Time) bool {
-	return l.At.Before(restoredAt.Add(clocksApart))
-}
 
 // Chain follows the links from a session to every one that it replaced, directly or through another,
 // each once. It takes only links of one principal, the one that the newest link of the session names.

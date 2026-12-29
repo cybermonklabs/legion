@@ -3,7 +3,9 @@ package marks_test
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -126,5 +128,95 @@ func TestViewersAreThoseOfTheMarksOwnProjects(t *testing.T) {
 				t.Errorf("Viewers = %v, %t; want %v, %t", got, known, row.want, row.known)
 			}
 		})
+	}
+}
+
+func TestWhichReadingEndsAnAnswer(t *testing.T) {
+	const own, other = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	mark := func(state, id, reason string) []byte {
+		t.Helper()
+		value, err := native.EncodeMark(native.Mark{State: state, ID: id, At: at, Host: "host", Title: "agent", Reason: reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	complete := func(store string, gone bool) []byte {
+		t.Helper()
+		value, err := native.EncodeComplete(native.Complete{Store: store, IsOwnerGone: gone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	values := []struct {
+		what       string
+		mark       []byte
+		ends, gone bool
+	}{
+		{"its own mark", mark(native.MarkStateStands, own, ""), false, false},
+		{"the end of its own mark", mark(native.MarkStateEnded, own, native.MarkEndResumed), true, true},
+		{"another mark", mark(native.MarkStateStands, other, ""), false, false},
+		{"the end of another mark", mark(native.MarkStateEnded, other, native.MarkEndOperator), false, true},
+		{"nothing", nil, false, true},
+		{"what is no mark", []byte("{"), false, false},
+	}
+	for _, owner := range []struct {
+		what     string
+		store    string
+		complete []byte
+		gone     bool
+	}{
+		{"whose marks are complete", "store-1", complete("store-1", false), false},
+		{"whose marks are not complete", "store-1", nil, false},
+		{"that is gone", "store-1", complete("store-1", true), true},
+		{"that was gone in another store", "store-2", complete("store-1", true), false},
+		{"that is gone, in a store without an identity", "", complete("store-1", true), false},
+		{"with a complete that nobody can decode", "store-1", []byte("{"), false},
+	} {
+		if got := marks.IsOwnerGoneIn(owner.store, owner.complete); got != owner.gone {
+			t.Errorf("an owner %s is gone: %v, want %v", owner.what, got, owner.gone)
+		}
+		for _, value := range values {
+			want := value.ends || owner.gone && value.gone
+			if got := marks.Ends(own, owner.store, owner.complete, value.mark); got != want {
+				t.Errorf("under an owner %s the key holds %s, which ends the mark of the answer: %v, want %v", owner.what, value.what, got, want)
+			}
+		}
+	}
+}
+
+func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
+	const id, noMark = "0123456789abcdef0123456789abcdef", "00000000000000000000000000000000"
+	for stored, want := range map[string]string{
+		`{"id":"` + id + `","state":"none"}`:                          id,
+		`{"id":"` + id + `","state":{"later":1},"id_of_more":[true]}`: id,
+		`{"id":"` + noMark + `","state":"none"}`:                      noMark,
+		`{"ID":"` + id + `","state":"none"}`:                          "",
+		`{"id":"` + strings.ToUpper(id) + `"}`:                        "",
+		`{"id":"` + id[1:] + `"}`:                                     "",
+		`{"id":7}`:                                                    "",
+		`{"id":"` + id + `","state":"` + "\xff" + `"}`:                id,
+		`{"id":"` + id + `","state":"\ud800"}`:                        id,
+		`{"state":"none"}`:                                            "",
+		`["` + id + `"]`:                                              "",
+		`null`:                                                        "",
+		"":                                                            "",
+	} {
+		if got := marks.AnswerID([]byte(stored)); got != want {
+			t.Errorf("%s carries the id %q, want %q", stored, got, want)
+		}
+	}
+	if got := marks.AnswerID(nil); got != "" {
+		t.Errorf("no value carries the id %q", got)
+	}
+	repeated := []byte(`{"id":"` + noMark + `","state":"none","id":"` + id + `"}`)
+	if answer, err := native.DecodeAnswer(repeated); err != nil || answer.ID != id || marks.AnswerID(repeated) != answer.ID {
+		t.Errorf("of two ids the decoder takes %q (%v) and the rule %q", answer.ID, err, marks.AnswerID(repeated))
+	}
+	later := []byte(`{"id":"` + id + `","state":{"text":"` + strings.Repeat("x", 2*native.AnswerMaxBytes) + `"}}`)
+	if got := marks.AnswerID(later); got != id {
+		t.Errorf("a later form of %d bytes carries the id %q", len(later), got)
 	}
 }

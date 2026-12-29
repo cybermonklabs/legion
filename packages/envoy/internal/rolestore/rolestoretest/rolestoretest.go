@@ -243,6 +243,7 @@ func Passed(t testing.TB, conn *nats.Conn, passes rolelease.Passes) {
 type Marks struct {
 	t     testing.TB
 	store *markstore.Store
+	conn  *nats.Conn
 }
 
 func MarksOver(t testing.TB, conn *nats.Conn) Marks {
@@ -251,7 +252,7 @@ func MarksOver(t testing.TB, conn *nats.Conn) Marks {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Marks{t, store}
+	return Marks{t, store, conn}
 }
 
 // Suspend sets a mark that stands.
@@ -274,6 +275,24 @@ func (m Marks) End(name rolelease.MarkName, at time.Time) {
 func (m Marks) Complete(owner string) {
 	m.t.Helper()
 	m.write(rolelease.MarkName{Owner: owner}, m.store.SetComplete)
+}
+
+// Leave says too that the owner never comes back, as an operator does.
+func (m Marks) Leave(owner string) {
+	m.t.Helper()
+	found, err := m.store.Read(testwait.Context(m.t), owner, "")
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	value, err := native.EncodeComplete(native.Complete{Store: found.Store, IsOwnerGone: true})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	key, err := native.CompleteKey(owner)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	write(m.t, m.conn, &nats.Msg{Subject: "$KV." + native.MarksBucket + "." + key, Data: value})
 }
 
 func (m Marks) write(name rolelease.MarkName, write func(context.Context, markstore.Reading) (uint64, error)) {

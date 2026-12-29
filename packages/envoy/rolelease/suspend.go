@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,11 @@ const SuspendedKeys = suspendedPrefix + ">"
 // SuspendedKey is where the key of a role stands. There is one for each role, so the key of the
 // present holder takes the place of a former one's.
 func SuspendedKey(role Role) string { return suspendedPrefix + role.Key() }
+
+// ParseSuspendedKey is the role of a key that SuspendedKeys lists.
+func ParseSuspendedKey(key string) (Role, error) {
+	return ParseRole(strings.TrimPrefix(key, suspendedPrefix))
+}
 
 // TidyKey says what to do with the key of a role, and gives the key to write. It serves the suspend of
 // a session, the minute pass and the clean-up. While the holder's mark stands, the key names that mark

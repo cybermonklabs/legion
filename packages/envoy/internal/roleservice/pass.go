@@ -51,22 +51,32 @@ func (e *Engine) Run(ctx context.Context) {
 // error at one role stops nothing at another, and is returned at the end: the pass was not whole then. An
 // engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
-	if err := e.passGroups(ctx); err != nil {
+	groups, err := e.passGroups(ctx)
+	if err != nil {
 		return err
 	}
 	noteErr := e.notePass(ctx)
-	mailErr := e.passMail(ctx)
+	answers, answersErr := e.answerNames(ctx)
+	mailErr := e.passMail(ctx, answers)
+	links, overErr := e.stores.Links.Identity(ctx)
 	marks, marksErr := e.allMarks(ctx)
-	over, overErr := e.answersOver(ctx, marks.Marks)
+	over, err := e.answersOver(ctx, marks.Marks)
+	if overErr = errors.Join(overErr, err); overErr == nil && marksErr == nil && len(marks.Incomplete) == 0 {
+		overErr = e.noteAnswers(ctx, groups, links)
+	}
 	held, heldErr := e.heldLeases(ctx)
 	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
-	err := errors.Join(noteErr, mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
+	err = errors.Join(noteErr, mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
 		e.signals.heldBack(marks, held, roles)
 	}
-	err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
+	unmarked, unanswered := e.passAnswers(ctx, answers, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil)
+	if unanswered == nil && answersErr == nil && marksErr == nil {
+		e.signals.unmarked.Set(float64(unmarked))
+	}
+	err = errors.Join(err, unanswered, answersErr)
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
-		err = errors.Join(err, e.tidy(ctx, held))
+		err = errors.Join(err, e.tidy(ctx, held, answers))
 	}
 	if err == nil {
 		e.signals.wholePass.Set(unixSeconds(e.now()))
@@ -74,7 +84,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passGroups(ctx context.Context) error {
+func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	e.signals.groupsWhole.Set(1)
 	if err := e.stores.Groups.Heal(ctx); err != nil {
 		e.signals.groupsWhole.Set(0)
@@ -86,16 +96,16 @@ func (e *Engine) passGroups(ctx context.Context) error {
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > clockLimit {
-		return errClock
+		return Groups{}, errClock
 	}
-	return nil
+	return answer, nil
 }
 
 type mailSight struct {
@@ -110,7 +120,7 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
-func (e *Engine) passMail(ctx context.Context) error {
+func (e *Engine) passMail(ctx context.Context, answers answerNames) error {
 	var strays rolemailbox.Strays
 	boxes, listErr := twice(func() (boxes []rolemailbox.Mailbox, err error) {
 		boxes, strays, err = e.mail.All(ctx)
@@ -143,7 +153,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 			return nil
 		}
 		return e.serveOn(ctx, role, func(ctx context.Context, group Group) (err error) {
-			sights[i], err = e.passMailbox(ctx, group, role, boxes[i])
+			sights[i], err = e.passMailbox(ctx, group, role, boxes[i], answers.of)
 			return err
 		}, SideService, SideListener)
 	})
@@ -166,12 +176,15 @@ func (e *Engine) passMail(ctx context.Context) error {
 	}
 	set(e.signals.unreadable, float64(unreadable))
 	set(e.signals.oldest, oldest.Seconds())
-	set(e.signals.suspended, suspended.Seconds())
 	set(e.signals.live, live.Seconds())
+	if !answers.all {
+		set = (*metrics.FloatGauge).Raise
+	}
+	set(e.signals.suspended, suspended.Seconds())
 	return errors.Join(listErr, err)
 }
 
-func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
+func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox, answered map[rolelease.MarkName]bool) (mailSight, error) {
 	var expired error
 	var untold int
 	ends := box.Due && group.StartedAt.IsZero()
@@ -205,15 +218,19 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 		return sight, errors.Join(expired, err)
 	}
 	held, public := f.Held(), e.public(ctx)
+	asleep := held.Suspended == rolelease.Yes
+	if h := held.Holder; !asleep && h != nil && answered[markOf(*h)] {
+		asleep, err = e.mayStillSleep(ctx, *h, f.Mark)
+	}
 	for i, c := range box.Copies {
-		if held.Suspended == rolelease.Yes && held.Wakes(mail[i].Mentions, public) {
+		if asleep && held.Wakes(mail[i].Mentions, public) {
 			sight.suspended = earliest(sight.suspended, c.First)
 		}
 		if held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
 			sight.live = earliest(sight.live, c.First)
 		}
 	}
-	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
+	return sight, errors.Join(expired, err, e.nudge(ctx, f.Facts, mail))
 }
 
 func (e *Engine) passGaps(ctx context.Context, held []rolelease.Lease) error {

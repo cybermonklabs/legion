@@ -43,6 +43,7 @@ go_library(
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
         "//packages/envoy/rolelease",
         "@org_golang_x_sync//errgroup",
     ],

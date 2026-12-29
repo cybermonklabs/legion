@@ -130,9 +130,9 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 }
 
 var rareOrders = map[string]uint64{
-	"a pass that reads the leases before the marks":        32745,
+	"a pass that reads the leases before the marks":        56331,
 	"a send that judges by the mark from before its store": 8037,
-	"an answer without its revision":                       21679,
+	"an answer without its revision":                       45770,
 }
 
 // Each fault is planted between an engine and its stores. A set of seeds that did not find it would
@@ -287,7 +287,7 @@ func (g seesGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 }
 
 type dropsKeys struct {
-	roleservice.Bucket
+	roleservice.LinkStore
 	drops func(a *act, key rolelease.SuspendedRole) bool
 }
 
@@ -297,16 +297,16 @@ func (b dropsKeys) Write(ctx context.Context, key string, value []byte, read uin
 			return err == nil, err
 		}
 	}
-	return b.Bucket.Write(ctx, key, value, read)
+	return b.LinkStore.Write(ctx, key, value, read)
 }
 
 type answersAnyMark struct {
-	roleservice.Bucket
+	roleservice.LinkStore
 	r *orders
 }
 
 func (b answersAnyMark) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	record, err := b.Bucket.Read(ctx, key)
+	record, err := b.LinkStore.Read(ctx, key)
 	if key == answerOfA && record.Found && b.r.mark.ID != "" {
 		answer, _ := native.DecodeAnswer(record.Value)
 		answer.ID = b.r.mark.ID
@@ -315,13 +315,13 @@ func (b answersAnyMark) Read(ctx context.Context, key string) (roleservice.Recor
 	return record, err
 }
 
-type writesAnswersOver struct{ roleservice.Bucket }
+type writesAnswersOver struct{ roleservice.LinkStore }
 
 func (b writesAnswersOver) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	if key == answerOfA {
-		return writesOver{b.Bucket}.Write(ctx, key, value, read)
+		return writesOver{b.LinkStore}.Write(ctx, key, value, read)
 	}
-	return b.Bucket.Write(ctx, key, value, read)
+	return b.LinkStore.Write(ctx, key, value, read)
 }
 
 type leasesFirst struct {
@@ -544,7 +544,7 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
-	if call.Name == "Projects.Public" || call.Name == "Groups.Heal" {
+	if call.Name == "Projects.Public" || call.Name == "Groups.Heal" || call.Name == "Links.Identity" || call.Key == rolelease.AnsweredKey {
 		return do()
 	}
 	if notice, isNotice := strings.CutPrefix(call.Key, noticeID); isNotice && notice != "" {
@@ -692,6 +692,15 @@ func (r *orders) answer() native.Answer {
 		r.fail("the answer cannot be read: %v", err)
 	}
 	return answer
+}
+
+// leftover is the id of an answer whose mark does not stand, empty for none.
+func (r *orders) leftover() string {
+	answer := r.answer()
+	if answer.ID == rolelease.NoMark || r.mark.Stands == rolelease.Yes && answer.ID == r.mark.ID {
+		return ""
+	}
+	return answer.ID
 }
 
 func (r *orders) hears(state string) bool {
@@ -869,7 +878,7 @@ func (r *orders) passOnce(p *client) {
 			}
 			r.healed = max(r.healed, cuts)
 			starts := !groups.StartedAt.IsZero() || !mark.SetAt.After(groups.RestoredAt)
-			if starts && knows && !unsaid && !r.unsaid && mark.Stands == rolelease.Yes && mark == r.mark && groups == r.groups.Rest && !r.hears(native.AnswerStateWaits) {
+			if starts && knows && !unsaid && !r.unsaid && mark.Stands == rolelease.Yes && mark == r.mark && groups == r.groups.Rest && r.leftover() == "" && !r.hears(native.AnswerStateWaits) {
 				r.fail("a pass leaves the agent asleep, and its group %+v", groups)
 			}
 		}
@@ -1121,6 +1130,8 @@ func (r *orders) ownerActs() {
 		r.suspend()
 	case r.unsaid:
 		r.forget()
+	case r.mark.Stands != rolelease.Yes && r.leftover() != "":
+		r.clear()
 	case r.mark.Stands != rolelease.Yes:
 		if a.runs {
 			r.suspend()
@@ -1150,17 +1161,30 @@ func (r *orders) resume() {
 	if !a.runs {
 		a.starts()
 	}
+	r.endMark(r.mark.ID)
+}
+
+func (r *orders) endMark(id string) {
 	r.endedAt = r.world.Now()
-	r.mark = rolelease.Mark{Stands: rolelease.No, EndedAt: r.endedAt}
-	r.world.Mark(markOf(a.by), r.mark)
+	r.mark = rolelease.Mark{Stands: rolelease.No, ID: id, EndedAt: r.endedAt}
+	r.world.Mark(markOf(r.agents[0].by), r.mark)
+}
+
+// clear ends a mark that is not there any more, since its answer still is. An owner suspends an agent only without one.
+func (r *orders) clear() {
+	if id := r.leftover(); id != r.mark.ID {
+		r.note("the owner ends the mark of the answer that is left")
+		r.endMark(id)
+	}
 }
 
 func (r *orders) forget() {
 	r.note("the owner says that it has no mark")
 	r.world.LoseMarks()
 	if r.mark.Stands == rolelease.Yes {
-		r.mark, r.endedAt = rolelease.Mark{Stands: rolelease.No}, r.world.Now()
+		r.endedAt = r.world.Now()
 	}
+	r.mark = rolelease.Mark{Stands: rolelease.No}
 	r.unsaid = false
 }
 
@@ -1295,11 +1319,25 @@ func (r *orders) sleepsAgain() {
 	a.starts()
 	r.pass(5*time.Minute + time.Second)
 	r.until(func() bool { return a.epoch != 0 }, func() { r.claim(a, native.RoleClaimModeHard) })
-	r.suspend()
 	passes := func() {
 		r.passOnce(r.passes[r.rng.IntN(2)])
 		r.finish()
 	}
+	ends := func() {
+		if r.leftover() == "" {
+			return
+		}
+		r.clear()
+		passes()
+		if answer := r.answer(); r.problem == "" && answer.ID != "" {
+			r.fail("the answer to a mark that has ended stands: %+v", answer)
+		}
+	}
+	if r.mark.Stands == rolelease.Yes {
+		r.resume()
+	}
+	ends()
+	r.suspend()
 	passes()
 	if r.problem == "" && !r.hears(native.AnswerStateNone) {
 		r.fail("nothing waits, and the owner hears %+v", r.answer())
@@ -1307,11 +1345,18 @@ func (r *orders) sleepsAgain() {
 	if r.rng.IntN(2) == 0 {
 		r.resume()
 	} else {
+		lost := r.answer()
 		r.forget()
+		passes()
+		restored := !rolelease.Latest(r.groups.Small.RestoredAt, r.groups.Rest.RestoredAt).IsZero()
+		wakes := func(a native.Answer) bool { return a.ID == lost.ID && a.State == native.AnswerStateWaits }
+		if answer := r.answer(); r.problem == "" && (restored && !wakes(answer) || !restored && answer != lost) {
+			r.fail("the mark is lost (a restore before: %t), and in place of %+v its owner reads %+v", restored, lost, answer)
+		}
 	}
-	passes()
 	r.pass(5*time.Minute + time.Second)
 	passes()
+	ends()
 	for _, role := range []rolelease.Role{orderRole, otherRole} {
 		if key, found := r.key(role); found {
 			r.fail("one live window after the mark the key of %s still names %s", role.Key(), key.Session)

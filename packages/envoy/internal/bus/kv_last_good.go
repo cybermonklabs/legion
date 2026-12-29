@@ -36,7 +36,7 @@ type KeptValue struct {
 // newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
 // spoiled, and a caller that may write puts last back with a write that expects newest. last is empty, with
 // the revision 0, if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know
-// that, still with newest, and ErrUnreadableSubject if the leader lists a value that it does not return.
+// that, with newest beside it, and ErrUnreadableSubject if the leader lists a value that it does not return.
 func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last KeptValue, newest uint64, err error) {
 	for range 2 {
 		now, replaces, err := kv.valueFromLeader(ctx, key, 0)

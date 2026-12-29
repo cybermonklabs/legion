@@ -62,6 +62,7 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	t.Run("a deletion", func(t *testing.T) { deletionStands(t, r, client) })
 	t.Run("a roll-up", func(t *testing.T) { rollUpDeletesNothing(t, r, client) })
 	t.Run("nobody knows the last good one", func(t *testing.T) { nothingIsWritten(t, r, client) })
+	t.Run("an answer of which no good one is left", func(t *testing.T) { anAnswerIsHandedOver(t, r, client) })
 	t.Run("the copy of the leases", func(t *testing.T) { copyHasTheLastGood(t, r, client) })
 	t.Run("a lease that the copy cannot read", func(t *testing.T) { copyHidesNoRole(t, r, client) })
 	t.Run("the list of private projects", func(t *testing.T) { privateStaysPrivate(t, r, client) })
@@ -130,6 +131,10 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 		"an answer to a suspend mark": {bus.RoleSuccessionBucket, native.MarkKindRoles + ".owner-1.ses_1", [][]byte{
 			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":"none"}`),
 			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":"waits","since":"2026-12-28T04:00:00Z"}`),
+		}},
+		"an answer of a later release": {bus.RoleSuccessionBucket, native.MarkKindRoles + ".owner-1.ses_1", [][]byte{
+			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":"none"}`),
+			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":{"kind":"later"}}`),
 		}},
 		"a role with the secret's name": {bus.RoleLeasesBucket, "wake-key", [][]byte{older, storetest.Record("lease")}},
 	} {
@@ -350,6 +355,63 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 			}
 			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted", text)
+			}
+		})
+	}
+}
+
+// Three values are all that a key keeps. An answer of which none is good comes with an empty value, and at the revision
+// that a delete and a write need.
+func anAnswerIsHandedOver(t *testing.T, r *rig, client *nats.Conn) {
+	key := native.MarkKindRoles + ".owner-1.ses_1"
+	none := []byte(`{"id":"0123456789abcdef0123456789abcdef","state":"none"}`)
+	t.Run("an id of another form is none", func(t *testing.T) {
+		r.empty(t, linksStream)
+		t.Cleanup(func() { r.empty(t, linksStream) })
+		r.put(t, bus.RoleSuccessionBucket, key, none)
+		r.put(t, bus.RoleSuccessionBucket, key, []byte(`{"id":"0123456789abcdef","state":"none"}`))
+		if record, err := r.bucket(t, client, bus.RoleSuccessionBucket).Read(t.Context(), key); err != nil || !bytes.Equal(record.Value, none) {
+			t.Errorf("the key is read as %q (%v), want the last good answer %q", record.Value, err, none)
+		}
+	})
+	for name, act := range map[string]func(b *rolestore.Bucket, read uint64) (bool, error){
+		"and is deleted":  func(b *rolestore.Bucket, read uint64) (bool, error) { return b.Delete(t.Context(), key, read) },
+		"and is replaced": func(b *rolestore.Bucket, read uint64) (bool, error) { return b.Write(t.Context(), key, none, read) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.empty(t, linksStream)
+			t.Cleanup(func() { r.empty(t, linksStream) })
+			r.put(t, bus.RoleSuccessionBucket, key, none)
+			for range rolestore.KeptValues {
+				r.spoil(t, linksStream, key, "an error")
+			}
+			bucket := r.bucket(t, client, bus.RoleSuccessionBucket)
+			record, err := bucket.Read(t.Context(), key)
+			if err != nil || !record.Found || len(record.Value) != 0 || record.Revision != r.last(t, linksStream) {
+				t.Fatalf("it is read as %+v (%v), want an empty value at revision %d", record, err, r.last(t, linksStream))
+			}
+			newer := []byte(`{"id":"fedcba9876543210fedcba9876543210","state":"none"}`)
+			if landed, err := bucket.Write(t.Context(), key, newer, record.Revision); !landed || err != nil {
+				t.Fatalf("another replica's write lands: %v, %v", landed, err)
+			}
+			if landed, _ := act(bucket, record.Revision); landed {
+				t.Error("the act lands over a newer write")
+			}
+			if left, err := bucket.Read(t.Context(), key); err != nil || !bytes.Equal(left.Value, newer) {
+				t.Errorf("after the newer write it is read as %+v (%v)", left, err)
+			}
+			for range rolestore.KeptValues {
+				r.spoil(t, linksStream, key, "an error")
+			}
+			if record, err = bucket.Read(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			if landed, err := act(bucket, record.Revision); !landed || err != nil {
+				t.Fatalf("the act lands: %v, %v", landed, err)
+			}
+			after, err := bucket.Read(t.Context(), key)
+			if err != nil || after.Found != (name == "and is replaced") || after.Found && !bytes.Equal(after.Value, none) {
+				t.Errorf("then it is read as %+v (%v)", after, err)
 			}
 		})
 	}

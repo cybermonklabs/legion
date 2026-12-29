@@ -33,13 +33,26 @@ type Presence struct {
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
 // read, and also if it can be missing because its store was lost. No two marks have the same ID. SetAt is for
 // a mark that stands. EndedAt is for one that ended, and zero if there is none. Spoiled is for an Unknown one that is
-// there: its value cannot be read or decoded.
+// there: its value cannot be read or decoded. By is the reading behind a mark that does not stand, and nil says of no
+// mark that it is over. OwnerGone is for one that stands though an operator has said that its owner never comes back.
 type Mark struct {
 	Stands  Answer
 	Spoiled bool
 	ID      string
 	SetAt   time.Time
 	EndedAt time.Time
+	By      Reading
+
+	OwnerGone bool
+}
+
+// Reading says whether what was read ends the mark with id, by the rule that every service has in common (marks.Ends).
+type Reading interface{ Ends(id string) bool }
+
+// Ends says that the mark that answer names is over. NoMark names no mark, so an answer with it goes as soon as none
+// stands.
+func (m Mark) Ends(answer string) bool {
+	return m.Stands == No && (answer == NoMark || m.By != nil && m.By.Ends(answer))
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown, and both are

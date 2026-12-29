@@ -1,3 +1,4 @@
+# TYPE envoy_role_service_answers_without_mark gauge
 # TYPE envoy_role_service_clock_difference_seconds gauge
 # TYPE envoy_role_service_copies_passed_over_total counter
 # TYPE envoy_role_service_foreign_messages_total counter
