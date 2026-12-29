@@ -427,7 +427,6 @@ func reenterTheChildAt(t *testing.T, r *outbox) bindingClearTimes {
 		fact.Seq++
 		fact.Type = "issue.updated"
 		fact.Status = "todo"
-		fact.StatusChanged = true
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&clear.before); err != nil {
 			return err
 		}
