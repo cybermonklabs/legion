@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { firstPage, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
-import { acknowledge, complete, outdateReads, type ReadCall, takePage } from "./mailbox";
+import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
 import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
@@ -286,6 +286,9 @@ function receiptAnswered(
       turn.state.handledAnswered,
       attempt.request.handled,
       result.log_id
+    ),
+    attempts: turn.state.attempts.map((open) =>
+      open.kind === "mail" ? { ...open, read: confirmIn(open.read, attempt.request.gaps) } : open
     ),
     receipts: turn.state.receipts + 1,
     movedAt: spot.seq > (turn.state.mailbox.answered?.seq ?? 0n) ? turn.now : turn.state.movedAt,

@@ -229,6 +229,33 @@ test("GP4: a receipt for a later message never confirms a gap the host has not s
   ).toHaveLength(1);
 });
 
+for (const isLater of [false, true]) {
+  test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later is new" : "before is not given again"}`, () => {
+    const rig = idle();
+    const mail = { ...known(), gaps: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    const first = rig.last("mail").call;
+    rig.advance(rig.now + 5_000);
+    const second = rig.last("mail").call;
+    const answer = (call: number) => {
+      const result = page([], 0n, { gaps: [gap()] });
+      rig.event({ kind: "answer", call, answer: { request_id: `${call}`, result } }).run();
+    };
+    answer(first);
+    giveGap(rig, "handled");
+    ack(rig);
+    const given = rig.given().length;
+    if (isLater) {
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.advance(rig.now + 60_000);
+    }
+    const asked = rig.last("mail").call;
+    expect(asked > second).toBe(isLater);
+    answer(asked);
+    expect(rig.given().slice(given)).toHaveLength(isLater ? 1 : 0);
+  });
+}
+
 test("GP4: an unsaved gap alone is delivered after a new program starts", () => {
   const first = new Rig().start().answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(first.state.mailbox.savedGaps).toEqual([]);

@@ -28,7 +28,6 @@ export interface Mailbox {
   readonly reach: bigint;
   readonly rest: "none" | "more" | { readonly until: number };
   readonly answered?: Spot;
-  readonly confirmedInRead: readonly SessionMailGap[];
 }
 
 export interface LiveGate {
@@ -42,6 +41,7 @@ export interface LiveGate {
 export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly version: number;
   readonly otherStore?: string;
+  readonly confirmed?: readonly SessionMailGap[];
 }
 
 export interface Unfinished {
@@ -59,7 +59,6 @@ export function newMailbox(session: string): Mailbox {
     copies: [],
     done: new Map(),
     savedGaps: [],
-    confirmedInRead: [],
     reach: 0n,
     rest: "none",
   };
@@ -236,7 +235,7 @@ export function takePage(
     return {
       kind: "page",
       state: { ...state, rest: { until: until ?? now } },
-      gaps: page.gaps.filter((gap) => !state.savedGaps.some((saved) => sameGap(saved, gap))),
+      gaps: newGaps(state, after, page),
       copies: [],
     };
   }
@@ -287,7 +286,6 @@ export function takePage(
     reach: number.seq >= current.reach ? 0n : current.reach,
     copies,
     done,
-    confirmedInRead: [],
     ...(lastHandled === null ? {} : { lastHandled }),
     rest: until !== undefined ? { until } : page.more ? ("more" as const) : ("none" as const),
   };
@@ -295,12 +293,22 @@ export function takePage(
     kind: "page",
     state: retire(next),
     copies: fresh,
-    gaps: page.gaps.filter(
-      (gap) =>
-        !current.savedGaps.some((saved) => sameGap(saved, gap)) &&
-        !current.confirmedInRead.some((saved) => sameGap(saved, gap))
-    ),
+    gaps: newGaps(current, after, page),
   };
+}
+
+function newGaps(
+  { savedGaps }: Mailbox,
+  { confirmed = [] }: ReadCall,
+  page: SessionMailPage
+): readonly SessionMailGap[] {
+  const known = [...savedGaps, ...confirmed];
+  return page.gaps.filter((gap) => !known.some((saved) => sameGap(saved, gap)));
+}
+
+/** @internal A page can name a gap that was confirmed after the page was asked for. */
+export function confirmIn(read: ReadCall, gaps: readonly SessionMailGap[]): ReadCall {
+  return { ...read, confirmed: [...(read.confirmed ?? []), ...gaps] };
 }
 
 function heldBack(
@@ -400,7 +408,6 @@ export function acknowledge(
     ...state,
     answered,
     savedGaps: state.savedGaps.filter((saved) => !gaps.some((gap) => sameGap(saved, gap))),
-    confirmedInRead: readOpen ? [...state.confirmedInRead, ...gaps] : [],
   };
   return readOpen ? next : retire(next);
 }
