@@ -180,9 +180,6 @@ func (c *turnCall) end() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ended = true
-	if place := c.take(); place != nil {
-		c.queue.end(place)
-	}
 }
 
 func (c *turnCall) take() *turn {
@@ -392,7 +389,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
-		if !granted && (turnOutcome(granted, err) != turnExpired || !w.keepPlace()) {
+		if !granted && (turnOutcome(granted, err) != turnExpired && ctx.Err() == nil || !w.keepPlace()) {
 			w.queue.end(w.turn)
 		}
 		if w.request != nil {
