@@ -548,6 +548,12 @@ func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, s
 // answers none, that copy is the next one when a read at its sequence with its store time shows the
 // stream still holds it (readNamedKeptCopy).
 func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, cover keptCover, start uint64, later []walkedKeptCopy, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
+	// MUTANT floor_kept: the drain gives up the stretch below the read floor.
+	if floor, err := readKeptFloor(ctx, cfg); err != nil {
+		return keptNext{}, searched, err
+	} else if start < floor.seq {
+		return keptNext{}, searched, &keptGap{stream: stream, start: start, to: floor.seq - 1, reason: bus.KeptGivenUpBelowFloor, cover: cover}
+	}
 	if len(later) != 0 && later[0].seq == start {
 		next, err := readNamedKeptCopy(ctx, cfg, stream, lane, later[0], cover)
 		return next, searched, err
