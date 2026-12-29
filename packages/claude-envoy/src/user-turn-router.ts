@@ -163,8 +163,8 @@ export function answerBtw(
     result: { readonly body?: string; readonly error?: string },
   ) => Promise<void>,
   warn: (text: string) => void,
-  taken: () => void,
-  answering: (answer: Promise<void>) => Promise<void>,
+  writes: Pick<RouterWrites, "answer" | "take">,
+  acceptingSessionId: string,
 ): void {
   const post = async (body: string): Promise<void> => {
     let answerPosted = false
@@ -173,7 +173,7 @@ export function answerBtw(
         () => reply(delivery, { body }),
         () => {
           answerPosted = true
-          taken()
+          void writes.take({ sessionId: acceptingSessionId, messageId: delivery.id })
         },
       )
     } catch (error) {
@@ -186,9 +186,9 @@ export function answerBtw(
     try {
       body = await ask(delivery.body)
     } catch (error) {
-      return answering(reply(delivery, { error: messageFor(error) }))
+      return writes.answer(() => reply(delivery, { error: messageFor(error) }))
     }
-    await answering(post(body))
+    await writes.answer(() => post(body))
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
   })
@@ -290,33 +290,39 @@ export function pendingWrites(): {
   }
 }
 
+export interface RouterWrites {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly take: (take: TakenMessage) => Promise<void>
+  readonly answer: (post: () => Promise<void>, takes?: TakenMessage) => Promise<void>
+  readonly answersPosted: () => Promise<void>
+  readonly idle: () => Promise<void>
+}
+
 export function routerWrites(
   taken: UserTurnRouterOptions["taken"],
   state: UserTurnState,
   warn: (text: string) => void,
-): {
-  readonly track: (write: Promise<void>) => Promise<void>
-  readonly take: (take: TakenMessage) => Promise<void>
-  readonly answering: (answer: Promise<void>) => Promise<void>
-  readonly answersPosted: () => Promise<void>
-  readonly idle: () => Promise<void>
-} {
+): RouterWrites {
   const writes = pendingWrites()
   const answers = pendingWrites()
+  const take = (message: TakenMessage): Promise<void> =>
+    writes.track(
+      taken(message).catch((error: unknown) => {
+        warn(
+          `could not record the take of Dispatch message ${message.messageId} — ${messageFor(error)}`,
+        )
+      }),
+    )
   return {
     track: writes.track,
-    answering: answers.track,
+    take,
+    answer: (post, takes) =>
+      answers.track(
+        takes === undefined ? post() : postThenRecordTake(post, () => void take(takes)),
+      ),
     async answersPosted() {
       await Promise.all([answers.idle(), state.refusalsSettled()])
     },
-    take: (take) =>
-      writes.track(
-        taken(take).catch((error: unknown) => {
-          warn(
-            `could not record the take of Dispatch message ${take.messageId} — ${messageFor(error)}`,
-          )
-        }),
-      ),
     async idle() {
       for (;;) {
         const queued = state.idle()
@@ -528,7 +534,7 @@ export function createModUserTurnRouter<Effort>(
           if (!mod.turnRefused(error)) throw error
           endWait(turn.messageId)
           try {
-            await writes.answering(post(delivery, { error: error.message }))
+            await writes.answer(() => post(delivery, { error: error.message }))
           } catch (replyError) {
             if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
             warn(replyWarning(delivery.id, replyError))
@@ -595,12 +601,11 @@ export function createModUserTurnRouter<Effort>(
         final?.acceptingSessionId,
       )
     try {
-      await writes.answering(
+      await writes.answer(
+        posting,
         final === undefined
-          ? posting()
-          : postThenRecordTake(posting, () =>
-              writes.take({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
-            ),
+          ? undefined
+          : { sessionId: final.acceptingSessionId, messageId: delivery.id },
       )
     } catch (error) {
       warn(replyWarning(delivery.id, error))
@@ -673,8 +678,8 @@ export function createModUserTurnRouter<Effort>(
       (target, result) =>
         lost.watch(target, result, acceptingSessionId, reply(target, result, acceptingSessionId)),
       warn,
-      () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-      writes.answering,
+      writes,
+      acceptingSessionId,
     )
   }
 

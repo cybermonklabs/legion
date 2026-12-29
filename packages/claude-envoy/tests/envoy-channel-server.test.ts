@@ -65,7 +65,11 @@ import {
   writeSessionHandoff,
 } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
-import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  type UserTurnRouter,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
 import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -368,6 +372,7 @@ async function paneSendHarness(
   const takeLanded = Promise.withResolvers<void>()
   const idleWaiters: (() => void)[][] = []
   const answerWaits: number[] = []
+  const routers: UserTurnRouter[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -522,6 +527,7 @@ async function paneSendHarness(
                   session: claude,
                 })
           const index = idleWaiters.push([]) - 1
+          routers.push(router)
           return {
             ...router,
             answersPosted() {
@@ -571,9 +577,16 @@ async function paneSendHarness(
       stateDirectory,
       writes,
       async stop(stopping = channel.shutdown()) {
-        await settled("the harness's session to shut down", stopping).catch((error: unknown) => {
+        const reported = (error: unknown): void => {
           releases.push(() => Promise.reject(error))
-        })
+        }
+        await settled("the harness's session to shut down", stopping).catch(reported)
+        for (const router of routers) {
+          await settled("the session's late answers to be posted", router.answersPosted()).catch(
+            reported,
+          )
+          await settled("the records of those answers to be written", router.idle()).catch(reported)
+        }
         Object.assign(configFile, { path: null, error: "the harness stopped" })
         server.stop(true)
         firstWrite.resolve()
@@ -938,14 +951,59 @@ async function askedForAnswers(
   harness: { readonly answerWaits: readonly number[] },
   stopped: Promise<unknown>,
 ): Promise<void> {
-  let ended = false
-  void stopped.then(() => {
-    ended = true
-  })
+  const stop: { ended: boolean; failed?: { readonly error: unknown } } = { ended: false }
+  void stopped.then(
+    () => {
+      stop.ended = true
+    },
+    (error: unknown) => {
+      stop.failed = { error }
+    },
+  )
   await turnsUntil(
     "the stop to wait for the answers or to end",
-    () => ended || harness.answerWaits.length > 0,
+    () => stop.ended || stop.failed !== undefined || harness.answerWaits.length > 0,
   )
+  if (stop.failed !== undefined) throw stop.failed.error
+}
+
+/** Stops the session, answers once the stop waits for the answers, and reads what the stop left. */
+async function stoppedOnceAnswered<T>(
+  harness: { readonly answerWaits: readonly number[]; readonly channel: ChannelSession },
+  reply: PromiseWithResolvers<void>,
+  read: () => Promise<T>,
+  steps: {
+    readonly toTheWait?: () => Promise<void>
+    readonly beforeTheAnswer?: () => Promise<void>
+  } = {},
+): Promise<T> {
+  return await withHeldClock(async () => {
+    const atStop = harness.channel.shutdown().then(read)
+    await steps.toTheWait?.()
+    await askedForAnswers(harness, atStop)
+    await steps.beforeTheAnswer?.()
+    reply.resolve()
+    return await settledInRealTime("the stop to end once the answer is noted", atStop)
+  })
+}
+
+async function pastTheDeregistration(
+  registrations: readonly string[],
+  recipient: string,
+): Promise<void> {
+  await turnsUntil("the stop to deregister the session", () =>
+    registrations.includes(`unregister ${recipient}`),
+  )
+  jest.advanceTimersByTime(SHUTDOWN_SETTLE_MS)
+}
+
+async function sessionWithQueuedCommand(recipient: string) {
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const stateDirectory = scratchState()
+  const file = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  return { file, key, stateDirectory }
 }
 
 for (const { answer, options, mode } of [
@@ -965,17 +1023,14 @@ for (const { answer, options, mode } of [
   test(`a stop waits for ${answer} that is being posted, and for its note`, async () => {
     const reply = Promise.withResolvers<void>()
     const harness = await paneSendHarness({ ...options, replyGate: reply.promise })
-    const { channel, nats, replies, stateDirectory } = harness
+    const { nats, replies, stateDirectory } = harness
     const recipient = "ses_claude"
     try {
       relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient, mode }))
       await waitFor(async () => replies.length === 1, "the answer to reach Dispatch")
-      const noted = await withHeldClock(async () => {
-        const atStop = channel.shutdown().then(() => recordedTakes(stateDirectory, recipient))
-        await askedForAnswers(harness, atStop)
-        reply.resolve()
-        return await settledInRealTime("the stop to end once the answer is noted", atStop)
-      })
+      const noted = await stoppedOnceAnswered(harness, reply, () =>
+        recordedTakes(stateDirectory, recipient),
+      )
       expect(noted).toEqual(new Set([FIRST_SEND]))
     } finally {
       reply.resolve()
@@ -986,26 +1041,15 @@ for (const { answer, options, mode } of [
 
 test("a stop waits for the refusal of a command it found queued, and for the receipt of it", async () => {
   const recipient = "ses_claude"
-  const key = handledAttemptKey(FIRST_SEND, 1)
-  const stateDirectory = scratchState()
-  const file = userTurnStateFile(stateDirectory, recipient)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  const { file, key, stateDirectory } = await sessionWithQueuedCommand(recipient)
   const reply = Promise.withResolvers<void>()
   const harness = await paneSendHarness({ stateDirectory, replyGate: reply.promise })
-  const { channel, nats, registrations, replies } = harness
+  const { nats, registrations, replies } = harness
   try {
     relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
     await waitFor(async () => replies.length === 1, "the refusal to reach Dispatch")
-    const state = await withHeldClock(async () => {
-      const atStop = channel.shutdown().then(() => readUserTurnState(file))
-      await turnsUntil("the stop to deregister the session", () =>
-        registrations.includes(`unregister ${recipient}`),
-      )
-      jest.advanceTimersByTime(SHUTDOWN_SETTLE_MS)
-      await askedForAnswers(harness, atStop)
-      reply.resolve()
-      return await settledInRealTime("the stop to end once the refusal is noted", atStop)
+    const state = await stoppedOnceAnswered(harness, reply, () => readUserTurnState(file), {
+      toTheWait: () => pastTheDeregistration(registrations, recipient),
     })
     expect(state.commands).toEqual([[key, "answered"]])
   } finally {
@@ -1029,7 +1073,11 @@ for (const host of ["Codex", "Claude Code"] as const) {
     try {
       relayed(first.nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
       await waitFor(async () => first.accepts.length === 1, "the accept to reach Dispatch")
-      await settled("the stop to end while the accept is on its way", first.channel.shutdown())
+      await withHeldClock(async () => {
+        const stopped = first.channel.shutdown()
+        await pastTheDeregistration(first.registrations, recipient)
+        await settledInRealTime("the stop to end while the accept is on its way", stopped)
+      })
       accept.resolve()
       await waitFor(
         async () =>
@@ -1105,21 +1153,24 @@ test("a stop waits for the post that says that the mod link's close ended a runn
     replyGate: reply.promise,
     runGate: run.promise,
   })
-  const { channel, modCalls, nats, replies, stateDirectory } = harness
+  const { modCalls, nats, replies, stateDirectory } = harness
   const recipient = "ses_claude"
   try {
     relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
     await waitFor(async () => modCalls.length > 0, "the command to start")
     const closed = "the mod link closed before the mod answered"
-    const noted = await withHeldClock(async () => {
-      run.reject(new ModRequestUnansweredError(closed))
-      const atStop = channel.shutdown().then(() => recordedTakes(stateDirectory, recipient))
-      await askedForAnswers(harness, atStop)
-      await turnsUntil("the error to reach Dispatch", () => replies.length === 1)
-      expect(JSON.stringify(replies[0]?.request)).toContain(closed)
-      reply.resolve()
-      return await settledInRealTime("the stop to end once the error is noted", atStop)
-    })
+    run.reject(new ModRequestUnansweredError(closed))
+    const noted = await stoppedOnceAnswered(
+      harness,
+      reply,
+      () => recordedTakes(stateDirectory, recipient),
+      {
+        beforeTheAnswer: async () => {
+          await turnsUntil("the error to reach Dispatch", () => replies.length === 1)
+          expect(JSON.stringify(replies[0]?.request)).toContain(closed)
+        },
+      },
+    )
     expect(noted).toEqual(new Set([FIRST_SEND]))
   } finally {
     reply.resolve()
@@ -1992,11 +2043,7 @@ test("a starting Codex session restores its turn routing before its relay subscr
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
-  const key = handledAttemptKey(FIRST_SEND, 1)
-  const stateDirectory = scratchState()
-  const file = userTurnStateFile(stateDirectory, recipient)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  const { file, key, stateDirectory } = await sessionWithQueuedCommand(recipient)
   const reply = Promise.withResolvers<void>()
   const { accepts, firstWrite, modCalls, nats, replies, stop, writes } = await paneSendHarness({
     stateDirectory,

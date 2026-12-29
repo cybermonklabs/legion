@@ -256,7 +256,7 @@ const CHANNEL_INSTRUCTIONS =
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
-const ANSWERS_SETTLE_MS = 3_000
+const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -3763,7 +3763,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       registrations.stop()
       unwatchHandoffFile()
       closeRelay()
-      const answersBy = Date.now() + ANSWERS_SETTLE_MS
+      const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
