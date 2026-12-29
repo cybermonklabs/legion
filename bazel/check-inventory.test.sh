@@ -150,13 +150,13 @@ base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$#" > "$RULE_LOG.count"
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 INVENTORY
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" commit -q -am "change the checker"
-printf '# dirty\n' > "$root/bazel/query-input.py"
 
 : > "$STUB_LOG"
 : > "$RULE_LOG"
@@ -171,6 +171,7 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
+check "the clean candidate gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
@@ -180,6 +181,19 @@ check "the candidate names the shared contents cache" "$(is "$(caches candidate)
 check "the candidate's snapshot names the shared contents cache" "$(is "$(caches head-tree)" shared)"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the working tree no longer matches the captured candidate"
+printf '# dirty\n' > "$root/bazel/query-input.py"
+: > "$RULE_LOG"
+: > "$RULE_LOG.count"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the dirty candidate runs without saved graphs" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the committed replays still use the captured candidate and comparison base" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "checking the working tree still succeeds" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"

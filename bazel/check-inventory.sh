@@ -249,7 +249,9 @@ fi
 readonly new_findings
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]]; then
+if [[ $checker_changed == true && $graph_compatible == true ]] &&
+    [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
+    changes=$(git status --porcelain --untracked-files=normal) && [[ -z $changes ]]; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
 fi
