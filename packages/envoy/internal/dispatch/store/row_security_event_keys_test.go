@@ -337,7 +337,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 			var rivals []string
 			if err := tx.QueryRow(t.Context(), `select array_agg(c.oid::regclass::text) from pg_catalog.pg_index i
 				join pg_catalog.pg_class c on c.oid = i.indexrelid
-				where i.indrelid = 'public.events'::regclass and not i.indisunique and c.relname <> $1`, family.index).Scan(&rivals); err != nil {
+				where i.indrelid in ('public.events'::regclass, 'public.event_recipients'::regclass) and not i.indisunique and c.relname <> $1`, family.index).Scan(&rivals); err != nil {
 				t.Fatal(err)
 			}
 			exec("drop index " + strings.Join(rivals, ", "))

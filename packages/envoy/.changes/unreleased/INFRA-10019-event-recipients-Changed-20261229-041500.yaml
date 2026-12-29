@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  Whom an event goes to is found and stored with the server's own rights, whoever writes it, so an agent gets the event
+  also where its writer may not see the agent's project. A request can no longer read that list. The answers of an agent
+  come from the events that the reader may see, and an agent whose project is hidden from the reader has none.
+time: 2026-12-29T04:15:00Z
+custom:
+  Issue: INFRA-10019

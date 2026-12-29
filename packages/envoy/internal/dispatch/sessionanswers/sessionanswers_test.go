@@ -1028,7 +1028,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, &asOfPosition{id: cursor.ID, moved: moved}, true)
+	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, nil, answersReader, time.Time{}, &asOfPosition{id: cursor.ID, moved: moved}, true)
 	if err != nil {
 		t.Fatalf("read the list as of the cursor: %v", err)
 	}

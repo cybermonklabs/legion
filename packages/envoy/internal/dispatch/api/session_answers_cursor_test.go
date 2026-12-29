@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -454,4 +455,11 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unmark takes the event's rows of event_recipients and its mark away, as if a build before them had written the event.
+func unmark(t *testing.T, database *store.Store, id int64) {
+	t.Helper()
+	seedExec(t, database, "take the event's mark away", `delete from event_recipients_written where event_id = $1`, id)
+	seedExec(t, database, "take the event's recipients away", `delete from event_recipients where event_id = $1`, id)
 }
