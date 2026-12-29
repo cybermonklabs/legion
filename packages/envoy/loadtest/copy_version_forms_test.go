@@ -1078,9 +1078,10 @@ const (
 // both stored versions, as an older build stored them. A private document of plan tasks names a
 // pull request the store holds, one it does not, and prose; a public project's document names its
 // heads' branches and its issue's key. The store holds the open heads of both issues, one a fork's
-// by its claim, and the texts of three private heads. Before the copy at multiple 2 and, after it
-// and the head seed, on the copy's heads and its replica's, the test reads the checks
-// checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
+// by its claim, and the texts of three private heads. A person approved the private document's
+// first version, so the server reads its checks there and not in the newest. Before the copy at
+// multiple 2 and, after it and the head seed, on the copy's heads and its replica's, the test reads
+// the checks checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
 // before_merge readers do (pull_request_head_in_repo). Each copied version and replica applies at
 // each corresponding head the checks its source applied there. The repository only the private
 // documents name has one valid image in every version, replica and plan task, which no row holds,
@@ -1158,6 +1159,8 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
 			select repo, number, head_sha, head_ref, repo, base_ref, title, 'The quokka change.' from pull_request_heads
 			where repo = 'acme/quokkapriv' and number in (1, 2, 3)`,
+		`insert into artifact_reviews (artifact_id, version, state, kind, actor)
+			values ('` + verification + `', 1, 'approved', 'person', '{"kind":"user","id":"alice"}')`,
 		`update projects set visibility = 'private' where key = 'PREF'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -1348,4 +1351,168 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		compareCopyReferenceWidths(t, fmt.Sprintf("version %d of the private verification", number), sourceText[number], mustReadContextVersion(t, database, verification, number).Text)
 	}
 	compareCopyReferenceWidths(t, "the private plan tasks", sourceTasks, mustReadContextVersion(t, database, tasks, 1).Text)
+}
+
+type copyPrivateForm struct{ name, text string }
+
+func TestPrivateStoredTagAttributesLoseTheirWords(t *testing.T) {
+	t.Parallel()
+	var forms []copyPrivateForm
+	for _, row := range []struct{ name, attributes string }{
+		{"double", `title="QuokkaTagSecret"`},
+		{"single", `title='QuokkaTagSecret and more'`},
+		{"unquoted", `title=QuokkaTagSecret`},
+		{"case", `TiTlE="QuokkaTagSecret"`},
+		{"entity", `title='QuokkaTag&#83;ecret'`},
+		{"unknown", `data-kind="QuokkaTagSecret"`},
+		{"unknown-name", `QuokkaTagSecret="value"`},
+		{"boolean", `QuokkaTagSecret`},
+		{"ignored-dispatch", `data-dispatch="QuokkaTagSecret"`},
+		{"duplicate", `title="first" title='QuokkaTagSecret'`},
+		{"multiline", "title='QuokkaTagSecret\nand more'"},
+		{"quoted-syntax", `title='QuokkaTagSecret data-kind="ignored"'`},
+	} {
+		forms = append(forms, copyPrivateForm{row.name, `Before <span data-proof="comment" data-id="c1" data-by="actor" ` + row.attributes + `>marked text</span> after.`})
+	}
+	forms = append(forms,
+		copyPrivateForm{"suggestion", `Before <span data-proof="suggestion" data-id="s1" data-kind="insert" title=QuokkaTagSecret>marked text</span> after.`},
+		copyPrivateForm{"ask", `Before <span data-dispatch="ask" data-id="a1" title='QuokkaTagSecret'>marked text</span> after.`},
+		copyPrivateForm{"quoted-container", "> Before <span data-proof=\"comment\" data-id=\"c1\" title='QuokkaTagSecret\n> and more'>marked text</span> after."},
+	)
+	checkStoredPrivateForms(t, forms, "QuokkaTagSecret", false)
+}
+
+func TestPrivateStoredFootnoteLabelsKeepTheirReferences(t *testing.T) {
+	t.Parallel()
+	checkStoredPrivateForms(t, []copyPrivateForm{
+		{"plain", "Before[^QuokkaFootSecretPlain] and again[^QuokkaFootSecretPlain].\n\n[^QuokkaFootSecretPlain]: Note text."},
+		{"words", "Before[^QuokkaFootSecret words].\n\n[^QuokkaFootSecret words]: Note text."},
+		{"folded", "Before[^QUOKKAFOOTSECRETFOLDED].\n\n[^QuokkaFootSecretFolded]: Note text."},
+		{"entity", "Before[^QuokkaFoot&#83;ecretEntity].\n\n[^QuokkaFoot&#83;ecretEntity]: Note text."},
+		{"quote", "> Before[^QuokkaFootSecretQuote].\n>\n> [^QuokkaFootSecretQuote]: Note text."},
+		{"list", "- Before[^QuokkaFootSecretList].\n\n  [^QuokkaFootSecretList]: Note text."},
+	}, "QuokkaFootSecret", true)
+}
+
+func checkStoredPrivateForms(t *testing.T, forms []copyPrivateForm, marker string, footnotes bool) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var private, public string
+	var source, skeleton strings.Builder
+	for index, form := range forms {
+		fmt.Fprintf(&source, ":::callout{#form%d kind=\"note\"}\n%s\n:::\n\n", index, form.text)
+		fmt.Fprintf(&skeleton, ":::callout{#form%d kind=\"note\"}\nBody text.\n:::\n\n", index)
+	}
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		for _, project := range []string{"ATPR", "ATPU"} {
+			copyTestPost(t, handler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Attribute forms"}`, project))
+			copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"Stored forms","spec":%q}`, project, skeleton.String()))
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	for project, target := range map[string]*string{"ATPR": &private, "ATPU": &public} {
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, project+"-1").Scan(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := source.String()
+	spans, err := pmdoc.VersionSourceSpans(raw)
+	if err != nil || len(spans.Typed) != len(forms) {
+		t.Fatal("stored fixture does not parse to its typed blocks")
+	}
+	for _, artifact := range []string{private, public} {
+		setCopyTestVersion(t, ctx, database, artifact, 1, raw)
+		for _, block := range spans.Typed {
+			tag, err := database.Pool.Exec(ctx, `update document_block_texts set text = $3 where artifact_id = $1::uuid and block_id = $2`, artifact, block.Block.SavedID, raw[block.Block.Typed.From:block.Block.Typed.To])
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatal("document_block_texts.text fixture was not stored")
+			}
+		}
+	}
+	publicBefore := mustReadContextVersion(t, database, public, 1).Text
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'ATPR'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := scrubPrivateData(ctx, database, nil, 7, nil); err != nil {
+		t.Fatal(err)
+	}
+	after := mustReadContextVersion(t, database, private, 1).Text
+	if len(raw) != len(after) || strings.Count(raw, "\n") != strings.Count(after, "\n") {
+		t.Error("artifact_versions.markdown changed its byte or line count")
+	}
+	beforeDoc, err := pmdoc.ParseRendering(raw)
+	if err != nil {
+		t.Fatal("stored fixture does not render")
+	}
+	afterDoc, err := pmdoc.ParseRendering(after)
+	if err != nil {
+		t.Fatal("copied artifact_versions.markdown does not render")
+	}
+	if storedPrivateStructure(beforeDoc) != storedPrivateStructure(afterDoc) {
+		t.Error("artifact_versions.markdown changed its parsed structure")
+	}
+	if footnotes {
+		if len(pmdoc.FootnoteDefinitionLabels(beforeDoc)) != len(forms) {
+			t.Fatal("stored fixture does not contain every footnote definition")
+		}
+		if len(pmdoc.FootnoteDefinitionLabels(afterDoc)) != len(forms) || len(pmdoc.CalledFootnoteLabels(afterDoc)) != 0 {
+			t.Error("artifact_versions.markdown lost a footnote definition or reference agreement")
+		}
+	}
+	afterSpans, err := pmdoc.VersionSourceSpans(after)
+	if err != nil || len(afterSpans.Typed) != len(forms) {
+		t.Fatal("copied stored forms do not parse")
+	}
+	for index, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			block := afterSpans.Typed[index].Block.Typed
+			if strings.Contains(strings.ToLower(after[block.From:block.To]), strings.ToLower(marker)) {
+				t.Error("artifact_versions.markdown retains planted text")
+			}
+		})
+	}
+	for _, table := range []string{"artifact_versions", "document_block_texts"} {
+		var held int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` t where t.artifact_id = $1::uuid
+			and strpos(lower(row_to_json(t)::text), lower($2)) > 0`, private, marker).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != 0 {
+			t.Errorf("%s retains planted text in %d rows", table, held)
+		}
+	}
+	var searchHeld bool
+	if err := database.Pool.QueryRow(ctx, `select search @@ plainto_tsquery('english', $2) from artifact_versions where artifact_id = $1::uuid and number = 1`, private, marker).Scan(&searchHeld); err != nil {
+		t.Fatal(err)
+	}
+	if searchHeld {
+		t.Error("artifact_versions.search retains planted words")
+	}
+	if mustReadContextVersion(t, database, public, 1).Text != publicBefore {
+		t.Error("public artifact_versions.markdown changed bytes")
+	}
+}
+
+func storedPrivateStructure(doc *pmdoc.Node) string {
+	var out strings.Builder
+	var walk func(*pmdoc.Node)
+	walk = func(node *pmdoc.Node) {
+		out.WriteString("(" + node.Type)
+		for _, mark := range node.Marks {
+			out.WriteString(" " + mark.Type)
+			if attrs, ok := mark.Attrs.Core.(pmdoc.SuggestionMarkAttrs); ok {
+				out.WriteString(":" + attrs.Kind.Value())
+			}
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+		out.WriteString(")")
+	}
+	walk(doc)
+	return out.String()
 }

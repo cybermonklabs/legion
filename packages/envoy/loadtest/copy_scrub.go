@@ -162,8 +162,10 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 	}
 	switch x := v.(type) {
 	case string:
-		if out, ok := kept.value(field, x); ok {
-			return out
+		for _, name := range []string{path, field} {
+			if out, ok := kept.value(name, x); ok {
+				return out
+			}
 		}
 		top, _, _ := strings.Cut(path, ".")
 		if kept.paths[top] {
@@ -378,6 +380,10 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	tables := orderedScrubTables()
 	for _, table := range tables {
 		rule := copyRules[table]
+		rule.TextCols = slices.DeleteFunc(slices.Clone(rule.TextCols), func(col string) bool {
+			_, held := colTypes[table][col]
+			return !held
+		})
 		if len(scrubbedTextCols(table, rule)) == 0 {
 			continue
 		}
@@ -776,6 +782,9 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	if err != nil {
 		return err
 	}
+	if table == "session_titles" {
+		where = privateSessionTitlesWhere(where)
+	}
 	if len(rule.PKCols) == 0 {
 		return fmt.Errorf("table %s has TextCols but no PKCols", table)
 	}
@@ -908,6 +917,12 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 			orig := rawVals[len(rule.PKCols)+i]
 			if value, ok := orig.(string); ok && (types[col].udtName == "json" || types[col].udtName == "jsonb") {
 				orig = []byte(value)
+			}
+			if table == "session_titles" {
+				if title, ok := privateSessionTitle(orig, seedBase); ok {
+					newVals[i] = title
+					continue
+				}
 			}
 			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {
@@ -1212,12 +1227,18 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 			tables = append(tables, quoteIdent(table))
 		}
 	}
-	slices.Sort(tables)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rows, err := tx.Query(ctx, `select t.name from unnest($1::text[]) t (name) where to_regclass('public.' || t.name) is not null order by t.name`, tables)
+	if err != nil {
+		return err
+	}
+	if tables, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
 		return err
 	}
