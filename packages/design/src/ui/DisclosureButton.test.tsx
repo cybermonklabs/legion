@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { DisclosureButton } from "./DisclosureButton";
+import { PaletteScope } from "./PaletteScope";
 
 test("a disclosure button is a native button of type button that runs its press and says whether its content is open", () => {
   const press = mock(() => {});
@@ -58,4 +59,19 @@ test("a disclosure button of the inherited tone takes the type and colour of the
   expect(button.classList.contains("text-sm")).toBe(false);
   expect(button.classList.contains("text-empty-state")).toBe(false);
   expect(button.lastElementChild?.className).toBe("truncate");
+});
+
+test("a disclosure button and its triangle carry the palette of the scope around them, and none outside a scope", () => {
+  const marks = () => {
+    const button = screen.getByRole("button", { name: "Show diff" });
+    return [button, button.querySelector("svg")].map((part) => part?.getAttribute("data-palette"));
+  };
+  const { rerender } = render(<DisclosureButton open={false}>Show diff</DisclosureButton>);
+  expect(marks()).toEqual([null, null]);
+  rerender(
+    <PaletteScope name="page">
+      <DisclosureButton open={false}>Show diff</DisclosureButton>
+    </PaletteScope>
+  );
+  expect(marks()).toEqual(["page", "page"]);
 });
