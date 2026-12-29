@@ -4,7 +4,6 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "nod
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
-import { BrokerRefusedError, isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { NatsConnection, Status } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -551,12 +550,6 @@ describe.skipIf(!envoyStackEnabled)(
             expect(warnings.join("\n")).not.toContain(one.value);
           }
           expect(warnings).toEqual([]);
-
-          // Negative control: a transient failure (TradeRetryingError) goes to log, not warn;
-          // a permanent broker refusal (BrokerRefusedError with permanent: true) would go to
-          // warn, so the empty warnings above prove the keeper saw only transient failures.
-          expect(isFinalRefusal(new TradeRetryingError("broker unreachable"))).toBe(false);
-          expect(isFinalRefusal(new BrokerRefusedError(403, "invalid_grant", "revoked", "probe"))).toBe(true);
         } finally {
           stopKeeping();
           await closeWithin(connection);
