@@ -20,18 +20,17 @@ import (
 // The refusals of the reads and writes below. Each is wrapped with what it names, so a caller
 // matches it with errors.Is and shows its text.
 var (
-	ErrProjectNotFound       = errors.New("no project has this key")
-	ErrGroupNotFound         = errors.New("no group has this name")
-	ErrOwnerNotAllowed       = errors.New("an owner is a full member who has signed in")
-	ErrGroupMemberRestricted = errors.New("a group holds full members only, and this person is a restricted member")
-	ErrPrincipalInput        = errors.New("a person is named by their email, and a group by its name")
-	ErrVisibilityInput       = errors.New("a project is public or private")
-	ErrListFull              = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
-	ErrGroupFull             = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
-	ErrSlackChannelInput     = errors.New("a Slack channel is named by its id, such as C0123456789")
-	ErrSlackChannelsFull     = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
-	ErrGroupsPerOwnerFull    = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
-	ErrSlackChannelShared    = errors.New("a Slack channel belongs to one private project")
+	ErrProjectNotFound    = errors.New("no project has this key")
+	ErrGroupNotFound      = errors.New("no group has this name")
+	ErrOwnerNotAllowed    = errors.New("an owner is a full member who has signed in")
+	ErrPrincipalInput     = errors.New("a person is named by their email, and a group by its name")
+	ErrVisibilityInput    = errors.New("a project is public or private")
+	ErrListFull           = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
+	ErrGroupFull          = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
+	ErrSlackChannelInput  = errors.New("a Slack channel is named by its id, such as C0123456789")
+	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
+	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
+	ErrSlackChannelShared = errors.New("a Slack channel belongs to one private project")
 )
 
 // The bounds of an access list and of a group.
@@ -292,21 +291,22 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
 // boot's fill (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
-// project_access_changes record an operator's `envoy-dispatch project-owner` writes.
-func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) error {
+// project_access_changes record an operator's `envoy-dispatch project-owner` writes. It answers
+// that event, the zero event where it wrote nothing, for the caller to record once tx commits.
+func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
-		return err
+		return model.Event{}, err
 	}
 	var owned bool
 	err := tx.QueryRow(ctx, `select owner is not null from projects where key = $1`, key).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && owned {
-		return nil
+		return model.Event{}, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read whether project %s has an owner: %w", key, err)
+		return model.Event{}, fmt.Errorf("read whether project %s has an owner: %w", key, err)
 	}
-	_, _, err = SetOwner(ctx, tx, ev, key, owner, by)
-	return err
+	_, event, err := SetOwner(ctx, tx, ev, key, owner, by)
+	return event, err
 }
 
 // errOwnerNotAllowed is the refusal of a person as an owner: one who is no full member who has
@@ -584,9 +584,8 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
 // name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
-// through the principal - the person, or a group's full members (accessrule.PersonSeesProjectSQL's
-// group arm) - who no longer sees the project leaves it on every session tied to them as a project
-// it reached (accessrule.RecordReachedProjects).
+// through the principal who no longer sees the project leaves it on every session tied to them as
+// a project it reached (accessrule.RecordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -608,7 +607,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		select exists (select 1 from target),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
-				else `+groupFullMembersSQL("$3")+` end
+				else `+admittedGroupMembersSQL("$3")+` end
 	`, key, kind, name).Scan(&project, &admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
@@ -629,11 +628,8 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	return access, event, nil
 }
 
-// groupFullMembersSQL is the members of the group nameExpr names that it admits to a project, as
-// a text[]: those whose people row is a full member's (accessrule.PersonSeesProjectSQL's group arm).
-func groupFullMembersSQL(nameExpr string) string {
+func admittedGroupMembersSQL(nameExpr string) string {
 	return `array(select member.person from access_group_members member
-		join people full_member on full_member.email = member.person and full_member.member_kind = 'full'
 		where member.group_name = ` + nameExpr + `)`
 }
 
@@ -857,13 +853,12 @@ func ListGroups(ctx context.Context, q store.Queryer, after string, limit int) (
 	return page, nil
 }
 
-// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members,
-// each a person who is not a restricted member. It appends access_group.changed in tx. Who may
-// write the group is the caller's to decide first. A write that makes the group, or gives it to
-// another owner, is refused with ErrGroupsPerOwnerFull when that owner holds
-// model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps the owner is not. Each
-// full member it takes out of the group who no longer sees a project whose list names the group
-// leaves that project on every session tied to them as a project it reached
+// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members. It
+// appends access_group.changed in tx. Who may write the group is the caller's to decide first. A
+// write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
+// when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
+// the owner is not. Each member it takes out of the group who no longer sees a project whose list
+// names the group leaves that project on every session tied to them as a project it reached
 // (accessrule.RecordReachedProjects).
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
@@ -889,15 +884,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if len(people) > MaxGroupMembers {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %d given", ErrGroupFull, len(people))
 	}
-	var restricted []string
-	if err := tx.QueryRow(ctx, `
-		select array(select email from people where email = any($1) and member_kind = 'restricted' order by email collate "C")
-	`, people).Scan(&restricted); err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("read the member kinds of group %s: %w", name, err)
-	}
-	if len(restricted) > 0 {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupMemberRestricted, strings.Join(restricted, ", "))
-	}
 	var held string
 	switch err := tx.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&held); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -917,9 +903,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
-	// The members the write takes out of the group, each a full member it admitted to every
-	// project whose list names it, and those projects, which accessrule.RecordReachedProjects keeps on
-	// the sessions of each such member who no longer sees one.
 	var gone, listing []string
 	if err := tx.QueryRow(ctx, `
 		with gone as (
@@ -930,8 +913,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 			select $1, person from unnest($2::text[]) as person
 			on conflict do nothing
 		)
-		select array(select gone.person from gone
-				join people full_member on full_member.email = gone.person and full_member.member_kind = 'full'),
+		select array(select gone.person from gone),
 			array(select project_key from project_access where principal_kind = 'group' and principal = $1)
 	`, name, people).Scan(&gone, &listing); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
@@ -991,15 +973,15 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // event (recordProjectChanges: the project's owner and visibility) carries every write the lock
 // ordered first, and appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
-// full member the group admitted to those projects who no longer sees one leaves it on every
-// session tied to them as a project it reached (accessrule.RecordReachedProjects); the members are
-// read before the delete, which takes them with the group.
+// member the group admitted to those projects who no longer sees one leaves it on every session
+// tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
+// before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
 	var admitted []string
-	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1"), name).Scan(&admitted); err != nil {
+	if err := tx.QueryRow(ctx, `select `+admittedGroupMembersSQL("$1"), name).Scan(&admitted); err != nil {
 		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)

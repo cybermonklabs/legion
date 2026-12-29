@@ -272,7 +272,6 @@
 ["TestADeleteNamingBothABlockAndAFindIsRefused"]	300
 ["TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime"]	300
 ["TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime"]	300
-["TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended"]	300
 ["TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead"]	300
@@ -726,7 +725,6 @@
 ["TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage"]	300
 ["TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame"]	300
 ["TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows"]	300
-["TestAPagedListingResolvesItsPageAlone"]	300
 ["TestAPanickingHandlerReleasesItsKey"]	300
 ["TestAParagraphEditBeforeTheAnswerDoesNotCarry"]	300
 ["TestAParentHeadsSettleReadsItsRowByItsOwnKey"]	300
@@ -1213,7 +1211,6 @@
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
-["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
@@ -1406,7 +1403,6 @@
 ["TestASubscriptionAfterAVerdictChangeIsSentThatVerdict"]	300
 ["TestASubscriptionKnowsWhichScopesItsCallerHolds"]	300
 ["TestASubscriptionPastTheCapIsRefused"]	300
-["TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval"]	300
 ["TestASubscriptionsContextEndsWhenItsSocketEnds"]	300
 ["TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt"]	300
 ["TestASuggestionCommittedAfterALaterStartedEventIsStillJudged"]	300
@@ -1927,7 +1923,6 @@
 ["TestAnUnlistedParentCanCloseOverAnOpenListedChild"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView"]	300
-["TestAnUnpagedListingReadsEachResolvedTableOnce"]	300
 ["TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow"]	300
 ["TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest"]	300
 ["TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition"]	300
@@ -1940,7 +1935,6 @@
 ["TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate"]	300
 ["TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt"]	300
 ["TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn"]	300
-["TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest"]	300
 ["TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused"]	300
 ["TestAnUntouchedRetiredDocumentIsRemovedWhole"]	300
 ["TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow"]	300
@@ -2396,7 +2390,6 @@
 ["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]	300
 ["TestDelegationAllowedOperations"]	300
 ["TestDelegationAttributionConsumers"]	300
-["TestDelegationForbiddenOperations"]	300
 ["TestDelegationPolicyHoldsRowReadsToComputations"]	300
 ["TestDelegationPolicyInventory"]	300
 ["TestDelegationReplayIsolation"]	300
@@ -3048,7 +3041,6 @@
 ["TestListIssuesOrdersByRankRegardlessOfPriority"]	300
 ["TestListIssuesOrdersTiesByKeyAmongOtherIssues"]	300
 ["TestListIssuesPinnedFilterAndLabels"]	300
-["TestListIssuesQueryUsesAsksOpenIndex"]	300
 ["TestListIssuesRefusesAPageItCannotServe"]	300
 ["TestListIssuesReportsLastSequenceAfterEvent"]	300
 ["TestListIssuesServesTheRequestedPage"]	300
@@ -4060,9 +4052,6 @@
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
-["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
-["TestTheListingReadsOpenAsksThroughTheirIndex"]	300
-["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
@@ -4136,7 +4125,6 @@
 ["TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve"]	300
 ["TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind"]	300
 ["TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost"]	300
-["TestThePriorityFilterClimbsOnceFromItsProjectsIssues"]	300
 ["TestTheProjectArtifactListKeepsASecondaryDocumentsApproval"]	300
 ["TestTheProjectListCountsWhatMainsSubqueryDid"]	300
 ["TestTheProjectListRunsNoSubqueryPerProject"]	300
@@ -4458,12 +4446,7 @@
 ["TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders"]	300
 ["TestUnlinkChildrenMakesEachARoot"]	300
 ["TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall"]	300
-["TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion"]	300
 ["TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts"]	300
-["TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently"]	300
-["TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed"]	300
 ["TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers"]	300
 ["TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce"]	300
 ["TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact"]	300
