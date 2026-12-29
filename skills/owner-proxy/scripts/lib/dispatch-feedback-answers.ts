@@ -1,0 +1,195 @@
+import {
+  actorStamp,
+  type DispatchFeedbackSources,
+  type DispatchFeedbackStamp,
+  delegatedActor,
+  readAct,
+} from "./dispatch-feedback-act.ts";
+import {
+  type DispatchRead,
+  instant,
+  integer,
+  type JsonObject,
+  list,
+  object,
+  readAnswerEvents,
+  text,
+} from "./dispatch-feedback-read.ts";
+
+interface AnswerValue {
+  selected: string[];
+  text: string | null;
+}
+
+interface AnswerFeedbackBase extends DispatchFeedbackStamp {
+  askId: string;
+  askKind: string;
+  ref: string;
+  originalAnswerEventId: number;
+  original: DispatchFeedbackStamp & { answer: AnswerValue };
+}
+
+export interface DispatchAgreement extends AnswerFeedbackBase {
+  kind: "agreement";
+}
+
+export interface DispatchDisagreement extends AnswerFeedbackBase {
+  kind: "disagreement";
+  changedAnswerEventId: number;
+  answer: AnswerValue;
+  supersededAgreement?: DispatchFeedbackStamp;
+}
+
+interface AnswerRow {
+  eventId: number;
+  askId: string;
+  askKind: string;
+  ref: string;
+  issueKey: string | null;
+  answerInstant: string;
+  user: string;
+  answer: AnswerValue;
+  stamp: DispatchFeedbackStamp;
+}
+
+function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRow {
+  const answer = object(row.answer, "answer");
+  const owner = object(row.owner, "answer owner");
+  const act = readAct(answer.act);
+  return {
+    eventId: integer(row.event_id, "answer event_id"),
+    askId: text(row.ask_id, "answer ask_id"),
+    askKind: text(row.ask_kind, "answer ask_kind"),
+    ref: text(row.ref, "answer ref"),
+    issueKey:
+      owner.issue == null ? null : text(object(owner.issue, "answer issue").key, "issue key"),
+    answerInstant: instant(answer.at, "answer time"),
+    user: text(answer.user, "answer user"),
+    answer: {
+      selected: list(answer.selected, "answer selected").map((label) =>
+        text(label, "option label")
+      ),
+      text: answer.text === null ? null : text(answer.text, "answer text"),
+    },
+    stamp: {
+      at: text(row.at, "answer event time"),
+      actor: delegatedActor(act, sources),
+      act: act ?? readAct(row.through_token),
+    },
+  };
+}
+
+function feedbackBase(original: AnswerRow) {
+  return {
+    askId: original.askId,
+    askKind: original.askKind,
+    ref: original.ref,
+    originalAnswerEventId: original.eventId,
+    original: { ...original.stamp, answer: original.answer },
+  };
+}
+
+function answerKey(askId: string, time: string): string {
+  return `${askId}/${time}`;
+}
+
+function agreementStamp(row: JsonObject): DispatchFeedbackStamp {
+  const act = readAct(row.through_token);
+  return {
+    at: text(row.agreed_at, "agreement time"),
+    actor: act === null ? "owner" : "other",
+    act,
+  };
+}
+
+export async function readAnswerFeedback(
+  read: DispatchRead,
+  answerRows: readonly JsonObject[],
+  agreementRows: readonly JsonObject[],
+  sources: DispatchFeedbackSources
+): Promise<(DispatchAgreement | DispatchDisagreement)[]> {
+  const answers = new Map<number, AnswerRow>();
+  for (const row of answerRows) {
+    if (row.kind !== "answer") continue;
+    const answer = readAnswer(row, sources);
+    answers.set(answer.eventId, answer);
+  }
+
+  const agreements = new Map<number, DispatchFeedbackStamp>();
+  for (const row of agreementRows) {
+    const eventId = integer(row.answer_event_id, "agreement answer_event_id");
+    const answer = answers.get(eventId);
+    if (answer?.askId === text(row.ask_id, "agreement ask_id")) {
+      agreements.set(eventId, agreementStamp(row));
+    }
+  }
+
+  const byAskAndTime = new Map<string, AnswerRow>();
+  const earlierAsks = new Set<string>();
+  const needEvents: AnswerRow[] = [];
+  const ordered = [...answers.values()].sort((left, right) =>
+    left.answerInstant.localeCompare(right.answerInstant)
+  );
+  for (const answer of ordered) {
+    if (
+      answer.stamp.act === null &&
+      (earlierAsks.has(answer.askId) || agreements.has(answer.eventId))
+    ) {
+      needEvents.push(answer);
+    }
+    byAskAndTime.set(answerKey(answer.askId, answer.answerInstant), answer);
+    earlierAsks.add(answer.askId);
+  }
+
+  const replacements: { changed: AnswerRow; original: AnswerRow }[] = [];
+  const events = await readAnswerEvents(read, needEvents);
+  for (const changed of needEvents) {
+    const event = object(events.get(changed.eventId), "answer event");
+    const payload = object(event.payload, "answer event payload");
+    const eventActor = object(event.actor, "answer event actor");
+    const eventAnswer = object(payload.answer, "answer event answer");
+    if (
+      event.type !== "ask.answered" ||
+      payload.id !== changed.askId ||
+      eventActor.kind !== "user" ||
+      eventActor.id !== changed.user ||
+      instant(eventAnswer.at, "answer event answer time") !== changed.answerInstant
+    ) {
+      throw new Error(`Dispatch answer event ${changed.eventId} does not match its answer row`);
+    }
+    changed.stamp = actorStamp(changed.stamp.at, eventActor, sources);
+    if (changed.stamp.actor !== "owner" || payload.previous_answer == null) continue;
+    const previous = object(payload.previous_answer, "previous answer");
+    const previousInstant = instant(previous.at, "previous answer time");
+    const original = byAskAndTime.get(answerKey(changed.askId, previousInstant));
+    if (
+      original === undefined ||
+      previous.user !== original.user ||
+      previousInstant >= changed.answerInstant
+    ) {
+      throw new Error(`Dispatch could not match the previous answer for event ${changed.eventId}`);
+    }
+    replacements.push({ changed, original });
+  }
+
+  const feedback: (DispatchAgreement | DispatchDisagreement)[] = [];
+  for (const { changed, original } of replacements) {
+    const supersededAgreement = agreements.get(original.eventId);
+    agreements.delete(original.eventId);
+    feedback.push({
+      ...feedbackBase(original),
+      ...changed.stamp,
+      kind: "disagreement",
+      changedAnswerEventId: changed.eventId,
+      answer: changed.answer,
+      ...(supersededAgreement === undefined ? {} : { supersededAgreement }),
+    });
+  }
+  for (const [id, stamp] of agreements) {
+    const original = answers.get(id);
+    if (original !== undefined) {
+      feedback.push({ ...feedbackBase(original), ...stamp, kind: "agreement" });
+    }
+  }
+  return feedback;
+}

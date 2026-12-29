@@ -1,0 +1,98 @@
+import {
+  actorStamp,
+  type DispatchFeedbackSources,
+  type DispatchFeedbackStamp,
+} from "./dispatch-feedback-act.ts";
+import {
+  type DispatchAgreement,
+  type DispatchDisagreement,
+  readAnswerFeedback,
+} from "./dispatch-feedback-answers.ts";
+import {
+  type DispatchRead,
+  instant,
+  integer,
+  readDismissedRows,
+  readOffsetRows,
+  text,
+} from "./dispatch-feedback-read.ts";
+
+export type {
+  DispatchFeedbackAct,
+  DispatchFeedbackActor,
+  DispatchFeedbackSources,
+  DispatchFeedbackStamp,
+} from "./dispatch-feedback-act.ts";
+export type { DispatchAgreement, DispatchDisagreement } from "./dispatch-feedback-answers.ts";
+
+export interface DispatchDirectReview extends DispatchFeedbackStamp {
+  kind: "direct_review";
+  reviewId: string;
+  artifactId: string;
+  version: number;
+  state: string;
+  reason: string | null;
+  ref: string;
+}
+
+export interface DispatchDismissal extends DispatchFeedbackStamp {
+  kind: "dismissal";
+  threadId: string;
+  threadKind: string;
+  ref: string;
+}
+
+export type DispatchFeedback =
+  | DispatchAgreement
+  | DispatchDisagreement
+  | DispatchDirectReview
+  | DispatchDismissal;
+
+export async function readDispatchFeedback(
+  read: DispatchRead,
+  sources: DispatchFeedbackSources
+): Promise<DispatchFeedback[]> {
+  const [answers, agreements, reviews, dismissed] = await Promise.all([
+    readOffsetRows(read, "/api/v1/me/answers"),
+    readOffsetRows(read, "/api/v1/me/agreements"),
+    readOffsetRows(read, "/api/v1/me/reviews"),
+    readDismissedRows(read),
+  ]);
+  const answerFeedback = await readAnswerFeedback(read, answers, agreements, sources);
+  const reviewFeedback = new Map<string, DispatchDirectReview>();
+  for (const row of reviews) {
+    if (row.kind !== "person" || row.ask_id !== null) continue;
+    const reviewId = text(row.id, "review id");
+    reviewFeedback.set(reviewId, {
+      ...actorStamp(text(row.created_at, "review time"), row.actor, sources),
+      kind: "direct_review",
+      reviewId,
+      artifactId: text(row.artifact_id, "review artifact_id"),
+      version: integer(row.version, "review version"),
+      state: text(row.state, "review state"),
+      reason: row.reason === null ? null : text(row.reason, "review reason"),
+      ref: text(row.ref, "review ref"),
+    });
+  }
+  const dismissals = new Map<string, DispatchDismissal>();
+  for (const row of dismissed) {
+    const threadId = text(row.thread_id, "dismissed thread id");
+    const threadKind = text(row.kind, "dismissed thread kind");
+    dismissals.set(`${threadKind}/${threadId}`, {
+      kind: "dismissal",
+      threadId,
+      threadKind,
+      ref: text(row.ref, "dismissed thread ref"),
+      at: text(row.dismissed_at, "dismissal time"),
+      actor: "other",
+      act: null,
+    });
+  }
+  const feedback = [...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()];
+  const timed = feedback.map((row) => ({
+    row,
+    time: instant(row.at, `${row.kind} time`),
+  }));
+  timed.sort((left, right) => right.time.localeCompare(left.time));
+  return timed.map(({ row }) => row);
+}
