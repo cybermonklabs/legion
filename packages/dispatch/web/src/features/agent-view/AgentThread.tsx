@@ -122,6 +122,7 @@ import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { type ToolPartProps, ToolSlot } from "./tool-parts";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -230,6 +231,12 @@ const ToolCall = ({
     </div>
   );
 };
+
+const ToolPart = (props: ToolPartProps): ReactNode => (
+  <ToolSlot part={props}>
+    <ToolCall {...props} />
+  </ToolSlot>
+);
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
@@ -540,7 +547,7 @@ function AssistantMessage(): ReactNode {
             data: PICTURE_PARTS,
             Reasoning,
             Text: MarkdownText,
-            tools: { Fallback: ToolCall },
+            tools: { Fallback: ToolPart },
           }}
         />
       </ReasoningTurn.Provider>
