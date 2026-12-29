@@ -638,8 +638,10 @@ func TestTheLegacyFailedChecksColumnLeavesOutSelfPostedStatuses(t *testing.T) {
 // A legacy row an older build wrote keeps a failed status of a check that Dispatch's or Legion's own
 // processes post in its failed_checks. The next observation of its head mends the column though the
 // settlement it observes is unchanged, and it leaves updated_at and unread as they were and reports
-// no write. A row whose failed_checks already holds what the settlement gives is left alone.
-// Mutant: the unchanged settlement returning before it compares failed_checks.
+// no write. A row whose failed_checks already holds what the settlement gives is left alone: its
+// version, which the table's trigger moves on each update, stays.
+// Mutants: the unchanged settlement returning before it compares failed_checks; the mend writing
+// the column without comparing it.
 func TestAnUnchangedLegacySettlementMendsItsFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -656,24 +658,30 @@ func TestAnUnchangedLegacySettlementMendsItsFailedChecks(t *testing.T) {
 		where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`, []string{"Dispatch verification", "build", "lint"}); err != nil {
 		t.Fatal(err)
 	}
-	read := func() (failed []string, updated time.Time, unread bool) {
+	read := func() (failed []string, updated time.Time, unread bool, version int64) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, `select failed_checks, updated_at, unread from pull_request_window_checks
-			where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &updated, &unread); err != nil {
+		if err := pool.QueryRow(ctx, `select failed_checks, updated_at, unread, version from pull_request_window_checks
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &updated, &unread, &version); err != nil {
 			t.Fatal(err)
 		}
-		return failed, updated, unread
+		return failed, updated, unread, version
 	}
-	stale, before, _ := read()
-	for _, pass := range []string{"the observation after the older build's write", "the observation after that"} {
+	stale, before, _, _ := read()
+	var mended int64
+	for i, pass := range []string{"the observation after the older build's write", "the observation after that"} {
 		wrote, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", s, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", pass, err)
 		}
-		failed, updated, unread := read()
+		failed, updated, unread, version := read()
 		if want := []string{"build", "lint"}; wrote || !slices.Equal(failed, want) || !updated.Equal(before) || unread {
 			t.Errorf("%s from failed_checks %v: wrote %t, failed_checks %v, updated_at %s, unread %t; want no write, %v, %s, false",
 				pass, stale, wrote, failed, updated, unread, want, before)
+		}
+		if i == 0 {
+			mended = version
+		} else if version != mended {
+			t.Errorf("%s: version %d, want %d: a row whose failed_checks is already mended was updated again", pass, version, mended)
 		}
 	}
 }

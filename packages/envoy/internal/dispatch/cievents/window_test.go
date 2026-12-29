@@ -322,11 +322,12 @@ func TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlon
 	}
 }
 
-// SelfPostedUnread holds a view that leaves unread a check Dispatch's or Legion's own processes post
-// beside a status of it, and no other: not one with no status of the name, not an ordinary name
-// unread beside its status, and not one of the six that its runs decide.
-// Mutants: every view held; the status or the unread detail not asked for.
-func TestSelfPostedUnreadHoldsOnlyASelfPostedCheckUnreadBesideItsStatus(t *testing.T) {
+// Unread holds a view that leaves any name unread, whether or not it holds a status of that name:
+// one of the six beside its status, one of the six with no status (a status whose body was not
+// stored), and an ordinary name that an older build's head-wide gap left unread. It holds no view
+// whose names are all decided, or not passed for a reason that is no gap.
+// Mutants: every view held; only a name beside its status held; only a self-posted name held.
+func TestUnreadHoldsEveryViewThatLeavesANameUnread(t *testing.T) {
 	t.Parallel()
 	status := func(context string) []WindowStatus { return []WindowStatus{{Context: context, State: "success"}} }
 	for _, row := range []struct {
@@ -334,13 +335,14 @@ func TestSelfPostedUnreadHoldsOnlyASelfPostedCheckUnreadBesideItsStatus(t *testi
 		view WindowChecks
 		want bool
 	}{
-		{"unread beside its status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("Dispatch verification")}, true},
-		{"unread with no status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("lint")}, false},
-		{"an ordinary name unread beside its status", WindowChecks{NotPassed: map[string]string{"lint": "unread: a gap"}, Statuses: status("lint")}, false},
+		{"one of the six unread beside its status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("Dispatch verification")}, true},
+		{"one of the six unread with no status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("lint")}, true},
+		{"an ordinary name unread", WindowChecks{Passed: map[string]string{"ci-ok": "success"}, NotPassed: map[string]string{"lint": "unread: a gap"}}, true},
 		{"decided by its runs beside its status", WindowChecks{Passed: map[string]string{"legion-verdict": "success"}, Statuses: status("legion-verdict")}, false},
+		{"not passed for no gap", WindowChecks{NotPassed: map[string]string{"lint": "cancelled"}}, false},
 	} {
-		if got := row.view.SelfPostedUnread(); got != row.want {
-			t.Errorf("%s: SelfPostedUnread = %t, want %t", row.name, got, row.want)
+		if got := row.view.Unread(); got != row.want {
+			t.Errorf("%s: Unread = %t, want %t", row.name, got, row.want)
 		}
 	}
 }

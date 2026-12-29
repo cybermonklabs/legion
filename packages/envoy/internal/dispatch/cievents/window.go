@@ -129,8 +129,8 @@ const unreadPrefix = "unread: "
 // a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
 // statuses of those names were left out (spec R32) can still hold such a name passed, failed or
 // running by its status; a reader of a stored view calls this before it reads the four sets. A name
-// that a gap left unread stays unread, the safe side, until the record is projected again
-// (SelfPostedUnread); a name with no run is in no set.
+// that a gap left unread stays unread, the safe side, until the record is projected again (the merge
+// window's repair takes each stored view that Unread holds again); a name with no run is in no set.
 func (v *WindowChecks) RedecideSelfPosted() {
 	for _, status := range v.Statuses {
 		name := status.Context
@@ -162,15 +162,18 @@ func (v *WindowChecks) RedecideSelfPosted() {
 	}
 }
 
-// SelfPostedUnread reports whether v leaves unread a name that checknames.DispatchWritten holds and
-// that v holds a status of. A view stored before a gap in the statuses of such a name stopped hiding
-// its runs (spec R32) can leave the name unread by that gap alone, and only a new view of the record
-// tells such a gap from a gap of the name's runs, so the merge window's reconcile takes each such
-// stored view again from the record.
-func (v WindowChecks) SelfPostedUnread() bool {
-	return slices.ContainsFunc(v.Statuses, func(status WindowStatus) bool {
-		return checknames.DispatchWritten(status.Context) && strings.HasPrefix(v.NotPassed[status.Context], unreadPrefix)
-	})
+// Unread reports whether v leaves any name unread. A view stored by an older build can leave a name
+// unread by a gap that this build reads otherwise (a gap in a status of a name that
+// checknames.DispatchWritten holds, or such a status from before the CI lane's activation, which
+// held the whole head), and the view does not say which gap it was, so only a new view of the
+// record tells; the merge window's repair takes each such stored view again once in each process.
+func (v WindowChecks) Unread() bool {
+	for _, reason := range v.NotPassed {
+		if strings.HasPrefix(reason, unreadPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *WindowChecks) decide(runs []RunRef) {

@@ -23,5 +23,5 @@ Each is a merge or approval decision, not CI evidence.
 Every API write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`, and settlement removes one from a browser's write with a `block.invalid` event.
 A repository's `.dispatch/ci-checks.yaml` may not name one either, as a mapped name, an `apps` name or a `workflows` name.
 The merge window counts a commit status of one of those names in none of its check lists: only the check's run counts.
-A gap in such a status hides none of the check's runs, and such a status made before the CI lane's latest activation holds only its own context, never its head as a whole ([CI backfill](/legion/dispatch/server/ci-backfill/)).
-Each repair pass of the merge window takes again from the CI record a stored view that a gap in such a status left unread.
+A gap in such a status hides none of the check's runs, and such a status made before the CI lane's latest activation holds only its own context, never its head as a whole ([CI backfill](/legion/dispatch/server/ci-backfill/), which also says how a hold that an earlier release wrote is cleared).
+A stored view can still leave a check unread by a gap that an earlier release read otherwise; once in each Dispatch process, the merge window's repair takes each stored view of an open head that leaves a check unread again from the CI record, and a pass whose read of a view fails leaves that repository to the next pass.

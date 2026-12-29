@@ -51,10 +51,12 @@ func ciCheckSelfDependentMarkdown(name string) string {
 	return ciCheckOrdinary + ` ci_check="` + name + `"`
 }
 
-// Each text that tells an agent which checks prove nothing names every check that Dispatch's or
-// Legion's own processes post: the tool specs that carry the ci_check rule, in their own description
-// or an argument's, the descriptions of the routes that refuse such a ci_check, and those of the
-// results and checks reads, which list the runs Dispatch writes itself.
+// Each text that tells an agent which checks prove nothing lists every check that Dispatch's or
+// Legion's own processes post, as one list (checknames.DispatchWrittenList), so a text that leaves
+// a name out of its list fails even where it names that check elsewhere: the tool specs that carry
+// the ci_check rule or the CHECK_PROVED_BY_CI rule, in their own description or an argument's, the
+// descriptions of the routes that refuse such a ci_check, that of the results write, and those of
+// the results and checks reads, which list the runs Dispatch writes itself.
 func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciCheckSelfDependentNames {
@@ -62,16 +64,20 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 			t.Fatalf("checknames.DispatchWritten(%q) = false, want the list to hold only self-posted checks", name)
 		}
 	}
-	requireNames := func(surface, description string) {
+	list := checknames.DispatchWrittenList()
+	for _, name := range ciCheckSelfDependentNames {
+		if !strings.Contains(list, name) {
+			t.Fatalf("checknames.DispatchWrittenList() = %q, want it to name %q", list, name)
+		}
+	}
+	requireList := func(surface, description string) {
 		t.Helper()
 		if description == "" {
 			t.Errorf("%s has no description", surface)
 			return
 		}
-		for _, name := range ciCheckSelfDependentNames {
-			if !strings.Contains(description, name) {
-				t.Errorf("%s's description does not name %q", surface, name)
-			}
+		if !strings.Contains(description, "("+list+")") {
+			t.Errorf("%s's description does not list (%s)", surface, list)
 		}
 	}
 	tools := make(map[string]string, len(toolspec.DispatchTools))
@@ -82,8 +88,8 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 		}
 		tools[tool.Name] = strings.Join(texts, "\n")
 	}
-	for _, name := range []string{"dispatch_issue", "dispatch_artifact", "dispatch_doc_edit"} {
-		requireNames("the tool "+name, tools[name])
+	for _, name := range []string{"dispatch_issue", "dispatch_artifact", "dispatch_doc_edit", "dispatch_result", "dispatch_results"} {
+		requireList("the tool "+name, tools[name])
 	}
 	v1, _ := readOpenAPITreeOf(t, apiV1)
 	v2, _ := readOpenAPITreeOf(t, apiV2)
@@ -94,10 +100,11 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 		{v1, "/api/v1/markdown/round-trip", "post"},
 		{v2, "/api/v2/markdown-round-trips", "post"},
 		{v1, "/api/v1/issues/{key}/results", "get"},
+		{v1, "/api/v1/issues/{key}/results", "post"},
 		{v2, "/api/v2/issues/{key}/checks", "get"},
 	} {
 		description, _ := openAPIAt(route.document.(map[string]any), "paths", route.path, route.method)["description"].(string)
-		requireNames(route.method+" "+route.path, description)
+		requireList(route.method+" "+route.path, description)
 	}
 }
 
