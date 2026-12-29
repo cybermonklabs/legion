@@ -1,11 +1,9 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"testing"
 	"time"
 
@@ -115,12 +113,6 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Private publication", "The issue's spec.")
 	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
-	f.receiver = func(_ context.Context, session string) (model.Actor, error) {
-		if session != answersSession {
-			return model.Actor{Kind: "session", ID: session}, nil
-		}
-		return access.RecipientActor(session, "alice", []string{"ANS"}, false, ""), nil
-	}
 	seedMember(t, f.database, f.deps, "bob", "full", "")
 	f.route(t, "session:"+answersSession)
 	ask := f.ask(t, answersSession, "Which database backs the private queue?")
@@ -131,9 +123,6 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
 	f.publishOutboxItself(t)
-	if topics := f.destinations(t, "ask.answered", ask); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
-		t.Fatalf("the outbox recorded the answer on %v, want the receiving session's topic", topics)
-	}
 
 	target := withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut)
 	member := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
@@ -390,7 +379,7 @@ func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {
 		if _, _, err := access.SetOwner(t.Context(), tx, f.deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, f.deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"), noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, f.deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
 		return err
 	})
 }

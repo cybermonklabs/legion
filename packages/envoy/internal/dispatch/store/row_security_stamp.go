@@ -85,7 +85,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
-	// The guard locks one of the stamp's sources, so it follows the reads that take every source in the lock order.
 	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
 	if pending := l.markedCopyPending(name, "new"); pending != "" {

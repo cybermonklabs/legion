@@ -54,7 +54,7 @@ func TestAWriteWithALateBodyIsJudgedByThePresentAccess(t *testing.T) {
 	}
 	show := func(visibility string) func(*privateProjectRig, pgx.Tx) error {
 		return func(rig *privateProjectRig, tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, visibility, by, noWaitRestriction)
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, visibility, by)
 			return err
 		}
 	}
@@ -239,7 +239,7 @@ func TestALateWriteNamesNoParentThatTurnedPrivate(t *testing.T) {
 							values ($1, 1, 'preparing', $2, now())`, privateTestProject, brokerTestPerson); err != nil {
 							return err
 						}
-						_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by, noWaitRestriction)
+						_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by)
 						return err
 					})
 					rig.served.socketAccess.Invalidate()

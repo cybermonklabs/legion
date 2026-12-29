@@ -292,15 +292,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	key := call.key
-	if input.Route != nil && *input.Route != "" {
-		ctx, err = s.prepareRecipientCheck(ctx, []string{*input.Route})
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if err := s.refuseStoredRecipients(ctx, s.deps.Store.Pool, "issues", key, []string{*input.Route}, "be routed this issue"); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	parentKey := ""
 	if parent != nil {
 		parentKey = *parent
@@ -1106,13 +1097,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if call.outageEnd != nil {
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 			return call.outageEnd.queue(ctx, b)
-		}); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
-	if input.Route != nil && *input.Route != "" {
-		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.refuseStoredRecipients(ctx, tx, "issues", key, []string{*input.Route}, "be routed this issue")
 		}); err != nil {
 			return issueWriteResult{}, err
 		}

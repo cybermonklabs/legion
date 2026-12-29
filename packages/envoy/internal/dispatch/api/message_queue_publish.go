@@ -44,17 +44,12 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	own := envelope.Topic
-	if pending.unseen {
-		envelope.Topic, envelope.PayloadSummary, envelope.Payload = bus.UnseenSessionSubject, "", ""
-	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{}, err
 		}
-		// The writer reads this failure, and the bus names the subject in some of them.
-		return sendOutcome{failure: strings.ReplaceAll(queueFailure(failure, err), envelope.Topic, own)}, nil
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	if duplicate {
 		return sendOutcome{duplicate: true, queued: true}, nil

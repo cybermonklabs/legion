@@ -314,7 +314,6 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 		version int64
 	}{
 		{"events_message_copy", 20261225233023},
-		{"events_undelivered_copy", 20261225233024},
 	} {
 		if _, valid, found := indexValidity(t, store, index.name); !found || !valid {
 			t.Errorf("failure of the unread build skipped the late-summary index %s", index.name)

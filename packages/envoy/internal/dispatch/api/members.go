@@ -54,7 +54,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	member, err := access.SetMemberKind(ctx, tx, r.PathValue("email"), kind, nil)
+	member, err := access.SetMemberKind(ctx, tx, r.PathValue("email"), kind)
 	var owns *access.MemberOwns
 	switch {
 	case errors.As(err, &owns):

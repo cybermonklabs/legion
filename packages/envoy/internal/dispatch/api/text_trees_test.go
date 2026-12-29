@@ -377,7 +377,7 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "HELD", "alice", actor); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "HELD", model.ProjectPrivate, actor, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "HELD", model.ProjectPrivate, actor)
 		return err
 	})
 	for _, read := range reads {
