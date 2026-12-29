@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	ctx := testwait.Context(t)
 	storetest.SkipWithoutDatabase(t)
@@ -641,8 +641,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		defer func() { _ = tx.Rollback(ctx) }()
 		before := at()
 		recorder = oneTripTrace{}
-		logged := &logtest.Buffer{}
-		logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+		logged := captureRequestLines(t)
 		accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			var batch pgx.Batch
 			batch.Queue(first, 3).Query(func(rows pgx.Rows) error {
@@ -689,7 +688,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 	ctx := testwait.Context(t)
 	storetest.SkipWithoutDatabase(t)
@@ -740,8 +739,7 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 	} {
 		t.Run(way.name, func(t *testing.T) {
 			before := len(sent.RoundTrips())
-			logged := &logtest.Buffer{}
-			logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+			logged := captureRequestLines(t)
 			got := make([]string, len(names))
 			accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				var batch pgx.Batch

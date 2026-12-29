@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -489,13 +490,13 @@ func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 		}
 		return testwait.Until(t, "the access-log line of "+login+"'s socket of "+room, func() (string, bool) {
 			for _, line := range accessLines(t, logged)[before:] {
-				if !strings.Contains(line, " path=/ws/doc/"+room+" ") {
+				if accesslogtest.Field(line, "path") != "/ws/doc/"+room {
 					continue
 				}
 				var fields []string
-				for _, field := range strings.Fields(line) {
-					if strings.HasPrefix(field, "caller_kind=") || strings.HasPrefix(field, "caller=") {
-						fields = append(fields, field)
+				for _, member := range accesslogtest.Members(line) {
+					if member[0] == "caller_kind" || member[0] == "caller" {
+						fields = append(fields, member[0]+"="+member[1])
 					}
 				}
 				return strings.Join(fields, " "), true

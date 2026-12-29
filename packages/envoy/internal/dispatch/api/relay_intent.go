@@ -126,6 +126,7 @@ func (s *server) tryIntent(
 		}
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
+	outcome.observeDelivered(fence)
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -141,6 +142,9 @@ func (s *server) tryIntent(
 	answer, err := attempt.answer(ctx, outcome)
 	if err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if answer.secondarySend {
+		answer.outcome.observeDelivered(fence)
 	}
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
@@ -198,11 +202,12 @@ type relayAttemptState struct {
 }
 
 type relayAnswer struct {
-	outcome  sendOutcome
-	claim    attemptClaim
-	answered listenerAnswered
-	handOn   bool
-	cutoff   error
+	outcome       sendOutcome
+	claim         attemptClaim
+	answered      listenerAnswered
+	handOn        bool
+	cutoff        error
+	secondarySend bool
 }
 
 type relaySettle struct {
