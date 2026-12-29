@@ -1,0 +1,19 @@
+# proxy-owner-cache-forever: the owner cache keeps each token's digest past its hour, until the pod
+# rolls, so a pod holds a digest for every hourly installation token that ever read a repository.
+# must fail: TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_owner.go b/packages/envoy/internal/cipher/proxy/github_owner.go
+index f00cdc5e6d3..02625ab1188 100644
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -59,7 +59,8 @@ type githubOwnerReader struct {
+ // live is the readers of owner still within their hour at now.
+ func (owner githubOwner) live(now time.Time) []githubOwnerReader {
+ 	return slices.DeleteFunc(slices.Clone(owner.readers), func(reader githubOwnerReader) bool {
+-		return now.Sub(reader.read) >= githubOwnerReaderLife
++		// MUTANT: a digest is kept past its hour, until the pod rolls.
++		return false && now.Sub(reader.read) >= githubOwnerReaderLife
+ 	})
+ }
+ 
