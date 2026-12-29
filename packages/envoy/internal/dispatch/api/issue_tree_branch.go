@@ -163,6 +163,13 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "issue not found"))
+		return
+	} else if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if asked.kind == "issue" {
 		s.writeIssueChildBranch(w, r, who, key, asked)
 		return

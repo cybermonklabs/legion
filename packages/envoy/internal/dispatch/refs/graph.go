@@ -210,9 +210,17 @@ func edgeFrom(alias string) string {
 // targets, are listed as graph_edges lists them; the references read admits only a text link
 // (textLink): a mention, or a pointer of a kind the schema declares (blockRefLinked).
 func blockRefListed(alias, target string) string {
+	return blockRefListedAmong(alias, target, blockPointerTargets(alias))
+}
+
+func blockPointerTargets(alias string) string {
+	return `block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind)`
+}
+
+func blockRefListedAmong(alias, target, declared string) string {
 	return `(case when ` + alias + `.node_kind is null
 		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + target + `)
-		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
+		else ` + alias + `.kind = 'mentions' or block_ref_listed(` + declared + `, ` + target + `) end)`
 }
 
 func textLink(alias, linkKinds string) string {
