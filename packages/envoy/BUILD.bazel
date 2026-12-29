@@ -301,7 +301,9 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
-    variants = {"host": [""]},
+    derived_host = True,
+    tag_sources = _VET_TAG_SOURCES,
+    variants = {"host": [""] + _VET_TAG_SETS},
 )
 
 # keep

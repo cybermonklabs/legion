@@ -138,8 +138,8 @@ source file //packages/envoy/sub:BUILD.bazel
 service_test rule //packages/envoy/sub:smoke
 ''')
         self.assertEqual(['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
-                          '//packages/envoy/sub:smoke', '//packages/envoy:code_rules_vet',
-                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          '//packages/envoy/sub:smoke', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
 
     def test_empty_diff_runs_no_query(self):
