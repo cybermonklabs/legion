@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, runs []workflowRun) {
@@ -404,6 +406,58 @@ func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
 		if tc.resend && (*goalBudget)(nil).refused(resp) {
 			t.Errorf("a client with no budget sends %d of %q again", tc.status, tc.resource)
 		}
+	}
+}
+
+// A goal run's read that GitHub refused for a rate limit, by the shared hold rule
+// (githubrate.HoldOf), is held and sent again, whatever its X-RateLimit-Remaining says: a 429 with
+// none, and a 403 whose message names the secondary limit while requests remain, each held a minute
+// (no Retry-After and no reset). A 403 of a permission's message is no rate limit: the read fails
+// at once.
+func TestGoalBudgetHoldsEachReadTheSharedRuleHolds(t *testing.T) {
+	t.Parallel()
+	const remaining = "X-Ratelimit-Remaining"
+	for _, tc := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		held   bool
+	}{
+		{"a 429 with no X-RateLimit-Remaining", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, true},
+		{"a 403 of the secondary limit's message with requests remaining", http.StatusForbidden, http.Header{remaining: {"14000"}},
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, true},
+		{"a 403 of a permission's message", http.StatusForbidden, http.Header{remaining: {"14000"}}, `{"message":"Resource not accessible by integration"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			clk := clocktest.New(start)
+			clk.MoveAtEachArm(t)
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-RateLimit-Resource", "core")
+				if requests.Add(1) == 1 {
+					maps.Copy(w.Header(), tc.header)
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, tc.body)
+					return
+				}
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}}
+			var answer struct{}
+			err := client.get(t.Context(), "/repos/acme/widgets", &answer)
+			waited := clk.Now().Sub(start)
+			switch {
+			case tc.held && (err != nil || requests.Load() != 2 || waited < time.Minute):
+				t.Errorf("the read gave %v after %d requests and %s held; want it held a minute and sent again once", err, requests.Load(), waited)
+			case !tc.held && (err == nil || requests.Load() != 1 || waited != 0):
+				t.Errorf("the read gave %v after %d requests and %s held; want its refusal at once, after 1 request", err, requests.Load(), waited)
+			}
+		})
 	}
 }
 

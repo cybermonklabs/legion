@@ -252,6 +252,92 @@ func TestEveryGitHubAnswerGoesThroughTheSharedRule(t *testing.T) {
 	}
 }
 
+// rateStatuses are the statuses of a rate refusal, 403 and 429, each as an integer literal and as
+// net/http's constant. A predicate on them outside the shared rule, such as one that takes a 403 or a
+// 429 with no request remaining for a refusal and nothing else, is a second rule.
+var rateStatuses = []struct{ literal, constant string }{
+	{"403", "StatusForbidden"},
+	{"429", "StatusTooManyRequests"},
+}
+
+// allowedStatus is the row of one site of the status scan (statusSites): its key, how many
+// comparisons or cases it holds (1 where count is 0), and the reason it decides no rate refusal.
+type allowedStatus struct {
+	key    string
+	count  int
+	reason string
+}
+
+// rateStatusSites are the sites of the packages of the inventory, outside the rule's own, that
+// compare a status with 403 or 429 or have a case of one, each with the reason it decides no rate
+// refusal of its own.
+var rateStatusSites = []allowedStatus{
+	{key: "cmd/merge-bot-check/github_stack_record.go: judgedStatus", count: 2, reason: "a merge call's answer of no status, 401, 403, 404, 429 or 5xx judges no stack; the check holds and counts nothing by it"},
+	{key: "internal/cipher/proxy/bound.go: Server.carryRead", reason: "the 403 the Airlock's own grantRefusal answers for a grant it refused, no GitHub answer"},
+	{key: "internal/cipher/secrets/mintcall.go: rateLimited", count: 3, reason: "a GitHub answer the rule reads (githubrate.ReadBody) counts rate_limited by the rule's class, an unclassified one for a 429 alone, since a 429 is always a refusal; its other 429s are the Kubernetes API's and another host's"},
+	{key: "internal/cipher/secrets/slacklogin.go: SlackLogin.exchange", count: 2, reason: "Slack's 429 to a token refresh, no GitHub answer"},
+	{key: "internal/dispatch/api/request_keys.go: storedAnswer", reason: "Dispatch's own 403 answer, kept for the replay of its idempotency key, no GitHub answer"},
+	{key: "internal/dispatch/api/settings_delivery.go: server.putDeliverySettings", reason: "a 403 that githubapp.AsRateLimit, the case before it, did not take for a rate limit: the App cannot read the workflows"},
+	{key: "internal/dispatch/cireconcile/heads.go: Reconciler.readRerunJobs", reason: "an Actions page's 403 that githubapp's read did not take for a rate limit (that is a RateLimitError, not an ActionsPageStatusError) ends the retries"},
+	{key: "internal/dispatch/delivery/github_runs.go: classifyActionsRead", reason: "a 403 that githubapp.AsRateLimit, read before it, did not take for a rate limit is the run's refusal"},
+	{key: "internal/dispatch/githubapp/cancel_client.go: CancelClient.refused", reason: "drops a token of a 401 or of a 403 that is no rate limit, as its caller's reading by the rule (limited) says"},
+	{key: "internal/dispatch/githubapp/client.go: Client.send", reason: "notes a query's failure for a 401 or an outage status but 429, which the rule reads after it (graphQLRateLimitAt)"},
+	{key: "internal/dispatch/githubapp/commits.go: checkRepositoryResponseAt", reason: "after rateRefusalAt read the answer by the rule: a rate limit behind a 403 is returned without the target"},
+	{key: "internal/dispatch/githubapp/commits.go: checkRepositoryStatus", reason: "a 403 or a 404 that its callers' rate check (rateRefusalAt) did not take for a rate limit makes the repository unreadable"},
+	{key: "internal/dispatch/githubapp/file_at.go: Client.FileAtRefs", reason: "a 401, 403 or 404 that graphQLAs did not return as a rate limit makes the repository unreadable"},
+	{key: "internal/dispatch/githubapp/repository_authority.go: Client.RepositoryAuthorityREST", reason: "a 401, 403 or 404 that readREST did not return as a rate limit makes the repository unreadable"},
+	{key: "internal/dispatch/mergebot/mergebotgithub/land_writes.go: grantCall.mergeFailure", reason: "a 4xx merge answer that githubapp.AsRateLimit did not take for a rate limit is the merge's refusal, but a 429 or a 407, which stay a failure"},
+	{key: "internal/dispatch/mergewindow/evaluator.go: Evaluator.post", reason: "a check run's 403 of \"Invalid app_id\", after the case of a rate limit (isLimited) before it"},
+}
+
+// TestNoGitHubPackageKeepsARateStatusPredicate checks that no package of the inventory (each that
+// addresses GitHub, by the discovery rule of TestEveryGitHubAnswerGoesThroughTheSharedRule) but the
+// rule's own tells a rate refusal by a status predicate of its own. Only the shared rule
+// (githubrate) does: a 429 is always a refusal, and a 403 is one unless its top-level message is one
+// of GitHub's non-rate messages and its body holds no rate evidence. The scan (statusSites) reads
+// every function and variable at package level of those packages' non-test files, and each
+// comparison of a status with 403 or 429 (or http.StatusForbidden, http.StatusTooManyRequests), and
+// each case of one, fails unless rateStatusSites lists its function with its count and the reason
+// it decides no rate refusal. A row whose function holds none fails too.
+//
+// Its controls: the walk reads at least 1000 files, every row names a site the scan finds, and, in
+// the fixture module, the scan finds the sites of a package that imports the rule and none of the
+// rule's own package or of a package that does not import it, and the check fails the site with
+// no row and the row of a gone site while it passes the site its row allows. The named revert:
+// merge-bot-own-predicate (goalBudget.refused takes a 403 or a 429 with no request remaining for
+// a refusal by itself).
+func TestNoGitHubPackageKeepsARateStatusPredicate(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	m, err := loadModule(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.read < 1000 {
+		t.Fatalf("UNKNOWN: the walk of %s read %d Go files, and the module has thousands: the scan saw too little to say anything", root, m.read)
+	}
+	found := m.statusSites()
+	allowed := allowedOf(t, rateStatusSites)
+	t.Run("control: the status check refuses a site with no row in a fixture module", func(t *testing.T) {
+		checkStatusFixture(t)
+	})
+	keys := map[string]bool{}
+	for key := range found {
+		keys[key] = true
+	}
+	for key := range allowed {
+		keys[key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		t.Run(key, func(t *testing.T) {
+			row, inTable := allowed[key]
+			for _, problem := range statusProblems(key, found[key], row, inTable) {
+				t.Error(problem)
+			}
+		})
+	}
+}
+
 // moduleRoot is the directory of the module's go.mod, above this package's: the module directory
 // under go test, the runfiles' copy of it, which //packages/envoy:go_tree fills, under Bazel.
 func moduleRoot(t *testing.T) string {
@@ -749,17 +835,23 @@ func (m *module) breaches(item *answerPath) []string {
 
 // refusalStatus is e written as one of refusalStatuses, "" where it is none.
 func refusalStatus(e ast.Expr, httpName string) string {
+	return statusIn(e, httpName, refusalStatuses)
+}
+
+// statusIn is e written as one of statuses, as its integer literal or as net/http's constant
+// (net/http imported as httpName), "" where it is none.
+func statusIn(e ast.Expr, httpName string, statuses []struct{ literal, constant string }) string {
 	switch e := e.(type) {
 	case *ast.ParenExpr:
-		return refusalStatus(e.X, httpName)
+		return statusIn(e.X, httpName, statuses)
 	case *ast.BasicLit:
-		for _, status := range refusalStatuses {
+		for _, status := range statuses {
 			if e.Kind == token.INT && e.Value == status.literal {
 				return status.literal
 			}
 		}
 	case *ast.SelectorExpr:
-		for _, status := range refusalStatuses {
+		for _, status := range statuses {
 			if httpName != "" && isIdent(e.X, httpName) && e.Sel.Name == status.constant {
 				return httpName + "." + status.constant
 			}
@@ -768,14 +860,166 @@ func refusalStatus(e ast.Expr, httpName string) string {
 	return ""
 }
 
+// statusSite is one function, or one variable at package level, of a package of the inventory but
+// the rule's own that compares a status with 403 or 429 or has a case of one: how many such places
+// it holds, and each of them.
+type statusSite struct {
+	count int
+	at    []string
+}
+
+// statusSites finds, in every package that addresses GitHub (the discovery rule of
+// TestEveryGitHubAnswerGoesThroughTheSharedRule) but the rule's own, each comparison (== or !=) of
+// which an operand is one of rateStatuses, and each case of one, keyed "<file>: <function>" (a
+// method's as Type.Method) or "<file>: var <name>" at package level.
+func (m *module) statusSites() map[string]*statusSite {
+	found := map[string]*statusSite{}
+	for _, p := range m.packages {
+		if !p.addresses || p.dir == ruleDir {
+			continue
+		}
+		for _, f := range p.files {
+			scan := func(node ast.Node, in string) {
+				add := func(what string, pos token.Pos) {
+					key := f.path + ": " + in
+					site := found[key]
+					if site == nil {
+						site = &statusSite{}
+						found[key] = site
+					}
+					site.count++
+					site.at = append(site.at, fmt.Sprintf("%s at %s", what, m.position(pos)))
+				}
+				ast.Inspect(node, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.BinaryExpr:
+						if n.Op == token.EQL || n.Op == token.NEQ {
+							for _, operand := range []ast.Expr{n.X, n.Y} {
+								if status := statusIn(operand, f.http, rateStatuses); status != "" {
+									add("compares a status with "+status, n.Pos())
+								}
+							}
+						}
+					case *ast.CaseClause:
+						for _, value := range n.List {
+							if status := statusIn(value, f.http, rateStatuses); status != "" {
+								add("has a case of "+status, value.Pos())
+							}
+						}
+					}
+					return true
+				})
+			}
+			for _, decl := range f.syntax.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Body != nil {
+						scan(d.Body, funcName(d))
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if value, ok := spec.(*ast.ValueSpec); ok {
+							var names []string
+							for _, name := range value.Names {
+								names = append(names, name.Name)
+							}
+							scan(value, "var "+strings.Join(names, ", "))
+						}
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+func allowedOf(t *testing.T, rows []allowedStatus) map[string]allowedStatus {
+	t.Helper()
+	table := map[string]allowedStatus{}
+	for _, r := range rows {
+		if _, twice := table[r.key]; twice {
+			t.Fatalf("rateStatusSites lists %s twice", r.key)
+		}
+		if r.count == 0 {
+			r.count = 1
+		}
+		table[r.key] = r
+	}
+	return table
+}
+
+// statusProblems is what is wrong with one key of the status scan: the site found under it (nil for
+// none) and its row (allowed, where inTable).
+func statusProblems(key string, site *statusSite, allowed allowedStatus, inTable bool) []string {
+	switch {
+	case site == nil:
+		return []string{fmt.Sprintf("rateStatusSites allows %s, which the scan no longer finds; remove its row", key)}
+	case !inTable:
+		return []string{fmt.Sprintf("%s %s: a status predicate of its own on a rate status, outside the shared rule; hand the answer to the rule (githubrate's HoldOf, ReadBody or LogRefusal), or give the site a row in rateStatusSites with the reason it decides no rate refusal",
+			key, strings.Join(site.at, ", "))}
+	}
+	var problems []string
+	if site.count != allowed.count {
+		problems = append(problems, fmt.Sprintf("the scan finds %d comparisons with 403 or 429 in %s (%s); its row says %d", site.count, key, strings.Join(site.at, ", "), allowed.count))
+	}
+	if strings.TrimSpace(allowed.reason) == "" {
+		problems = append(problems, fmt.Sprintf("rateStatusSites allows %s with no reason", key))
+	}
+	return problems
+}
+
+// checkStatusFixture is the control of the status scan: in fixtureFiles, it finds the comparison
+// with http.StatusForbidden and the case of 429 of tap, which imports the rule, and nothing of the
+// rule's own package or of other, which imports nothing of the rule, though each compares a status
+// with 403 or 429; and the check fails the site that has no row and a row whose site is gone, while
+// it passes the site its row allows.
+func checkStatusFixture(t *testing.T) {
+	m := loadFixture(t)
+	found := m.statusSites()
+	want := []string{"tap/tap.go: casedTransport.RoundTrip", "tap/tap.go: comparingTransport.RoundTrip"}
+	if got := slices.Sorted(maps.Keys(found)); !slices.Equal(got, want) {
+		t.Errorf("in the fixture, the status scan finds %q; want %q, and nothing of githubrate (the rule's own) or of other (which imports no rule)", got, want)
+	}
+	allowed := allowedOf(t, []allowedStatus{
+		{key: "tap/tap.go: comparingTransport.RoundTrip", reason: "the fixture's allowed site"},
+		{key: "tap/tap.go: goneFunction", reason: "a site the fixture does not hold"},
+	})
+	refused := map[string]string{
+		"tap/tap.go: casedTransport.RoundTrip": "a status predicate of its own",
+		"tap/tap.go: goneFunction":             "no longer finds",
+	}
+	keys := map[string]bool{}
+	for key := range found {
+		keys[key] = true
+	}
+	for key := range allowed {
+		keys[key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		row, inTable := allowed[key]
+		problems := statusProblems(key, found[key], row, inTable)
+		want, refuses := refused[key]
+		switch {
+		case !refuses && len(problems) != 0:
+			t.Errorf("in the fixture, the status check refuses %s, which its row allows: %q", key, problems)
+		case refuses && !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }):
+			t.Errorf("in the fixture, the status check does not refuse %s for %q: %q", key, want, problems)
+		}
+	}
+}
+
 // fixtureFiles is a module whose rule package is example.com/fixture/githubrate, one package that
 // imports it with an item of each kind and each break of the rule, and one package that does not
-// import it, whose RoundTrip method the discovery leaves out. The files are parsed, never built.
+// import it, whose RoundTrip method the discovery leaves out. The rule's package and the package
+// that does not import it each compare a status with 403 or 429, which the status scan leaves out.
+// The files are parsed, never built.
 var fixtureFiles = map[string]string{
 	"go.mod": "module example.com/fixture\n",
 	"githubrate/rule.go": `package githubrate
 
 func ReadAnswer(status int, header any, body any, graphQL bool) (any, any) { return body, nil }
+
+func held(status int) bool { return status == 429 }
 `,
 	"tap/tap.go": `package tap
 
@@ -881,6 +1125,8 @@ func (t plainTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 var client = http.Client{}
+
+func refused(answer *http.Response) bool { return answer.StatusCode == http.StatusForbidden }
 `,
 }
 
@@ -889,20 +1135,7 @@ var client = http.Client{}
 // observing item that reaches no entry point and a row-less item, while they pass the item that
 // keeps the rule and the client that wraps it.
 func checkFixture(t *testing.T) {
-	root := t.TempDir()
-	for name, text := range fixtureFiles {
-		at := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(at, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m, err := loadModule(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := loadFixture(t)
 	found := m.discover()
 	want := []string{
 		"tap/tap.go: RoundTrip call in piecemeal",
@@ -958,4 +1191,24 @@ func checkFixture(t *testing.T) {
 	if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "calls isRefusalStatus") }) {
 		t.Errorf("in the fixture, the checks do not refuse predicateTransport, which observes, for its call of isRefusalStatus: %q", problems)
 	}
+}
+
+// loadFixture writes fixtureFiles to a new directory and reads them as a module.
+func loadFixture(t *testing.T) *module {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range fixtureFiles {
+		at := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := loadModule(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
