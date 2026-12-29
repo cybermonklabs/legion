@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -309,8 +310,27 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		if err := migrateIssueAgentMaintenance(ctx, run, Workspace{Clone: temporary}); err != nil {
 			return err
 		}
-	} else if err := steps.run(ctx, run, []string{"jj", "git", "clone", remote, temporary}, source.env); err != nil {
-		return err
+	} else {
+		probe := steps
+		if limit := clock.Now().Add(time.Minute); limit.Before(probe.deadline) {
+			probe.deadline = limit
+		}
+		argv := []string{"git", "--git-dir=" + temporary, "ls-remote", "--symref", remote}
+		result, err := probe.outputIn(ctx, run, steps.dir, argv, source.env)
+		if err != nil {
+			return fmt.Errorf("read the clone origin's object format: %w", err)
+		}
+		listing, err := parseRemoteListing(result.Stdout)
+		if err != nil {
+			return fmt.Errorf("read the clone origin's object format: %s", source.scrub(err.Error()))
+		}
+		clone := []string{"jj", "git", "clone"}
+		if format, known := listing.Format(); known && format != commitid.SHA1 {
+			clone = append(clone, "--object-hash", format)
+		}
+		if err := steps.run(ctx, run, append(clone, remote, temporary), source.env); err != nil {
+			return err
+		}
 	}
 	complete, err := pathExists(filepath.Join(temporary, ".jj"))
 	if err != nil {
@@ -670,14 +690,18 @@ func (s cloneSteps) run(ctx context.Context, run Runner, argv, env []string) err
 }
 
 func (s cloneSteps) runIn(ctx context.Context, run Runner, dir string, argv, env []string) error {
+	_, err := s.outputIn(ctx, run, dir, argv, env)
+	return err
+}
+
+func (s cloneSteps) outputIn(ctx context.Context, run Runner, dir string, argv, env []string) (Result, error) {
 	left, err := remaining(s.clock, s.deadline, "shared clone's", s.bound, strings.Join(argv, " "))
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, left)
 	result.Stderr = s.credential.scrub(result.Stderr)
-	_, err = checkedResult(argv, result, err)
-	return err
+	return checkedResult(argv, result, err)
 }
 
 func pathExists(path string) (bool, error) {

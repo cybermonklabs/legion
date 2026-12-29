@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -32,6 +34,9 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		return work
 	}
 	heads := slices.Clone(mergedHeads)
+	if format := commitid.FormatName(work.Head); format != "" {
+		heads = slices.DeleteFunc(heads, func(head string) bool { return commitid.FormatName(head) != format })
+	}
 	var held []string
 	for {
 		var found []string
@@ -65,6 +70,9 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			break
 		}
 		held = append(held, found...)
+		if again.MergedHeads == nil {
+			again.MergedHeads = work.MergedHeads
+		}
 		work = again
 	}
 	held = slices.DeleteFunc(held, func(commit string) bool {
@@ -101,11 +109,31 @@ func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 // validator's text, "workspace-work mergedHeads <i>, <head>, is not a commit id" (shimwire, from
 // 2026-12-06 to this release). Any other failure, a timeout or another refusal, is not one.
 func refusedMergedHeadWidth(err error, heads []string) bool {
-	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == 64 }) {
+	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return commitid.FormatName(head) == commitid.SHA256 }) {
 		return false
 	}
 	text := err.Error()
 	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
+}
+
+func mergedHeadWidthRefusal(kind, refusal string, heads []string) bool {
+	for i, head := range heads {
+		if commitid.FormatName(head) == commitid.SHA256 &&
+			refusal == fmt.Sprintf("%s: %s mergedHeads %d, %q, is not a commit id", shimwire.ErrMalformedFrame, kind, i, head) {
+			return true
+		}
+	}
+	return false
+}
+
+func withoutSHA256Heads(heads []string) []string {
+	kept := make([]string, 0, len(heads))
+	for _, head := range heads {
+		if commitid.FormatName(head) != commitid.SHA256 {
+			kept = append(kept, head)
+		}
+	}
+	return kept
 }
 
 // olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary

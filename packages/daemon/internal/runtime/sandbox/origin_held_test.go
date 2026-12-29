@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,8 +119,8 @@ func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testin
 			if asked := shim.asked(); !slices.EqualFunc(asked, wantAsked, slices.Equal) {
 				t.Errorf("the shim was asked reads with the heads %q, want %q", asked, wantAsked)
 			}
-			if presented := f.origin.Presented(); len(presented) != 1 || presented[0] != provisionToken {
-				t.Errorf("origin was presented %q, want one read with the provisioning token of the pod's repository", presented)
+			if presented := f.origin.Presented(); !slices.Equal(presented, []string{provisionToken, provisionToken}) {
+				t.Errorf("origin was presented %q, want discovery and ls-refs with the provisioning token of the pod's repository", presented)
 			}
 		})
 	}
@@ -723,5 +724,31 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 				t.Fatalf("the launcher was sent %+v, want an ordinary read, then an all-head read", sent)
 			}
 		})
+	}
+}
+
+func TestForeignFormatMergedHeadsDoNotConsumeOriginHeldSlots(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved")
+	unpushed := f.commit("unpushed")
+	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
+	foreign := make([]string, shimwire.MaxWorkspaceWorkMergedHeads)
+	for i := range foreign {
+		foreign[i] = fmt.Sprintf("%064x", i+1)
+	}
+	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(f.launcherRead))
+	loc := g.spawn(workerSpec(t))
+
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, foreign)
+	if err != nil {
+		t.Fatalf("the read through the launcher: %v", err)
+	}
+	if !slices.Equal(work.Commits, []string{unpushed}) || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.OriginHeld, []string{preserved}) {
+		t.Fatalf("the read = %+v; want unpushed %s alone in pod %s with %s held by origin", work, unpushed, loc.Sandbox.PodUID, preserved)
+	}
+	sent := g.workspaceReadsSent()
+	if len(sent) != 2 || !slices.Equal(sent[0].MergedHeads, foreign) || !slices.Equal(sent[1].MergedHeads, []string{preserved}) {
+		t.Fatalf("launcher reads = %+v; want first read with foreign heads, then second read with origin tip %s alone", sent, preserved)
 	}
 }

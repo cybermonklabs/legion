@@ -4,12 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 type testClock struct {
@@ -55,6 +58,29 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
+func jjWrapper(t *testing.T, jj, before string) string {
+	t.Helper()
+	wrapper := filepath.Join(t.TempDir(), "jj")
+	writeExecutable(t, wrapper, "#!/bin/sh\n"+before+"exec "+shellprefix.Literal(jj)+" \"$@\"\n")
+	return wrapper
+}
+
+var provisionModes = []struct {
+	name     string
+	issuePod bool
+}{
+	{"tmux", false},
+	{"issue pod", true},
+}
+
+func provisionSource(t *testing.T, req Request, issuePod bool) Source {
+	t.Helper()
+	if issuePod {
+		return ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+	}
+	return req.Source
+}
+
 const testInstallationToken = "test-installation-token"
 
 func fetchRequest(t *testing.T) FetchRequest {
@@ -67,7 +93,8 @@ func fetchRequest(t *testing.T) FetchRequest {
 }
 
 func isSharedCloneStep(argv []string) bool {
-	return commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
+	return commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate") ||
+		len(argv) > 0 && argv[0] == "git" && slices.Contains(argv, "ls-remote")
 }
 
 var literalRootCases = []struct{ name, root, sibling string }{

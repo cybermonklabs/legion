@@ -376,6 +376,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
+- A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
+  Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
+  A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
+  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head, retaining 40-digit heads and the same reader and budget.
+  This does not change the project release's deletion policy when a read reports historical work as unsaved.
+
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.

@@ -114,7 +114,7 @@ func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *testing.T) {
+func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
 		t.Run(format, func(t *testing.T) {
@@ -139,6 +139,9 @@ func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *test
 			if err != nil {
 				t.Fatalf("restore a workspace with no real parent commit: %v", err)
 			}
+			if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
+				t.Errorf("restored workspace's top level = %q; want %q", got, other)
+			}
 			if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
 				t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
 			}
@@ -150,4 +153,118 @@ func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *test
 			}
 		})
 	}
+}
+
+func sha1DefaultCloneJJ(t *testing.T, jj string) string {
+	t.Helper()
+	return jjWrapper(t, jj, "if [ \"$1 $2\" = 'git clone' ]; then\n"+
+		"  case \" $* \" in *' --object-hash '*) ;; *) shift 2; set -- git clone --object-hash sha1 \"$@\" ;; esac\nfi\n")
+}
+
+func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		for _, older := range []bool{false, true} {
+			t.Run(format+map[bool]string{false: "/current", true: "/SHA-1-default"}[older], func(t *testing.T) {
+				t.Parallel()
+				origin := newFormatOrigin(t, format)
+				run := origin.runner()
+				if older {
+					run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"])
+				}
+				req := provisionRequest(t)
+				working, err := Provision(t.Context(), run, req)
+				if err != nil {
+					t.Fatalf("tmux provision from %s: %v", format, err)
+				}
+				origin.requireCloneOf(working.Clone)
+				clone := findCall(t, run.Calls(), "jj", "git", "clone")
+				if format == "sha1" && len(clone.Argv) != 5 {
+					t.Errorf("SHA-1 clone = %q; want the ordinary clone command", clone.Argv)
+				}
+				if format == "sha256" && (!slices.Contains(clone.Argv, "--object-hash") || !slices.Contains(clone.Argv, "sha256")) {
+					t.Errorf("SHA-256 clone = %q; want the advertised format named", clone.Argv)
+				}
+			})
+		}
+	}
+}
+
+func TestATmuxCloneReadsTheFormatOfADetachedOriginHead(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			runSetup(t, origin.remote, "git", "--git-dir="+origin.remote, "update-ref", "--no-deref", "HEAD", origin.head)
+			runSetup(t, origin.remote, "git", "--git-dir="+origin.remote, "update-ref", "-d", "refs/heads/main")
+			run := origin.runner()
+			req := provisionRequest(t)
+			source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = source.remove() }()
+			clone := filepath.Join(t.TempDir(), "clone")
+			if err := ensureRepoClone(t.Context(), run, newTestClock(), clone, GitHubURL(req.Repo), source); err != nil {
+				t.Fatalf("clone of detached %s origin: %v", format, err)
+			}
+			if got := strings.TrimSpace(runSetup(t, clone, "git", "rev-parse", "--show-object-format")); got != format {
+				t.Fatalf("detached origin's clone format = %q; want %s", got, format)
+			}
+		})
+	}
+}
+
+func TestATmuxCloneNamesItsFormatWhenUserSettingsFetchNothing(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := origin.runner()
+			config := filepath.Join(t.TempDir(), "jj.toml")
+			if err := os.WriteFile(config, []byte("[remotes.origin]\nfetch-bookmarks = \"exact:no-such-branch\"\nfetch-tags = \"~*\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run.env = []string{"JJ_CONFIG=" + config}
+			req := provisionRequest(t)
+			source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = source.remove() }()
+			clone := filepath.Join(t.TempDir(), "clone")
+			if err := ensureRepoClone(t.Context(), run, newTestClock(), clone, GitHubURL(req.Repo), source); err != nil {
+				t.Fatalf("clone whose user settings fetch nothing: %v", err)
+			}
+			if got := strings.TrimSpace(runSetup(t, clone, "git", "rev-parse", "--show-object-format")); got != format {
+				t.Fatalf("clone format = %q; want %s despite the fetch settings", got, format)
+			}
+		})
+	}
+}
+
+func TestATmuxCloneOfAnEmptyOriginKeepsThePlainCloneCommand(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote := filepath.Join(root, "empty.git")
+	setup := fixturegit.Runner{TB: t, Env: setupEnvironment()}
+	setup.Run(root, "git", "init", "--quiet", "--bare", "--object-format=sha1", "--initial-branch=main", remote)
+	run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
+	req := provisionRequest(t)
+	source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.remove() }()
+	cloneDir := filepath.Join(t.TempDir(), "clone")
+	if err := ensureRepoClone(t.Context(), run, newTestClock(), cloneDir, GitHubURL(req.Repo), source); err != nil {
+		t.Fatalf("ensureRepoClone of empty origin: %v", err)
+	}
+	clone := findCall(t, run.Calls(), "jj", "git", "clone")
+	if len(clone.Argv) != 5 {
+		t.Errorf("empty origin clone = %q; want plain clone command", clone.Argv)
+	}
+	_ = findCall(t, run.Calls(), "git", "--git-dir="+clone.Argv[4], "ls-remote")
 }

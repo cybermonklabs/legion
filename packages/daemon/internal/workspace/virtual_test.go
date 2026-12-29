@@ -94,7 +94,12 @@ type virtualRig struct {
 
 func newVirtualRig(t *testing.T) *virtualRig {
 	t.Helper()
-	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: newLocalRunner(t)}}
+	return newVirtualRigOn(t, newLocalRunner(t))
+}
+
+func newVirtualRigOn(t *testing.T, run *recordingRunner) *virtualRig {
+	t.Helper()
+	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: run}}
 	r.history = newHistory(t, r.run.remote)
 	r.gitCache = fixturegit.ServeGitCache(t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
 	r.vwsd = vwstest.Serve(t, r.answer)
@@ -1009,6 +1014,35 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 			if probe.Run() == nil {
 				t.Errorf("the clone holds the tree of %s, a commit behind the ones the workspace reads, want its commit alone", behind)
 			}
+		})
+	}
+}
+
+func TestAVirtualProvisionChecksOutARepositoryThatIsNotSHA1(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			r := newVirtualRigOn(t, origin.runner())
+			working := r.provision()
+			if format == "sha1" {
+				if got := hex.EncodeToString(r.onlyMount().GetCommitId()); got == "" {
+					t.Fatal("the SHA-1 workspace was not mounted at a commit")
+				}
+				return
+			}
+			checkout, err := Location(r.request.StateDir, r.request.Repo, r.request.Issue)
+			if err != nil || working.Dir != checkout.Dir {
+				t.Fatalf("workspace = %+v, location error %v; want checkout %+v", working, err, checkout)
+			}
+			if len(r.mounted()) != 0 || len(r.run.vwsAdds()) != 0 {
+				t.Fatalf("a non-SHA-1 repository used a virtual mount: %v", r.mounted())
+			}
+			if body, err := os.ReadFile(filepath.Join(working.Dir, "README.md")); err != nil || string(body) != "the origin's first file\n" {
+				t.Fatalf("checkout README = %q, %v", body, err)
+			}
+			origin.requireCloneOf(working.Clone)
 		})
 	}
 }

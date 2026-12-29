@@ -26,18 +26,37 @@ import (
 
 func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	req := provisionRequest(t)
+	for _, mode := range provisionModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for _, format := range objectFormats {
+				t.Run(format, func(t *testing.T) {
+					t.Parallel()
+					origin := newFormatOrigin(t, format)
+					req := provisionRequest(t)
+					req.Source = provisionSource(t, req, mode.issuePod)
+					taskCopiesShareClone(t, origin, req)
+				})
+			}
+		})
+	}
+}
+
+func taskCopiesShareClone(t *testing.T, origin *formatOrigin, req Request) {
+	t.Helper()
+	run := origin.runner()
 	issue, err := Provision(context.Background(), run, req)
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
+	origin.requireCloneOf(issue.Clone)
+	taskRun := fetchesAtLocalRemote{recordingRunner: run, urls: []string{GitHubURL(req.Repo)}}
 	for _, task := range []struct{ branch, dir, file string }{
 		{branch: "legion/WIDGETS-42.d", dir: "widgets-42.d", file: "d.txt"},
 		{branch: "legion/WIDGETS-42.b.2", dir: "widgets-42.b.2", file: "b.txt"},
 	} {
 		head := pushRemoteBranch(t, run.remote, task.branch, task.file)
-		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, req.Log)
+		working, err := ProvisionTask(context.Background(), context.Background(), taskRun, issue.Dir, task.branch, req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
@@ -52,6 +71,18 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(working.Dir, task.file)); err != nil {
 			t.Errorf("the working copy of %s holds no checkout of its branch: %v", task.branch, err)
+		}
+		if err := os.RemoveAll(gitWorktreeAdmin(t, working.Dir)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ProvisionTask(t.Context(), t.Context(), taskRun, issue.Dir, task.branch, req.Log); err != nil {
+			t.Fatalf("restore task copy %s: %v", task.branch, err)
+		}
+		if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD")); got != head {
+			t.Errorf("restored task HEAD = %s; want %s", got, head)
+		}
+		if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "status", "--porcelain")); got != "" {
+			t.Errorf("restored task status = %q; want clean", got)
 		}
 	}
 	listed := runSetup(t, issue.Clone, "jj", "workspace", "list", "--ignore-working-copy", "--color=never", "-R", issue.Clone)

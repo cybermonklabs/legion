@@ -1,12 +1,14 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -787,4 +789,160 @@ func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 			t.Fatalf("the launcher was sent %+v for a known-current reviewer, want none", sent)
 		}
 	})
+}
+
+type mergedWidthRefusal string
+
+func (e mergedWidthRefusal) Error() string         { return string(e) }
+func (e mergedWidthRefusal) RefusalReason() string { return string(e) }
+
+type olderMergedReader struct {
+	*fake.Conn
+	reads   []runtime.UnpushedRead
+	heads   [][]string
+	budgets []time.Duration
+	issues  []string
+	fail    error
+	again   error
+}
+
+func (c *olderMergedReader) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, budget time.Duration) (runtime.UnpushedWork, error) {
+	c.reads = append(c.reads, read)
+	c.budgets = append(c.budgets, budget)
+	if len(c.reads) == 1 && c.fail != nil {
+		return runtime.UnpushedWork{}, c.fail
+	}
+	if len(c.reads) > 1 && c.again != nil {
+		return runtime.UnpushedWork{}, c.again
+	}
+	return runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true}, nil
+}
+
+func (c *olderMergedReader) WorkspaceWork(_ context.Context, issue string, budget time.Duration, heads []string) (runtime.WorkspaceWork, error) {
+	c.heads = append(c.heads, slices.Clone(heads))
+	c.budgets = append(c.budgets, budget)
+	c.issues = append(c.issues, issue)
+	if len(c.heads) == 1 && c.fail != nil {
+		return runtime.WorkspaceWork{}, c.fail
+	}
+	if len(c.heads) > 1 && c.again != nil {
+		return runtime.WorkspaceWork{}, c.again
+	}
+	return runtime.WorkspaceWork{Head: strings.Repeat("c", 40), Commits: []string{strings.Repeat("d", 40)}, Count: 1, Changed: true}, nil
+}
+
+func TestFirstShimReadsRetryOnlyTheirExactMergedHeadWidthRefusal(t *testing.T) {
+	t.Parallel()
+	short, long := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, kind := range []string{"read-unpushed", "workspace-work"} {
+		for _, tc := range []struct {
+			name  string
+			fail  error
+			retry bool
+		}{
+			{"old reader", mergedWidthRefusal(fmt.Sprintf("shimwire: malformed frame: %s mergedHeads 1, %q, is not a commit id", kind, long)), true},
+			{"generic error with the same words", fmt.Errorf("shimwire: malformed frame: %s mergedHeads 1, %q, is not a commit id", kind, long), false},
+			{"timeout", context.DeadlineExceeded, false},
+			{"unrelated refusal", mergedWidthRefusal("the workspace is locked"), false},
+			{"wrong index", mergedWidthRefusal(fmt.Sprintf("shimwire: malformed frame: %s mergedHeads 0, %q, is not a commit id", kind, long)), false},
+			{"wrong head", mergedWidthRefusal(fmt.Sprintf("shimwire: malformed frame: %s mergedHeads 1, %q, is not a commit id", kind, strings.Repeat("e", 64))), false},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				loc := g.spawn(workerSpec(t))
+				recordClaims(t, g, loc)
+				conn := &olderMergedReader{Conn: fake.NewConn(), fail: tc.fail}
+				g.conns.Register(workerToken, conn)
+				heads := []string{short, long}
+				var err error
+				if kind == "read-unpushed" {
+					request := runtime.UnpushedRead{Issue: testTree, Merged: true, Sessions: []string{"session-a"}, MergedHeads: heads}
+					var work runtime.UnpushedWork
+					work, err = g.r.ReadUnpushed(g.ctx, request, workerToken)
+					if tc.retry && (work.Commits != 2 || !work.WorkingCopyChanged) {
+						t.Errorf("retry answered %+v; want the actual changed-work answer", work)
+					}
+					if tc.retry && (len(conn.reads) != 2 || conn.reads[1].Issue != request.Issue || !conn.reads[1].Merged ||
+						!slices.Equal(conn.reads[1].Sessions, request.Sessions) || !slices.Equal(conn.reads[1].MergedHeads, []string{short})) {
+						t.Fatalf("unpushed requests = %+v; want full list then the same request with SHA-1 heads only", conn.reads)
+					}
+					if !tc.retry && len(conn.reads) != 1 {
+						t.Fatalf("unpushed requests = %+v; want one", conn.reads)
+					}
+				} else {
+					var work runtime.WorkspaceWork
+					work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, heads)
+					if tc.retry && (work.Count != 1 || !work.Changed || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.MergedHeads, []string{short})) {
+						t.Errorf("retry answered %+v; want changed work in the same pod with SHA-1 merged heads", work)
+					}
+					want := [][]string{heads}
+					if tc.retry {
+						want = append(want, []string{short})
+					}
+					if !slices.EqualFunc(conn.heads, want, slices.Equal) {
+						t.Fatalf("workspace requests = %q; want %q", conn.heads, want)
+					}
+				}
+				if (err == nil) != tc.retry {
+					t.Fatalf("read error = %v; want retry success=%t", err, tc.retry)
+				}
+			})
+		}
+	}
+}
+
+func TestFirstShimReadsKeepTheirBudgetAndDoNotRetryASecondRefusal(t *testing.T) {
+	t.Parallel()
+	short, long := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, kind := range []string{"read-unpushed", "workspace-work"} {
+		for _, mode := range []string{"current reader", "retry refused", "malformed answer"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				loc := g.spawn(workerSpec(t))
+				recordClaims(t, g, loc)
+				conn := &olderMergedReader{Conn: fake.NewConn()}
+				switch mode {
+				case "retry refused":
+					conn.fail = mergedWidthRefusal(fmt.Sprintf("shimwire: malformed frame: %s mergedHeads 1, %q, is not a commit id", kind, long))
+					conn.again = conn.fail
+				case "malformed answer":
+					conn.fail = fmt.Errorf("%w: missing result head", shimwire.ErrMalformedFrame)
+				}
+				g.conns.Register(workerToken, conn)
+				heads := []string{short, long}
+				ctx := runtime.WithWorkspaceReadBudget(g.ctx, 2*testSlowCommandTimeout)
+				var err error
+				if kind == "read-unpushed" {
+					_, err = g.r.ReadUnpushed(ctx, runtime.UnpushedRead{Issue: testTree, Merged: true, MergedHeads: heads}, workerToken)
+				} else {
+					_, err = g.r.WorkspaceWork(ctx, testTree, workerToken, heads)
+				}
+				wantReads := 1
+				if mode == "retry refused" {
+					wantReads = 2
+				}
+				if len(conn.budgets) != wantReads || (err == nil) != (mode == "current reader") {
+					t.Fatalf("read = %v after budgets %v; want %d requests, success=%t", err, conn.budgets, wantReads, mode == "current reader")
+				}
+				for _, budget := range conn.budgets {
+					want := 2 * testSlowCommandTimeout
+					if kind == "read-unpushed" {
+						want = runtime.UnpushedReadTimeout
+					}
+					if budget != want {
+						t.Errorf("read budget = %s; want %s", budget, want)
+					}
+				}
+				if kind == "read-unpushed" {
+					if !slices.Equal(conn.reads[0].MergedHeads, heads) {
+						t.Fatalf("first request = %+v; want full heads", conn.reads[0])
+					}
+				} else if !slices.Equal(conn.heads[0], heads) || !slices.Contains(conn.issues, testTree) {
+					t.Fatalf("workspace requests = %q of %q; want the full first list for %s", conn.heads, conn.issues, testTree)
+				}
+			})
+		}
+	}
 }

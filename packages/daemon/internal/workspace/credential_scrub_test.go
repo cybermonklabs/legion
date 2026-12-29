@@ -28,6 +28,8 @@ func (r echoesTheToken) Run(_ context.Context, command Command) (Result, error) 
 			return Result{ExitCode: -1, Stderr: said}, r.end
 		}
 		return Result{ExitCode: 128, Stderr: said}, nil
+	case slices.Contains(command.Argv, "ls-remote"):
+		return Result{Stdout: strings.Repeat("a", 40) + "\tHEAD\n"}, nil
 	case slices.Contains(command.Argv, "get"):
 		return Result{Stdout: "false\n"}, nil
 	}
@@ -61,6 +63,18 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 			err = ensureRepoClone(context.Background(), echoesTheToken{word: "clone", token: token, end: ending.end}, clock.Real(), cloneDir, "https://github.com/acme/widgets", source)
 			if err == nil || strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "x-access-token:***@github.com") {
 				t.Errorf("ensureRepoClone = %v, want the failure with its token scrubbed", err)
+			}
+		})
+		t.Run("the clone's format read, "+ending.name, func(t *testing.T) {
+			source, err := newProvisioningCredential(t.TempDir(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = source.remove() }()
+			cloneDir := filepath.Join(t.TempDir(), "repos", "acme", "widgets")
+			err = ensureRepoClone(t.Context(), echoesTheToken{word: "ls-remote", token: token, end: ending.end}, clock.Real(), cloneDir, "https://github.com/acme/widgets", source)
+			if err == nil || strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "***") {
+				t.Errorf("format read = %v; want its refusal with the credential scrubbed", err)
 			}
 		})
 	}
