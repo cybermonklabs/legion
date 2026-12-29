@@ -1617,6 +1617,9 @@ func (m *Machine) settle(ctx context.Context) error {
 	if ended {
 		m.endRetires = ""
 	}
+	if p.Relaunch() && m.claim.State == StateIdle {
+		m.report(m.current(), StateIdle)
+	}
 	return nil
 }
 
