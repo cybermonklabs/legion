@@ -367,8 +367,8 @@ func (s *server) claimCommentDeliveryAttempt(
 	if comment.AnswerTarget != nil {
 		mention := mentionForTarget(target.Target, target.Delivery)
 		if _, err := tx.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, $2, $3, $4) on conflict (comment_id, target) do nothing
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+			values ($1, $2, $3, $4, now()) on conflict (comment_id, target) do nothing
 		`, stored.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
 			return claimedCommentDelivery{}, err
 		}
@@ -1188,6 +1188,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				return
 			}
 			if onMessageRoute(r.Context()) {
+				mentions, err := s.loadCommentMentions(r.Context(), tx, []string{reply.ID})
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				reply.Mentions = mentions[reply.ID]
 				answered := []model.Comment{reply}
 				if err := loadAnswerTargets(r.Context(), tx, answered); err != nil {
 					s.writeHandlerError(w, r, err)

@@ -670,6 +670,7 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	return comments, scopes, nil
 }
 
+// loadAnswerTargets gives each agent's answer among comments the target of the attempt it answered.
 func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment) error {
 	answers := map[string]*model.Comment{}
 	for index := range comments {
@@ -680,19 +681,36 @@ func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment)
 	if len(answers) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `
-		select id::text, answer_target
-		from comments
-		where id = any($1::uuid[]) and answer_target is not null`, slices.Collect(maps.Keys(answers)))
+	targets, err := answerTargets(ctx, q, slices.Collect(maps.Keys(answers)))
 	if err != nil {
-		return fmt.Errorf("read stored answer targets: %w", err)
+		return err
 	}
+	for id, target := range targets {
+		answers[id].AnswerTarget = &target
+	}
+	return nil
+}
+
+// answerTargets is the target of the attempt that each comment of ids answered, for those that
+// answered one: answer_target, or on an answer a build before that column stored, the target of the
+// attempt that names it as its reply. The post in answers finds that attempt by the primary key, and
+// alone it names none: a comment may answer a post and no attempt of it.
+func answerTargets(ctx context.Context, q queryer, ids []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `
+		select c.id::text, coalesce(c.answer_target, answered.target)
+		from comments c
+		left join comment_deliveries answered on answered.comment_id = c.answers and answered.reply_id = c.id
+		where c.id = any($1::uuid[]) and coalesce(c.answer_target, answered.target) is not null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the targets of answers: %w", err)
+	}
+	targets := map[string]string{}
 	var id, target string
 	_, err = pgx.ForEachRow(rows, []any{&id, &target}, func() error {
-		answers[id].AnswerTarget = new(target)
+		targets[id] = target
 		return nil
 	})
-	return err
+	return targets, err
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {

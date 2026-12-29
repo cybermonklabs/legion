@@ -193,7 +193,17 @@ func (s *server) messageMention(ctx context.Context, id string) (*string, error)
 	if err != nil {
 		return nil, err
 	}
-	return messageMentionOf(model.Comment{Mentions: mentions[post.String()]}), nil
+	if written := messageMentionOf(model.Comment{Mentions: mentions[post.String()]}); written != nil {
+		return written, nil
+	}
+	targets, err := answerTargets(ctx, s.deps.Store.Pool, []string{post.String()})
+	if err != nil {
+		return nil, err
+	}
+	if target, answered := targets[post.String()]; answered {
+		return &target, nil
+	}
+	return nil, nil
 }
 
 // commentEditedAt is the time comment's edit mark names, nil on a comment nobody edited. A

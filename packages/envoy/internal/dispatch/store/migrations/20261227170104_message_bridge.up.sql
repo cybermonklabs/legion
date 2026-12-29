@@ -136,6 +136,14 @@ create function message_thread_session(p_head uuid) returns text language sql st
   from public.messages h where h.id = p_head
 $$;
 
+-- When the attempt opened at p_attempted added the mention of the post p_id. An agent's answer goes to
+-- nobody when it is written, so its mention is a Retry's. Any other post was written with its mention,
+-- in the transaction that opened its first attempt, and this is null.
+create function message_retry_mention_added(p_id uuid, p_attempted timestamptz) returns timestamptz language sql stable as $$
+  select p_attempted from public.comments c
+  where c.id = p_id and c.answer_target is not null and c.created_at < p_attempted
+$$;
+
 create function message_comments_make(p_ids uuid[]) returns void language plpgsql as $$
 declare
   v_ids uuid[];
@@ -175,10 +183,12 @@ begin
   on conflict (id) do nothing
   returning id)
   select pg_catalog.array_agg(id) into v_ids from made;
-  insert into public.comment_mentions (comment_id, target, delivery, resolved_session_id)
-  select m.id, m.target, f.delivery, case when m.target like 'session:%' then substring(m.target from 9) end
+  insert into public.comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+  select m.id, m.target, f.delivery, case when m.target like 'session:%' then substring(m.target from 9) end,
+         public.message_retry_mention_added(m.id, f.created_at)
   from public.messages m
-  cross join lateral (select d.delivery from public.message_deliveries d where d.message_id = m.id order by d.attempt limit 1) f
+  cross join lateral (
+    select d.delivery, d.created_at from public.message_deliveries d where d.message_id = m.id order by d.attempt limit 1) f
   where m.id = any (v_ids) and m.target is not null
   on conflict (comment_id, target) do nothing;
   insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
@@ -381,8 +391,9 @@ begin
   v_saved := public.message_bridge_enter();
   if tg_op = 'INSERT' and not (v_made and exists (
     select from public.comment_deliveries where comment_id = new.message_id and target = v_target and attempt = new.attempt)) then
-    insert into public.comment_mentions (comment_id, target, delivery, resolved_session_id)
-    values (new.message_id, v_target, new.delivery, case when v_target like 'session:%' then substring(v_target from 9) end)
+    insert into public.comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+    values (new.message_id, v_target, new.delivery, case when v_target like 'session:%' then substring(v_target from 9) end,
+            public.message_retry_mention_added(new.message_id, new.created_at))
     on conflict (comment_id, target) do nothing;
     insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
                                            created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -72,13 +73,15 @@ func requireAnswerTargetInIssueList(t *testing.T, handler http.Handler, issue, i
 	t.Fatalf("GET %s holds no reply %s: %s", path, id, response.Body.String())
 }
 
-func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
+func TestASessionsOrdinaryPostUnderItsOwnAnswerKeepsTheTargetItNamesOrNone(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
+	const role, holder, otherRole = "ordinary-under-answer", "ses_ordinary_answer", "ordinary-target"
+	for _, row := range []struct{ version, target string }{{"v1", ""}, {"v2", ""}, {"v1", "role:" + otherRole}, {"v2", "role:" + otherRole}} {
+		version, target := row.version, row.target
+		t.Run(version+" to "+cmp.Or(target, "nobody"), func(t *testing.T) {
 			rig := newRoleRouteReplies(t)
-			const role, holder = "ordinary-under-answer", "ses_ordinary_answer"
 			rig.listener.claim(role, holder, true)
+			rig.listener.claim(otherRole, "ses_ordinary_target", true)
 			root := rig.message(t, role, holder, "Which release?")
 			first := rig.replyMessage(t, root, holder, map[string]any{"body": "Release one."}, false)
 			if first.Code != http.StatusCreated {
@@ -86,21 +89,27 @@ func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
 			}
 			answer := decodeBody[model.Message](t, first)
 			input := map[string]any{"actor": sessionActorOf(holder), "body": "An ordinary note.", "in_reply_to": answer.ID}
+			if target != "" {
+				input["target"], input["delivery"] = target, "steer"
+			}
 			path := "/api/" + version + "/issues/" + rig.issue + "/messages"
 			created := keyedAnswerTargetRequest(t, rig.handler, path, input, "ordinary-under-answer")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("the ordinary post: status=%d body=%s", created.Code, created.Body.String())
 			}
 			ordinary := decodeBody[model.Message](t, created)
-			requireStoredAnswerTarget(t, "create", ordinary, ordinary.ID, "")
-			requireAnswerTargetInThread(t, rig.handler, "/api/"+version+"/messages/"+ordinary.ID, ordinary.ID, "")
-			requireAnswerTargetInIssueList(t, rig.handler, rig.issue, ordinary.ID, "")
+			requireStoredAnswerTarget(t, "create", ordinary, ordinary.ID, target)
+			requireAnswerTargetInThread(t, rig.handler, "/api/"+version+"/messages/"+ordinary.ID, ordinary.ID, target)
+			requireAnswerTargetInIssueList(t, rig.handler, rig.issue, ordinary.ID, target)
 			repeated := keyedAnswerTargetRequest(t, rig.handler, path, input, "ordinary-under-answer")
 			if repeated.Code != http.StatusCreated || !replayed(repeated) {
 				t.Fatalf("the keyed repeat: status=%d replayed=%v body=%s", repeated.Code, replayed(repeated), repeated.Body.String())
 			}
-			requireStoredAnswerTarget(t, "keyed repeat", decodeBody[model.Message](t, repeated), ordinary.ID, "")
+			requireStoredAnswerTarget(t, "keyed repeat", decodeBody[model.Message](t, repeated), ordinary.ID, target)
 			for _, kind := range []string{"messages", "comments"} {
+				if target != "" {
+					break
+				}
 				retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/"+kind+"/"+ordinary.ID+"/deliveries",
 					map[string]any{"delivery": "aside"}, "alice")
 				if retried.Code != http.StatusNotFound {
@@ -111,7 +120,139 @@ func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
 			if followUp.Code != http.StatusOK {
 				t.Fatalf("the existing same-body follow-up repeat: status=%d body=%s, want 200", followUp.Code, followUp.Body.String())
 			}
-			requireStoredAnswerTarget(t, "the existing same-body follow-up repeat", decodeBody[model.Message](t, followUp), ordinary.ID, "")
+			requireStoredAnswerTarget(t, "the existing same-body follow-up repeat", decodeBody[model.Message](t, followUp), ordinary.ID, target)
+		})
+	}
+}
+
+// TestAnAnswerTheBuildBeforeStoredHasTheTargetOfItsAttempt: the comment callback of the build before
+// answer_target stores an answer without one, and the attempt names it as its reply. As a message
+// that answer names the attempt's target in its thread, its issue's list and a repeat, also where the
+// answered post went to two parties, and its Retry goes there and takes the holder's answer.
+func TestAnAnswerTheBuildBeforeStoredHasTheTargetOfItsAttempt(t *testing.T) {
+	t.Parallel()
+	const role, holder, otherRole, otherHolder = "before-target", "ses_before_target", "before-other", "ses_before_other"
+	for _, two := range []bool{false, true} {
+		name := "a message to one role"
+		if two {
+			name = "a comment that mentions two roles"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newRoleRouteReplies(t)
+			rig.listener.claim(role, holder, true)
+			rig.listener.claim(otherRole, otherHolder, true)
+			var root string
+			if two {
+				root = decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
+					"body": "Which build?", "mentions": []map[string]any{{"target": "role:" + otherRole}, {"target": "role:" + role}},
+				})).ID
+				settledCommentDeliveries(t, rig.database, root)
+			} else {
+				root = rig.message(t, role, holder, "Which build?").ID
+			}
+			input := sessionAnswerOf(holder, "The one before.")
+			input["target"] = "role:" + role
+			stored := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+root+"/reply", input)
+			if stored.Code != http.StatusCreated {
+				t.Fatalf("the answer: status=%d body=%s", stored.Code, stored.Body.String())
+			}
+			answer := postID(t, stored)
+			seedExec(t, rig.database, "store the answer as the build before does", `update comments set answer_target = null where id = $1`, answer)
+
+			requireAnswerTargetInThread(t, rig.handler, "/api/v1/messages/"+answer, answer, "role:"+role)
+			if !two {
+				requireAnswerTargetInIssueList(t, rig.handler, rig.issue, answer, "role:"+role)
+				repeated := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply", sessionAnswerOf(holder, "The one before."))
+				if repeated.Code != http.StatusOK {
+					t.Fatalf("the repeat: status=%d body=%s", repeated.Code, repeated.Body.String())
+				}
+				requireStoredAnswerTarget(t, "the repeat", decodeBody[model.Message](t, repeated), answer, "role:"+role)
+			}
+			requireRetriedAnswerTakesAnAnswer(t, rig.handler, rig.database, answer, holder)
+			requireAnswerTargetInThread(t, rig.handler, "/api/v1/messages/"+answer, answer, "role:"+role)
+		})
+	}
+}
+
+// requireRetriedAnswerTakesAnAnswer sends the answer that answer names again by a message Retry, and
+// has holder, which that Retry reached, answer it at the message callback.
+func requireRetriedAnswerTakesAnAnswer(t *testing.T, handler http.Handler, database *store.Store, answer, holder string) {
+	t.Helper()
+	retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("the Retry of the answer: status=%d body=%s", retried.Code, retried.Body.String())
+	}
+	if attempt := settledMessageDelivery(t, database, answer, 1); attempt.State != "sent" || attempt.SessionID != holder {
+		t.Fatalf("the Retry of the answer = %+v, want it sent to %s", attempt, holder)
+	}
+	if replied := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+answer+"/reply", sessionAnswerOf(holder, "I have it.")); replied.Code != http.StatusCreated {
+		t.Errorf("the answer to the Retry at the message callback: status=%d body=%s, want 201", replied.Code, replied.Body.String())
+	}
+}
+
+// TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention: the mention that a Retry gives an agent's
+// answer has the time of that Retry, also where the build before release 1 made the Retry and where
+// the answer had no comment yet. A post written with its target keeps a mention with no time.
+//
+// Production change that fails it: the bridge dating no mention, or that of each first attempt.
+func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	execAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
+		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('DATED-1', 'DATED', 1, 'Dated mentions', '{"kind":"user","id":"alice"}', 'U0001')`})
+	for _, row := range []struct {
+		name            string
+		answers, copied bool
+		attempted       string
+		dated           bool
+	}{
+		{"an answer sent again", true, true, "now() + interval '1 minute'", true},
+		{"an answer without a comment, sent again", true, false, "now() + interval '1 minute'", true},
+		{"a session's reply written with its target", true, true, "now()", false},
+		{"a person's message", false, true, "now() + interval '1 minute'", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			var post string
+			if err := tx.QueryRow(ctx, `
+				with bridged as (select set_config('dispatch.mirroring', case when $1 then '' else 'on' end, true)),
+				question as (
+					insert into messages (issue_key, author, body, target)
+					select 'DATED-1', '{"kind":"user","id":"alice"}', 'A question.', 'role:dated' from bridged returning id)
+				select id::text from question`, row.copied).Scan(&post); err != nil {
+				t.Fatalf("write the question: %v", err)
+			}
+			if row.answers {
+				if err := tx.QueryRow(ctx, `
+					insert into messages (issue_key, author, body, target, in_reply_to)
+					values ('DATED-1', '{"kind":"session","id":"ses_dated"}', 'An answer.', 'role:dated', $1) returning id::text`, post).Scan(&post); err != nil {
+					t.Fatalf("write the answer: %v", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', '', true)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
+				values ($1, 1, 'aside', '', 'pending', '{"kind":"user","id":"alice"}', `+row.attempted+`)`, post); err != nil {
+				t.Fatalf("open the attempt: %v", err)
+			}
+			var dated bool
+			if err := tx.QueryRow(ctx, `
+				select m.added_at is not null and m.added_at = d.created_at
+				from comment_mentions m join comment_deliveries d using (comment_id, target)
+				where m.comment_id = $1 and (m.added_at is null or m.added_at = d.created_at)`, post).Scan(&dated); err != nil {
+				t.Fatalf("read the mention's time, null or the attempt's: %v", err)
+			}
+			if dated != row.dated {
+				t.Errorf("the mention is dated %t, want %t", dated, row.dated)
+			}
 		})
 	}
 }
@@ -262,6 +403,31 @@ func TestAnAnswersMessageTargetIsReadAtACut(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the thread at the cut holds no answer %s: %v", answer.ID, read)
+	}
+	requireRetriedAnswerTakesAnAnswer(t, world.handler, world.served.deps.Store, answer.ID, "asof-listener")
+	world.settle(t)
+	if read, _ := world.readAt(t, "/api/v1/messages/"+root.ID, cut); member(member(read, "replies").([]any)[0], "target") != "session:asof-listener" {
+		t.Errorf("after the Retry the answer's message target at the cut is not session:asof-listener: %v", read)
+	}
+	before, _ := world.readAt(t, "/api/v1/comments/"+answer.ID, cut)
+	for _, at := range []struct {
+		name string
+		read any
+		want int
+	}{
+		{"at the cut", before, 0},
+		{"now", world.readNow(t, "/api/v1/comments/"+answer.ID), 1},
+	} {
+		comment := member(at.read, "comment")
+		mentions, deliveries := member(comment, "mentions").([]any), member(comment, "deliveries").([]any)
+		if len(mentions) != at.want || len(deliveries) != at.want {
+			t.Errorf("after the Retry the answer %s has mentions %v and deliveries %v, want %d of each", at.name, mentions, deliveries, at.want)
+		}
+		for _, mention := range mentions {
+			if member(mention, "added_at") == nil {
+				t.Errorf("the mention that the Retry added has no time: %v", mention)
+			}
+		}
 	}
 	if strings.Contains(response.Body.String(), `"answer_target"`) {
 		t.Errorf("the answer exposes the storage-only target: %s", response.Body.String())
