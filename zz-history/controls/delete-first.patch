@@ -1,0 +1,43 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/update.go b/packages/envoy/internal/dispatch/pmdoc/update.go
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go
+@@ -596,37 +596,11 @@
+ 	if index > 0 {
+ 		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpRetain, Retain: index})
+ 	}
+-	if insert != "" {
+-		delta = append(delta, pastMarksAt(ytext, index)...)
+-		delta = append(delta, runsWithin(want, index, index+text.Units16(insert))...)
+-	}
+ 	if remove > 0 {
+ 		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpDelete, Delete: remove})
+ 	}
+-	return delta
+-}
+-
+-func pastMarksAt(ytext *crdt.YXmlText, index int) []crdt.Delta {
+-	var delta []crdt.Delta
+-	current := make(crdt.Attributes)
+-	at := 0
+-	for item := yTextStart(ytext); item != nil && at <= index; item = item.Right {
+-		if item.Deleted {
+-			continue
+-		}
+-		format, ok := item.Content.(*crdt.ContentFormat)
+-		if !ok {
+-			at += int(item.Content.Len())
+-			continue
+-		}
+-		if format.Val == nil {
+-			delete(current, format.Key)
+-		} else {
+-			current[format.Key] = format.Val
+-		}
+-		if at == index {
+-			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpRetain, Attributes: cloneYAttributes(current)})
+-		}
++	if insert != "" {
++		delta = append(delta, runsWithin(want, index, index+text.Units16(insert))...)
+ 	}
+ 	return delta
+ }

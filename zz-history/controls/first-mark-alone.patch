@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/update.go b/packages/envoy/internal/dispatch/pmdoc/update.go
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go
+@@ -597,7 +597,8 @@
+ 		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpRetain, Retain: index})
+ 	}
+ 	if insert != "" {
+-		delta = append(delta, pastMarksAt(ytext, index)...)
++		past := pastMarksAt(ytext, index)
++		delta = append(delta, past[:min(len(past), 1)]...)
+ 		delta = append(delta, runsWithin(want, index, index+text.Units16(insert))...)
+ 	}
+ 	if remove > 0 {

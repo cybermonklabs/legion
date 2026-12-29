@@ -182,6 +182,7 @@
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
         "differential.ts",
+        "comment-trials.ts",
         "delimiter-corpus.ts",
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
