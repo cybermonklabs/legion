@@ -99,7 +99,7 @@ const endPendingRequestsStatement = `with ended as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
 )
-select ended.id, ended.enrollment_id, ended.record_id, coalesce(nullif(ended.session_id, ''), e.session_id, '')
+select ended.id, ended.enrollment_id, ended.record_id, coalesce(e.session_id, '')
 from ended left join enrollments e on e.id = ended.enrollment_id and e.revoked_at is null`
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
