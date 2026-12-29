@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -15,16 +16,20 @@ import (
 )
 
 type keptLane struct {
-	role    string
-	keepFor time.Duration
+	role         string
+	keepFor      time.Duration
+	ordinaryOnly bool
 }
 
 func keptLaneOf(subject string) (keptLane, bool) {
 	role, keepFor, ok := bus.ParseKeptRoleSubject(subject)
-	return keptLane{role: role, keepFor: keepFor}, ok
+	return keptLane{role: role, keepFor: keepFor, ordinaryOnly: strings.HasPrefix(subject, bus.KeptRoleOrdinaryPrefix)}, ok
 }
 
 func (l keptLane) subject() string {
+	if l.ordinaryOnly {
+		return bus.KeptRoleOrdinarySubject(l.role)
+	}
 	if l.keepFor == 0 {
 		return bus.KeptRoleSubject(l.role)
 	}
@@ -32,6 +37,9 @@ func (l keptLane) subject() string {
 }
 
 func (l keptLane) cursorSubject() string {
+	if l.ordinaryOnly {
+		return bus.KeptRoleOrdinaryCursorSubject(l.role)
+	}
 	if l.keepFor == 0 {
 		return bus.KeptRoleCursorSubject(l.role)
 	}
@@ -58,7 +66,7 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	lanes[0].role = role
 	for subject, count := range subjects {
 		lane, ok := keptLaneOf(subject)
-		if count > 0 && ok && lane.role == role && lane.keepFor > 0 {
+		if count > 0 && ok && lane.role == role && (lane.keepFor > 0 || lane.ordinaryOnly) {
 			lanes = append(lanes, lane)
 		}
 	}
@@ -86,6 +94,12 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 
 func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
 	ctx = bus.WithLockHeld(ctx)
+	if i := slices.IndexFunc(lanes, func(lane keptLane) bool { return lane.ordinaryOnly }); i > 0 {
+		lanes = slices.Clone(lanes)
+		ordinary := lanes[i]
+		copy(lanes[1:i+1], lanes[:i])
+		lanes[0] = ordinary
+	}
 	walks := make([]keptLaneHandover, len(lanes))
 	outcomes := make([]keptLaneOutcome, 0, len(lanes))
 	for i, lane := range lanes {
@@ -105,7 +119,10 @@ rounds:
 				break rounds
 			}
 			if walk.due.IsZero() || !clk.Now().Before(walk.due) {
-				walk.done = walk.pass(ctx)
+				ordinary := &walks[0]
+				ordinaryPending := i > 0 && ordinary.lane.ordinaryOnly &&
+					(!ordinary.done || ordinary.outcome.waiting != 0 || ordinary.failure().err != nil)
+				walk.done = walk.pass(ctx, ordinaryPending)
 				if walk.done {
 					outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 					if !guard.held {
@@ -278,7 +295,7 @@ func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
 	return s.guard.held
 }
 
-func (s *keptLaneHandover) pass(ctx context.Context) bool {
+func (s *keptLaneHandover) pass(ctx context.Context, ordinaryPending bool) bool {
 	role, cfg := s.lane.role, s.cfg
 	const (
 		unresolved = "listener kept role message could not resolve the role's holder"
@@ -339,6 +356,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 	}
 	head.searched = s.searched
+	head.ordinaryPending = ordinaryPending
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)

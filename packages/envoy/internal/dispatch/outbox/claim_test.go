@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestReadingABatchWritesNoRow(t *testing.T) {
@@ -170,6 +171,52 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	}
 	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
 		t.Fatalf("the next retry is due in %v (%v), want the window's back-off, about an hour away", wait, ok)
+	}
+}
+
+func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const issue, other = "TT-1", "ses_still_eligible_architect"
+	seedIssue(t, rig.database, issue, nil)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven, works_step)
+		values ($1, 'architect', $2, 'primary-architect', true, true),
+		       ($1, 'architect', $3, 'second-architect', true, false)`, issue, feedHolder, other); err != nil {
+		t.Fatal(err)
+	}
+	first := rig.receiver(t, feedHolder)
+	second := rig.receiver(t, other)
+	outbox := holding(t, rig.deps())
+	send := func(body string) model.Event {
+		t.Helper()
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		comment := seedComment(t, rig.database, issue, actor, body, nil)
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new(issue), Type: "comment.created", Actor: actor, Notify: true,
+			Payload: map[string]any{"id": comment, "body": body},
+		})
+		outbox.scan(ctx, unfenced{})
+		return event
+	}
+	initial := send("Work for the first architect")
+	if got := first.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(initial.ID) {
+		t.Fatalf("first-ranked architect received %v, want the first fact %d", got, initial.ID)
+	}
+	if got := second.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("second-ranked architect received %v while the first was eligible, want zero", got)
+	}
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	later := send("Work for the first eligible architect")
+	if got := first.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(initial.ID) {
+		t.Fatalf("first-ranked architect's inbox holds %v after its controller claim, want only its earlier fact %d", got, initial.ID)
+	}
+	if got := second.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(later.ID) {
+		t.Fatalf("eligible second-ranked architect received %v, want fact %d once", got, later.ID)
+	}
+	if publishedAt(t, rig.database, later.ID) == nil {
+		t.Fatal("the fact remains unpublished with an eligible architect")
 	}
 }
 

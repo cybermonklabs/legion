@@ -670,12 +670,13 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan 
 	case !record.FloorMissed:
 		return 0, true, nil
 	}
+	_, controller := bus.ControllerNoticeLane(record.Role)
 	from := since.UTC().Format(time.RFC3339)
-	if handover {
+	if handover || controller {
 		from = "its first message"
 	}
 	start, err := scan.start(ctx, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		if handover {
+		if handover || controller {
 			return cfg.client.NextStoredMessage(ctx, subject, next)
 		}
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
@@ -722,6 +723,13 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
 	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+		if _, controller := bus.ControllerNoticeLane(frame.Role); controller {
+			item := frame.Envelope()
+			if _, feed, _ := contracts.DispatchControllerFeedManifest(item); feed &&
+				item.SourceEventID != "" && item.EventID == "dispatch-"+item.SourceEventID {
+				return frame, kind
+			}
+		}
 		return roleframe.Frame{}, takenNone
 	}
 	return frame, kind

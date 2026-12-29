@@ -1337,6 +1337,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
 	resolved := prepareRecipientRoles(ctx, deps, want, found)
+	_, canReadControllerClaims := deps.RoleClaims.(controllerHolderReader)
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
@@ -1373,6 +1374,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					to.addDestination(dest)
 				}
 			}
+		}
+		if canReadControllerClaims {
+			to.addLateControllerReplies()
 		}
 		event.destinationsOf, event.resolveErr = to.list, err
 		for index := range event.destinationsOf {
@@ -1614,6 +1618,8 @@ type destinations struct {
 	copyErr               error
 	messageReplyID        string
 	messageReplyRecipient string
+	addressedReplies      [2]string
+	lateControllerReplies [2]lateControllerReply
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
 	followers map[string]bool
@@ -1643,20 +1649,36 @@ func (d *destinations) addDestination(dest destination) {
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-func (d *destinations) addDirectSession(sessionID, label, id string) {
+func (d *destinations) addDirectSession(sessionID, label, id string, routine bool) *destination {
 	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
 		}
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
-		return
+		return nil
 	}
 	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	if routine {
+		dest.routineSession = sessionID
+	}
 	d.markPostIntentCopy(&dest)
 	if sessionID == d.messageReplyRecipient {
 		dest.messageReplyID = d.messageReplyID
 	}
+	if _, exists := d.seen[dest.subject]; exists {
+		for index := range d.list {
+			existing := &d.list[index]
+			if existing.subject == dest.subject {
+				if !routine {
+					existing.routineSession = ""
+				}
+				return existing
+			}
+		}
+		return nil
+	}
 	d.addDestination(dest)
+	return &d.list[len(d.list)-1]
 }
 
 // mentionDecidesCopy reports whether a mention this event carries an intent of decides the copy
@@ -1674,7 +1696,7 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
-		d.addDirectSession(sessionID, label, sessionID)
+		d.addDirectSession(sessionID, label, sessionID, true)
 	}
 }
 
@@ -1705,6 +1727,12 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 		d.controllerRecipients = l.controllerRecipients
 	}
 	defer func() {
+		for index := range d.list {
+			dest := &d.list[index]
+			if dest.routineSession != "" && slices.Contains(d.addressedReplies[:], dest.routineSession) {
+				dest.routineSession = ""
+			}
+		}
 		if d.copyErr != nil {
 			routeErr = errors.Join(routeErr, d.copyErr)
 		}
@@ -1767,7 +1795,7 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 		}
 	}
 	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
-		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID)
+		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID, false)
 	}
 	if err := addControllerReply(event, look, d); err != nil {
 		return d, err
@@ -1801,7 +1829,7 @@ func addRoute(d *destinations, route *string) error {
 		d.addRoutineRole(parsed.ID, *route)
 	case "session":
 		if d.allowsRoutineSession(parsed.ID) {
-			d.addDirectSession(parsed.ID, "publish route", *route)
+			d.addDirectSession(parsed.ID, "publish route", *route, true)
 		}
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
@@ -1835,7 +1863,7 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) || !d.allowsRoutineSession(claimant) {
 		return
 	}
-	d.addDirectSession(claimant, "publish claimant route to", claimant)
+	d.addDirectSession(claimant, "publish claimant route to", claimant, true)
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1851,7 +1879,7 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) || !d.allowsRoutineSession(sessionID) {
 		return
 	}
-	d.addDirectSession(sessionID, "publish claim change to", sessionID)
+	d.addDirectSession(sessionID, "publish claim change to", sessionID, true)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1932,14 +1960,18 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations, carriedA
 		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			continue
 		}
-		if follower == author || follower == answered || d.allowsRoutineSession(follower) {
-			d.addDirectSession(follower, "publish follower route to", follower)
+		addressed := follower == author || follower == answered
+		if addressed || d.allowsRoutineSession(follower) {
+			d.addDirectSession(follower, "publish follower route to", follower, !addressed)
 		}
 	}
-	for _, recipient := range [2]string{author, answered} {
-		if !slices.Contains(followers, recipient) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) &&
-			d.addressedController(recipient) {
-			d.addDirectSession(recipient, "publish addressed ask reply to", recipient)
+	for index, recipient := range [2]string{author, answered} {
+		if recipient == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) {
+			continue
+		}
+		d.addressedReplies[index] = recipient
+		if !slices.Contains(followers, recipient) && d.addressedController(recipient) {
+			d.addDirectSession(recipient, "publish addressed ask reply to", recipient, false)
 		}
 	}
 	return nil
@@ -1968,7 +2000,7 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addDirectSession(route.ID, "publish answer party route to", route.ID)
+			d.addDirectSession(route.ID, "publish answer party route to", route.ID, false)
 		case "role":
 			d.noteCopyRole(route.ID)
 			d.addRole(route.ID, "publish answer party route to", target)

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -25,8 +24,8 @@ type threadRecipient struct {
 
 type architectRoute struct {
 	session           string
+	alternates        []string
 	managed           bool
-	primary           bool
 	scopePending      bool
 	routeOutsideScope bool
 }
@@ -45,8 +44,8 @@ type childArchitectScope struct {
 }
 
 type childFactReaders struct {
-	architectOutsideScope bool
-	routeOutsideScope     bool
+	outsideScope      map[string]bool
+	routeOutsideScope bool
 }
 
 type architectSessionScope struct {
@@ -65,16 +64,14 @@ const eligibleIssueArchitect = `
 	  and h.role = 'architect' and ` + model.IssueRoleHolderEligibleSQL
 
 var issueArchitectRoutesSQL = `
-		select i.key, coalesce(holder.session, ''),
-		       case when holder.session is null then (` + refs.LegionManagedIssueSQL(`
+		select i.key, holder.sessions,
+		       case when cardinality(holder.sessions) = 0 then (` + refs.LegionManagedIssueSQL(`
 		         select i.key, i.parent_key, i.labels, i.project_key, 0 as depth
-		       `) + `) else false end,
-		       exists (select 1 from artifacts a where a.issue_key = i.key and a.is_primary)
+		       `) + `) else false end
 		from issues i
-		left join lateral (` + selectIssueArchitect + `i.key` + eligibleIssueArchitect + `
+		cross join lateral (select array(` + selectIssueArchitect + `i.key` + eligibleIssueArchitect + `
 			order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
-			limit 1
-		) holder on true
+		) as sessions) holder
 		where i.key = any($1::text[])
 	`
 
@@ -88,8 +85,13 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 	}
 	byIssue := make(map[string]architectRoute, len(issueKeys))
 	var issue string
-	var route architectRoute
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.managed, &route.primary}, func() error {
+	var sessions []string
+	var managed bool
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &sessions, &managed}, func() error {
+		route := architectRoute{managed: managed}
+		if len(sessions) != 0 {
+			route.session, route.alternates = sessions[0], slices.Clone(sessions[1:])
+		}
 		byIssue[issue] = route
 		return nil
 	}); err != nil {
@@ -145,10 +147,17 @@ func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(
 			return !entry.registeredService && ((privateParent && !slices.Contains(entry.projects, parent)) ||
 				(privateChild && !slices.Contains(entry.projects, scope.childProject)))
 		}
-		l.childFactReaders[scope] = childFactReaders{
-			architectOutsideScope: outsideScope(l.architects[scope.issue].session),
-			routeOutsideScope:     outsideScope(routeSession),
+		route := l.architects[scope.issue]
+		outside := make(map[string]bool)
+		if outsideScope(route.session) {
+			outside[route.session] = true
 		}
+		for _, candidate := range route.alternates {
+			if outsideScope(candidate) {
+				outside[candidate] = true
+			}
+		}
+		l.childFactReaders[scope] = childFactReaders{outsideScope: outside, routeOutsideScope: outsideScope(routeSession)}
 	}
 }
 
@@ -157,23 +166,19 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	if event.IssueKey == nil || !event.Notify {
 		return nil
 	}
-	comment := false
 	var childProject string
 	switch event.Type {
 	case "comment.created", "comment.edited", "comment.deleted":
 		if payloadString(event.Payload, "ask_id") != "" {
 			return nil
 		}
-		comment = true
 	case "artifact.human_edited":
 	case contracts.DispatchChildStatus, contracts.DispatchChildAdded, contracts.DispatchChildRemoved:
 		childProject, _ = contracts.IssueProject(payloadString(event.Payload, contracts.DispatchChildKeyField))
 	default:
 		return nil
 	}
-	replyTo := payloadString(event.Payload, "reply_to")
-	topLevelComment := comment && replyTo == ""
-	if topLevelComment && d.want != nil {
+	if d.want != nil {
 		d.want.copyPolicy = true
 	}
 	var routeSession string
@@ -190,18 +195,6 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	if err != nil {
 		return err
 	}
-	if replyTo != "" && !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
-		if _, err := uuid.Parse(replyTo); err != nil {
-			return nil
-		}
-		root, err := look.rootComment(replyTo)
-		if err != nil {
-			return err
-		}
-		if !root.document {
-			return nil
-		}
-	}
 	switch {
 	case route.session == "":
 		if route.managed || item.architectOnly {
@@ -213,12 +206,14 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		d.awaitingArchitect = architectScopePending
 		subject := contracts.LegacyAgentSubject(route.session)
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.subject == subject })
-	case topLevelComment && !d.allowsRoutineSession(route.session):
+	case !d.allowsRoutineSession(route.session):
 		if d.copyErr == nil {
 			d.awaitingArchitect = architectControllerPending
 		}
 	default:
-		d.addDirectSession(route.session, "publish issue architect notice to", route.session)
+		if dest := d.addDirectSession(route.session, "publish issue architect notice to", route.session, true); dest != nil {
+			dest.architectNotice = true
+		}
 	}
 	return nil
 }

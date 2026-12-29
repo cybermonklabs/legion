@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -340,6 +342,212 @@ func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
 	}
 	if copies != 1 || publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatalf("successor got %d copies of work comment %d, want one and publication settled", copies, event.ID)
+	}
+}
+
+func TestAWorkReplyReachesItsArchitectWhenTheOldRouteNamesAController(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue, architect = "TT-1", "ses_work_reply_architect"
+	entry := roleresolution.SessionEntry{SelfSubscribed: true}
+	rig.claim(t, feedRole, feedHolder, entry)
+	rig.claim(t, "work-architect", architect, entry)
+	controller := rig.receiver(t, feedHolder)
+	receiver := rig.receiver(t, architect)
+	seedIssue(t, rig.database, issue, new("role:"+feedRole))
+	if _, err := rig.database.Pool.Exec(ctx, `insert into issue_role_session_holders
+		(issue_key, role, session, claim, daemon_proven) values ($1, 'architect', $2, 'work-architect', true)`,
+		issue, architect); err != nil {
+		t.Fatal(err)
+	}
+	author := model.Actor{Kind: "user", ID: "alice"}
+	root := seedThreadComment(t, rig.database, issue, "", author, nil)
+	reply := seedThreadComment(t, rig.database, issue, "", author, &root)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: author, Notify: true,
+		Payload: map[string]any{"id": reply, "reply_to": root, "body": "The pipeline finished staging."},
+	})
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
+		t.Errorf("controller got %d automatic replies, want zero", len(got))
+	}
+	if got := receiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) {
+		t.Fatalf("architect got %d copies of unanchored work reply %d, want one", len(got), event.ID)
+	}
+}
+
+type publisherBeforeWindow struct {
+	Publisher
+	beforeWindow func()
+}
+
+func (p publisherBeforeWindow) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	p.beforeWindow()
+	return p.Publisher.WindowUntil(deadline)
+}
+
+func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue = "TT-1"
+	entry := roleresolution.SessionEntry{SelfSubscribed: true}
+	recipient := rig.receiver(t, feedHolder)
+	seedIssue(t, rig.database, issue, new("session:"+feedHolder))
+	parent := seedMessage(t, rig.database, issue, model.Actor{Kind: "session", ID: feedHolder}, "The original message", nil)
+	person := model.Actor{Kind: "user", ID: "alice"}
+	reply := seedMessage(t, rig.database, issue, person, "Here is the answer", &parent)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "message.created", Actor: person, Notify: true,
+		Payload: map[string]any{"id": reply, "in_reply_to": parent},
+	})
+	deps := rig.deps()
+	claimed := false
+	deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+		if !claimed {
+			rig.claim(t, feedRole, feedHolder, entry)
+			claimed = true
+		}
+	}}
+	holding(t, deps).scan(ctx, unfenced{})
+	if !claimed {
+		t.Fatal("the recipient did not take the controller role before the publish window")
+	}
+	if got := recipient.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) {
+		t.Fatalf("the newly claimed controller received %v, want its addressed reply %d once", got, event.ID)
+	}
+}
+
+func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBeforePublish(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue = "TT-1"
+	seedIssue(t, rig.database, issue, nil)
+	recipient := rig.receiver(t, feedHolder)
+	author := model.Actor{Kind: "session", ID: feedHolder}
+	answerer := model.Actor{Kind: "session", ID: "ses_comment_answerer"}
+	question := seedComment(t, rig.database, issue, author, "Can the change ship?", nil)
+	reply := seedComment(t, rig.database, issue, answerer, "The change can ship.", &question)
+	answer := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.answered", Actor: answerer, Notify: false,
+		Payload: map[string]any{"id": reply, "reply_to": question, "answers": question, "body": "The change can ship."},
+	})
+	deps := rig.deps()
+	selected, err := SelectWriteDestinations(ctx, deps, []int64{answer.ID})
+	if err != nil || len(selected) != 1 || len(selected[0].Items) != 0 {
+		t.Fatalf("write selection before the first controller claim = %+v (%v), want no session or role route", selected, err)
+	}
+	claimed := false
+	deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+		if !claimed {
+			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+			claimed = true
+		}
+	}}
+
+	holding(t, deps).scan(ctx, unfenced{})
+	if !claimed || publishedAt(t, rig.database, answer.ID) == nil {
+		t.Fatalf("controller claimed before the send = %t, want a claim and a settled answer", claimed)
+	}
+	if got := recipient.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(answer.ID) {
+		t.Fatalf("the newly claimed controller received %v, want its explicitly addressed comment answer %d once", got, answer.ID)
+	}
+}
+
+func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, kind     string
+		late           bool
+		otherArchitect bool
+	}{
+		{name: "child status", kind: contracts.DispatchChildStatus},
+		{name: "human document edit", kind: "artifact.human_edited"},
+		{name: "claim after direct destinations were chosen", kind: "artifact.human_edited", late: true},
+		{name: "ordinary route claims after planning", kind: "artifact.human_edited", late: true, otherArchitect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			ctx := t.Context()
+			const issue, successor = "TT-1", "ses_fact_architect_successor"
+			entry := roleresolution.SessionEntry{SelfSubscribed: true}
+			var route *string
+			if tc.late {
+				rig.claim(t, "work-architect", feedHolder, entry)
+				route = new("session:" + feedHolder)
+			} else {
+				rig.claim(t, feedRole, feedHolder, entry)
+			}
+			controller := rig.receiver(t, feedHolder)
+			architect := rig.receiver(t, successor)
+			seedIssue(t, rig.database, issue, route)
+			architectSession := feedHolder
+			if tc.otherArchitect {
+				architectSession = successor
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `insert into issue_role_session_holders
+				(issue_key, role, session, claim, daemon_proven) values ($1, 'architect', $2, 'work-architect', true)`,
+				issue, architectSession); err != nil {
+				t.Fatal(err)
+			}
+			author := model.Actor{Kind: "user", ID: "alice"}
+			var payload map[string]any
+			if tc.kind == contracts.DispatchChildStatus {
+				if _, err := rig.database.Pool.Exec(ctx, `insert into issues
+					(key, project_key, number, title, created_by, rank, parent_key)
+					values ('TT-2', 'TT', 2, 'Child project work', '{"kind":"user","id":"alice"}', 'X', $1)`,
+					issue); err != nil {
+					t.Fatal(err)
+				}
+				payload = map[string]any{contracts.DispatchChildKeyField: "TT-2", "from": "todo", "to": "in_progress"}
+			} else {
+				payload = map[string]any{"artifact_id": seedDocument(t, rig.database, new(issue), "notes", author)}
+			}
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: tc.kind, Actor: author, Notify: true, Payload: payload,
+			})
+
+			deps := rig.deps()
+			claimed := !tc.late
+			if tc.late {
+				deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+					if !claimed {
+						rig.claim(t, feedRole, feedHolder, entry)
+						claimed = true
+					}
+				}}
+			}
+			outbox := holding(t, deps)
+			outbox.scan(ctx, unfenced{})
+			if !claimed {
+				t.Fatal("the holder did not take the controller role before the publish window opened")
+			}
+			if got := controller.receivedNow(t, rig.client); len(got) != 0 {
+				t.Fatalf("controller got %d automatic copies of %s %d, want zero", len(got), tc.kind, event.ID)
+			}
+			if tc.otherArchitect {
+				if got := architect.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) || publishedAt(t, rig.database, event.ID) == nil {
+					t.Fatalf("eligible architect got %v, want one copy of %s %d and a settled event", got, tc.kind, event.ID)
+				}
+				return
+			}
+			owed, _, attempts, _ := eventRecord(t, rig.database, event.ID)
+			if !slices.Equal(owed, []string{model.OwedIssueArchitect}) || attempts != 0 || publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatalf("fact owes %v after %d failures, want unpublished and waiting only for the issue architect", owed, attempts)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `update issue_role_session_holders set session = $2
+				where issue_key = $1 and role = 'architect'`, issue, successor); err != nil {
+				t.Fatal(err)
+			}
+			dueNow(t, rig.database, event.ID)
+			outbox.scan(ctx, unfenced{})
+			if got := architect.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) || publishedAt(t, rig.database, event.ID) == nil {
+				t.Fatalf("successor got %v, want one copy of %s %d and a settled event", got, tc.kind, event.ID)
+			}
+		})
 	}
 }
 

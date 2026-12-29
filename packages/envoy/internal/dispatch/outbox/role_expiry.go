@@ -166,7 +166,8 @@ type expiredCopy struct {
 	failures  int
 	claim     time.Time
 
-	controllerFeed bool
+	controllerFeed            bool
+	deferredForOrdinaryHolder bool
 }
 
 type expiryRecord struct {
@@ -235,8 +236,30 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
-	sendStandIn := func(keep *sentKeep) {
+	maySend := func(keep sentKeep) bool {
+		held, forward := keep.held, keep.forward
+		if held.deferredForOrdinaryHolder && forward.keptFor != "" {
+			release(held, keptExpiryReadEvery)
+			return false
+		}
+		suppressed, err := routineRoleCopyToController(ctx, deps, held.role, forward.holder, keep.item)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch outbox: could not check the recipient of an expired role copy", "event_id", held.eventID, "role", held.role, "error", err)
+			fail(held)
+		case suppressed:
+			release(held, keptExpiryReadEvery)
+		default:
+			return true
+		}
+		return false
+	}
+	sendStandIn := func(keep *sentKeep) bool {
+		if !maySend(*keep) {
+			return false
+		}
 		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
+		return true
 	}
 	var sent []sentKeep
 	for _, held := range claimed {
@@ -265,34 +288,30 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := eventRoleForward(event.event.Type, held.role, event.item, roleResolution{resolution: resolution, err: err, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
-		switch {
-		case forward.skip != "":
-			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
-		case forward.err != nil:
+		if forward.err != nil {
 			deps.countRoleForwardHeld(forward.heldState)
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
-		default:
-			suppressed, err := routineRoleCopyToController(ctx, deps, held.role, forward.holder, event.item)
-			switch {
-			case err != nil:
-				slog.Warn("dispatch outbox: could not check the recipient of an expired role copy", "event_id", held.eventID, "role", held.role, "error", err)
-				fail(held)
-				continue
-			case suppressed:
-				records = append(records, expiryRecord{held: held, outcome: expirySkipped})
-				continue
-			}
-			keep := sentKeep{held: held, item: event.item, forward: forward}
-			var refusal error
-			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
-				judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
-				// Sent before the next event, so that the role reads its events in order.
-				sendStandIn(&keep)
-			}
-			sent = append(sent, keep)
+			continue
 		}
+		keep := sentKeep{held: held, item: event.item, forward: forward}
+		if (forward.skip == "" || held.deferredForOrdinaryHolder) && !maySend(keep) {
+			continue
+		}
+		if forward.skip != "" {
+			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+			continue
+		}
+		var refusal error
+		if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
+			judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
+			// Sent before the next event, so that the role reads its events in order.
+			if !sendStandIn(&keep) {
+				continue
+			}
+		}
+		sent = append(sent, keep)
 	}
 	for _, item := range sent {
 		attrs := attrsOf(item.held)
@@ -300,7 +319,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		var verdict sendVerdict
 		if !item.standIn {
 			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused {
-				sendStandIn(&item)
+				if !sendStandIn(&item) {
+					continue
+				}
 				err = awaitAnswer(ctx, item.answer)
 			}
 		}
@@ -379,18 +400,18 @@ const expiryClaimQuery = `
 				select pending.event_id, pending.role, pending.keep_attempt from outbox_role_copy_expiries pending
 				where pending.settled_at is null and (pending.next_attempt_at is null or pending.next_attempt_at <= now())
 				  and exists (select 1 from duty_holds where name = $3 and holder = $4 and expires_at > now())
-				  and not exists (
+				  and (pending.deferred_for_ordinary_holder or not exists (
 					select 1 from outbox_role_copy_expiries ended
 					where ended.event_id = pending.event_id and ended.role = pending.role and ended.outcome = $5
-				  )
+				  ))
 				order by pending.received_at
 				limit $1
 				for update of pending skip locked
 			)
-			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, attempt_count, next_attempt_at, received_at
+			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, attempt_count, next_attempt_at, received_at, deferred_for_ordinary_holder
 		)
 		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.attempt_count, c.next_attempt_at,
-			coalesce(e.type = '` + model.ControllerFeedEventType + `', false)
+			coalesce(e.type = '` + model.ControllerFeedEventType + `', false), c.deferred_for_ordinary_holder
 		from claimed c left join events e on e.id = c.event_id
 		order by c.received_at, c.copy_sequence
 	`
@@ -406,7 +427,7 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 		var held expiredCopy
 		var sequence int64
 		if err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey,
-			&held.failures, &held.claim, &held.controllerFeed); err != nil {
+			&held.failures, &held.claim, &held.controllerFeed, &held.deferredForOrdinaryHolder); err != nil {
 			return expiredCopy{}, err
 		}
 		held.sequence = uint64(sequence)

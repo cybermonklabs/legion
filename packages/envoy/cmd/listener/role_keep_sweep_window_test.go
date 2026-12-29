@@ -335,7 +335,7 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"no message stands at its sequence", bus.KeptPosition{Sequence: second + 1, Stored: stands.Time}, first},
 	} {
 		harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{
-			lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {{KeptPosition: row.walked}}}},
+			lanes:  map[string]map[keptLane][]walkedKeptCopy{lane.role: {lane: {{KeptPosition: row.walked}}}},
 			end:    bus.KeptPosition{Sequence: second, Stored: stands.Time},
 			leader: leader,
 		})

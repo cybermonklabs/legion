@@ -27,13 +27,16 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject          string
-	label            string
-	id               string
-	role             string
-	forward          *roleForward
-	envelope         *contracts.Envelope
-	coalescedSubject string
+	subject                string
+	label                  string
+	id                     string
+	role                   string
+	forward                *roleForward
+	envelope               *contracts.Envelope
+	coalescedSubject       string
+	routineSession         string
+	architectNotice        bool
+	controllerReplySession string
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
@@ -620,30 +623,49 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
 		// NATS refused carries the key the copy carried and asks the attempts no second time.
+		var copyDecision sendState
+		var copyErr error
 		if (send.dest.postIntentComment != "" || send.dest.messageReplyID != "") && !send.intentDecided {
-			decided, err := decideIntentCopy(ctx, deps, send)
-			switch {
-			case err != nil:
-				send.answer = failedAnswer(err)
-				inflight = append(inflight, c)
-				return
-			case decided != unsent:
-				// Sent to nobody: the mention delivered this comment to that session (skipped),
-				// or one is still being sent to it and this copy waits for its outcome, which
-				// settles the event blocked rather than backed off (waiting, settleEvent). The
-				// state is settled here, and the answer only carries the send to settle, which
-				// leaves it as it is (sendChains' settle).
-				send.state = decided
-				send.answer = failedAnswer(nil)
-				inflight = append(inflight, c)
-				return
+			copyDecision, copyErr = decideIntentCopy(ctx, deps, send)
+		}
+		if sessionID := send.dest.controllerReplySession; sessionID != "" && copyDecision != skipped {
+			controllers := readControllerRecipients(ctx, deps)
+			if controllers.unread != nil {
+				copyErr = controllers.unread
+			} else if _, controller := controllers.holders[sessionID]; !controller {
+				copyDecision, copyErr = skipped, nil
 			}
+		}
+		switch {
+		case copyErr != nil:
+			send.answer = failedAnswer(copyErr)
+			inflight = append(inflight, c)
+			return
+		case copyDecision != unsent:
+			send.state = copyDecision
+			send.answer = failedAnswer(nil)
+			inflight = append(inflight, c)
+			return
 		}
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
+			if sessionID := send.dest.routineSession; sessionID != "" && send.intentKey == "" {
+				controllers := readControllerRecipients(ctx, deps)
+				if controllers.unread != nil {
+					send.answer = failedAnswer(controllers.unread)
+					break
+				}
+				if _, controller := controllers.holders[sessionID]; controller {
+					if send.dest.architectNotice {
+						send.event.awaitingArchitect = architectControllerPending
+					}
+					send.state, send.answer = skipped, failedAnswer(nil)
+					break
+				}
+			}
 			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)

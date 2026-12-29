@@ -140,10 +140,12 @@ func commentReplySessions(event model.Event, look lookup) (root, answered string
 	return root, answered, err
 }
 
+type lateControllerReply struct {
+	session       string
+	followsThread bool
+}
+
 func addControllerReply(event model.Event, look lookup, d *destinations) error {
-	if d.want == nil && len(d.holders) == 0 && d.unread == nil {
-		return nil
-	}
 	var root, addressed string
 	var leave threadLeave
 	switch event.Type {
@@ -206,9 +208,18 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		return nil
 	}
 	added := len(d.list)
-	for _, recipient := range [2]string{root, addressed} {
-		if (recipient == addressed || leave.keeps(recipient)) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) && d.addressedController(recipient) {
-			d.addDirectSession(recipient, "publish addressed reply to", recipient)
+	for index, recipient := range [2]string{root, addressed} {
+		if recipient == "" || (recipient != addressed && !leave.keeps(recipient)) || event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) {
+			continue
+		}
+		d.addressedReplies[index] = recipient
+		if d.addressedController(recipient) {
+			d.addDirectSession(recipient, "publish addressed reply to", recipient, false)
+		} else {
+			d.lateControllerReplies[index] = lateControllerReply{
+				session:       recipient,
+				followsThread: event.Type == "comment.created" && recipient == root && !leave.left[root],
+			}
 		}
 	}
 	if event.Type == "comment.created" && root != "" && !leave.left[root] {
@@ -217,6 +228,20 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		}
 	}
 	return nil
+}
+
+func (d *destinations) addLateControllerReplies() {
+	for _, reply := range d.lateControllerReplies {
+		if !native.ValidSubjectToken(reply.session) {
+			continue
+		}
+		if _, selected := d.seen[contracts.LegacyAgentSubject(reply.session)]; selected {
+			continue
+		}
+		dest := d.addDirectSession(reply.session, "publish addressed reply to", reply.session, false)
+		dest.controllerReplySession = reply.session
+		dest.followsThread = reply.followsThread
+	}
 }
 
 func (d *destinations) dedupeControllerAnswer(item *batchEvent) {

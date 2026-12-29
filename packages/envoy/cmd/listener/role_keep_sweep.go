@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"time"
 
@@ -111,12 +110,12 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		lanes := walk.lanes[role]
 		var left []keptLane
-		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
-			lane := keptLane{role: role, keepFor: keepFor}
-			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
+		for lane, copies := range lanes {
+			if laneHasCopiesLeft(ctx, cfg, lane, copies, &hold) {
 				left = append(left, lane)
 			}
 		}
+		slices.SortFunc(left, func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
 		records, takenRole := taken[role]
 		if !takenRole && len(left) == 0 {
 			<-sweep.slots
@@ -173,7 +172,7 @@ type walkedKeptCopy struct {
 }
 
 type keptCopyWalk struct {
-	lanes  map[string]map[time.Duration][]walkedKeptCopy
+	lanes  map[string]map[keptLane][]walkedKeptCopy
 	copies int
 	last   walkedKeptCopy
 	end    bus.KeptPosition
@@ -202,14 +201,14 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64, end bu
 		walk.last = walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}, window: keptCopyWindow(stored)}
 		walk.copies++
 		if walk.lanes == nil {
-			walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)
+			walk.lanes = make(map[string]map[keptLane][]walkedKeptCopy)
 		}
 		lanes := walk.lanes[lane.role]
 		if lanes == nil {
-			lanes = make(map[time.Duration][]walkedKeptCopy)
+			lanes = make(map[keptLane][]walkedKeptCopy)
 			walk.lanes[lane.role] = lanes
 		}
-		lanes[lane.keepFor] = append(lanes[lane.keepFor], walk.last)
+		lanes[lane] = append(lanes[lane], walk.last)
 	}
 	walk.end = end
 	return walk, nil
@@ -240,7 +239,7 @@ func (w *keptCopyWalk) leads(ctx context.Context, client *bus.Client) bool {
 
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	if walk := cfg.roleKeepDrains.walked.Load(); walk != nil {
-		copies := walk.lanes[lane.role][lane.keepFor]
+		copies := walk.lanes[lane.role][lane]
 		next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.Sequence > after })
 		owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
 		switch {

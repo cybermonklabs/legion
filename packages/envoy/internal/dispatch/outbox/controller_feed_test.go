@@ -535,7 +535,7 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
 }
 
-func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
+func TestARecordedControllerFeedExpirySurvivesRepeatedNoticesAndLossOfTheKeptCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newRoleRig(t)

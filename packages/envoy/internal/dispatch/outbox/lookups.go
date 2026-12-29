@@ -171,8 +171,7 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
 type threadRoot struct {
-	author   json.RawMessage
-	document bool
+	author json.RawMessage
 }
 
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
@@ -279,7 +278,16 @@ func (l *lookups) issueArchitect(issueKey, childProject, _ string) (architectRou
 	}
 	route := l.architects[issueKey]
 	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
-	route.scopePending = readers.architectOutsideScope
+	_, controller := l.holders[route.session]
+	if controller || readers.outsideScope[route.session] {
+		for _, candidate := range route.alternates {
+			if _, controller := l.holders[candidate]; !controller && !readers.outsideScope[candidate] {
+				route.session = candidate
+				break
+			}
+		}
+	}
+	route.scopePending = readers.outsideScope[route.session]
 	route.routeOutsideScope = readers.routeOutsideScope
 	return route, l.failed["architect:"+issueKey]
 }
@@ -565,17 +573,14 @@ func loadRootComments(ctx context.Context, db store.Queryer, ids []string) (map[
 	}
 	rows, err := db.Query(ctx, `
 		with recursive chain as (
-			select id as start, id, reply_to, author, anchor, artifact_id, 0 as depth
+			select id as start, id, reply_to, author, 0 as depth
 			from comments where id = any($1::text[]::uuid[])
 			union
-			select h.start, c.id, c.reply_to, c.author, c.anchor, c.artifact_id, h.depth + 1
+			select h.start, c.id, c.reply_to, c.author, h.depth + 1
 			from comments c join chain h on c.id = h.reply_to
 			where h.depth < $2
 		)
-		select start::text, author, exists (
-			select 1 from artifacts a
-			where a.id = coalesce((chain.anchor->>'artifact_id')::uuid, chain.artifact_id) and a.kind = 'doc'
-		)
+		select start::text, author
 		from chain
 		where reply_to is null
 		order by start, depth
@@ -586,10 +591,9 @@ func loadRootComments(ctx context.Context, db store.Queryer, ids []string) (map[
 	roots := make(map[string]threadRoot, len(ids))
 	var start string
 	var author []byte
-	var document bool
-	_, err = pgx.ForEachRow(rows, []any{&start, &author, &document}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&start, &author}, func() error {
 		if _, ok := roots[start]; !ok {
-			roots[start] = threadRoot{author: slices.Clone(author), document: document}
+			roots[start] = threadRoot{author: slices.Clone(author)}
 		}
 		return nil
 	})

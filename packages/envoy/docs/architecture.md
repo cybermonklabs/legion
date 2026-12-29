@@ -2610,9 +2610,12 @@ event id, the role, the attempt the copy was kept for, its dedupe key, its strea
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
-`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
-names no reason: it keeps the event again, or ends it at its third keep and says so in a comment. The walk
-stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
+`envoy_role_kept_expiry_notices_total`. A routine Dispatch copy that waits for an eligible
+ordinary holder lives on `notifications.envoy.kept.for.ordinary.role.<role>` until delivery or
+expiry. Its expiry notice carries `deferred_for_ordinary_holder` and the original copy's
+sequence, attempt, and dedupe key. The notice's message ID ends in `.deferred` so the broker
+accepts it even if it already stored a plain notice for that same copy. The walk
+stores an expiry notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
 above) and that the publish route kept, at the same two ends. Its source
 event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event. The walk
 judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time
@@ -2663,7 +2666,8 @@ this assumes it has no per-subject limit, which would remove older messages mid-
 passed-over notice writes no row, so nothing is kept again and no comment is written.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
-logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row
+logged), so repeated notices for the same sequence share one row. A deferred notice can reopen
+the matching plain expiry that was settled as undelivered. A notice writes no row
 either where an earlier expiry of the event under the same dedupe key is settled `forwarded` or
 `skipped`: the role is owed the event no more, and the notice is of a keep that the stream stored while
 its answer to the outbox was lost. It then keeps the
@@ -2680,19 +2684,23 @@ waits in the same way.
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
-place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
-outbox stops and writes one comment that names the event, the role, when the event was first kept,
+place, before the next event (`refusedAtOnce`). A stand-in for routine work checks the holder's
+eligibility again. After the third ordinary keep (`maxRoleKeeps`) has expired, the outbox stops
+and writes one comment that names the event, the role, when the event was first kept,
 when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`). Where the last notice carries
 `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
 does not know (`rolesend.MayHaveArrived`). The comment is on the event's issue, on the issue of the
-document the event is about, or on the project document. Its author is a system actor, so it wakes
-no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
-the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
-bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep
-is settled, and its one comment is written, so nothing keeps it again. A copy
-that cannot be kept again ends nothing while another copy of the event carries its delivery on,
-that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after
-this one was recorded; its row is settled `carried`, and nothing else is written. An event whose
+document the event is about, or on the project document. Its system author wakes no route and
+reaches no role.
+
+An expired controller feed or a copy marked as deferred for an ordinary holder stays pending
+beyond the ordinary cap. A deferred expiry waits through a vacancy or a controller's claim
+without starting a new keep.
+
+If NATS refuses a stand-in for good and no other copy carries the delivery, the outbox ends the
+delivery and writes one comment that gives the refusal. While another expiry of the event is
+still pending or was kept, forwarded or skipped after this one was recorded, the refused copy
+is settled `carried` without a comment. An event whose
 project document is deleted, an event of a project alone and an event whose row is gone have nowhere
 to take a comment: each ends with one Error line. Only the publisher hold's holder records a notice
 or claims an expiry.

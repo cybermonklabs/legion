@@ -454,21 +454,39 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
-	var repeat, ended, over bool
+	deferred := notice.DeferredForOrdinaryHolder && !controllerFeed
+	var repeat, ended, over, waitingForOrdinaryHolder bool
 	var attempt int
 	if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(copy_sequence = $3), false), coalesce(bool_or(outcome = $4), false),
-		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1
+		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1,
+		       coalesce(bool_or(deferred_for_ordinary_holder and settled_at is null), false)
 		from outbox_role_copy_expiries where event_id = $1 and role = $2
 	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered, []string{expiryForwarded, expirySkipped}, notice.DedupeKey).
-		Scan(&repeat, &ended, &over, &attempt); err != nil {
+		Scan(&repeat, &ended, &over, &attempt, &waitingForOrdinaryHolder); err != nil {
 		return nil, err
 	}
 	if repeat {
+		if deferred && !over {
+			tag, err := tx.Exec(ctx, `
+				update outbox_role_copy_expiries set deferred_for_ordinary_holder = true,
+					settled_at = null, outcome = null,
+					next_attempt_at = case when outcome = $5 then null else next_attempt_at end
+				where event_id = $1 and role = $2 and copy_sequence = $3 and dedupe_key = $4
+				  and not deferred_for_ordinary_holder and (settled_at is null or outcome = $5)
+			`, eventID, notice.Role, int64(notice.Sequence), notice.DedupeKey, expiryUndelivered)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() > 0 {
+				slog.Info("dispatch outbox: an expiry notice identifies a recorded copy as still owed to the next ordinary holder", attempts)
+				return nil, nil
+			}
+		}
 		slog.Info("dispatch outbox: an expiry notice repeats one already recorded", attempts)
 		return nil, nil
 	}
-	if ended {
+	if ended && !deferred {
 		slog.Info("dispatch outbox: an expiry notice names an event already recorded undelivered to the role; nothing is kept again", attempts)
 		return nil, nil
 	}
@@ -478,20 +496,33 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		slog.Info("dispatch outbox: an expiry notice names a copy of an event the role is owed no more: it was forwarded to the holder or skipped; nothing is kept again", attempts)
 		return nil, nil
 	}
-	undelivered := !controllerFeed && attempt >= maxRoleKeeps
+	outcome := ""
+	if !controllerFeed && !deferred && attempt >= maxRoleKeeps {
+		outcome = expiryUndelivered
+		if waitingForOrdinaryHolder {
+			outcome = expiryCarried
+		}
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
-			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-		values ($1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end)
+			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome, deferred_for_ordinary_holder)
+		values ($1, $2, $3, $4, $5, $6, $7, case when $8 <> '' then now() end, nullif($8, ''), $9)
 		on conflict (event_id, role, keep_attempt) do nothing
-	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered)
+	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, outcome, deferred)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, nil
 	}
-	if !undelivered {
+	switch {
+	case deferred:
+		slog.Info("dispatch outbox: an expired copy remains owed to the next ordinary holder", attempts)
+		return nil, nil
+	case outcome == expiryCarried:
+		slog.Info("dispatch outbox: a copy reached the keep limit; a deferred copy still carries its delivery to the role", attempts)
+		return nil, nil
+	case outcome == "":
 		slog.Info("dispatch outbox: a kept copy's hour ended with no session taking it; the event is kept again",
 			attempts, "keeps", attempt, "next_attempt", attempt+1)
 		return nil, nil

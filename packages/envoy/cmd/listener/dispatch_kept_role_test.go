@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -83,7 +85,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	runOutboxWithRoleWake(t, harness, database, broker, publisher, intents, true)
 }
 
-func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) {
+func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) func() {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	var claims roles.ClaimStore = holders
@@ -99,10 +101,12 @@ func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, databa
 		}).Run(ctx)
 		close(stopped)
 	}()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		testwait.Receive(t, "Dispatch's outbox to stop", stopped)
 	})
+	t.Cleanup(stop)
+	return stop
 }
 
 func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64) *time.Time {
@@ -227,6 +231,400 @@ func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 	})
 	if got, want := lane.keys(), []string{fmt.Sprintf("%sdispatch-%d", roleForwardDedupePrefix, first.ID)}; !slices.Equal(got, want) {
 		t.Fatalf("kept copies forwarded before and after the controller claim = %v, want %v", got, want)
+	}
+}
+
+func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sourceEventID, answerID  string
+		authoredByHolder, seenByHolder bool
+	}{
+		{name: "outbox event", sourceEventID: "41", answerID: "42"},
+		{name: "legacy event", sourceEventID: "legacy-tt-1-message", answerID: "legacy-tt-1-answer"},
+		{name: "controller authored it", sourceEventID: "41", answerID: "42", authoredByHolder: true},
+		{name: "controller already saw it", sourceEventID: "41", answerID: "42", seenByHolder: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHourRig(t)
+			listener := rig.listeners[0]
+			const role, dual, ordinary = "kept-reviewer", "ses_kept_dual", "ses_kept_ordinary"
+			const secondDual = "ses_kept_second_dual"
+			topic := contracts.RoleTopicPrefix + role
+			routine := listenerTestEnvelope(topic, "dispatch-"+tc.sourceEventID)
+			routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", tc.sourceEventID
+			routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
+			if tc.authoredByHolder {
+				routine.SourceSession = dual
+			}
+			if tc.seenByHolder {
+				listener.cfg.dedupeCache.Record(bus.MsgIDKey(routine), dual)
+			}
+			held := rig.keep(role, routine)
+
+			answer := listenerTestEnvelope(topic, "dispatch-"+tc.answerID)
+			answer.EventID, answer.Source, answer.SourceEventID = answer.DedupeKey, "dispatch", tc.answerID
+			answer.Payload = `{"id":42,"issue_key":"TT-1","project":"TT","type":"ask.answered","payload":{"named_targets":["role:kept-reviewer"]}}`
+			rig.keep(role, answer)
+			post := rig.keptForDispatch(listener, role, "btw").item
+
+			entry := liveRoleActEntry
+			entry.Capabilities = []string{"btw"}
+			rig.claim(listener, dual, contracts.ControllerRoleToken("tt"), entry)
+			rig.claim(listener, dual, role, entry)
+			rig.settle(role)
+
+			var dualIDs []string
+			for _, delivered := range rig.envelopesOn(contracts.LegacyAgentSubject(dual)) {
+				dualIDs = append(dualIDs, delivered.EventID)
+			}
+			slices.Sort(dualIDs)
+			want := []string{answer.EventID, post.EventID}
+			slices.Sort(want)
+			if !slices.Equal(dualIDs, want) {
+				t.Errorf("dual-role holder received %v, want the named answer and post %v", dualIDs, want)
+			}
+			dualCursor := rig.cursor(role)
+			deferredSubject := bus.KeptRoleOrdinarySubject(role)
+			before := rig.stored(deferredSubject)
+			if len(before) != 1 || before[0].Keep.Since.UnixMilli() != held.stored.UnixMilli() {
+				t.Fatalf("deferred lane after the first claim = %+v, want one copy retaining store time %s", before, held.stored)
+			}
+			moves := rig.lines("listener parked a routine role copy for an eligible holder", map[string]any{
+				"role": role, "session_id": dual, "event_id": routine.EventID,
+				"sequence": float64(held.sequence), "parked_message_id": before[0].MsgID,
+			})
+			if len(moves) != 1 {
+				t.Fatalf("parked copy %d (%s) has %d matching move records, want one", held.sequence, before[0].MsgID, len(moves))
+			}
+			otherListener := rig.listeners[1]
+			rig.claim(otherListener, secondDual, contracts.ControllerRoleToken("zz"), entry)
+			rig.claim(otherListener, secondDual, role, entry)
+			rig.settle(role)
+			if after := rig.stored(deferredSubject); len(after) != 1 || after[0].Sequence != before[0].Sequence {
+				t.Fatalf("second dual-role claim changed the deferred lane from %+v to %+v", before, after)
+			}
+			for _, delivered := range rig.envelopesOn(contracts.LegacyAgentSubject(secondDual)) {
+				if delivered.EventID == routine.EventID {
+					t.Errorf("second dual-role holder received the withheld routine notice %s", routine.EventID)
+				}
+			}
+
+			newer := routine
+			newer.EventID, newer.SourceEventID, newer.DedupeKey = "dispatch-43", "43", "dispatch-43"
+			rig.keep(role, newer)
+
+			rig.claim(otherListener, ordinary, role, liveRoleActEntry)
+			rig.settle(role)
+
+			var routineIDs []string
+			for _, delivered := range rig.envelopesOn(contracts.LegacyAgentSubject(ordinary)) {
+				switch delivered.EventID {
+				case routine.EventID:
+					routineIDs = append(routineIDs, delivered.EventID)
+					if delivered.SourceEventID != routine.SourceEventID || delivered.Payload != routine.Payload || delivered.DedupeKey != roleForwardDedupePrefix+routine.DedupeKey {
+						t.Errorf("ordinary holder's copy = %+v, want the original notice %+v under its forward key", delivered, routine)
+					}
+				case newer.EventID:
+					routineIDs = append(routineIDs, delivered.EventID)
+				}
+			}
+			if want := []string{routine.EventID, newer.EventID}; !slices.Equal(routineIDs, want) {
+				t.Errorf("ordinary holder received %v, want %v in order (original sequence %d, cursor after dual-role drain %d)", routineIDs, want, held.sequence, dualCursor.Kept)
+			}
+		})
+	}
+}
+
+func TestADeferredRoutineNoticeWaitsWhenItsHolderClaimsControllerAtCursorAck(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	first, candidate := rig.listeners[0], rig.listeners[1]
+	const role, dual, holder, successor = "kept-reviewer", "ses_kept_dual", "ses_kept_candidate", "ses_kept_successor"
+	controller := contracts.ControllerRoleToken("zz")
+	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
+	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
+	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
+	rig.keep(role, routine)
+	rig.claim(first, dual, contracts.ControllerRoleToken("tt"), liveRoleActEntry)
+	rig.claim(first, dual, role, liveRoleActEntry)
+	rig.settle(role)
+
+	deferred := rig.stored(bus.KeptRoleOrdinarySubject(role))
+	if len(deferred) != 1 {
+		t.Fatalf("dual-role holder left %d deferred copies, want 1", len(deferred))
+	}
+	sequence := deferred[0].Sequence
+	cursorSubject := bus.KeptRoleOrdinaryCursorSubject(role)
+	client := candidate.harness.client
+	previous := bus.KeptRoleCursor{ForwardUnconfirmed: sequence}
+	body, err := json.Marshal(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishCursorAt(rig.ctx, cursorSubject, body, 0); err != nil {
+		t.Fatalf("store earlier unconfirmed forward: %v", err)
+	}
+
+	var acquire sync.Once
+	acquired := make(chan error, 1)
+	candidate.cfg.takeoverFaults.set.Store(&takeoverFaultSet{keptCursorAnswered: func(gotRole string) {
+		if gotRole != role {
+			return
+		}
+		acquire.Do(func() {
+			cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject)
+			if err == nil && cursor.Cursor.Claiming != sequence {
+				err = fmt.Errorf("cursor claimed %d, want deferred sequence %d", cursor.Cursor.Claiming, sequence)
+			}
+			if err == nil {
+				_, _, err = candidate.harness.registry.SetRole(holder, "test-machine", controller, false)
+			}
+			acquired <- err
+		})
+	}})
+	t.Cleanup(func() { candidate.cfg.takeoverFaults.set.Store(nil) })
+	rig.claim(candidate, holder, role, liveRoleActEntry)
+	rig.settle(role)
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatalf("acquire controller role at the deferred cursor acknowledgment: %v", err)
+		}
+	default:
+		t.Fatal("the deferred cursor acknowledgment did not acquire the controller role")
+	}
+	for _, claimedRole := range []string{role, controller} {
+		claim, err := candidate.harness.registry.RoleClaimFromLeader(rig.ctx, claimedRole)
+		if err != nil || claim.HolderSessionID != holder {
+			t.Fatalf("%s claim = %q (%v), want %q", claimedRole, claim.HolderSessionID, err, holder)
+		}
+	}
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(got) != 0 {
+		t.Fatalf("holder that acquired a controller role at the cursor acknowledgment received %d prohibited copies, want 0", len(got))
+	}
+	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || cursor.Cursor != previous {
+		t.Fatalf("deferred cursor after the ineligible holder = %+v (%v), want released claim %+v", cursor.Cursor, err, previous)
+	}
+
+	rig.claim(first, successor, role, liveRoleActEntry)
+	rig.settle(role)
+	want := bus.KeptRoleCursor{Kept: sequence}
+	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || cursor.Cursor != want {
+		t.Fatalf("deferred cursor after successor = %+v (%v), want %+v", cursor.Cursor, err, want)
+	}
+	copies := rig.envelopesOn(contracts.LegacyAgentSubject(successor))
+	if len(copies) != 1 || copies[0].EventID != routine.EventID || copies[0].Payload != routine.Payload {
+		t.Fatalf("eligible successor received %+v, want one copy of %s with its original payload", copies, routine.EventID)
+	}
+}
+
+func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	listener := rig.listeners[0]
+	const role, holder = "kept-reviewer", "ses_kept_dual"
+	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
+	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
+	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
+	keep := func(attempt int) uint64 {
+		t.Helper()
+		subject := bus.KeptRoleSubject(role)
+		msgID := bus.KeptAttemptMsgID(routine.DedupeKey, role, attempt)
+		if err := rig.client().PublishStoredAs(rig.ctx, subject, routine, msgID); err != nil {
+			t.Fatalf("keep outbox attempt %d: %v", attempt, err)
+		}
+		stored, err := rig.client().LastStoredMessage(rig.ctx, subject)
+		if err != nil || stored.MsgID != msgID {
+			t.Fatalf("read outbox attempt %d: stored message id %q (%v), want %q", attempt, stored.MsgID, err, msgID)
+		}
+		return stored.Sequence
+	}
+
+	const parkedAttempt, normalAttempt = 3, 4
+	original := keep(parkedAttempt)
+	rig.claim(listener, holder, contracts.ControllerRoleToken("tt"), liveRoleActEntry)
+	rig.claim(listener, holder, role, liveRoleActEntry)
+	rig.settle(role)
+	parked := rig.stored(bus.KeptRoleOrdinarySubject(role))
+	if len(parked) != 1 || parked[0].Sequence <= original {
+		t.Fatalf("ordinary lane holds %+v, want one parked copy after original sequence %d", parked, original)
+	}
+	normal := keep(normalAttempt)
+
+	rig.moveClock(time.Hour + time.Minute)
+	rig.sweep()
+	notices := rig.expiryNotices(role)
+	if len(notices) != 2 {
+		t.Fatalf("listener wrote %d expiry notices, want one for each outbox attempt: %+v", len(notices), notices)
+	}
+	for _, want := range []struct {
+		sequence uint64
+		attempt  int
+		deferred bool
+	}{
+		{original, parkedAttempt, true},
+		{normal, normalAttempt, false},
+	} {
+		index := slices.IndexFunc(notices, func(n storedNotice) bool { return n.notice.Sequence == want.sequence })
+		if index < 0 {
+			t.Fatalf("no expiry notice names original sequence %d: %+v", want.sequence, notices)
+		}
+		stored := notices[index]
+		if got := stored.notice; got.Attempt != want.attempt || got.DedupeKey != routine.DedupeKey || got.DeferredForOrdinaryHolder != want.deferred {
+			t.Fatalf("notice at original sequence %d = %+v, want attempt %d, key %q, deferred %t",
+				want.sequence, got, want.attempt, routine.DedupeKey, want.deferred)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(stored.stored.Data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := fields["deferred_for_ordinary_holder"]; present != want.deferred {
+			t.Fatalf("marker present at original sequence %d = %t, want %t", want.sequence, present, want.deferred)
+		}
+	}
+}
+
+func TestAnUnreadControllerFeedSurvivesTakeoverAfterTheKeepWindow(t *testing.T) {
+	t.Parallel()
+	t.Run("known read floor", func(t *testing.T) {
+		t.Parallel()
+		testUnreadControllerFeedTakeover(t, false)
+	})
+	t.Run("no read floor and older than the fallback window", func(t *testing.T) {
+		t.Parallel()
+		testUnreadControllerFeedTakeover(t, true)
+	})
+}
+
+func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
+	t.Helper()
+	harness := newListenerDeliveryHarness(t)
+	client := harness.client
+	deps := harness.publishDeps(t)
+	deps.consumers = setupSessionConsumers(t, client)
+	listenerClock := &stateClock{}
+	deps.delivery.now = listenerClock.Now
+	ctx := testwait.Context(t)
+	const role, previous, successor = "legion-tt-controller", "ses_old_feed_controller", "ses_new_feed_controller"
+	subscribe := subscribeHandler(deps, "test-machine", logging.New("test"))
+	claim := roleSetHandler(deps, "test-machine", logging.New("test"))
+	registerThrough(t, subscribe, previous, "old-feed-controller")
+	grantRoleClaim(t, claim, previous, role, "old-feed-controller", false)
+	awaitKeptHandoversIdle(t, deps.delivery, role)
+
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	outboxRoleIssue(t, database, "TT-1", role)
+	event := outboxEvent(t, database, broker, model.Event{
+		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{
+			Project: "TT",
+			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
+			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: "New issue"}},
+			Text:    "Created TT-1: New issue",
+		},
+	})
+	stopPublisher := runOutboxWithRoleWake(t, harness, database, broker, harness.client, nil, true)
+	testwait.Eventually(t, "Dispatch to record the feed as published to its original holder", func() bool {
+		return publishedEventAt(t, database, event.ID) != nil
+	})
+	original, err := client.LastStoredMessage(ctx, contracts.LegacyAgentSubject(previous))
+	if err != nil {
+		t.Fatalf("read the predecessor's stored feed: %v", err)
+	}
+	key := fmt.Sprintf("dispatch-%d", event.ID)
+	var feed contracts.Envelope
+	if err := json.Unmarshal(original.Data, &feed); err != nil || feed.EventID != key ||
+		feed.SourceEventID != fmt.Sprint(event.ID) || feed.Topic != contracts.RoleTopicPrefix+role {
+		t.Fatalf("predecessor's frame at %d = %s (%v), want feed %s for %s", original.Sequence, original.Data, err, key, role)
+	}
+	floor, known, err := client.SessionReadFloor(ctx, previous)
+	if err != nil || !known || floor >= original.Sequence {
+		t.Fatalf("predecessor's read floor = %d (known=%v, error=%v), want a known floor below the unread feed at %d", floor, known, err, original.Sequence)
+	}
+	assertNothingKept(t, client, role)
+	expirySubject := bus.KeptExpiredSubject(role)
+	if notice, err := client.LastStoredMessage(ctx, expirySubject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("role's expiry lane before takeover = %+v (%v), want no recovery notice", notice, err)
+	}
+	stopPublisher()
+	wait := keptCopyWindow(original) + time.Minute
+	if removeFloor {
+		consumer, _ := bus.SessionConsumerName(previous)
+		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+			t.Fatalf("remove the predecessor's consumer without a resume record: %v", err)
+		}
+		if floor, known, err := client.SessionReadFloor(ctx, previous); err != nil || known {
+			t.Fatalf("predecessor's read floor after the consumer was removed = %d (known=%v, error=%v), want no floor", floor, known, err)
+		}
+		wait = maxRoleKeepWindow + time.Minute
+	}
+
+	harness.sessionClock.Advance(session.LiveWindow + time.Minute)
+	registerThrough(t, subscribe, successor, "new-feed-controller")
+	listenerClock.advance(original.Time.Add(wait).Sub(listenerClock.Now()))
+	listenerClock.hold()
+	grantRoleClaim(t, claim, successor, role, "new-feed-controller", false)
+	awaitKeptHandoversIdle(t, deps.delivery, role)
+	if removeFloor {
+		testwait.Returns(t, "the sweep to resume takeover with no read floor", func() {
+			sweepPassEnded(ctx, *deps.delivery, newKeptRoleSweep())
+		})
+	}
+
+	records, err := client.TakeoverRecords(ctx, role)
+	if err != nil || len(records) != 1 || records[0].Record.Previous != previous {
+		t.Fatalf("takeover records = %+v (%v), want one created by the claim from %s", records, err, previous)
+	}
+	age := time.UnixMilli(records[0].Record.ClaimedAt).Sub(original.Time)
+	if age <= keptCopyWindow(original) {
+		t.Fatalf("predecessor's feed was %s old at takeover, want older than its %s keep window", age, keptCopyWindow(original))
+	}
+	if removeFloor && age <= maxRoleKeepWindow {
+		t.Fatalf("predecessor's feed was %s old at takeover, want older than the %s fallback", age, maxRoleKeepWindow)
+	}
+
+	storedNotice, err := client.LastStoredMessage(ctx, expirySubject)
+	if err != nil {
+		t.Fatalf("takeover of %s after %s (unread sequence %d, scan next %d) produced no persisted recovery notice: %v",
+			key, age, original.Sequence, records[0].Record.Next, err)
+	}
+	var notice bus.KeptCopyExpiry
+	if err := json.Unmarshal(storedNotice.Data, &notice); err != nil ||
+		notice.EventID != key || notice.SourceEventID != feed.SourceEventID || notice.Role != role ||
+		notice.KeptAt != keptCopyStart(original).UnixMilli() || notice.DroppedAt <= keptCopyDeadline(original).UnixMilli() {
+		t.Fatalf("recovery notice = %s (%v), want the notice for feed %s and role %s", storedNotice.Data, err, key, role)
+	}
+	if refusal, err := outbox.ExpiryNoticeRefusal(ctx, client, storedNotice); err != nil || refusal != "" {
+		t.Fatalf("Dispatch could not recover feed %s from the listener's notice: %q (%v)", key, refusal, err)
+	}
+
+	runOutbox(t, harness, database, broker)
+	testwait.Eventually(t, "the new Dispatch worker to forward the recovered controller feed", func() bool {
+		var forwarded bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists(select from outbox_role_copy_expiries
+				where event_id = $1 and role = $2 and copy_sequence = $3
+				  and outcome = 'forwarded' and settled_at is not null)
+		`, event.ID, role, notice.Sequence).Scan(&forwarded); err != nil {
+			t.Fatalf("read the new worker's recorded expiry outcome: %v", err)
+		}
+		return forwarded
+	})
+	deliveries := storedEnvelopesFrom(t, ctx, client, contracts.LegacyAgentSubject(successor), 1)
+	recovered := 0
+	for _, delivery := range deliveries {
+		if got := delivery.item; got.EventID == key {
+			recovered++
+			if got.SourceEventID != feed.SourceEventID || got.Topic != feed.Topic || got.Payload != feed.Payload {
+				t.Errorf("successor's copy = %+v, want the original feed %+v", got, feed)
+			}
+		}
+	}
+	if recovered != 1 {
+		t.Fatalf("successor's subject holds %d copies of %s, want one", recovered, key)
 	}
 }
 

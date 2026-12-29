@@ -169,21 +169,29 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 // IsRoutineDispatchRoleCopy identifies the issue route's copies, including
 // copies kept before the outbox checked whether the holder is a controller.
 func IsRoutineDispatchRoleCopy(item contracts.Envelope, role string) bool {
-	if item.Source != "dispatch" || item.EventID != "dispatch-"+item.SourceEventID {
+	if item.Source != "dispatch" || item.SourceEventID == "" {
 		return false
 	}
-	if _, err := strconv.ParseUint(item.SourceEventID, 10, 64); err != nil {
+	if _, explicit := ParseDispatchPostEventID(item.SourceEventID); explicit {
+		return false
+	}
+	_, numericErr := strconv.ParseUint(item.SourceEventID, 10, 64)
+	if numericErr == nil && item.EventID != "dispatch-"+item.SourceEventID {
 		return false
 	}
 	var event struct {
-		Type    string `json:"type"`
-		Payload struct {
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Payload  struct {
 			NamedTargets []string `json:"named_targets"`
 			Restored     bool     `json:"restored"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
-		return true
+		return numericErr == nil
+	}
+	if numericErr != nil && (event.IssueKey == "" || event.Type == "") {
+		return false
 	}
 	return event.Type != "controller.feed" &&
 		(event.Type != "ask.answered" || event.Payload.Restored || !slices.Contains(event.Payload.NamedTargets, "role:"+role))
@@ -276,6 +284,8 @@ type KeptCopyExpiry struct {
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+
+	DeferredForOrdinaryHolder bool `json:"deferred_for_ordinary_holder,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
@@ -292,6 +302,9 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	if notice.DeferredForOrdinaryHolder {
+		msgID += ".deferred"
+	}
 	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }
