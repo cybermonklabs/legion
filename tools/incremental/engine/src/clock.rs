@@ -145,6 +145,24 @@ impl Said {
             Err(error) => gone(format!("cannot be read ({error})")),
         }
     }
+
+    /// The latest of these times, where nothing of the unit at these paths can have it: then a look from that time on needs
+    /// no wait to come after the unit's writes. The paths are those of the unit's outputs, of which [`Said::changed`] found
+    /// none in doubt. What it may have written after them is the directory that holds each, as where it took a file away
+    /// there, and a unit that lists that directory reads it.
+    ///
+    /// `None` where that is not known: there is no path, a file system gave no time or has a coarse clock, or a directory
+    /// changed as late as that.
+    pub fn after(&self, paths: &[PathBuf]) -> Option<SystemTime> {
+        let is_older = |path: &PathBuf| {
+            let above = fs::metadata(path.parent()?).ok()?;
+            (changed(&above) < *self.0.get(&above.dev())?.as_ref().ok()?).then_some(())
+        };
+        paths.iter().try_for_each(is_older)?;
+        let times: Option<Vec<&Time>> = self.0.values().map(|time| time.as_ref().ok()).collect();
+        let (seconds, nanos) = times?.into_iter().max()?;
+        Some(SystemTime::UNIX_EPOCH + Duration::new(u64::try_from(*seconds).ok()?, u32::try_from(*nanos).ok()?))
+    }
 }
 
 /// Waits until the clock of each file system that holds what is at one of these paths, or below it, moved after the last
@@ -250,15 +268,17 @@ mod tests {
             fs::write(dir.join("out"), "edited").unwrap();
             let edited = said.changed(&dir.join("out")).map(|doubt| doubt.why).unwrap_or_default();
             let same = edited == UNWAITED;
-            seen.insert(same, (waited, edited));
-            if seen.len() == 2 {
+            assert!(waited.is_none(), "{waited:?}");
+            seen.insert(same, edited);
+            if seen.len() == 2 && number >= 40 {
                 break;
             }
         }
         fs::remove_dir_all(&dir).unwrap();
         // Both cases came: an edit in the tick of the line, and one in a later tick.
-        assert_eq!(seen.keys().copied().collect::<Vec<_>>(), [false, true], "{seen:?}");
-        assert!(seen.values().all(|(waited, edited)| waited.is_none() && !edited.is_empty()), "{seen:?}");
+        assert!(seen.contains_key(&true), "no edit came in the tick of the line, in half of 200 tries: {seen:?}");
+        assert!(seen.contains_key(&false), "no edit came after the tick of the line, though 100 waited: {seen:?}");
+        assert!(seen.values().all(|edited| !edited.is_empty()), "{seen:?}");
     }
 
     /// The plug-in does not wait, and writes the line in the tick of its last write: that is no keep.
@@ -277,7 +297,7 @@ mod tests {
             }
         }
         fs::remove_dir_all(&dir).unwrap();
-        assert!(is_seen);
+        assert!(is_seen, "no line came in the tick of the last write, in 200 tries");
     }
 
     /// An output on another file system than the store is compared with the time of that one, and one on a file system that
@@ -390,6 +410,30 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(waited, None);
         assert!(edited.is_some());
+    }
+
+    /// The times of a unit's end say from when on nothing that it made is new: not where there is no path, where the directory of
+    /// an output changed as late, or where the clock of a file system does not serve, also of only one of them.
+    #[test]
+    fn what_a_unit_made_is_older_than_its_end_where_each_time_is_known() {
+        let dir = scratch("after");
+        let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
+        fs::create_dir(dir.join("out")).unwrap();
+        fs::write(dir.join("out/a"), "made").unwrap();
+        settle(&[dir.join("out/a"), dir.join("out")]);
+        let output = Output::Path(Below::from("out/a"));
+        let paths = clock.paths([&output]);
+        let said = clock.take([&output]);
+        let is_after = said.after(&paths).map(|time| time_of(time) > changed(&fs::metadata(&paths[0]).unwrap()));
+        let nowhere = clock.take([]).after(&[]);
+        let mut coarse = said.clone();
+        let other = said.0.keys().max().unwrap() + 1;
+        coarse.0.insert(other, judged(Ok((5, 0)), &dir));
+        fs::write(dir.join("out/b"), "late").unwrap();
+        fs::remove_file(dir.join("out/b")).unwrap();
+        let (coarse, late) = (coarse.after(&paths), said.after(&paths));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((is_after, nowhere, coarse, late), (Some(true), None, None, None));
     }
 
     /// A clock with steps of 10 ms or more gives times whose nanoseconds are a multiple of that, and such a time does not

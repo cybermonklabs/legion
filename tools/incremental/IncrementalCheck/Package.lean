@@ -1,6 +1,7 @@
 import Incremental
 import IncrementalCheck.Audit
 import IncrementalCheck.Cases
+import IncrementalCheck.Seen
 
 /-! Holds the whole package to `IncrementalCheck.Audit`, and each statement to a proof. -/
 
@@ -13,7 +14,8 @@ run_cmd Elab.Command.liftCoreM do
   for name in own do
     let why ← refusals name
     unless why.isEmpty do throwError "{name} is refused: {", ".intercalate why}"
-  let claimed := statements env `Incremental.Rule
-  if claimed.isEmpty then throwError "no statement was read"
-  for statement in claimed do
-    unless isProved env statement do throwError "{statement} has no proof"
+  for file in [`Incremental.Rule, `Incremental.Seen] do
+    let claimed := statements env file
+    if claimed.isEmpty then throwError "no statement of {file} was read"
+    for statement in claimed do
+      unless isProved env statement do throwError "{statement} has no proof"

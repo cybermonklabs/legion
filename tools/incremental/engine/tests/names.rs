@@ -13,7 +13,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 type Make = fn(&Path);
@@ -193,7 +193,7 @@ fn a_file_whose_name_is_no_text_is_seen_through_its_directory() {
 #[test]
 fn an_engine_waits_for_a_plugin_that_never_answers() {
     let scratch = Scratch::new();
-    let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+    let mut engine = engine_program()
         .args(["run", "--store", scratch.store_dir().to_str().unwrap(), "--root", scratch.path("").to_str().unwrap()])
         .args(["--", "sleep", "3"])
         .stderr(Stdio::piped())

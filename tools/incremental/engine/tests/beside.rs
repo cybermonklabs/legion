@@ -251,7 +251,7 @@ fn what_the_load_had_read_and_changed_during_a_wait_ends_the_run() {
         let scratch = project();
         scratch.write("params", "1");
         other_run(&scratch);
-        std::thread::sleep(Duration::from_millis(60));
+        before_a_load();
         let since = (Instant::now(), SystemTime::now());
         let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], asks, |name| panic!("{name} ran"));
         plugin.loaded = Some((since.0, since.1, vec![file("params")]));
@@ -278,7 +278,7 @@ fn what_the_load_had_read_and_changed_during_a_wait_ends_the_run() {
 fn a_unit_does_not_run_with_what_the_load_had_read_before_a_wait() {
     let scratch = project();
     scratch.write("params", "1");
-    std::thread::sleep(Duration::from_millis(60));
+    before_a_load();
     let since = (Instant::now(), SystemTime::now());
     let count = Cell::new(0);
     let mut plugin = Closures::new(vec![unit("a")], asks, |name| {

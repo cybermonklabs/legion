@@ -10,7 +10,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Question, Ran, Unit};
+use incremental::message::{Answer, Asked, Question, Ran, Seen, Unit};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -113,7 +113,7 @@ fn run_once(
     reads: &str,
     makes: &str,
 ) -> Result<BTreeMap<String, End>, String> {
-    sleep(Duration::from_millis(60));
+    before_a_load();
     let since = (Instant::now(), SystemTime::now());
     let loaded = what.see(scratch, reads);
     let answer = |_: Option<&str>, asked: &Question| match asked {
@@ -411,6 +411,8 @@ fn at(scratch: &Scratch, path: &str) -> String {
 struct Up<'s> {
     scratch: &'s Scratch,
     r_out: &'static str,
+    /// Whether `r` says that it sees [`UP`] in part, in place of asking for it.
+    in_part: bool,
     runs_of_r: Cell<usize>,
 }
 
@@ -419,7 +421,7 @@ impl<'s> Up<'s> {
         fs::create_dir_all(scratch.path("links")).unwrap();
         symlink("../out/d1", scratch.path("links/d1")).unwrap();
         scratch.write("in", "m1");
-        Self { scratch, r_out, runs_of_r: Cell::new(0) }
+        Self { scratch, r_out, in_part: false, runs_of_r: Cell::new(0) }
     }
 
     fn run(&self, name: &str) -> Ran {
@@ -433,12 +435,14 @@ impl<'s> Up<'s> {
             _ => (file("in"), "out/d1/w", "w".to_owned()),
         };
         scratch.write(to, &text);
-        with_path(done(name, vec![Asked::Alone(asked)]), "out", to)
+        let asked = if self.in_part && name == "r" { Vec::new() } else { vec![Asked::Alone(asked)] };
+        with_path(done(name, asked), "out", to)
     }
 
     /// Settles these units, and says how `r` ended and how often it ran. In the end `r` has to have what [`UP`] leads to.
     fn drive(&self, with_w: bool) -> (BTreeMap<String, End>, usize) {
         let mut units: Vec<Unit> = vec![unit("m"), needs("r", &["m"])];
+        units[1].sees = self.in_part.then(|| vec![Seen::Asked(file(UP))]);
         if with_w {
             units.push(needs("w", &["r"]));
         }
@@ -513,6 +517,41 @@ fn a_unit_runs_once_where_the_directory_that_it_goes_up_out_of_is_there() {
     let scratch = Scratch::new();
     fs::create_dir_all(scratch.path("out/d1")).unwrap();
     let up = Up::new(&scratch, "r.out");
+    let (_, runs) = up.drive(true);
+    assert_eq!(runs, 1);
+    up.keeps(true);
+}
+
+/// The same where `r` sees the path in part: what it sees is in no question of its record.
+#[test]
+fn a_unit_has_what_up_out_of_a_directory_leads_to_where_it_sees_the_path_in_part() {
+    // A later unit makes the directory, in a run from nothing.
+    let scratch = Scratch::new();
+    let up = Up { in_part: true, ..Up::new(&scratch, "r.out") };
+    up.drive(true);
+    up.keeps(true);
+    // The directory is gone, and an output that is put back makes it.
+    fs::remove_dir_all(scratch.path("out/d1")).unwrap();
+    let (ends, _) = up.drive(true);
+    assert_eq!(ends["w"], RESTORED, "{ends:?}");
+    up.keeps(true);
+    // `r` is kept on "nothing", which was right, and then a unit comes that makes the directory.
+    let scratch = Scratch::new();
+    let up = Up { in_part: true, ..Up::new(&scratch, "r.out") };
+    let (_, runs) = up.drive(false);
+    assert_eq!((runs, scratch.read("r.out")), (1, "nothing".to_owned()));
+    up.keeps(false);
+    up.drive(true);
+    up.keeps(true);
+    // `r` makes the directory itself.
+    let scratch = Scratch::new();
+    let up = Up { in_part: true, ..Up::new(&scratch, "out/d1/r") };
+    up.drive(false);
+    up.keeps(false);
+    // The control: the directory is there from the start, and `r` runs once.
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("out/d1")).unwrap();
+    let up = Up { in_part: true, ..Up::new(&scratch, "r.out") };
     let (_, runs) = up.drive(true);
     assert_eq!(runs, 1);
     up.keeps(true);

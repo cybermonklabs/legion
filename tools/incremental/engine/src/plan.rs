@@ -43,7 +43,7 @@ impl Plan {
     pub fn add(
         &mut self,
         maker: Option<&str>,
-        units: Vec<Unit>,
+        units: &[Unit],
         reads: &BTreeMap<String, BTreeSet<String>>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<()> {
@@ -54,7 +54,7 @@ impl Plan {
                 return Err(Error::new(format!("the unit {} is listed twice", unit.unit)));
             }
             self.all.push(Planned {
-                unit,
+                unit: unit.clone(),
                 reads: Vec::new(),
                 is_needed: false,
                 is_decided: false,
@@ -136,13 +136,17 @@ impl Plan {
     }
 
     /// Takes the units that are ready. Where there is none and nothing runs, these are the units that wait only for what
-    /// they turned out to read: two of them can wait for each other.
-    pub fn take(&mut self, is_idle: bool) -> Vec<Unit> {
+    /// they turned out to read: two of them can wait for each other. It takes `most` at a time, and the others stay ready.
+    pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Unit> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
             let waits = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
         }
-        let ready = std::mem::take(&mut self.ready);
+        // One can be ready twice: as one that waits only to read, and again once it waits for nothing. A portion of such
+        // ones alone would look like the end, while others are ready.
+        self.ready.retain(|no| !self.all[*no].is_decided);
+        let later = self.ready.split_off(most.min(self.ready.len()));
+        let ready = std::mem::replace(&mut self.ready, later);
         let ready = ready.into_iter().filter(|no| !std::mem::replace(&mut self.all[*no].is_decided, true));
         let ready: Vec<No> = ready.collect();
         ready.into_iter().map(|no| self.all[no].unit.clone()).collect()
@@ -201,6 +205,12 @@ impl Plan {
         reads.map(|other| self.all[*other].unit.unit.as_str())
     }
 
+    /// The unit that made this one, the one that made that, and so on.
+    pub fn makers(&self, name: &str) -> impl Iterator<Item = &str> {
+        let maker = self.by_name.get(name).and_then(|no| self.all[*no].maker);
+        std::iter::successors(maker, |no| self.all[*no].maker).map(|no| self.all[no].unit.unit.as_str())
+    }
+
     /// The unit of this name, where it was added.
     pub fn unit(&self, name: &str) -> Option<&Unit> {
         self.by_name.get(name).map(|no| &self.all[*no].unit)
@@ -224,5 +234,88 @@ impl Plan {
             let open = needs.copied().find(|other| !self.is_settled(*other) && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
+    }
+
+    /// A needed unit that can never be ready, with one that it needs: these two stand in a circle of needs, or behind one.
+    /// Nothing may be given out to run before this is known, because the build cannot end whatever it makes.
+    ///
+    /// Only what a unit needs counts. Two units may turn out to read from each other, and [`Plan::take`] settles that.
+    /// This is for the plan as it was listed, before anything is decided: the counts of what each unit waits for are the
+    /// ones from the list then, and a decision lowers them. The assertion says so, in a release build too.
+    pub fn circle(&self) -> Option<(&str, &str)> {
+        assert!(
+            !self.all.iter().any(|one| one.is_decided),
+            "the circle of needs is looked for after a unit was decided, and the counts no longer say what waits"
+        );
+        let mut waits: Vec<usize> = self.all.iter().map(|one| one.waits).collect();
+        let mut ready: Vec<No> = (0..self.all.len()).filter(|no| self.all[*no].is_needed && waits[*no] == 0).collect();
+        while let Some(no) = ready.pop() {
+            for (behind, is_need) in &self.all[no].behind {
+                if *is_need && waits[*behind] > 0 {
+                    waits[*behind] -= 1;
+                    if waits[*behind] == 0 {
+                        ready.push(*behind);
+                    }
+                }
+            }
+        }
+        let left = self.all.iter().enumerate().filter(|(no, one)| one.is_needed && waits[*no] > 0);
+        left.map(|(no, one)| {
+            let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need));
+            let open = needs.copied().find(|other| waits[*other] > 0 && !self.made(no, *other));
+            (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
+        })
+        .next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Plan;
+    use crate::message::Unit;
+    use std::collections::BTreeMap;
+
+    fn unit(json: &str) -> Unit {
+        serde_json::from_str(json).expect(json)
+    }
+
+    fn plan() -> Plan {
+        let mut plan = Plan::default();
+        let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b","needs":["a"]}"#)];
+        plan.add(None, &units, &BTreeMap::new(), |_| true).expect("the plan takes the two units");
+        plan
+    }
+
+    #[test]
+    fn there_is_no_circle_where_one_unit_needs_the_other() {
+        assert_eq!(plan().circle(), None);
+    }
+
+    /// The counts that `circle` walks are the ones from the list. Once a unit is decided they no longer say what waits
+    /// for what, and the answer would be about another plan than the one that is going to run.
+    #[test]
+    #[should_panic(expected = "after a unit was decided")]
+    fn the_circle_is_not_looked_for_after_a_unit_was_decided() {
+        let mut plan = plan();
+        assert_eq!(plan.take(false, usize::MAX).len(), 1, "only `a` is ready");
+        plan.circle();
+    }
+
+    /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time
+    /// once `a` has its end. Taken one at a time, the second `b` must not look like the end of all: `c` is ready as well.
+    #[test]
+    fn a_unit_that_is_ready_twice_hides_no_other_one() {
+        let mut plan = Plan::default();
+        let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["a"]}"#)];
+        let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [other.to_owned()].into()));
+        plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
+        let mut taken = Vec::new();
+        while let Some(unit) = plan.take(true, 1).pop() {
+            taken.push(unit.unit.clone());
+            if unit.unit == "a" {
+                plan.settle("a", true).expect("a");
+            }
+        }
+        assert_eq!(taken, ["a", "b", "c"]);
     }
 }

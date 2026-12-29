@@ -118,7 +118,7 @@ fn open(asked: &Asked, key: Key) -> Result<(World, Store)> {
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), command)
         .hiding(Some(key), asked.plain.clone());
-    Ok((world, Store::open(&asked.store)?))
+    Ok((world, Store::open_to_run(&asked.store)?))
 }
 
 /// Notes this run. False where something that its host read since `then` can have changed.

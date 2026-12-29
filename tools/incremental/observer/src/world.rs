@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -237,10 +237,14 @@ impl State {
         Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
     }
 
-    /// A program uses what the span itself did at a path. No question says so, and where another program did it, that has to be
-    /// known ([`World::used_by`]).
+    /// A program uses what the span itself did at a path. No question says so, but the look has to be known
+    /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
     fn use_own(&mut self, path: &[u8], who: Doer) {
-        if self.spans.tells_programs() && (who.program == UNKNOWN || !self.owned.is_only_of(path, who.program)) {
+        if !self.spans.tells_programs() {
+            return;
+        }
+        self.spans.looks_at_own(who.span, path);
+        if who.program == UNKNOWN || !self.owned.is_only_of(path, who.program) {
             self.spans.cross(who.span, path, who.program);
         }
     }
@@ -911,7 +915,7 @@ impl World {
                     }
                 }
             }
-            Peer::Abstract(name) => match net::abstracts(&call.tid.to_string(), name) {
+            Peer::Abstract(name) => match net::abstracts(&self.tables(call), name) {
                 Ok(who) => {
                     let state = self.state();
                     let who: Vec<u64> =
@@ -926,13 +930,13 @@ impl World {
                         own => own.ok_or_else(|| "what it answers is not in the record".to_owned()),
                     }
                 }
-                Err(error) => Err(format!("error {error} at the question who listens there")),
+                Err(error) => Err(net::why(error)),
             },
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) => {
-                let there = self.listeners(call, *address);
+                let there = self.sockets(call, *address, net::listeners);
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
@@ -951,7 +955,7 @@ impl World {
                         }
                         own
                     }
-                    Err(error) => Err(format!("error {error} at the question who listens there")),
+                    Err(error) => Err(net::why(error)),
                 }
             }
         };
@@ -1441,6 +1445,10 @@ impl World {
                     let state = self.state();
                     who.iter().all(|one| state.own_sockets.contains_key(one))
                 }
+                Err(EAGAIN) => {
+                    let what = format!("{}: {}", self.named_peer(peer), net::why(EAGAIN));
+                    return self.gap(tid, "network", what);
+                }
                 Err(error) => return self.unread(call, error),
             },
             None => true,
@@ -1454,26 +1462,38 @@ impl World {
         }
     }
 
+    /// Where the kernel lists the sockets of the network that this thread is in.
+    fn tables(&self, call: &Call) -> PathBuf {
+        let planted = self.settings.sockets.clone();
+        planted.unwrap_or_else(|| PathBuf::from(format!("/proc/{}/net", call.tid)))
+    }
+
     /// The kernel's numbers of the sockets that have this address.
     fn holders(&self, call: &Call, peer: &Peer) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
         match peer {
             Peer::Unix(_) => Ok(Vec::new()),
-            Peer::Abstract(name) => Ok(net::abstracts(&who, name)?.into_iter().map(|(inode, _)| inode).collect()),
+            Peer::Abstract(name) => {
+                Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
+            }
             Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
-            Peer::Inet(address) => self.listeners(call, *address),
+            Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
     }
 
-    /// The kernel's numbers of the sockets that answer at this address.
-    fn listeners(&self, call: &Call, address: SocketAddr) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
+    /// The kernel's numbers of the sockets that `of` finds for this address, under the protocol of the call's own socket.
+    fn sockets(
+        &self,
+        call: &Call,
+        address: SocketAddr,
+        of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
+    ) -> Result<Vec<u64>, i32> {
+        let tables = self.tables(call);
         match mem::socket_protocol(call.tid, call.args[0] as i32) {
-            Ok(protocol) => net::listeners(&who, protocol, address),
+            Ok(protocol) => of(&tables, protocol, address),
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
-                let mut all = net::listeners(&who, IPPROTO_TCP, address)?;
-                all.extend(net::listeners(&who, IPPROTO_UDP, address)?);
+                let mut all = of(&tables, IPPROTO_TCP, address)?;
+                all.extend(of(&tables, IPPROTO_UDP, address)?);
                 Ok(all)
             }
             Err(error) => Err(error),
@@ -1862,6 +1882,28 @@ impl World {
         // Whoever names a path means all below it too.
         let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
+    }
+
+    /// See [`crate::Watched::looked_at`].
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit) else { return true };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        // Its directory can have another name too, by a link.
+        let files: Vec<(&[u8], &[u8], Option<Vec<u8>>)> = files
+            .iter()
+            .map(|file| split(file.as_os_str().as_encoded_bytes()))
+            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+            .collect();
+        let is_one = |path: &[u8]| {
+            let (at, last) = split(path);
+            files
+                .iter()
+                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+        };
+        let path_of = |place: usize| &state.answers[place].path[..];
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
     }
 
     /// See [`crate::Watched::used_by`].

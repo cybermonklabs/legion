@@ -228,6 +228,7 @@ Not where the link leads into another output of the same unit, which comes back 
 A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
 Whoever reads through a link has a question of its own about the path that it read by.
 A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
+A host that puts links into its own cache in place of outputs names that cache's directories (`checkouts` in the Python module's `settle`): such a link is the host's copy of a content and no result of a unit, so a `ran` line's output that is one is kept as the content it leads to, and an output that is not in its place is put back over it.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
@@ -255,6 +256,53 @@ Then the engine kills your program and starts it again, and asks for each unit t
 See to it that what your program started ends with it.
 Where the engine ends your program, it ends each process below it first, by the program `kill`.
 A process that forked twice and was taken in by init is no longer below it and lives on, and so does each one where `kill` is not on `PATH`.
+
+### `differs`: where do two answers differ?
+
+A unit can use a small part of something large: some names of the modules that it imports.
+If each of its names is a question, the engine asks them all again after each change.
+If the whole module is one question, the unit runs for each change in it.
+There is a third way, for which your program says which *keys* a run used, and never what it found under them.
+A key is a pair of numbers that you choose, a kind and a name, such as the hashes of `"type"` and `"Demo.helper"`.
+Two names with one number can cost a run, and never a wrong keep.
+
+- In the list of units, `sees` names what the unit uses in part, in the order in which it looks: `{"unit": "greet", "sees": [{"file": "names.txt"}]}`.
+  A question that comes again counts where it came first.
+  If the unit can see the same thing in several ways, such as with and without its private names, put the way into the question.
+- `views` gives lists a name, and `{"view": "name"}` in a list stands for all that the other list has.
+  So put together once what a module gives to all who import it: the lists of its own imports, and then itself.
+  A name counts in the whole project, for any unit.
+  An answer of yours to a known question can rest on a list too, such as `"rests_on": [{"view": "name"}]`.
+- An entry `[question, answer]` gives a question with its answer.
+  Do that only where the answer cannot change while the engine runs, as for the files of a compiler.
+- In the `ran` line, `used` says which keys the run looked for, also those that it did not find: `"used": {"keys": [[[0], [17, 23]]], "list": false}`.
+  Each group stands for every pair of one of its kinds and one of its names.
+  Say `"list": true` if the run used the list itself: how long it is, or the place of something in it.
+  If you leave `used` out, the run used all.
+
+When something that a unit sees has another answer than its run got, the engine asks under which keys the two give something else:
+
+```json
+{"differs": [{"question": 3, "then": {"answer": "b5bb…", "file": "/store/objects/b5/bb…"}, "now": {"answer": false}}]}
+{"differs": [[[[0], [17]]]]}
+```
+
+The unit runs if its run used one of these keys.
+Name each key that was added, changed **or lost**, and each whose content you cannot compare.
+A side whose `answer` is `false` gave nothing: then name every key of the other side.
+`file` is a file with the content whose digest the answer is, where the engine has it: for an output of a unit, and for a file of the project.
+Say `null` if you do not know, and every key counts.
+Your reply may depend on nothing but the two answers, because the engine keeps it for as long as `version` stays the same.
+
+- A question that joins the list or leaves it gives all its keys.
+- A question that stands on another side of others than before counts where the unit used one of its keys, and one of those others gives a used key with the same name.
+  So let the keys that a unit puts together share their name: with other names, nobody sees that their order changed.
+- If nothing vouches for the content under a key that the run used, say so in `complete`: `differs` cannot show it later, because the answer may stay the same.
+- What only several questions together can answer is no key. Make it a question of your own.
+- Only a run writes a record. If a unit is kept although something that it sees changed, the engine notes that beside the record.
+  `keeps-…` and `differs-…` in the store hold such notes and your replies. They only save time.
+
+`examples/toy.rs` has a unit that does this.
 
 ### When there is much to say
 
@@ -391,6 +439,15 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   The record has to have the bytes of each program. It has them if the unit started the program, and if no part leaves its file out.
   You need `--accept plug-in` for this, and each record says for what you answer.
   A file that one of these programs opened and handed to another one while it was open counts as its own use.
+  In a record in which something is missing, nothing goes out by its programs: what was not seen can be another program.
+
+  A tool's memory may be left out where it only makes the tool faster.
+  Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
+  `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
+  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
+  If you cannot name such a file, do not use `by` for that memory.
+  You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
@@ -460,7 +517,11 @@ Without a plug-in, the host has to see to it that its own known questions have t
 
 The store is a directory.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
-`objects` holds outputs under the SHA-256 of their content.
+An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.
+Each question of such a record keeps the meaning that it had there, and one that means something else now counts as changed.
+A unit that is kept by such a record gets one in this version, and records that are older still are not read.
+`objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
+`views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.

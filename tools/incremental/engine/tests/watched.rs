@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program, program};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -39,18 +39,17 @@ impl Project {
     }
 
     fn engine(&self, command: &str) -> Command {
-        let engine = env!("CARGO_BIN_EXE_incremental-engine");
         let mut engine = match self.starter.split_first() {
             Some((starter, words)) => {
-                let mut starter = Command::new(starter);
-                starter.args(words).arg(engine);
+                let mut starter = program(starter);
+                starter.args(words).arg(env!("CARGO_BIN_EXE_incremental-engine"));
                 starter
             }
-            None => Command::new(engine),
+            None => engine_program(),
         };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
-        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
-        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -135,7 +134,7 @@ fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
     let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
     let run = |checkout: &str, options: &[&str]| {
         let root = scratch.path(checkout);
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .arg("run")
             .args(options)
             .arg("--store")
@@ -285,6 +284,8 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     symlink("a", project.scratch.path("dir/link")).unwrap();
     fs::set_permissions(project.scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(project.scratch.path("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Who runs as root is refused nothing, and then the change below changes nothing for `refused`.
+    let is_refused = fs::read(project.scratch.path("secret.txt")).is_err();
     assert_eq!(project.ran().len(), units.len());
     // The listing of the root has what `copy` made after it, or what the engine made when it kept that.
     let again = project.run();
@@ -314,9 +315,7 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     for (unit, change) in changes {
         change(&project);
         let ran = project.ran();
-        // Whoever runs as the owner of everything is refused nothing.
-        let is_refused = unit != "refused" || project.records("refused")[0]["outputs"]["found"]["text"] == "s";
-        assert!(ran.contains(&unit.to_owned()) || !is_refused, "{unit}: {ran:?}");
+        assert_eq!(ran.contains(&unit.to_owned()), unit != "refused" || is_refused, "{unit}: {ran:?}");
         assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
         project.run();
     }
@@ -585,6 +584,37 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     assert_eq!(project.ran(), NONE);
     project.scratch.write("store/h", "two\n");
     assert_eq!(project.ran(), ["handed"]);
+}
+
+/// The memory of a program can also give the result of work that nobody sees then. The plug-in names the file at which the program
+/// looks where that can be, and all of the memory counts for a unit that looked there.
+#[test]
+fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
+    let units = [
+        "plain=unless:/bin/cat:cat store/x",
+        "looks=unless:/bin/cat:cat store/x store/last",
+        "below=unless:/bin/cat,/bin/sh:sh -c 'cat store/x; test -e store/last'",
+        "other=unless:/bin/cat:cat store/x; head -n 1 store/last",
+        "doubts=by:/bin/cat:cat store/x",
+    ];
+    let project = Project::new(&units, &["--watch", "--accept", "plug-in"]);
+    project.scratch.write("store/x", "one\n");
+    project.run();
+    let looked = ["below", "looks", "other"];
+    assert_eq!(project.ran(), ["doubts"], "it is never kept");
+    let says = |unit: &str| {
+        let record = project.records(unit)[0].to_string();
+        (record.contains(r#""store/x""#), record.contains("it answers for what"))
+    };
+    assert_eq!(says("plain"), (false, true));
+    looked.iter().for_each(|unit| assert_eq!(says(unit), (true, false), "{unit}"));
+    assert_eq!(says("doubts"), (true, false), "something is missing in its record, and that can be who used what");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    // Nothing was there until now.
+    project.scratch.write("store/last", "1\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    assert_eq!(project.ran(), ["doubts"]);
 }
 
 /// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and

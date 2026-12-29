@@ -2,9 +2,10 @@
 
 use crate::clock::Clock;
 use crate::drive::End;
+use crate::foreseen::Entry;
 use crate::message::{
-    Answer, Asked, Asker, Claim, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran,
-    Reply, Request, SPEAKS, Use,
+    Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
+    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -58,9 +59,23 @@ pub trait Plugin {
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
+    /// The units of the project, or those that a unit makes, where its answer to [`Question::Units`] has no value. A plug-in
+    /// in this process has them as they are, and a value would only be made to be taken apart again.
+    fn units(&mut self, _of: Option<&str>) -> Option<Vec<Unit>> {
+        None
+    }
+    /// What is known of this unit before it runs, where its answer to [`Question::Asks`] has no value, for the same reason.
+    fn asks(&mut self, _unit: &str) -> Option<Asks> {
+        None
+    }
     /// Today's answers for several askers, for each in the order of its questions.
     fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
         asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+    }
+    /// Under which keys these answers give something else, for each two in their order, or `None` where it does not know. That
+    /// means every key. The engine asks it once for each two answers.
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        Ok(vec![None; two.len()])
     }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
@@ -76,13 +91,45 @@ pub trait Plugin {
     fn let_go(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
     }
+    /// Whether a run of its units replaces an output whose content can't be read, for another reason than that it is not there.
+    /// A unit whose result would be kept or put back runs then. Else it fails, and nothing is put over that output. It is one
+    /// answer for all units.
+    fn replaces_unread(&self) -> bool {
+        false
+    }
     /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
     /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
         Ok(())
     }
+    /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
+    /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
+    /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
+    /// it as the run finds it, and not as it lies there now. Where the output is a file, `file` is one of the store with its
+    /// content, which the plug-in may read and not change.
+    fn foresees(
+        &mut self,
+        _unit: &str,
+        _output: &str,
+        _entries: &[(PathBuf, Entry)],
+        _file: Option<&Path>,
+    ) -> Result<()> {
+        Ok(())
+    }
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
+    /// Why the results of these units may not be used by a later run, where there is a reason, as where somebody wrote to the
+    /// compiler while they ran. The engine asks before it writes the records of units that ended. The run goes on after a
+    /// reason. A later one runs these units again.
+    fn vouch(&mut self, _ended: &[&str]) -> Option<String> {
+        None
+    }
+    /// Comes where the outputs of a unit are about to be put back in their places, once for the unit, and only where one
+    /// of them is not there. What the plug-in writes beside an output, and that no store holds, belongs here: a run that
+    /// is killed after this leaves no outputs in their places without it.
+    fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
+        Ok(())
+    }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
@@ -149,8 +196,15 @@ impl Names {
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter();
-        let parts = parts
-            .map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start, by: part.by }));
+        let parts = parts.map(|part| {
+            Ok(Part {
+                files: part.files,
+                asked: self.asked(part.asked)?,
+                start: part.start,
+                by: part.by,
+                unless: part.unless,
+            })
+        });
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -158,6 +212,8 @@ impl Names {
             outputs: ran.outputs,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
+            used: ran.used,
+            touched: ran.touched,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
@@ -405,6 +461,19 @@ impl Program {
 
     /// Asks this, which has so many questions. `new` holds those of them that get their numbers now.
     fn answers(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Vec<Given>> {
+        match self.reply(new, request, count)? {
+            Reply::Answers(answers) if answers.len() == count => {
+                answers.into_iter().map(|given| self.said.given(given)).collect()
+            }
+            Reply::Answers(answers) => {
+                Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())))
+            }
+            _ => Err(self.wrong("it did not answer `answer` with `answers`")),
+        }
+    }
+
+    /// Asks this, and gives the first reply that belongs to no unit that runs.
+    fn reply(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Reply> {
         if !new.is_empty() {
             self.ask(&Request::Names(new))?;
         }
@@ -418,16 +487,9 @@ impl Program {
         let began = Instant::now();
         loop {
             let Some(reply) = self.next(None)? else { continue };
-            match self.take(reply)? {
-                None => {}
-                Some(Reply::Answers(answers)) if answers.len() == count => {
-                    profile::event("answer", count, began.elapsed());
-                    return answers.into_iter().map(|given| self.said.given(given)).collect();
-                }
-                Some(Reply::Answers(answers)) => {
-                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
-                }
-                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
+            if let Some(reply) = self.take(reply)? {
+                profile::event("answer", count, began.elapsed());
+                return Ok(reply);
             }
         }
     }
@@ -498,6 +560,21 @@ impl Plugin for Program {
         Ok(counts.into_iter().map(|count| given.by_ref().take(count).collect()).collect())
     }
 
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        let count = two.len();
+        let mut new = Vec::new();
+        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
+        let two = two.into_iter().map(|one| Two { question: named(one.question), then: one.then, now: one.now });
+        let two = two.collect();
+        match self.reply(new, &Request::Differs(two), count)? {
+            Reply::Differs(all) if all.len() == count => Ok(all),
+            Reply::Differs(all) => {
+                Err(self.wrong(&format!("it said of {} answers where they differ, and {count} were asked", all.len())))
+            }
+            _ => Err(self.wrong("it did not answer `differs` with `differs`")),
+        }
+    }
+
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.open.insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
         self.ask(&Request::Run { id, units })
@@ -563,6 +640,13 @@ pub fn watched(
     events: &mut VecDeque<Event>,
     mut ran: Ran,
 ) -> Event {
+    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all of it counts.
+    for part in ran.parts.iter_mut().filter(|part| !part.unless.is_empty()) {
+        let files: Vec<PathBuf> = part.unless.iter().map(|path| root.join(path).components().collect()).collect();
+        if process.looked_at(&ran.unit, &files) {
+            part.files.clear();
+        }
+    }
     // Of a part of the start only those files go out that its program used for nothing else.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
@@ -607,6 +691,17 @@ pub fn watched(
         events.push_back(Event::Shared(name, asked(used).collect()));
     }
     let mut own: Vec<Asked> = asked(seen.own).collect();
+    ran.complete = match (ran.complete, seen.missing) {
+        // The plug-in knows of something that nobody can see.
+        (Complete::No(why), _) => Complete::No(why),
+        (_, Some(why)) => Complete::No(why),
+        (_, None) => Complete::Yes,
+    };
+    // What was not seen can be another program that used the same files.
+    if matches!(ran.complete, Complete::No(_)) {
+        ran.parts.iter_mut().filter(|part| !part.by.is_empty()).for_each(|part| part.files.clear());
+        answers_for.clear();
+    }
     ran.shared.extend(seen.names);
     // The recorder names a file by its path from the root.
     for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
@@ -623,12 +718,6 @@ pub fn watched(
         let what = Question::Accepted(format!("{PLUG_IN}: it answers for {what}"));
         own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
     }
-    ran.complete = match (ran.complete, seen.missing) {
-        // The plug-in knows of something that nobody can see.
-        (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why),
-        (_, None) => Complete::Yes,
-    };
     if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own, seen.moved) }
 }
 
