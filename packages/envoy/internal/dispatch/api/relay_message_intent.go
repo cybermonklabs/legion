@@ -183,6 +183,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome, state re
 			if now.Before(state.deadline(m.intent, m.createdAt(), now)) {
 				outcome, answer.cutoff = m.s.queueForUnknownSession(
 					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+				answer.secondarySend = true
 			}
 		}
 		answer.handOn = held
