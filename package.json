@@ -39,7 +39,8 @@
     "scripts",
     "plugins/pi-cipher",
     "plugins/claude-code-cipher",
-    "plugins/codex-cipher"
+    "plugins/codex-cipher",
+    "plugins/host-abi"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",

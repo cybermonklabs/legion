@@ -968,6 +968,7 @@ filegroup(
         "//patches:tree",
         "//plugins/claude-code-cipher:package.json",
         "//plugins/codex-cipher:package.json",
+        "//plugins/host-abi:package.json",
         "//plugins/pi-cipher:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",

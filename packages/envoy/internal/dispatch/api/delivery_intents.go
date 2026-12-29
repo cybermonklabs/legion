@@ -90,7 +90,7 @@ func queueMentionIntents(
 				addressee:  intentAddressee(mention.Target),
 				reason:     model.IntentReasonMention,
 				delivery:   mention.Delivery,
-				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery, 1),
 			}, ids)
 		}
 		return nil
