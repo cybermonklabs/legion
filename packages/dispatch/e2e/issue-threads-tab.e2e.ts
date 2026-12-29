@@ -17,6 +17,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
   getComment,
   getIssueEvents,
   getMyState,
@@ -1853,6 +1854,40 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
     ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens two threads and comes back to the first after its comment is deleted.
+test("a reply typed in a thread whose comment is then deleted is kept, says the comment was deleted, and Discard my draft drops it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const gone = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const other = await createComment(issue.key, { body: "The checkpoint interval stays at 500." });
+  const kept = "Call it checkpoint_clock, since it names whose clock it is.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await row(page, gone.id).click();
+    await expectAt(page, threadsAt(issue.key, gone.id));
+    await pane(page).getByRole("textbox", { name: "Reply" }).fill(kept);
+    await row(page, other.id).click();
+    await expectAt(page, threadsAt(issue.key, other.id));
+    await deleteComment(gone.id);
+    await page.goto(threadsAt(issue.key, gone.id));
+    await expect(pane(page)).toContainText(
+      "was deleted, so it takes no reply. Your reply is kept here"
+    );
+    await expect(pane(page).getByText(kept)).toBeVisible();
+    await pane(page).getByRole("button", { name: "Discard my draft" }).click();
+    await expect(pane(page).getByText(kept)).toHaveCount(0);
   } finally {
     await alice.close();
   }
