@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -115,6 +116,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			answer, err := stores.Presence.Read(ctx, "ses_1", "p1")
 			if err == nil && answer.Seen.IsZero() {
 				t.Errorf("the presence is read as %+v", answer)
+			}
+			if outage := new(presence.Outage); errors.As(err, &outage) {
+				return errNobodyKnows
 			}
 			return err
 		},

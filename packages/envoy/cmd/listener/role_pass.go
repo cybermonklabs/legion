@@ -216,9 +216,6 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 	}
 	p.requests.Inc([2]string{"credential", credentialRolePass}, [2]string{"path", native.RolePassSubject})
 	publishMessage(answer, r.WithContext(ctx), p.deps, p.logger, record, request, arrived, vouched)
-	if record.turns(answer.status) {
-		answer.maybeStored()
-	}
 }
 
 func (p *rolePass) reply(msg *nats.Msg, answer *passedAnswer) {
@@ -248,11 +245,6 @@ func (a *passedAnswer) WriteHeader(status int) {
 func (a *passedAnswer) Write(body []byte) (int, error) {
 	a.WriteHeader(http.StatusOK)
 	return a.body.Write(body)
-}
-
-func (a *passedAnswer) maybeStored() {
-	*a = passedAnswer{header: http.Header{}}
-	writeBusUnavailable(a, fmt.Errorf("%w: a try of this send went out, and nobody knows whether it is stored", bus.ErrUnacknowledged))
 }
 
 func (a *passedAnswer) encoded(limit int64) ([]byte, error) {

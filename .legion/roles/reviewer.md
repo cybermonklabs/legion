@@ -12,6 +12,20 @@
   - A Dispatch Verification check that needs an individual test result runs `bazel test` on its Bazel label at the commit under review. Use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
   - Report a smaller finding if the change adds a slow suite to pull request CI. Also report a smaller finding for a job that runs the same tests twice on one tree with the same inputs.
 
+- **Review without waiting for `ci`.**
+  Verify a pass at the commit under review for every test that `ci` would run.
+  Expand each selected `test_suite` before you apply `ci`'s test filters.
+  Use results from `"$LEGION_REMOTE_TEST"`.
+  If a test cannot run in a pod, you can use its pass in GitHub's `ci` at that commit.
+
+  A test failure in `ci` blocks approval unless the test only timed out.
+  For a test that timed out in `ci`, require a build-service pass at that commit.
+  Confirm that the test's `ci` log shows a timeout and no wrong result.
+
+  With this evidence, `ci` does not block approval while it is queued or running.
+  The same applies if these timeouts or the `Build and test` step's deadline alone prevented `ci` from passing.
+  In these cases, approve when all other approval requirements are met.
+
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
@@ -22,4 +36,4 @@
 
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
-- **Changelog fragments.** Each changed package that `.github/changelog-packages` lists needs a fragment in its `.changes/unreleased/` directory. The change edits no `CHANGELOG.md`.
+- **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for and edits no `CHANGELOG.md`.

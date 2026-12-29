@@ -2,7 +2,7 @@
 
 This model states Envoy's one-holder rule for role claims as a fencing guarantee.
 Each role claim carries a holder epoch, a reading of one clock that only goes forward.
-Only a change of holder raises it: a claim by another session, by another process of the holder's session, a claim that names no process, a claim over one that names none, and an adoption of such a claim by a process of its session.
+A change of holder raises it: a claim by another session, by another process of the holder's session, a claim that names no process, a claim over one that names none, and an adoption of such a claim by a process of its session; so does the raise operation after a restore, below.
 A claim by the holder itself, a renewal, a presence write, a read and a hand-back mark keep it.
 A raise takes the first clock reading above the epoch E of the record it replaces: the standing claim's, or a delete marker's, which a release and a reap leave with the claim's epoch.
 A restore of an older copy of the store and a new role bucket come after a clock reading above each epoch given before them (the clock condition).

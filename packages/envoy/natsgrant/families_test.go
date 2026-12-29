@@ -212,7 +212,8 @@ func TestEarlyFamilyExports(t *testing.T) {
 		names = append(names, builder.Name)
 	}
 	require.Equal(t, []string{
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"AuditDrill", "AuditDrillControl", "AuditRead",
+		"CaptureRead", "CatchupAnswer", "CatchupStore", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",

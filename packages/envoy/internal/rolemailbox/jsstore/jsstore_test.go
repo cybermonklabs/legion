@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
-
 func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

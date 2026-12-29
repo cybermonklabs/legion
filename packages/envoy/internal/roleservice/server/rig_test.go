@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 const (
 	sender = "ses_sender"

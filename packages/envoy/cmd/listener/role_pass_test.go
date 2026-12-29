@@ -18,10 +18,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -977,7 +979,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.loseAKeepsAck(t)
 		exceptions := exceptionProbe(t, rig.harness.client)
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept, and not acknowledged"))
-		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendDeliveryFailed)
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendFailed)
 		stored := rig.one(t, bus.KeptRoleSubject(passRole))
 		if _, err := exceptions.NextMsg(100 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
 			t.Fatalf("the send raised an exception that says it reached nobody (%v)", err)
@@ -1075,19 +1077,106 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("held already"))
 		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 	})
+	t.Run("a forward, and another sender's message is kept for the role under the id", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		key := "shared-" + id.New()
+		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
+			require(t, "the first sender's send", http.StatusAccepted)
+		rig.logsRead = rig.harness.logs.Len()
+		rig.holdDrains(t)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.released(t, passHolder, passRole)
+		release()
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != "the second sender's words" {
+			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", passHolder, held.PayloadSummary)
+		}
+		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, takenFrameKeyPrefix) }
+		if sent := slices.DeleteFunc(rig.copies(t, bus.KeptRoleSubject(passRole)), takenFromTheHoldersMail); len(sent) != 1 || sent[0].PayloadSummary != "the first sender's words" {
+			t.Fatalf("the sends kept %+v, want the first sender's message alone", sent)
+		}
+	})
+	t.Run("a forward, and the role's daemon has another sender's message under the id", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		const agent, next = "ses_pass_stopped_agent", "ses_pass_next"
+		rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, agent)
+		key := "shared-" + id.New()
+		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
+			require(t, "the first sender's send", http.StatusOK)
+		rig.logsRead = rig.harness.logs.Len()
+		rig.claimed(t, next, passRole, "INFRA")
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.released(t, next, passRole)
+		release()
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		if held := rig.one(t, contracts.LegacyAgentSubject(next)); held.PayloadSummary != "the second sender's words" {
+			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", next, held.PayloadSummary)
+		}
+	})
+	t.Run("a keep that the stream holds already and nobody can read", func(t *testing.T) {
+		t.Parallel()
+		reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+		rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
+		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
+		rig.logsRead = rig.harness.logs.Len()
+		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+		reads.Heal()
+		rig.one(t, bus.KeptRoleSubject(passRole))
+	})
+	t.Run("a hand-off to the role's daemon that the stream holds already and nobody can read", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, "ses_pass_stopped_agent")
+		rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+			return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
+		}
+		request := passOf(t, passSession(passSender, "INFRA"), words("handed off already"))
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+	})
 	t.Run("control: a keep that went nowhere", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
-		delivery := *rig.deps.delivery
-		delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
-			return bus.StoredAck{}, natsgo.ErrNoResponders
-		}
-		rig.deps.delivery = &delivery
+		rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, natsgo.ErrNoResponders })
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept nowhere"))
 		if answer := rig.send(t, request).require(t, "the send", http.StatusNotFound); answer.refusal.Reason != roles.Unclaimed || answer.refusal.Code != "" {
 			t.Fatalf("the send answered %s, want a refusal that says unclaimed", answer.body)
 		}
 	})
+}
+
+func TestDispatchTriesAgainAfterAKeepThatStoredNothing(t *testing.T) {
+	t.Parallel()
+	for kept, item := range map[string]contracts.Envelope{"an event": passEvent(passRole), "a comment": passPost(passRole)} {
+		for fault, err := range map[string]error{
+			"refused":      fmt.Errorf("%w: %w", bus.ErrStreamFull, &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10077, Description: "maximum messages exceeded"}),
+			"not answered": natsgo.ErrNoResponders,
+		} {
+			t.Run(kept+" whose keep is "+fault, func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				answering := rig.deps.delivery
+				rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, err })
+				request := passOf(t, passDispatch(), item)
+				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code != "" {
+					t.Fatalf("the send answered %s, want a 503 that says nothing is stored", answer.body)
+				}
+				rig.deps.delivery = answering
+				rig.send(t, request).require(t, "the same send again", http.StatusAccepted)
+				rig.one(t, bus.KeptRoleSubject(passRole))
+			})
+		}
+	}
 }
 
 func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -12,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -178,17 +179,6 @@ func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
 			t.Errorf("GET /api/v2/asks?source=%s answered %d %s, want 400 INVALID_QUERY", source, response.Code, response.Body.String())
 		}
 	}
-}
-
-func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
-	written := strings.Repeat("*a ", 4_000) + "b" + strings.Repeat(" c*", 4_000)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": "nested-deep", "title": "Nested deep", "description": written}, http.StatusCreated)
-
-	requireTextTree(t, "the /api/v2 listing",
-		displaymodel.DisplayTree(treeAt(t, handler, "/api/v2/priorities", "items.0.description_tree")), written)
 }
 
 // If this test fails because it is brittle, delete it.

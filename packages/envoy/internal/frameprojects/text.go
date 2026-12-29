@@ -183,9 +183,10 @@ func (t Text) RoleProjects() ([]string, error) {
 // Projects returns every project that a role message names: those of RoleProjects and those of
 // EventProjects.
 //
-// An error means that the message can be of any project. A person's direct message to a session and
-// Dispatch's announcement of its start get that answer too (ErrDispatchProjectUnread): those two are
-// of no project, but only the subject and the reader show it, which the text does not name.
+// An error means that the message can be of any project. A person's direct message to a session, a
+// post to one session that a later Dispatch build writes as a comment with no issue and no document,
+// and Dispatch's announcement of its start get that answer too (ErrDispatchProjectUnread): those
+// three are of no project, but only the subject and the reader show it, which the text does not name.
 func (t Text) Projects() ([]string, error) {
 	named, err := t.RoleProjects()
 	if err != nil {

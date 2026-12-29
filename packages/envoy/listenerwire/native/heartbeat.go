@@ -75,9 +75,10 @@ func (r *recordReader) heartbeatID() string {
 	return r.matching("request_id", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-// DecodeHeartbeatRequest reads a heartbeat on the subject of the session sid. It ignores a field of the
-// request that it does not know, and refuses the presence of another session. Beside a refusal it gives
-// the request's id where the body has a valid one, since the answer to a wrong request names it.
+// DecodeHeartbeatRequest reads a heartbeat on the subject of the session sid. It ignores a field that
+// it does not know, of the request and of its presence, and refuses the presence of another session.
+// Beside a refusal it gives the request's id where the body has a valid one, since the answer to a
+// wrong request names it.
 func DecodeHeartbeatRequest(raw []byte, sid string) (HeartbeatRequest, error) {
 	r := readRecord("heartbeat request", raw, 0)
 	request := HeartbeatRequest{RequestID: r.heartbeatID()}

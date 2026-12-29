@@ -405,6 +405,14 @@ func (r *passRig) loseAForwardsAck(t *testing.T) (stored <-chan struct{}, releas
 	return holds, release
 }
 
+func (r *passRig) keepAnswers(answer func() (bus.StoredAck, error)) {
+	delivery := *r.deps.delivery
+	delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		return answer()
+	}
+	r.deps.delivery = &delivery
+}
+
 func (r *passRig) released(t *testing.T, sessionID, role string) {
 	t.Helper()
 	if _, err := r.deps.registry.Remove(testwait.Context(t), sessionID, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {

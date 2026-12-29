@@ -148,7 +148,11 @@
       "form": "notice.role",
       "nonce": "0123456789abcdef0123456789abcdef"
     },
-    { "name": "the role service's prefix with no nonce", "msg_id": "notice.role.", "refused": true },
+    {
+      "name": "the role service's prefix with no nonce",
+      "msg_id": "notice.role.",
+      "refused": true
+    },
     {
       "name": "the broker's wake with an upper-case digit",
       "msg_id": "brokerwake.0123456789abcdeF0123456789abcdef",

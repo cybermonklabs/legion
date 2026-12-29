@@ -8,6 +8,9 @@ import {
 } from "./envoy-native-records";
 import { isRandomId } from "./envoy-native-text";
 
+export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
+export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
+
 export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
 export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
 
