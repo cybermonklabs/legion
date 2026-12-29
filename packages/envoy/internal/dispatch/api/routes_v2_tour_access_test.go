@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,8 +12,6 @@ import (
 )
 
 func init() { addTourSteps("access", accessTourSteps) }
-
-const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
 func accessTourSteps() []tourStep {
 	alice := tourPerson("alice")
