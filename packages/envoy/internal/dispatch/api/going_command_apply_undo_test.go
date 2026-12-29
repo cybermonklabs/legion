@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -716,10 +717,12 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	}
 }
 
-// The undo of a row is refused by a busy issue as the row is, and is sent again the same way.
+// The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
+// long as its caller waits.
 func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	t.Parallel()
-	f := newCommandDocument(t)
+	pauses := clocktest.New(time.Now())
+	f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{clock: pauses}))
 	registry := metrics.New()
 	f.db.Pool.RegisterTurnMetrics(registry)
 	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
@@ -728,20 +731,34 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, f.db), f.issue)
 	undone := make(chan *httptest.ResponseRecorder, 1)
 	go func() { undone <- reverseCommand(f.alice, commandBarRuns+"/"+plan.Run) }()
-	testwait.Until(t, "the busy issue to refuse the undo twice", func() (int, bool) {
+	still := func() {
 		select {
 		case early := <-undone:
 			t.Fatalf("the undo ended while its issue was busy: HTTP %d %s", early.Code, early.Body)
 		default:
 		}
-		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= 2
-	})
-	testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-		acquired := f.db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
-	hold.Release()
+	}
+	for try := 1; try <= 3; try++ {
+		testwait.Until(t, fmt.Sprintf("the busy issue to refuse try %d of the undo", try), func() (int, bool) {
+			still()
+			refused := refusedTurns(t, registry, "expired")
+			return refused, refused >= try
+		})
+		now := pauses.Now()
+		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
+			still()
+			armed := pauses.Armed()
+			return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
+		})
+		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
+			acquired := f.db.Pool.Stat().AcquiredConns()
+			return acquired, acquired == 0
+		})
+		if try == 3 {
+			hold.Release()
+		}
+		pauses.Advance(goingCallTime)
+	}
 	requireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.requireSuggestions(t, 1, 0)
 }

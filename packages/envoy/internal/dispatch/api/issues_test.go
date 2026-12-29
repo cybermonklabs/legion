@@ -1959,38 +1959,24 @@ func TestIssueChildrenSubtreeRollup(t *testing.T) {
 
 func TestAParentCreatedAfterAPatchReadItIsRefusedAndLeftUnlinked(t *testing.T) {
 	t.Parallel()
-	var (
-		hookMu sync.Mutex
-		onLoad func(key string)
-	)
-	handler, database, _ := newTestServer(t, testServerOptions{
-		afterIssueLoad: func(_ context.Context, key string) {
-			hookMu.Lock()
-			load := onLoad
-			hookMu.Unlock()
-			if load != nil {
-				load(key)
-			}
-		},
-	})
+	reads := &statementHook{request: "the reparent", sql: "$2 = '' or exists (select 1 from issues where key = $2)"}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: reads})
 	key := createTestIssue(t, handler, "LATE", "Child")
 	unborn := nextIssueKey(t, database, "LATE")
 	var created string
-	hookMu.Lock()
-	onLoad = func(loaded string) {
-		if loaded != key || created != "" {
+	reads.after = func() {
+		if created != "" {
 			return
 		}
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LATE", "title": "Late parent"}, "alice")
 		if response.Code != http.StatusCreated {
-			t.Fatalf("create LATE's next issue while the PATCH of %s holds its locks: status=%d body=%s", key, response.Code, response.Body.String())
+			t.Fatalf("create LATE's next issue once the PATCH of %s has read that it is absent: status=%d body=%s", key, response.Code, response.Body.String())
 		}
 		created = decodeBody[model.Issue](t, response).Key
 	}
-	hookMu.Unlock()
-	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": unborn}, "alice")
+	response := dispatchRequest(t, reads.on(handler), http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": unborn}, "alice")
 	if created != unborn {
-		t.Fatalf("the issue created while the PATCH of %s held its locks is %q, want %s", key, created, unborn)
+		t.Fatalf("the issue created once the PATCH of %s had read its parent is %q, want %s", key, created, unborn)
 	}
 	requireRefused(t, response, http.StatusBadRequest, "PARENT_INPUT")
 	var parent *string

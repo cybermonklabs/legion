@@ -57,7 +57,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		NoRequestKey: true, NoCommand: "program-only:verified-close",
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, issueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
 			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
