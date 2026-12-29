@@ -1,10 +1,19 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+Remove a label from `KNOWN_FAILURES` with its repair.
+The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
+The separate `Full CI` workflow has two jobs, neither required for merging.
+`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+`Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
+It builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
+In `Full CI`, download `bazel-bep` for `Full selection` and `bazel-bep-larger` for `Larger package tests`.
 If a pull request's first build did not pass, `test-build.json` holds its records.
-If a pull request affects `//bazel/go:check_go_work_sum`, `ci` runs that test in a command of its own after the small tests, and `go-work-sum-bep.json` holds its records.
+If a pull request affects `//bazel/go:check_go_work_sum`, `Full selection` runs that test in a command of its own after the small tests, and `go-work-sum-bep.json` holds its records.
 On any other run, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -12,7 +21,7 @@ Each `testResult` event names the target, run, shard and attempt.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
 The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
-It holds neither file for `//bazel/go:check_go_work_sum`, which runs in a command of its own; if that test fails, its output is in the job's log.
+The artifact of `Full selection` holds neither file for `//bazel/go:check_go_work_sum`; if that test fails, its output is in the job's log.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
@@ -30,7 +39,7 @@ Download `bazel-bep` from the run and read `ci-failed-targets.json` for the test
 If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
 `bazel test` builds a failed part again.
 If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
-If `ci` started the command for `//bazel/go:check_go_work_sum`, `ci-failed-targets-guard.json` describes it, and `ci-failed-targets.json` also names its failures, with the phase `guard`.
+If `Full selection` started the command for `//bazel/go:check_go_work_sum`, `ci-failed-targets-guard.json` describes it, and `ci-failed-targets.json` also names its failures, with the phase `guard`.
 So `ci-failed-targets.json` can name a failure although its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
@@ -60,7 +69,7 @@ If the job did not save the file's size at that moment, no event counts.
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
 The `phase` of a row is `test-build` for a pull request's first build, `test`, `guard` or `build`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
-A pull request's job writes its records after the tests, after the command for `//bazel/go:check_go_work_sum` if that ran, and again at its end.
+`Full selection` writes its records after the tests, after the command for `//bazel/go:check_go_work_sum` if that ran, and again at its end.
 If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
