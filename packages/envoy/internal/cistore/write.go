@@ -10,7 +10,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -52,6 +54,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
 		}
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
+		if !fromLeader {
+			eventline.APIError("Store.write", "DIRECT.GET", err)
+		}
 		var rev uint64
 		switch {
 		case err == nil:
@@ -62,6 +67,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "read", err: err}
 		case kvErrorLasts(err):
 			return err
 		default:
@@ -83,14 +90,22 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		beforeHash := st.Hash()
 		generation := st.Generation
+		overflowed := st.Overflowed
 		if !b.apply(&st, true, rev != 0) {
 			return nil
+		}
+		if overflowed {
+			b.wasOverflowed = true
+			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
-			if bounded, err = s.atBounds(key, stored, rev != 0, b, err); err != nil {
+			if b.strictBounds {
+				return err
+			}
+			if bounded, err = s.atBounds(key, stored, rev != 0, b); err != nil {
 				return err
 			}
 			if bounded.buf == nil {
@@ -115,8 +130,12 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
+		case b.strictBounds && errors.Is(err, bus.ErrTooLarge):
+			return err
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "write", err: err}
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
@@ -162,10 +181,12 @@ type boundWrite struct {
 	refusedFor      error
 	dropped         int
 	droppedFor      error
+	trimmedSuites   int
+	trimmedRuns     int
 }
 
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
+	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 && w.trimmedSuites == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -173,6 +194,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 		slog.String("repo", head.Repo),
 		slog.String("number", head.Number),
 		slog.String("sha", head.SHA),
+	}
+	if w.trimmedSuites > 0 {
+		logger.Info("ci record trimmed the runs of superseded check suites to stay within its bound",
+			append(attrs, slog.Int("suites", w.trimmedSuites), slog.Int("runs", w.trimmedRuns))...)
 	}
 	for _, name := range w.refusedStatuses {
 		logger.Warn("ci record refused a commit status past its bound",
@@ -188,9 +213,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
-	bounded := boundWrite{refusedStatuses: b.statuses(), refusedNotes: b.notes(), refusedFor: refused}
-	fit := func(drop bool) ([]byte, error) {
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch) (boundWrite, error) {
+	var bounded boundWrite
+	fit := func(statuses, drop bool) ([]byte, error) {
+		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 		st, err := stored()
 		if err != nil {
 			return nil, err
@@ -199,13 +225,24 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if drop {
 			st.Statuses = nil
 		}
-		if !b.apply(&st, false, existing) {
+		if !b.apply(&st, statuses, existing) {
 			return nil, nil
 		}
+		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
 		return sealRecord(key, &st, existing, hash, generation)
 	}
+	buf, err := fit(true, false)
+	if err == nil {
+		bounded.buf = buf
+		return bounded, nil
+	}
+	if !errors.Is(err, bus.ErrTooLarge) {
+		return boundWrite{}, err
+	}
+	refused := err
+	bounded.refusedStatuses, bounded.refusedNotes, bounded.refusedFor = b.statuses(), b.notes(), refused
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
-		buf, err := fit(false)
+		buf, err := fit(false, false)
 		if err == nil {
 			bounded.buf = buf
 			return bounded, nil
@@ -220,7 +257,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		return boundWrite{}, err
 	}
 	if held := len(st.Statuses); held > 0 {
-		buf, err := fit(true)
+		buf, err := fit(false, true)
 		if err == nil {
 			if buf != nil {
 				bounded.dropped, bounded.droppedFor = held, refused
@@ -233,13 +270,18 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		refused = err
 	}
-	bounded.refused = refused
-	if st.Overflowed {
-		return bounded, nil
-	}
+	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
+	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 	st.Overflowed = true
+	st.RunsWhole = false
 	if bounded.buf, err = encodeRecord(&st); err != nil {
 		return boundWrite{}, err
+	}
+	if len(bounded.buf) > maxRecordBytes {
+		st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
+		if bounded.buf, err = encodeRecord(&st); err != nil {
+			return boundWrite{}, err
+		}
 	}
 	return bounded, nil
 }
@@ -337,6 +379,39 @@ func kvErrorLasts(err error) bool {
 		}
 	}
 	return false
+}
+
+type storageRefusal struct {
+	op  string
+	err error
+}
+
+func (e storageRefusal) Error() string {
+	return fmt.Sprintf("cistore: key-value %s refused: %v", e.op, e.err)
+}
+
+func (e storageRefusal) Unwrap() []error {
+	return withoutRefusal(e.err)
+}
+
+func withoutRefusal(err error) []error {
+	if !errors.Is(err, bus.ErrRefused) {
+		return []error{err}
+	}
+	var causes []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes = wrapped.Unwrap()
+	case interface{ Unwrap() error }:
+		causes = []error{wrapped.Unwrap()}
+	}
+	var kept []error
+	for _, cause := range causes {
+		if cause != nil {
+			kept = append(kept, withoutRefusal(cause)...)
+		}
+	}
+	return kept
 }
 
 var lastingKVErrors = []error{

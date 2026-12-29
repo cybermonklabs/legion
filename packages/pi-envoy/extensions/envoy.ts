@@ -224,6 +224,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
@@ -271,7 +272,7 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
-import { storedTag } from "@legion/pi-shared/read-once";
+import { storedTag, stringField } from "@legion/pi-shared/read-once";
 import {
   type LegionNoticeSubscription,
   type LegionRoleClaim,
@@ -384,6 +385,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
+import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
@@ -948,6 +950,7 @@ interface EnvoyExtensionState {
   lastHeard: string;
   parentTopicRelay: SubagentTopicRelay | undefined;
   subagentID: string;
+  subagentEntries: () => readonly unknown[];
   workerDirectReply: WorkerDirectReplyLink | undefined;
 }
 
@@ -991,6 +994,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     lastHeard: "",
     parentTopicRelay: undefined,
     subagentID: "",
+    subagentEntries: () => [],
     workerDirectReply: undefined,
   };
 }
@@ -2192,8 +2196,8 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string): void => {
-    if (!vars.shuttingDown) unwritten.sendNotice(content);
+  const sendNotice = (content: string): "stored" | undefined => {
+    if (!vars.shuttingDown) return unwritten.sendNotice(content);
   };
 
   const showReplayCard = (
@@ -4772,9 +4776,9 @@ function installDelivery(
   };
   later.transcriptSessionID = transcriptSessionID;
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    return sendNotice(gapNoticeText(notice));
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -4912,20 +4916,25 @@ function installDelivery(
         wake: async () => {
           if (route.agentID === undefined) return;
           const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
-          if (parentSessionFile === undefined) return;
-          // A subagent attaches before its revival ends. A message written by then starts a turn that
-          // the revival waits for, and Oh My Pi closes the subagent because it no longer runs.
-          await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          try {
+            await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          } catch (error) {
+            // Oh My Pi also refuses a subagent at work that it does not count among this session's.
+            if (route.target?.open() !== true) throw error;
+          }
           if (route.target === undefined && relayOpen(owner)) {
             reattachWorkerDirectReplyTarget(route.childID, recordOwner);
           }
         },
         attached: () => route.target?.open() === true,
-        write: async () => {
+        write: async (writtenLate) => {
           if (route.target === undefined || !route.target.open()) {
             throw new Error("the task subagent could not take its direct Envoy message");
           }
-          await route.target.deliver(frame, rendered);
+          await route.target.deliver(frame, rendered, () => {
+            void ledger?.recordDeliveredFor(owner.sessionID, message.identity);
+            writtenLate();
+          });
           await ledger?.recordDeliveredFor(owner.sessionID, message.identity);
         },
       },
@@ -5373,22 +5382,32 @@ function noteSubagentWrite(scope: {
   readonly message: unknown;
 }): void {
   const { vars, subagentWrites, host, message } = scope;
-  if (
-    vars.subagentID === host &&
-    typeof message === "object" &&
-    message !== null &&
-    "role" in message &&
-    message.role === "custom" &&
-    "customType" in message &&
-    message.customType === "envoy-message" &&
-    "details" in message &&
-    typeof message.details === "object" &&
-    message.details !== null &&
-    "subagentDelivery" in message.details &&
-    typeof message.details.subagentDelivery === "string"
-  ) {
-    subagentWrites.get(message.details.subagentDelivery)?.written();
-  }
+  const subagentDelivery = vars.subagentID === host ? subagentDeliveryOf(message) : undefined;
+  if (subagentDelivery !== undefined) subagentWrites.get(subagentDelivery)?.written();
+}
+
+function subagentDeliveryOf(message: unknown): string | undefined {
+  if (typeof message !== "object" || message === null || !("details" in message)) return undefined;
+  if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
+  return stringField(message.details, "subagentDelivery");
+}
+
+/**
+ * Whether the subagent's model has answered since its session took this delivery. A session that
+ * closes also takes the messages its model never saw, and only a new message starts a turn for them.
+ */
+function subagentAnswered(entries: readonly unknown[], subagentDelivery: string): boolean {
+  const taken = entries.findIndex((entry) => subagentDeliveryOf(entry) === subagentDelivery);
+  if (taken === -1) return false;
+  return entries.slice(taken + 1).some((entry) => {
+    if (typeof entry !== "object" || entry === null || !("message" in entry)) return false;
+    const stopReason = stringField(entry.message, "stopReason");
+    return (
+      stringField(entry.message, "role") === "assistant" &&
+      stopReason !== "aborted" &&
+      stopReason !== "error"
+    );
+  });
 }
 
 function pendingInputsIn(scope: {
@@ -5932,6 +5951,12 @@ function installAgentStream(
   };
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
+  const agentStreamChildren = new AgentStreamChildren();
+  const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
+  const subagentTranscripts = new SubagentTranscripts({
+    sessionFile,
+    storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+  });
   const agentStreamWork = new SessionWork({
     publish: (plan, subagents) => {
       const session = vars.sessionID;
@@ -5940,7 +5965,8 @@ function installAgentStream(
       ring.setPlan(agentStreamFramesSubject(session), plan);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
-    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    sessionFile,
+    hostMoved: () => !sessionOpen(vars.sessionID),
     failed: (action, error) =>
       logger.warn(
         action === "read"
@@ -5948,6 +5974,11 @@ function installAgentStream(
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
+    transcriptCursor: (file) => agentStreamChildren.cursor(file, subagentTranscripts.source(file)),
+    cleared: () => {
+      agentStreamChildren.clear();
+      subagentTranscripts.clear();
+    },
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -6078,7 +6109,9 @@ function installAgentStream(
       return decision === undefined || decision.kind === "continued";
     };
     if (!current()) return;
-    const answer = await ring.history(session, before);
+    const answer = agentStreamChildren.owns(before)
+      ? await agentStreamChildren.history(session, before)
+      : await ring.history(session, before);
     if (answer !== undefined && current()) {
       transport.publish(reply, codec.encode(JSON.stringify(answer)));
     }
@@ -8419,12 +8452,18 @@ function installSubagentRelays(
       const claim = delivered.claim(identity);
       if (claim === undefined) return;
       const subagentDelivery = `${frame.streamID}:${frame.streamSeq}`;
+      const answered = () => subagentAnswered(vars.subagentEntries(), subagentDelivery);
+      if (answered()) {
+        claim.settle();
+        return;
+      }
       const written = Promise.withResolvers<void>();
       subagentWrites.set(subagentDelivery, {
         written: written.resolve,
-        close: direct
-          ? () => written.reject(new Error("the task subagent closed before writing the message"))
-          : written.resolve,
+        close: () => {
+          if (!direct || answered()) written.resolve();
+          else written.reject(new Error("the task subagent closed before it answered the message"));
+        },
       });
       try {
         const sending = pi.sendMessage(
@@ -8689,6 +8728,7 @@ function installSessionLifecycle(
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
+      vars.subagentEntries = () => context.sessionManager.getEntries();
       const sessionFile = context.sessionManager.getSessionFile();
       vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
       vars.workerDirectReply = createWorkerDirectReplyLink(
