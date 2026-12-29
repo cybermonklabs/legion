@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -40,7 +39,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{ bustest.NoBatches }
+type publishOnly struct{}
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))

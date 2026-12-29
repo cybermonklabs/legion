@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,7 +24,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 		observed = append(observed, elapsed)
 	})
 	items := batchItems(10)
-	w := client.WindowUntil(nil)
+	w := client.WindowUntil(nil).(bus.BatchSender)
 	for _, item := range items[:3] {
 		if err := testwait.Receive(t, "single send", w.PublishAsync(item)); err != nil {
 			t.Fatal(err)
@@ -34,7 +35,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 		t.Fatal("uncaptured send accepted")
 	}
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
+	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
 		t.Fatal("disabled batch accepted")
 	}
 	mu.Lock()
