@@ -61,5 +61,8 @@ The daemon's token makes the plan, takes three tasks, launches them, and records
 The tasks are `planner` tasks, because the test gates project P on an approved spec and Dispatch grants a task that produces work only once that spec is approved.
 The run reports are of a tester's step on the daemon's own issue: the daemon relays a report, returns it, relays the correction and applies it.
 The prepared pull request check answers `repository_mismatch`, since project P names no repository, so the row shows who may ask and not that a pull request is prepared.
+`FoldCloseSequence` reads the issue that the daemon has just closed, so it answers that the close is no fold, and no issue is folded in this test.
+`OutsideTaskGrants` answers an empty list, since no project of the test takes a task of another project's issue.
+The rows call every method, but not in every form the daemon sends: none registers an architect's plan with its plan attempt and architect session, and none takes or runs a task of another project's issue.
 
 The control sends the same task, launch, report and import requests with the attempts, bindings and receipts that the daemon's token obtained, so its token is the one difference.
