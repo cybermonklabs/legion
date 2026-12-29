@@ -12,6 +12,7 @@ go_library(
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
+        "event_recipients.go",
         "expected_keys.go",
         "holds.go",
         "judgements.go",

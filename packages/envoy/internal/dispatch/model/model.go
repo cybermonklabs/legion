@@ -1049,7 +1049,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // answer's text names, each once and in the order the text names them, read by the rules of a
 // comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
-// as it sends it to a follower (outbox.addAnswerParties), and every copy carries the list, the
+// as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
 // its size: outbox's standInWholeFields). Only a person's answer records them
 // (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
@@ -1336,13 +1336,15 @@ func DeliveryTaken(state string) bool {
 // the SQL list an `in` test over an event's type takes: an answer (ask.answered), a comment
 // (comment.created), a new message (message.created), a reply to a message (message.answered),
 // and an ask's resolution (ask.resolved). Each query that asks it reads this one definition: the
-// agents' answers read (sessionanswers.query, its reached_by_destination), which lists only the
-// declines among the resolutions (declinedResolution), and the rule for the window it is measured
-// over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
-// whose predicates test the type alone and so hold for every ask.resolved. The predicates of the
-// partial indexes that read is served by hold the same list in the same order, written out in
-// their migrations, which Go cannot reach (events_person_words_with_declines, 20261111002444, and
-// events_person_words_destinations, 20261125131000): a change of this list is a new index too.
+// rule for the window that the agents' answers read is measured over and its sessions
+// (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
+// type alone and so hold for every ask.resolved, and the predicate of the indexes below with its
+// actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
+// predicates of the partial indexes on events that hold these events hold the same list in the
+// same order, written out in their migrations, which Go cannot reach
+// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
+// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
+// new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
 // DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
@@ -1367,6 +1369,26 @@ func SessionOfTopicSQL(topic string) string {
 
 func unanchored(pattern string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+}
+
+// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
+// doc names share, over the events row named alias: a person's event of one of its types
+// (events_person_words_published also requires published_at is not null). It answers false,
+// never null, for an actor with no kind, since event_recipients.person_words is not null. A writer
+// of that column takes the condition from here, so the rows of every writer agree, except store's
+// catch-up pass (store.Store.CatchUpRecipients), which spells it in its own read and says why there.
+func PersonWordsSQL(alias string) string {
+	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
+}
+
+// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
+// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
+func PersonWordsEvent(actorKind, eventType string) bool {
+	switch eventType {
+	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
+		return actorKind == "user"
+	}
+	return false
 }
 
 //carry:part posts_model.go
@@ -2029,9 +2051,17 @@ func IsIssueStatus(status string) bool {
 	return ok
 }
 
+// RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
+// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
+// SQL reads with `substring(route from <pattern>)`.
+const (
+	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
+	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`
+)
+
 var (
-	roleRoutePattern    = regexp.MustCompile(`^role:([a-z0-9-]+)$`)
-	sessionRoutePattern = regexp.MustCompile(`^session:([A-Za-z0-9_-]+)$`)
+	roleRoutePattern    = regexp.MustCompile(RoleRoutePattern)
+	sessionRoutePattern = regexp.MustCompile(SessionRoutePattern)
 )
 
 // ParseRoute validates and decomposes one supported issue delivery route.
