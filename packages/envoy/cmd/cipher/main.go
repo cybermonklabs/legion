@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
@@ -262,6 +263,7 @@ func usage() string {
 			fmt.Fprintf(&b, "      %s\n", line)
 		}
 	}
+	b.WriteString("\nA direct dispatch command with a released DISPATCH_TOKEN and an explicit DISPATCH_URL\nuses that token for this call, even when the parent shell uses a broker or token file.\n")
 	b.WriteString(usageEnvironment)
 	b.WriteString(storeHelpRows())
 	b.WriteString(usageExitCodes)
@@ -1161,6 +1163,34 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return exitUsageError
 	}
+	if filepath.Base(command[0]) == "dispatch" {
+		if token, ok := released.set["DISPATCH_TOKEN"]; ok {
+			if strings.TrimSpace(strings.ReplaceAll(token, "\uFEFF", "")) == "" {
+				fmt.Fprintln(stderr, "agent-secrets: the grant released an empty DISPATCH_TOKEN; nothing was run")
+				return exitUsageError
+			}
+			if strings.TrimSpace(envValue(released.command(environ), "DISPATCH_URL")) == "" {
+				fmt.Fprintln(stderr, "agent-secrets: DISPATCH_URL is required for a direct dispatch command with a released DISPATCH_TOKEN; nothing was run")
+				return exitUsageError
+			}
+			if !values.sentAuditContext {
+				fmt.Fprintln(stderr, "agent-secrets: the broker did not accept the release audit for this direct dispatch command; nothing was run")
+				return exitUsageError
+			}
+			for _, name := range []string{
+				"DISPATCH_TOKEN_FILE",
+				"DISPATCH_TOKEN_BROKER",
+				"DISPATCH_TOKEN_BROKER_READ",
+				"DISPATCH_TOKEN_BROKER_AS_OF",
+				"DISPATCH_BROKER_TOKEN_FILE",
+				"DISPATCH_BROKER_DPOP_KEY_FILE",
+				cipherclient.IdentityVar,
+			} {
+				delete(released.set, name)
+				released.drop[name] = true
+			}
+		}
+	}
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
 	var files airlockFiles
@@ -1299,11 +1329,14 @@ func buildChildEnv(environ []string, released releasedEnv, release *AirlockRelea
 	}
 	envp := make([]string, 0, len(environ)+len(set))
 	for _, e := range environ {
-		key, _, ok := strings.Cut(e, "=")
+		key, value, ok := strings.Cut(e, "=")
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(key, "AGENT_SECRETS_") && !sessionIdentityVars[key] {
+		tokenFileMode := key == cipherclient.IdentityVar && strings.TrimFunc(value, func(r rune) bool {
+			return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
+		}) == cipherclient.IdentityTokenFile
+		if strings.HasPrefix(key, "AGENT_SECRETS_") && !sessionIdentityVars[key] && !tokenFileMode {
 			continue
 		}
 		if _, ours := set[key]; ours || released.drop[key] {

@@ -4,6 +4,7 @@ import {
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
+import { messageFor } from "../errors";
 import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
@@ -156,15 +157,44 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
   )?.row;
 }
 
+const PAGE_IDENTITY = "/auth/whoami";
+
+async function checkedOwner(client: DispatchClient, expected: string) {
+  const answer = await client.readRoute(PAGE_IDENTITY).catch((error: unknown) => {
+    throw new Error(`Dispatch could not verify the owner identity: ${messageFor(error)}`);
+  });
+  const identity = "payload" in answer ? answer.payload : undefined;
+  const login =
+    typeof identity === "object" &&
+    identity !== null &&
+    "kind" in identity &&
+    identity.kind === "user" &&
+    "login" in identity &&
+    typeof identity.login === "string"
+      ? identity.login
+      : undefined;
+  if (login?.toLowerCase() !== expected.trim().toLowerCase()) {
+    throw new Error(
+      `Dispatch owner identity mismatch: expected ${expected}, got ${login || "no person login"}`
+    );
+  }
+  return answer;
+}
+
 export async function sendApiCall(
   args: ToolArguments,
   client: DispatchClient
 ): Promise<DispatchToolResult> {
   const path = stringArg(args, "path");
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
+  const expectedOwner = optionalString(args, "expect_owner");
+  const identity =
+    expectedOwner === undefined ? undefined : await checkedOwner(client, expectedOwner);
   const cuts: ReadCut[] = [];
+  const guardedIdentity = path === PAGE_IDENTITY ? identity : undefined;
   const answer =
-    method === undefined
+    guardedIdentity ??
+    (method === undefined
       ? await client
           .readRoute(path, {
             answeredAt: (cut) => {
@@ -175,7 +205,7 @@ export async function sendApiCall(
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body"));
+      : await client.sendRoute(method, path, optionalString(args, "body")));
   const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };

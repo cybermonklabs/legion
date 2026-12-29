@@ -422,6 +422,8 @@ type GrantValues struct {
 	Locations     []string                       `json:"locations"`
 	GitHubLeftOut map[string]map[string][]string `json:"github_left_out"`
 	Airlock       *AirlockRelease                `json:"airlock"`
+
+	sentAuditContext bool
 }
 
 // AirlockRelease is POST /v1/grants/{id}/values's airlock object: how a session reaches the
@@ -501,6 +503,7 @@ func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string,
 	if err := c.decode(raw, &values, "decode grant values"); err != nil {
 		return GrantValues{}, err
 	}
+	values.sentAuditContext = body != nil
 	return values, nil
 }
 

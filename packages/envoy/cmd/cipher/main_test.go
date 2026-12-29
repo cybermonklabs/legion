@@ -571,6 +571,86 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 	}
 }
 
+func TestDispatchUsesOnlyTheCredentialReleasedForItsCall(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, counters := fakeBroker(t)
+	keyDir := newKeyDir(t)
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "dispatch")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+test "$1" = whoami || exit 2
+test "$DISPATCH_HOST" = omp && test "$DISPATCH_SESSION_ID" = fixture-session && \
+	test "$OMP_SESSION_ID" = fixture-session || exit 3
+if test "${DISPATCH_TOKEN_BROKER:-}" = 1 || test "${DISPATCH_TOKEN_BROKER_READ:-}" = 1 || \
+	test "${AGENT_SECRETS_MACHINE_IDENTITY:-}" = token-file || \
+	test -n "${DISPATCH_BROKER_TOKEN_FILE:-}${DISPATCH_BROKER_DPOP_KEY_FILE:-}"; then
+	printf '%s\n' session
+elif test "$DISPATCH_TOKEN" = topsecretvalue123 && \
+	test -z "${DISPATCH_TOKEN_FILE:-}${DISPATCH_TOKEN_BROKER_READ:-}${DISPATCH_TOKEN_BROKER_AS_OF:-}${DISPATCH_BROKER_TOKEN_FILE:-}${DISPATCH_BROKER_DPOP_KEY_FILE:-}${AGENT_SECRETS_MACHINE_IDENTITY:-}"; then
+	printf '%s\n' released
+else
+	printf '%s\n' missing
+fi
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"DISPATCH_URL=https://dispatch.example",
+		"DISPATCH_TOKEN=ambient",
+		"DISPATCH_TOKEN_FILE=ambient-token-file",
+		"DISPATCH_TOKEN_BROKER=1",
+		"DISPATCH_TOKEN_BROKER_READ=1",
+		"DISPATCH_TOKEN_BROKER_AS_OF=2000-01-01T00:00:00Z",
+		"DISPATCH_BROKER_TOKEN_FILE=session-token-file",
+		"DISPATCH_BROKER_DPOP_KEY_FILE=session-key-file",
+		"AGENT_SECRETS_MACHINE_IDENTITY=token-file",
+		"DISPATCH_HOST=omp",
+		"DISPATCH_SESSION_ID=fixture-session",
+		"OMP_SESSION_ID=fixture-session",
+	}
+	for _, row := range []struct {
+		name    string
+		argv    []string
+		want    string
+		problem string
+	}{
+		{"unrelated release", []string{"GRANT_ME", "--wait", "0s", "--", "dispatch", "whoami"}, "session\n", ""},
+		{"unrelated release with token-file identity alone", []string{"GRANT_ME", "--wait", "0s", "--", "dispatch", "whoami"}, "session\n", ""},
+		{"named command", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", "dispatch", "whoami"}, "released\n", ""},
+		{"absolute command", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", wrapper, "whoami"}, "released\n", ""},
+		{"wrapped command", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", "sh", "-c", "exec dispatch whoami"}, "session\n", ""},
+		{"wrapped command with token-file identity alone", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", "sh", "-c", "exec dispatch whoami"}, "session\n", ""},
+		{"missing URL", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", "dispatch", "whoami"}, "", "DISPATCH_URL is required"},
+		{"empty release", []string{"GRANT_ME=DISPATCH_TOKEN", "--wait", "0s", "--", "dispatch", "whoami"}, "", "released an empty DISPATCH_TOKEN"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			childEnv := env
+			switch row.name {
+			case "unrelated release with token-file identity alone", "wrapped command with token-file identity alone":
+				childEnv = append(slices.Clone(env), "DISPATCH_TOKEN_BROKER=", "DISPATCH_TOKEN_BROKER_READ=", "DISPATCH_TOKEN_BROKER_AS_OF=",
+					"DISPATCH_BROKER_TOKEN_FILE=", "DISPATCH_BROKER_DPOP_KEY_FILE=")
+			case "missing URL":
+				childEnv = append(slices.Clone(env), "DISPATCH_URL=")
+			case "empty release":
+				counters.releaseValue("")
+			}
+			out, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, childEnv, row.argv...)
+			if got := counters.sessionID(); got != "fixture-session" {
+				t.Errorf("broker request named %q, want fixture-session", got)
+			}
+			wantExit := 0
+			if row.problem != "" {
+				wantExit = exitUsageError
+			}
+			if exit != wantExit || out != row.want || !strings.Contains(stderr, row.problem) {
+				t.Errorf("dispatch fixture exit = %d, stdout = %q, want exit %d, stdout %q and stderr containing %q", exit, out, wantExit, row.want, row.problem)
+			}
+		})
+	}
+}
+
 var pendingSentences = map[string]string{
 	"PENDING_ME":         "waiting for ada@example.com to approve it on the secrets broker: <broker>/approve/rec-pending-1",
 	"PENDING_ANYONE":     "waiting for anyone signed in to the secrets broker to approve it: <broker>/approve/rec-pending-anyone",
