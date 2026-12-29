@@ -30,6 +30,9 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 }
 
 func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer) *http.Server {
+	if wrapServedForTest != nil {
+		handler = wrapServedForTest(handler)
+	}
 	server := &http.Server{
 		Handler:           maxConnAgeHandler(handler, maxConnAge, now),
 		ConnContext:       connAcceptTime(now),
