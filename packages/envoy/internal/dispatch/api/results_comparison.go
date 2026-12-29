@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -618,7 +619,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			}
 			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
 				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
-			if err == nil && (!stored || unattributed) && c.paceAllows(ctx, repo) {
+			if err == nil && (!stored || unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
 		}
@@ -654,9 +655,6 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	if len(shas) == 0 {
 		return
 	}
-	if !c.readOnly {
-		c.server.rereadOldestAnswers(ctx)
-	}
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
 	if err != nil {
@@ -672,19 +670,6 @@ func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 		return false
 	}
 	return !held || !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-}
-
-// paceAllows takes a commit-pulls read from the budget of repo's installation. A paced commit is
-// read as one whose answer another process holds: no request, the answer from the stored facts,
-// and an ask at the next read with budget left (INFRA-3663). A failed take of the budget asks.
-func (c *comparisonReader) paceAllows(ctx context.Context, repo string) bool {
-	account, _, _ := strings.Cut(repo, "/")
-	allowed, err := delivery.TakeCommitPullRead(ctx, c.server.deps.Store.Pool, account, c.server.resultsNow())
-	if err != nil {
-		slog.Warn("dispatch: take a read from the installation's commit-pulls budget", "account", account, "error", err)
-		return ctx.Err() == nil
-	}
-	return allowed
 }
 
 func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
@@ -922,9 +907,6 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 	if c.answeredElsewhereHolds(repo, sha) {
 		return commitDiscovery{}
 	}
-	if !read.fetched && !c.paceAllows(ctx, repo) {
-		return commitDiscovery{}
-	}
 	now := c.server.resultsNow()
 	if !c.readOnly && c.server.commitPulls.Claim(repo, sha, now) {
 		if c.server.resultsClaimed != nil {
@@ -963,6 +945,10 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	if ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
+	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
@@ -1045,6 +1031,9 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
+	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		return commitDiscovery{}
 	}
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0

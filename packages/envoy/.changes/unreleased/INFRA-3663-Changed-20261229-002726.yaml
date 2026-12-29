@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The results read asks GitHub for a result commit's pull requests far less often. Where GitHub
+  names no pull request headed at the commit while pull request events arrive, Dispatch keeps that
+  answer until a pull request head is stored at the commit, rather than for 36 to 72 hours past a
+  daily results sweep. A result of that repository recorded at the commit a day or more after the
+  answer makes the next read ask once, and once an hour Dispatch reads again, by itself, up to 30 of
+  each account's oldest such answers of commits with a result in the last 30 days.
+  Each request the commit-pulls reads send takes one permit of its installation's budget of 2,000
+  in any 60 minutes, shared by every process and counted on the database's clock. A request the
+  budget refuses, or whose permit cannot be taken, is not sent: the result stands from the stored
+  facts, as where another read holds the commit, and the next read with budget left asks.
+time: 2026-12-29T00:27:26Z
+custom:
+  Issue: INFRA-3663

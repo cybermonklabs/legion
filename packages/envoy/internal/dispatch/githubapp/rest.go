@@ -93,6 +93,40 @@ func restRequestPermit(ctx context.Context) func(context.Context) error {
 	return permit
 }
 
+type restInstallationPermitKey struct{}
+
+// WithRESTInstallationPermit asks permit, before each REST transport attempt on ctx that carries an
+// installation token (each page, each retry and each redirect), for one request on the
+// installation of that token: the one this client minted it for, or the one a token source or
+// RegisterInstallationToken named. An attempt a shared rate limit holds is not sent and asks
+// nothing. A request sent with the App's own key (an installation lookup or a token mint) is on the
+// App's budget, not an installation's, and asks nothing; one whose token names no installation the
+// client knows asks for installation 0. A refused permit sends nothing.
+func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
+	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
+}
+
+func restInstallationPermit(ctx context.Context) func(context.Context, int64) error {
+	permit, _ := ctx.Value(restInstallationPermitKey{}).(func(context.Context, int64) error)
+	return permit
+}
+
+// requestInstallation is the installation whose token req carries, and whether req is on an
+// installation's budget at all: a request with no token, or with the App's key, is not.
+func (c *Client) requestInstallation(req *http.Request, call *restCall) (int64, bool) {
+	token, found := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !found || token == "" {
+		return 0, false
+	}
+	if minted, ok := c.mintedToken(token); ok {
+		return minted.installation, true
+	}
+	if call != nil && call.scope == c.appScope {
+		return 0, false
+	}
+	return 0, true
+}
+
 type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
@@ -148,6 +182,16 @@ func (c *Client) buildREST() error {
 					_ = req.Body.Close()
 				}
 				return nil, &restPermitRefusal{err}
+			}
+		}
+		if permit := restInstallationPermit(permitCtx); permit != nil {
+			if installation, charged := c.requestInstallation(req, call); charged {
+				if err := permit(permitCtx, installation); err != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, &restPermitRefusal{err}
+				}
 			}
 		}
 		if call == nil {

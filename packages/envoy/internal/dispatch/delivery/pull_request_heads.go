@@ -2804,7 +2804,29 @@ type CommitPulls struct {
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
 // commits once (CommitMessageReads); the record-time read-through passes nil.
+//
+// Each request the read is about to send with an installation token takes one permit of that
+// installation's commit-pulls budget (TakeCommitPullRead): each page, each retry, the read of a
+// fork's parent and the reads of a parent's pull request on the parent's token. A request the
+// budget refuses, or whose permit could not be taken, is not sent, and the read answers no pull
+// request and an error that wraps ErrCommitPullPaced, whatever it had read before; a request a
+// held rate limit stops, or one answered from a cache, takes no permit. The App's own requests (an
+// installation lookup, a token mint) are on the App's budget and take none.
 func (a *Attributor) ReadCommitPulls(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
+) (CommitPulls, error) {
+	pacing := &commitPullPacing{pool: pool}
+	pulls, err := a.readCommitPulls(githubapp.WithRESTInstallationPermit(ctx, pacing.permit), pool, client, messages, repoFull, sha, now)
+	if !pacing.refused.Load() && !errors.Is(err, ErrCommitPullPaced) {
+		return pulls, err
+	}
+	if !errors.Is(err, ErrCommitPullPaced) {
+		err = fmt.Errorf("%w for %s at %s (the read answered: %v)", ErrCommitPullPaced, repoFull, sha, err)
+	}
+	return CommitPulls{}, err
+}
+
+func (a *Attributor) readCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
