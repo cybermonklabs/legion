@@ -111,7 +111,7 @@ func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error 
 		return err
 	}
 	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.key, move.After, move.Before)
-	if err != nil || !plan.Equal {
+	if err != nil || !plan.Renumber {
 		return nil
 	}
 	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
@@ -123,7 +123,7 @@ func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardra
 		return boardrank.Plan{}, nil
 	}
 	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.key, move.After, move.Before)
-	if err == nil && plan.Equal {
+	if err == nil && plan.Renumber {
 		err = boardrank.ProbeOlderRelease(ctx, tx)
 	}
 	return plan, refuseBoardRank(err)

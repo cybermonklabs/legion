@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A board move or a new issue next to a rank that ends in zeros, as the row numbers an early migration wrote do, lands
+  where it was asked to. Before, the new rank could sort after the next issue. Where no rank fits between two issues, a
+  move gives the issues of the rank above new ranks that keep their order, as a move between two issues of one rank
+  does, and a new issue takes the rank of the issue it goes after.
+time: 2026-12-29T06:08:19Z
+custom:
+  Issue: rank-between-zero-runs

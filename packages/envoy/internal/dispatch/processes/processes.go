@@ -30,8 +30,8 @@
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
-// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// (RankLockOrder, migration 20261217112819), which a board move that gives other issues new ranks
+// reads before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
 // highest version form the process reads (VersionForms, migration 20261222010750). admit writes
 // each in the statement that writes the process's server_processes row, and deregister and prune
 // delete each in the statement that deletes it.
@@ -231,8 +231,8 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 }
 
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
-// (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
-// first and then only tries the board rank keys. A process with no registration row, or a row at
+// (migration 20261217112819; admit): 1, a move that gives other issues new ranks takes the owner
+// locks first and then only tries the board rank keys. A process with no registration row, or a row at
 // 0, is of an earlier build, which takes its project's rank lock before the owner locks.
 const RankLockOrder = 1
 

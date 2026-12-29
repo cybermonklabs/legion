@@ -600,7 +600,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}
 		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+		if restoreRank || (input.Rank != nil && !rankPlan.Renumber) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -702,7 +702,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	if rankPlan.Equal {
+	if rankPlan.Renumber {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return issueWriteResult{}, err
 		}

@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-var ErrOlderRelease = errors.New("a move between equal neighbours waits for the roll of an earlier release to end")
+// ErrOlderRelease refuses a move that gives other issues new ranks (Plan.Renumber) while a process
+// of an earlier release serves.
+var ErrOlderRelease = errors.New("a move that gives other issues new ranks waits for the roll of an earlier release to end")
 
 func ProbeOlderRelease(ctx context.Context, q Queryer) error {
 	earlier, err := processes.EarlierRankLockOrder(ctx, q)

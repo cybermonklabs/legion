@@ -299,7 +299,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
   From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
 
-- **Board moves between equal neighbours.**
+- **Board moves that give other issues new ranks** (between equal neighbours, or where too few ranks fit below the next rank).
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
