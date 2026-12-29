@@ -2440,11 +2440,22 @@ migrate the database behind them on its way to ending a session. The person's ne
 request's page signs them in again, if the provider still lets them; to stop that, take them out
 of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
+### Counting old agent sessions
+
+`envoy-broker old-sessions` reads `sessions_before_token_facts`, the sessions the broker knew before it recorded what each session's tokens were issued for.
+It prints `old sessions`, `no principal` and `several principals, each counted below`, then the count for each kind of principal and each service account.
+A session with several principals counts under each of them; no line names a session.
+It reads only `BROKER_DATABASE_URL`, binds no listener and applies no migration.
+It exits 0 after printing the counts, 2 for a usage error or a database setting that `config.LoadDatabase` refuses, and 3 for a failure to open or read the database.
+[Running a subcommand](#running-a-subcommand) says where to run it.
+
 ### Running a subcommand
 
-The broker takes nine subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes the subcommands `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above), `issuer-keys` ([Rotating the token-signing
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
+knew before it kept what each session's tokens were issued for, by kind of principal and by service
+account, and names none, `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
@@ -2453,12 +2464,12 @@ committed policy head's identity ([The committed policy head](#the-committed-pol
 `policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
 revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
 check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first four, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
+The first five, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
 the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
 so either runs in any one-off process of the image that has what the serving broker has, all
-three items below. `revoke-dispatch-signins`, `issuer-keys`, `policy-head` and `policy-addresses`
-read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+three items below. `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head` and
+`policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
+needs the first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -3842,7 +3853,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
-| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the seven other sweeps | At WARN, when one of the eight sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
+| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the seven other sweeps | At WARN, when one of the eight sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`: also when the database cannot keep what an expired token was issued for, an error that names `oauth_token_facts`; no such token is deleted until it can), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. |
 | `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head requests=<n> detail=…` | At INFO, from a pod with `BROKER_SIGNIN=off`, once for each sweep that found `requests` pending requests to deny while this pod's policy is behind the committed head, or of a profile generation or configuration that cannot reach it ([The revision fence](#the-revision-fence)); `detail` is the head check's answer. That sweep's denial wrote nothing, took no policy load and added no failure of `pending-requests`. The requests stay pending: a pod at the head with `BROKER_SIGNIN=off` denies them at its sweep, and one with sign-in on lists them for their approvers. Through a roll to sign-in on, a pod of the old setting logs it at each sweep that finds a pending request to deny, until it stops ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |
