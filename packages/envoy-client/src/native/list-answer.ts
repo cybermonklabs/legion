@@ -89,13 +89,12 @@ function takeChanged(
     const { base, firstList, list: old, ...rest } = state;
     return { ...rest, due: "whole", whole: "wanted", recovery: { list } };
   }
-  const isOwed = state.due === "start";
   const { due, ...adopted } = adopt(state, list, false);
   const news = {
     ...differences(before, list, { addsBack: call.whole && call.base === null }),
     ...listNews(before, list),
   };
-  if (due === undefined || isOwed || !call.whole)
+  if (due === undefined || !call.whole)
     return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
   return signInAfter(adopted, list, news);
 }
