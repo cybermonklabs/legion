@@ -348,7 +348,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	switch {
 	case err != nil && !missing:
 		return err
-	case missing && f == k.record && string(bytes.TrimRight(row.Content, "\n")) == "{}":
+	case missing && f == k.record && string(bytes.TrimRight(row.Content, "\n")) == ompsessions.KeeperEmptyPhase:
 		return nil
 	case missing || !bytes.HasPrefix(local, row.Content):
 		rest, agrees := f.behind(row.Content, local)
@@ -358,13 +358,13 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 					return err
 				}
 			}
-			taken := "saved row"
-			if !f.grows && written.UnixMilli() >= row.Written.UnixMilli() {
+			localWins, taken := !f.grows && written.UnixMilli() >= row.Written.UnixMilli(), "saved row"
+			if localWins {
 				taken = "local file"
 			}
 			k.logf("%s holds %d bytes, written %s, and its saved row %d bytes, written %s; neither begins with the other: the %s is taken",
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
-			if taken == "local file" {
+			if localWins {
 				return nil
 			}
 		}
@@ -407,14 +407,21 @@ func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 		f = k.hostRecords
 	}
 	rest, agrees := f.behind(row, local.content)
-	if !agrees {
+	if !agrees || bytes.Equal(row, local.content) {
 		return nil, time.Time{}
 	}
-	added := f.complete(rest)
-	if !utf8.Valid(added) || bytes.IndexByte(added, 0) >= 0 {
-		added = nil
+	return storable(f.complete(rest)), local.written
+}
+
+func storable(lines []byte) []byte {
+	end := 0
+	for line := range bytes.Lines(lines) {
+		if !utf8.Valid(line) || bytes.IndexByte(line, 0) >= 0 {
+			break
+		}
+		end += len(line)
 	}
-	return added, local.written
+	return lines[:end]
 }
 
 func (f *keptFile) behind(row, local []byte) (rest []byte, agrees bool) {
