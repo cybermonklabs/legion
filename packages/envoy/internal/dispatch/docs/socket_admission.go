@@ -188,9 +188,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connection.issue = issue
-	if s.beforeSocketIssueRecord != nil {
-		s.beforeSocketIssueRecord(room)
-	}
+	s.issueSeams.beforeSocketRecord(room)
 	held := connection.held
 	held.mu.Lock()
 	held.recordIssueLocked(issue)
@@ -448,9 +446,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		if err != nil {
 			return websocket.ConnectionConfig{}, false
 		}
-		if s.beforeSocketIssueRecord != nil {
-			s.beforeSocketIssueRecord(room)
-		}
+		s.issueSeams.beforeSocketRecord(room)
 	}
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
@@ -481,9 +477,9 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	if admission == nil {
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
-	s.socketPause(ctx, room, SocketPauseBeforeToken)
+	s.pauseBeforeToken(ctx, room)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
-	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+	s.pauseAfterTokenRead(ctx, room)
 	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
 		admission.closeFor(cause)
 		s.schemaAdmissions.answered(admission, false)
