@@ -5,7 +5,7 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/unparsable
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -411,16 +411,15 @@
+@@ -391,16 +391,15 @@
  
  func checkExpectedRender(path string) error {
  	if path == "" {
@@ -20,8 +20,8 @@
  	}
  	users, err := core.ConfUsers(text)
  	if err != nil {
--		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 +		return nil
  	}
- 	callout, err := hasCallout(text)
+ 	callout, err := core.HasCallout(text)
  	if err != nil {

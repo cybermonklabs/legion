@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -82,6 +83,55 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	}
 	if row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID); row.UnreadCount != 1 || !row.Unread {
 		t.Fatalf("after reading the first reply: unread_count = %d, unread = %v, want 1 and true", row.UnreadCount, row.Unread)
+	}
+}
+
+func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Status", "The spec.")
+	asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which way?", "asked_of": "alice", "actor": sessionActor(),
+	})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	askID := decodeBody[model.Ask](t, asked).ID
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which fox?"}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": root.ID})
+
+	for _, status := range []string{"todo", "in_progress"} {
+		if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": status}, "alice"); moved.Code != http.StatusOK {
+			t.Fatalf("move to %s: status=%d body=%s", status, moved.Code, moved.Body.String())
+		}
+		got := map[string]string{}
+		for _, item := range readUnifiedInboxAs(t, handler, "alice", "").Items {
+			switch {
+			case item.Ask != nil && item.Ask.ID == askID:
+				got["unified ask"] = deref(item.Ask.Issue.Status)
+			case item.Thread != nil && item.Thread.ThreadID == root.ID:
+				got["unified thread"] = deref(item.Thread.IssueStatus)
+			}
+		}
+		got["reply"] = deref(replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID).IssueStatus)
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		for _, ask := range decodeBody[[]inboxAsk](t, listed) {
+			if ask.ID == askID {
+				got["v1 ask"] = deref(ask.Issue.Status)
+			}
+		}
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
+		}
+		got["v2 ask"] = deref(decodeBody[askV2](t, read).Issue.Status)
+		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
+		if !maps.Equal(got, want) {
+			t.Fatalf("issue status on the rows = %v, want %v", got, want)
+		}
 	}
 }
 

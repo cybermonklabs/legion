@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -157,23 +159,19 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			namedGateClosed = s.Admission.Blocked
 		}
 	}
-	var mirrored []string
-	var mirroredSeq int64
+	var shown record.VisibleBlockers
 	settled(t, d, "consume the event of "+free+"'s link to "+pending, func(s api.State) bool {
 		judgeGateClosed(s)
-		if err := pool.QueryRow(t.Context(), `select blockers, dispatch_seq from dispatch_issues where key = $1`, free).
-			Scan(&mirrored, &mirroredSeq); err != nil {
-			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
-		}
-		return mirroredSeq >= linked.LastSeq
+		shown = keptBlockers(t, pool, cfg.Project)[free]
+		return shown.Revision >= linked.LastSeq
 	})
 	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
 	judgeGateClosed(state)
-	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as waiting on %v:\n%s",
-		free, pending, mirroredSeq, mirrored, body)
-	if !slices.Equal(mirrored, []string{pending}) {
-		t.Fatalf("the daemon mirrors %s at Dispatch's sequence %d as waiting on %v; want %s, the link Dispatch made at sequence %d\nstate %s",
-			free, mirroredSeq, mirrored, pending, linked.LastSeq, body)
+	t.Logf("the daemon consumed the link of %s, in its slot, to %s, keeping Dispatch's answer at revision %d as waiting on %v:\n%s",
+		free, pending, shown.Revision, shown.Keys, body)
+	if !slices.Equal(shown.Keys, []string{pending}) {
+		t.Fatalf("the daemon keeps Dispatch's answer for %s at revision %d as waiting on %v; want %s, the link Dispatch made at sequence %d\nstate %s",
+			free, shown.Revision, shown.Keys, pending, linked.LastSeq, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
 		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot at %s, its gate not yet "+
@@ -579,11 +577,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return slices.Contains(s.Admission.Active, free) || (slices.Contains(s.Admission.Waiting, free) && named)
 	})
 	t.Logf("the state once %s, a tree that ran, was taken back after its linger while it waits on %s:\n%s", free, elsewhere, body)
-	if err := pool.QueryRow(t.Context(), `select blockers from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
-		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
-	}
-	if !slices.Equal(mirrored, []string{elsewhere}) {
-		t.Fatalf("the daemon mirrors %s as waiting on %v; want %s, the link Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
+	if waits := keptBlockers(t, pool, cfg.Project)[free].Keys; !slices.Equal(waits, []string{elsewhere}) {
+		t.Fatalf("the daemon keeps Dispatch's answer for %s as waiting on %v; want %s, the link Dispatch made before the todo\nstate %s", free, waits, elsewhere, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot == nil {
 		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its linger, "+
@@ -596,13 +591,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	for _, key := range []string{child, unlinked} {
 		var mark string
-		var links []string
-		if err := pool.QueryRow(t.Context(), `select i.stopped_by, d.blockers from issues i
-			join dispatch_issues d on d.key = i.key where i.key = $1`, key).Scan(&mark, &links); err != nil {
-			t.Fatalf("read the stop and mirrored blockers of %s: %v", key, err)
+		if err := pool.QueryRow(t.Context(), `select stopped_by from issues where key = $1`, key).Scan(&mark); err != nil {
+			t.Fatalf("read the stop of %s: %v", key, err)
 		}
+		links := keptBlockers(t, pool, cfg.Project)[key].Keys
 		if mark != free || !slices.Equal(links, []string{elsewhere}) || !slices.Contains(state.Admission.Waiting, key) || state.Issues[key].Slot != nil {
-			t.Fatalf("%s has stop %q, mirrored blockers %v, waiting line %v and slot %+v; want stop by %s, waiting on %s without a slot",
+			t.Fatalf("%s has stop %q, blockers %v in Dispatch's kept answer, waiting line %v and slot %+v; want stop by %s, waiting on %s without a slot",
 				key, mark, links, state.Admission.Waiting, state.Issues[key].Slot, free, elsewhere)
 		}
 		if waits, ok := blockedOn(state, key); !ok || !slices.Equal(waits, []string{elsewhere}) || slices.Contains(state.Admission.Active, key) {
@@ -651,6 +645,17 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 		t.Fatalf("Legion did not %s; its state is %s", what, body)
 	}
 	return state, string(body)
+}
+
+func keptBlockers(t *testing.T, pool *store.Pool, project string) map[string]record.VisibleBlockers {
+	t.Helper()
+	kept, err := store.ReadOnly(t.Context(), pool, "read the blockers Dispatch showed", func(ctx context.Context, tx pgx.Tx) (map[string]record.VisibleBlockers, error) {
+		return record.NewStore().VisibleBlockers(ctx, tx, project)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept
 }
 
 func blockedOn(state api.State, issue string) ([]string, bool) {
