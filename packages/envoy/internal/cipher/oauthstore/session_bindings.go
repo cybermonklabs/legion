@@ -326,15 +326,15 @@ func (s *Store) PairedWith(principal string) []string {
 // refused; no caller passes one. It first takes a transaction-level advisory lock that every pass
 // takes, so passes run one at a time: a pass locks the holds its settings do not fix, then the
 // ones they fix, so two passes of brokers whose settings fix different names could each wait on a
-// hold the other locked. Its first statement then locks the holds with no expiry that its
-// settings do not fix, in session order, and so waits for a registration that holds the lock of
-// one to commit. Its next statement takes a new snapshot, which includes the binding that
+// hold the other locked. The statement after the lock then locks the holds with no expiry that
+// its settings do not fix, in session order, and so waits for a registration that holds the lock
+// of one to commit. Its next statement takes a new snapshot, which includes the binding that
 // registration committed, and gives an expiry only to the holds it locked. One statement would
 // read the bindings from a snapshot taken before that wait: PostgreSQL rechecks the updated row
 // after the wait, but no other table. A registration that locks one of the holds this pass
-// locked, after its first statement, waits for this transaction, then holds the name with no
-// expiry again. A hold the first statement did not lock, as one a registration makes after that
-// statement's snapshot, gets no expiry from this pass.
+// locked, after that statement, waits for this transaction, then holds the name with no expiry
+// again. A hold that statement did not lock, as one a registration makes after its snapshot, gets
+// no expiry from this pass.
 func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
 	if _, joined := TxFrom(ctx); joined {
 		return nil, errors.New("reserve the session names the configuration fixes: the pass opens a read-committed transaction of its own, and the context already carries one")
