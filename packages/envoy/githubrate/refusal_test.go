@@ -43,8 +43,9 @@ const (
 // for every other answer, any 422 among them. A 403's or a 422's top-level message that is one of
 // GitHub's non-rate messages comes first, as #13698's reader decides: the answer is no rate refusal,
 // whatever limit its errors array or its headers name, and a 403's NonRate is that message's kind.
-// A non-rate message that an error alone carries makes a 403 no rate refusal only where no message
-// names a limit, so a 403 whose top-level message names a limit stays a rate refusal beside it. A
+// A non-rate message that an error alone carries makes no answer one of no rate: GitHub's documented
+// exclusion is of a 403's top-level message (rule (A)), so a 403 of no message whose one error is a
+// permission's message is a rate refusal of the kind its headers name, else unclassified. A
 // query's 200 whose errors hold a RATE_LIMITED entry is a rate refusal whatever error is beside it,
 // a FORBIDDEN one of a missing permission among them: a parity row with #13698's reader, not a
 // difference. The named revert: githubrate-rule-limit-words-before-non-rate. The body passes on
@@ -121,7 +122,11 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a permission's 403 whose errors name the secondary limit, with no request remaining until the reset", http.StatusForbidden, spentReset, beside("Resource not accessible by integration"), false, false, "", false, "permission"},
 		{"a permission's 403 whose errors name the secondary limit, with Retry-After", http.StatusForbidden, waited, beside("Resource not accessible by integration"), false, false, "", false, "permission"},
 		{"a 403 naming the secondary limit beside an error of a permission's message", http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit","errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "secondary", false, ""},
-		{"a 403 of no message whose one error is a permission's message", http.StatusForbidden, http.Header{}, `{"errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "", false, "permission"},
+		// Rule (A): only the top-level message counts, so an error's permission message names no kind.
+		{"a 403 of no message whose one error is a permission's message", http.StatusForbidden, http.Header{}, `{"errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "unclassified", false, ""},
+		{"a 403 of no message whose one error is a permission's message, with no request remaining", http.StatusForbidden, spent, `{"errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "primary", false, ""},
+		{"a 403 of no message whose one error is a SAML enforcement message, with Retry-After", http.StatusForbidden, waited,
+			`{"errors":[{"type":"FORBIDDEN","message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}]}`, false, false, "secondary", false, ""},
 		{"a query's 200 typed RATE_LIMITED with no header", http.StatusOK, http.Header{}, ruleTyped, false, true, "primary", false, ""},
 		{"a query's 200 typed RATE_LIMITED naming the secondary limit", http.StatusOK, http.Header{}, `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`, false, true, "secondary", false, ""},
 		{"a query's 200 typed RATE_LIMITED naming no limit", http.StatusOK, http.Header{}, `{"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}`, false, true, "unclassified", false, ""},
