@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -785,5 +786,76 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 		if ids := runIDs(t, remedy, steps.Items); !slices.Contains(ids, run) {
 			t.Errorf("%s, the route %s names, answered the runs %v, want the run %s among them", remedy, path, ids, run)
 		}
+	}
+}
+
+func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name     string
+		path     string
+		filtered bool
+	}{
+		{name: "global plain", path: "/api/v2/issues?project=VAULT&include=steps"},
+		{name: "global filtered", path: "/api/v2/issues?project=VAULT&include=steps", filtered: true},
+		{name: "project plain", path: "/api/v2/projects/VAULT/issues?include=steps"},
+		{name: "project filtered", path: "/api/v2/projects/VAULT/issues?include=steps", filtered: true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			probe := &holdConversationStatement{prefix: "\n\t\tselect t.seq, t.to_id, n.id, n.attributes, n.made_at,"}
+			handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+			createTestProject(t, handler, "VAULT")
+			seedMember(t, database, deps, "bob", "full", "")
+			issue := createProjectIssue(t, handler, "VAULT", "A run saved after a project became private", "")
+			early := startRun(t, handler, "VAULT", issue, "a", "implementer", 1, 1, stepStart)
+			path := route.path
+			if route.filtered {
+				path += "&key=" + issue
+			}
+			var late string
+			write := func() {
+				makeMessageProjectPrivate(t, deps)
+				id := uuid.NewString()
+				started := stepStart.Add(time.Minute)
+				accessWrite(t, database, "write a run after the project became private", func(tx pgx.Tx) error {
+					_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+						ID: id, Issue: issue, Task: new("a"), Kind: new(workflowstore.StepKindStep),
+						Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
+					}, model.Actor{Kind: "session", ID: "legion-daemon:VAULT"}, started)
+					return err
+				})
+				late = id
+			}
+			probe.before.Store(&write)
+			answer := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+			if late == "" {
+				t.Fatal("the read did not reach the statement that publishes the private run")
+			}
+			wantStatus(t, path, answer, http.StatusOK)
+			read := decodeBody[page[includedStepsRow]](t, answer)
+			if len(read.Items) != 1 || read.Items[0].Key != issue {
+				t.Fatalf("the in-flight list must keep its visible issue: %s", answer.Body.String())
+			}
+			row := read.Items[0]
+			if row.StepCount == nil || *row.StepCount != 1 || row.Steps == nil ||
+				!slices.Equal(runIDs(t, path, *row.Steps), []string{early}) {
+				t.Errorf("the in-flight list includes data from after revocation or loses the original run: %s", answer.Body.String())
+			}
+			owned := listedRows(t, handler, path)[issue]
+			if owned.StepCount == nil || *owned.StepCount != 2 || owned.Steps == nil ||
+				!slices.Equal(runIDs(t, path, *owned.Steps), []string{early, late}) {
+				t.Fatalf("the owner must see both committed runs of %s: %+v", issue, owned)
+			}
+			global := "/api/v2/issues?project=VAULT&include=steps"
+			fresh := wantStatus(t, global, dispatchRequest(t, handler, http.MethodGet, global, nil, "bob"), http.StatusOK)
+			if result := decodeBody[page[includedStepsRow]](t, fresh); len(result.Items) != 0 || result.Total != 0 {
+				t.Errorf("a fresh global list exposes the private project: %s", fresh.Body.String())
+			}
+			private := "/api/v2/projects/VAULT/issues?include=steps"
+			refused := wantStatus(t, private, dispatchRequest(t, handler, http.MethodGet, private, nil, "bob"), http.StatusNotFound)
+			if problem := decodeBody[apiErrorBody](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
+				t.Errorf("a fresh project list gives %q, want PROJECT_NOT_FOUND", problem.Code)
+			}
+		})
 	}
 }
