@@ -1950,19 +1950,19 @@ func TestStepModelsStopJudgesOutsideWork(t *testing.T) {
 	live := stepModelsLaunchRead{Number: 1, Session: "session-1", BindingID: "binding-1"}
 	stopping, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", live))
 	if why != "" || !outside || binding != "binding-1" || stopping.TeamIssue != "TEAM-7" {
-		t.Fatalf("the stop's read of an outside launch bound to binding-1 = team issue %q, binding %q, outside %t, refusal %q; want TEAM-7, binding-1, outside, no refusal",
+		t.Errorf("the stop's read of an outside launch bound to binding-1 = team issue %q, binding %q, outside %t, refusal %q; want TEAM-7, binding-1, outside, no refusal",
 			stopping.TeamIssue, binding, outside, why)
 	}
 	unbound := live
 	unbound.BindingID = ""
 	if _, _, _, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", unbound)); why == "" {
-		t.Fatal("the stop's read accepted an outside launch that Dispatch serves no binding for")
+		t.Error("the stop's read accepted an outside launch that Dispatch serves no binding for")
 	}
 	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("", unbound)); why != "" || outside || binding != "" {
-		t.Fatalf("the stop's read of a same-issue launch = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+		t.Errorf("the stop's read of a same-issue launch = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
 	}
 	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow(issue.key, unbound)); why != "" || outside || binding != "" {
-		t.Fatalf("the stop's read of a launch whose team issue is its own source issue = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+		t.Errorf("the stop's read of a launch whose team issue is its own source issue = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
 	}
 	away := stepModelsStop{issue: issue, task: stepModelsTask, attempt: "attempt-1", launch: 1, session: "session-1", binding: "binding-1", outside: true, asked: asked}
 	home := away
