@@ -24,10 +24,11 @@ import (
 )
 
 type idleRigTaskWork struct {
-	rig  *idleWakeRig
-	mu   sync.Mutex
-	held map[string][]idleRigTaskGiven
-	runs map[string]string
+	rig   *idleWakeRig
+	mu    sync.Mutex
+	held  map[string][]idleRigTaskGiven
+	runs  map[string]string
+	folds map[string]int
 }
 
 type idleRigTaskGiven struct {
@@ -38,7 +39,7 @@ type idleRigTaskGiven struct {
 
 func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
-	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}}
+	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -60,6 +61,13 @@ func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.held[issue])
+}
+
+// foldsOf counts the workflow reads the rig answered for the issue with that attempt in its task slot.
+func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.folds[issue+"/"+attempt]
 }
 
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
@@ -203,6 +211,11 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 			TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.rig.cfg.Project,
 			PlanID: plan.ID, Current: true})
 	}
+	w.mu.Lock()
+	for _, task := range given {
+		w.folds[key+"/"+task.attempt]++
+	}
+	w.mu.Unlock()
 	snapshot.Plan = &plan
 }
 
@@ -231,6 +244,42 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
 		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+}
+
+// renew gives the issue's task of that role a new attempt at a newer revision, as Dispatch does when work
+// arrives for a task that already ran, and returns the attempt it shows from then on.
+func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue string, role claim.Role, text string) string {
+	t := w.rig.t
+	t.Helper()
+	board := w.rig.board
+	board.mu.Lock()
+	held := board.issues[issue]
+	held.listedSeq = board.lastSeq(issue) + 1
+	revision := held.listedSeq
+	board.issues[issue] = held
+	board.mu.Unlock()
+	task, attempt := string(role), uuid.NewString()
+	take, err := st.ReserveTaskTake(ctx, issue, task, revision)
+	if err != nil {
+		t.Fatalf("take the %s task of %s again at revision %d: %v", role, issue, revision, err)
+	}
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatalf("record the newer take of the %s task of %s: %v", role, issue, err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, given := range w.held[issue] {
+		if given.key != task {
+			continue
+		}
+		definition := given.definition
+		definition.Text = text
+		w.held[issue][i] = idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision, definition: definition}
+		w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+		return attempt
+	}
+	t.Fatalf("renew the %s task of %s, which the rig never gave it", role, issue)
+	return ""
 }
 
 func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {

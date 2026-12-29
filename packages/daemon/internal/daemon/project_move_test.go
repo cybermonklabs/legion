@@ -299,7 +299,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		key := idleRigKey(c.issue, string(role))
 		given := moveStarts{key: key, role: role, starting: moveStarting(c.state), after: starts[key], launches: launches[key],
 			heldThrough: rd.heldThrough,
-			behind:      key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != "", entryTask: rd.entryTask}
+			behind:      key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.arrived != "", arrived: rd.arrived}
 		if held, retried := rd.retried[token]; retried && held.launch == nil {
 			given.held = &held
 		} else {
@@ -318,13 +318,13 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			})
 		}
 	}
-	if rd.entryTask != "" {
+	if rd.arrivedText != "" {
 		token := r.token(m.silent)
-		moveEventually(t, "the claim behind its entry given that entry's work", func() bool {
-			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.entryTask) > 0
+		moveEventually(t, "the claim whose task Dispatch gave work under the release given that work", func() bool {
+			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.arrivedText) > 0
 		})
-		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.entryTask); given != 1 {
-			t.Errorf("the claim behind its entry was given the entry's work %d times, want once", given)
+		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.arrivedText); given != 1 {
+			t.Errorf("the claim whose task Dispatch gave work under the release was given that work %d times, want once", given)
 		}
 	}
 	turn := rd.before[r.token(m.turn)]
@@ -375,12 +375,12 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 // moveStarts is what a release and the boot after it gave one stopped claim: the start a retry held, the start row
 // that stood in the outbox as the daemon stopped, and the starts read from the release to the boot.
 type moveStarts struct {
-	key, resume, entryTask string
-	role                   claim.Role
-	starting, behind       bool
-	held, waited           *idleRigStart
-	after, launches        []idleRigStart
-	heldThrough            int64
+	key, resume, arrived string
+	role                 claim.Role
+	starting, behind     bool
+	held, waited         *idleRigStart
+	after, launches      []idleRigStart
+	heldThrough          int64
 }
 
 // judge says what is wrong with the starts, and whether the boot relaunches the claim. A claim whose launch the
@@ -403,7 +403,6 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 		rows = append([]idleRigStart{*s.waited}, rows...)
 	}
 	if len(s.launches) != 0 {
-		entry := s.behind && len(s.after) == 1 && s.after[0].request.Task == s.entryTask
 		if len(s.launches) > 1 {
 			wrong = append(wrong, fmt.Sprintf("%s was given the task launches %+v from the %s release to the boot's, want the one the boot made",
 				s.key, s.launches, release))
@@ -412,12 +411,13 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, also had the start %+v a retry held or the stop left waiting, want the one start",
 				s.key, cmp.Or(s.held, s.waited)))
 		}
-		if len(s.after) != 0 && !entry {
-			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, was also given the starts %+v from the %s release to the boot's, want none but the work its raised entry left waiting",
+		if len(s.after) != 0 {
+			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, was also given the starts %+v from the %s release to the boot's, want none",
 				s.key, s.after, release))
 		}
-		if s.behind && !entry {
-			wrong = append(wrong, fmt.Sprintf("the claim behind its entry was given the starts %+v, want the one carrying the entry's work %q", s.after, s.entryTask))
+		if s.behind && (len(s.launches) != 1 || s.launches[0].launch == nil || s.launches[0].launch.attempt != s.arrived) {
+			wrong = append(wrong, fmt.Sprintf("the claim whose task Dispatch gave work under the release was launched as %+v, want the boot's one launch of the attempt %q that work came on",
+				s.launches, s.arrived))
 		}
 		return wrong, true
 	}
@@ -431,8 +431,9 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 	if (s.waited != nil || start.id > s.heldThrough) && !start.request.RuleResume {
 		wrong = append(wrong, fmt.Sprintf("the boot's start of %s is %+v, which carries no ruleResume mark", s.key, start.request))
 	}
-	if s.behind && start.request.Task != s.entryTask {
-		wrong = append(wrong, fmt.Sprintf("the one start of the claim behind its entry carries the task %q, want the entry's work %q", start.request.Task, s.entryTask))
+	if s.behind {
+		wrong = append(wrong, fmt.Sprintf("the claim whose task Dispatch gave work under the release was given the start %+v and no task launch, want the boot's launch of the attempt %q that work came on",
+			start.request, s.arrived))
 	}
 	switch {
 	case s.behind:
@@ -478,10 +479,12 @@ func TestAStartWaitingAtTheStopIsTheMovedClaimsOneStart(t *testing.T) {
 func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 	t.Parallel()
 	entry := "Implement T-8 again: the reviewer asked for a change after the release began."
-	launch := func(id, number int64) idleRigStart {
+	const arrived = "attempt-2"
+	launchOf := func(id, number int64, attempt string) idleRigStart {
 		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Role: claim.RoleImplementer},
-			launch: &idleRigTaskLaunch{task: "implementer", attempt: "attempt-1", number: number}}
+			launch: &idleRigTaskLaunch{task: "implementer", attempt: attempt, number: number}}
 	}
+	launch := func(id, number int64) idleRigStart { return launchOf(id, number, "attempt-1") }
 	entered := func(id int64) idleRigStart {
 		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: entry}}
 	}
@@ -505,10 +508,14 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 			launches: []idleRigStart{launch(9, 2)}, after: []idleRigStart{entered(4)}, wrong: 1, relaunched: true},
 		{name: "a task launch beside the start a retry held is two starts",
 			held: heldEntry(2), launches: []idleRigStart{launch(9, 2)}, wrong: 1, relaunched: true},
-		{name: "the claim behind its entry has its launch and the work its entry left waiting",
-			behind: true, launches: []idleRigStart{launch(9, 2)}, after: []idleRigStart{entered(4)}, relaunched: true},
-		{name: "the claim behind its entry whose launch carries no entry work is refused",
+		{name: "the claim whose task Dispatch gave work under the release has the boot's launch of that attempt",
+			behind: true, launches: []idleRigStart{launchOf(9, 2, arrived)}, relaunched: true},
+		{name: "a launch of the attempt before that work is refused",
 			behind: true, launches: []idleRigStart{launch(9, 2)}, wrong: 1, relaunched: true},
+		{name: "that claim's launch beside an outbox start of other work is two starts",
+			behind: true, launches: []idleRigStart{launchOf(9, 2, arrived)}, after: []idleRigStart{entered(4)}, wrong: 1, relaunched: true},
+		{name: "that claim left with a start row and no launch at all is refused",
+			behind: true, after: []idleRigStart{entered(4)}, wrong: 1},
 		{name: "a cut-short claim the boot launches again by task has its one launch",
 			starting: true, launches: []idleRigStart{launch(9, 1)}, relaunched: true},
 		{name: "a cut-short claim with two task launches is refused",
@@ -517,7 +524,7 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			given := moveStarts{key: "T-8/implementer", resume: "Resume your implementing phase.", role: claim.RoleImplementer,
-				starting: tc.starting, behind: tc.behind, entryTask: entry, held: tc.held, after: tc.after,
+				starting: tc.starting, behind: tc.behind, arrived: arrived, held: tc.held, after: tc.after,
 				launches: tc.launches, heldThrough: 5}
 			wrong, relaunched := given.judge("first")
 			if len(wrong) != tc.wrong || relaunched != tc.relaunched {
@@ -544,11 +551,12 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
 				m.raiseEntry(t, m.silent)
+				rd.arrived, rd.arrivedText = m.giveTaskWork(t, m.silent)
 			})
 			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
-			m.awaitNoEntryStart(t, rd)
+			m.awaitHeldTaskWork(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {

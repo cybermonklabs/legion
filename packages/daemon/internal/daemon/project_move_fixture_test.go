@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -439,6 +440,21 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
 	}
 }
 
+// giveTaskWork gives the issue's task a newer attempt while the release is open, as Dispatch does when a
+// reviewer asks for a change, and returns that attempt with the work it carries.
+func (m *projectMove) giveTaskWork(t *testing.T, issue idleRigIssue) (string, string) {
+	t.Helper()
+	r := m.rig
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	text := "Implement " + issue.key + " once more: the work Dispatch gave its task while the release was open."
+	return r.tasks.renew(ctx, st, issue.key, issue.role, text), text
+}
+
 type moveRelease struct {
 	name        string
 	command     idleRigCommand
@@ -451,7 +467,8 @@ type moveRelease struct {
 	created     int
 	starts      *startWatcher
 	restarted   time.Time
-	entryTask   string
+	arrived     string
+	arrivedText string
 	heldThrough int64
 	retried     map[claim.Token]idleRigStart
 	waited      map[claim.Token]idleRigStart
