@@ -101,12 +101,13 @@ func relayAPI(
 // through and its relay, the stand-in listener that server reaches, and the publisher an outbox
 // of the rig publishes through.
 type relayRig struct {
-	database  *store.Store
-	broker    *events.Broker
-	handler   http.Handler
-	relay     model.RelayFunc
-	listener  *standInListener
-	published *lanePublisher
+	database   *store.Store
+	broker     *events.Broker
+	handler    http.Handler
+	relay      model.RelayFunc
+	background api.Background
+	listener   *standInListener
+	published  *lanePublisher
 }
 
 // newRelayRig is a rig on a database of its own, whose API server reaches listener and runs with
@@ -118,7 +119,7 @@ func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.D
 	seedIssue(t, database, relayIssue, nil)
 	handler, background := relayAPI(t, database, broker, listener.url, options...)
 	return &relayRig{
-		database: database, broker: broker, handler: handler, relay: background.RelayIntent,
+		database: database, broker: broker, handler: handler, relay: background.RelayIntent, background: background,
 		listener: listener, published: &lanePublisher{lanes: listener.lanes},
 	}
 }
@@ -141,7 +142,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
+		RoleClaims: holders, Sessions: holders, Intents: rig.relay, QueueUndelivered: rig.background.QueueUndelivered,
 	}
 }
 

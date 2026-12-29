@@ -1,3 +1,5 @@
+import type { DisplayTree } from "./dispatch-api-core";
+
 export const GOING_EVENT_TEXT = "text";
 
 export const GOING_EVENT_ITEM = "item";
@@ -95,12 +97,16 @@ export interface GoingWaitEvent {
 
 export interface GoingEndEvent {
   readonly event: typeof GOING_EVENT_END;
-  readonly data: { readonly words: number; readonly items: number };
+  readonly data: {
+    readonly words: number;
+    readonly items: number;
+    readonly text_tree?: DisplayTree;
+  };
 }
 
 export interface GoingErrorEvent {
   readonly event: typeof GOING_EVENT_ERROR;
-  readonly data: { readonly code: string };
+  readonly data: { readonly code: string; readonly text_tree?: DisplayTree };
 }
 
 export type GoingBlockKind =

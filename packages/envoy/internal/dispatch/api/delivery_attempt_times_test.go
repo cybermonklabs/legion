@@ -381,7 +381,9 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 			reads: []string{
 				"/api/v1/comments/" + comment, "/api/v2/comments/" + comment,
 				"/api/v1/issues/" + rig.issue + "/comments", "/api/v2/issues/" + rig.issue + "/comments?limit=200",
-				"/api/v1/asks/" + ask, "/api/v1/inbox?assignee=me", "/api/v2/me/inbox",
+				"/api/v1/asks/" + ask, "/api/v2/asks/" + ask + "?include=thread",
+				"/api/v1/issues/" + rig.issue + "/asks?thread=1", "/api/v2/issues/" + rig.issue + "/asks?include=thread",
+				"/api/v2/asks?state=open&include=thread", "/api/v1/inbox?assignee=me", "/api/v2/me/inbox",
 			},
 		},
 		{

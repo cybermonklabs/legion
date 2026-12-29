@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
@@ -169,6 +170,10 @@ type intentCopyAttempt struct {
 	stands    bool
 }
 
+func (a intentCopyAttempt) goesBeforeTheCopy() bool {
+	return a.stands && (a.attempt != 1 || a.ofEvent)
+}
+
 // intentCopyTargets are the targets among targets whose attempts can name sessionID: the
 // session's own target, and every role target, whose attempt the relay pins to the holder it
 // resolves when it sends. An attempt of session:<Y> only ever names Y - the listener answers the
@@ -188,10 +193,11 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // read (D4). An attempt that names sessionID, or whose target is session:<sessionID>, is the
 // mention on its way to it, and the copy waits for its outcome.
 //
-// It waits for no attempt that the relay sends only once this copy is out of the way. The relay
-// leaves an attempt alone while a later one is pending, for as long as that one's session cannot be
-// reached. And it sends attempt 1 with its own event, which can be a later one on this session's
-// chain: an edit's, where the edit added the mention and a Retry put it on the comment's event too.
+// It waits for no attempt that the relay sends only once this copy is out of the way
+// (goesBeforeTheCopy). The relay leaves an attempt alone while a later one is pending, for as long
+// as that one's session cannot be reached. And it sends attempt 1 with its own event, which can be a
+// later one on this session's chain: an edit's, where the edit added the mention and a Retry put it
+// on the comment's event too.
 //
 // An attempt of a role target that names no session yet is on its way to that role's holder
 // alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
@@ -206,7 +212,7 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
-	if !read.stands || (read.attempt == 1 && !read.ofEvent) {
+	if !read.goesBeforeTheCopy() {
 		return false
 	}
 	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
@@ -229,6 +235,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
 		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, forward.keptFor, send.dest.postIntentTargets)
 		switch {
+		case errors.Is(err, errIntentCopyWaits):
+			return waiting, nil
 		case err != nil:
 			return unsent, err
 		case skip:
@@ -242,7 +250,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
 	} else {
-		sessionID, _ = sessionOfSubject(send.dest.subject)
+		sessionID, _ = subjectnames.AgentSession(send.dest.subject)
 	}
 	if sessionID == "" {
 		send.intentDecided = true
@@ -271,6 +279,10 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
 //     keep for that role) delivered the comment to the role's next holder already, so the copy is
 //     skipped;
+//   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
+//     its key is known once it has settled: without that key its session would see the comment twice
+//     if it claims the role later. One that the relay sends only once this copy is out of the way
+//     holds nothing back (goesBeforeTheCopy);
 //   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
 //     roleForward.keep), a failed one only where it is of the copy's own event (ofEventSQL): a
@@ -286,11 +298,13 @@ func decideKeptIntentCopy(
 	}
 	settledKeys = map[string]string{}
 	chosen := map[string]settledMention{}
+	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
 		if taken && read.target == "role:"+role {
 			return true, nil, nil
 		}
+		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
 		if read.sessionID == nil || (!taken && (read.state != model.DeliveryStateFailed || !read.ofEvent)) {
 			continue
 		}
@@ -300,6 +314,9 @@ func decideKeptIntentCopy(
 		}
 		chosen[*read.sessionID] = settled
 		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(*read.sessionID, read.key(commentID))
+	}
+	if pending {
+		return false, nil, errIntentCopyWaits
 	}
 	return false, settledKeys, nil
 }
