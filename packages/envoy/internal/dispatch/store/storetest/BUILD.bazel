@@ -30,6 +30,7 @@ go_library(
         "race_disabled.go",
         "race_enabled.go",
         "restore.go",
+        "role_epochs.go",
         "rollback.go",
         "runs.go",
         "second.go",

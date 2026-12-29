@@ -428,8 +428,12 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
 	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
+	machineID := strings.TrimSpace(env.get(machineIDSetting))
 	switch boot.RoleDelivery {
 	case roleDeliveryListener:
+		if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(machineID)); err == nil {
+			boot.RoleCaller = caller
+		}
 		return
 	case roleDeliveryService:
 	default:
@@ -440,12 +444,14 @@ func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingP
 		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", roleDeliverySetting, roleDeliveryService))
 		return
 	}
-	machineID := strings.TrimSpace(env.get(machineIDSetting))
 	if machineID == "" {
 		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
 		return
 	}
 	caller, err := dispatchenvoy.NewRoleCaller(machineID)
+	if err == nil && bus.ListenerSpelling(machineID) != machineID {
+		err = errors.New("the NATS auth service lets an id with a slash or a backslash send to roles, but not read who holds one")
+	}
 	if err != nil {
 		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id that the role service takes: %w", machineIDSetting, err))
 		return
