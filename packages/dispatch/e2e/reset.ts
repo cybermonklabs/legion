@@ -36,6 +36,7 @@ const tables = [
   "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
+  "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
@@ -334,7 +335,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
-    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
+    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   anchor_artifact_spelling_fill:
     "the anchor spelling fill's one row (migration 20261228205500), its counts and its done state, which its migration inserts: without it the fill stops for good (docs.ErrAnchorArtifactSpellingFillGone), and an anchor whose document id is spelled in a legacy form stays outside every reader of that document's anchors",
   meaning_vectors_fill:
