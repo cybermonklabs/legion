@@ -120,7 +120,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
-		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
+		return r.noReaderNoticeAnswered(ctx, row, payload, reholdMark(key, payload.Resends), store.NoReaderDelivered)
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 		notice = notice.WithPacingOf(payload)
 		reported := reportedNotice{issue: row.Issue, notice: notice, key: sentKey, architect: architect, claims: row.ID}
@@ -178,13 +178,24 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
 	r.log.Info("outbox notice finished with no session told: the decisions it names stay owed",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "outcome", outcome)
+	_, key := payload.Published(row.ID)
 	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID)
-			return err
+			first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
+			if err != nil {
+				return err
+			}
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil {
+				return err
+			}
+			told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+			if err != nil || !first || !told {
+				return err
+			}
+			return r.returnUnread(ctx, tx, tree.root.Key, key, payload, true, false)
 		})
 	}
-	return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, outcome)
+	return r.noReaderNoticeAnswered(ctx, row, payload, reholdMark(key, payload.Resends), outcome)
 }
 
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
@@ -262,7 +273,7 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 	}, nil
 }
 
-func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxRow, notice record.Notice, mark string) error {
+func (r *outbox) noReaderNoticeAnswered(ctx context.Context, row record.OutboxRow, notice record.Notice, mark, outcome string) error {
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
 		return nil
@@ -272,12 +283,12 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", store.NoReaderDelivered)
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", outcome)
 	}); err != nil {
-		return fmt.Errorf("record the delivery of the architect's notice row %d of %s's pod that no path can read: %w", observed, row.Issue, err)
+		return fmt.Errorf("record the answer to the architect's notice row %d of %s's pod that no path can read: %w", observed, row.Issue, err)
 	}
 	if reported {
-		r.log.Info("outbox notice of a pod that no path can read: the publish was answered after a report of its failed forward, which stands",
+		r.log.Info("outbox notice of a pod that no path can read: the publish was answered after a report of how it ended, which stands",
 			"row", observed, "issue", row.Issue, "mark", mark)
 	}
 	return nil

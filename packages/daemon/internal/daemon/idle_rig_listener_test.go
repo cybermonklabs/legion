@@ -41,8 +41,13 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
+}
+
+func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+	t.Helper()
+	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	home := testtmp.Dir(t, "listener.log")
 	logs := filepath.Join(home, "listener.log")
 	file, err := os.Create(logs)

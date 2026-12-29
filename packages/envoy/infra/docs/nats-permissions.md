@@ -1134,10 +1134,10 @@ It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener,
 It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation.
 It holds no JetStream request and no notification topic.
 
-Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+Four other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
-The three grants:
+The four grants:
 
 - `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets neither, and neither does a session about which the broker's answer names no authority.
@@ -1148,7 +1148,9 @@ The three grants:
 
 - `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
 
-A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
+- `natsgrant.WithinProjects` adds to a `daemon/-/-` entry, for each project of its account, the publish of `envoy.roles.v1.send.daemon.<project token>` and of `envoy.roles.v1.read.daemon.<project token>`, and the subscribe of its role replies, `_INBOX_envoy.daemon.<project token>.roles.>`.
+  A `daemon/-/*` entry gets none of them, so a daemon that signs in by one cannot send to the role service.
+
 Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
 
 To go back to a release from before the role service, go in this order:

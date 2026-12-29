@@ -696,11 +696,7 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	if ctx.Err() != nil {
 		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
 	}
-	detail := ""
-	if errors.Is(err, context.DeadlineExceeded) {
-		detail = c.positionReadDetail()
-	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
+	c.spec.Logger.Warn("intake: the last message stored for the Dispatch consumer is not known, so a reconcile waits for the stream's last message, which can hold the roots longer",
 		"consumer", name, "error", err)
 	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
@@ -710,12 +706,12 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 }
 
 func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
-	info, err := c.consumerInfo(ctx, name)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
+	defer cancel()
+	info, err := c.consumerInfo(read, name)
 	if err != nil {
 		return 0, fmt.Errorf("read consumer info: %w", err)
 	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
-	defer cancel()
 	filters := consumerFilters(info)
 	lasts := make([]uint64, len(filters))
 	group, reading := errgroup.WithContext(read)
@@ -726,6 +722,9 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 			eventline.APIError("Consumers.lastStoredFor", "STREAM.MSG.GET", err)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 				return holdsNone(reading, c.stream, filter)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("read the last message on %s: %w%s", filter, err, c.positionReadDetail())
 			}
 			if err != nil {
 				return fmt.Errorf("read the last message on %s: %w", filter, err)

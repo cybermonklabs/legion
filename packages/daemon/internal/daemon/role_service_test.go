@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -12,15 +13,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -39,43 +46,90 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 		}
 		return sameKey
 	}
+	for _, served := range []bool{true, false} {
+		t.Run(fmt.Sprintf("what each side gets, with role_service: %t", served), func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 200, `{"holder":"ses_live"}`)
+			service := rolestandin.New(t, "legion", rolestandin.Delivers("ses_live", 0))
+			const role = "legion-legion-controller"
+			listener.holds(role, "ses_live")
+			service.Holds(role, "ses_live", notify.StateLive, 0)
+			p, pool := plan{project: "legion"}, isolatedOutboxPool(t)
+			if served {
+				p.roleService = service.Client()
+			}
+			for _, topic := range []string{notify.StateTopic("legion"), notify.WorkerTopic("legion"), notify.RoleTopicPrefix + role} {
+				if _, err := p.roles(listener.url, pool, quietLogger()).Publish(t.Context(), topic, "words", map[string]string{}, "key of "+topic); err != nil {
+					t.Fatalf("publish on %s: %v", topic, err)
+				}
+			}
+			if _, err := p.roles(listener.url, pool, quietLogger()).PublishKept(t.Context(), notify.RoleTopicPrefix+role, "words", map[string]string{}, "kept"); err != nil {
+				t.Fatalf("the kept send: %v", err)
+			}
+			if holder, err := p.roleHolder(listener.url, pool, quietLogger())(t.Context(), role); err != nil || holder.Session != "ses_live" {
+				t.Fatalf("the holder = %+v, %v; want ses_live", holder, err)
+			}
+			if got := controllerProber(config.Config{EnvoyURL: listener.url}, p, pool, quietLogger()).Probe(t.Context(), "ses_live"); got != controller.Live {
+				t.Fatalf("the controller is %s, want live", got)
+			}
+			both, roles := []string{notify.StateTopic("legion"), notify.WorkerTopic("legion")}, []string{notify.RoleTopicPrefix + role, notify.RoleTopicPrefix + role}
+			published, asked := listener.topics()
+			want, wantAsked, wantSends := both, 0, 2
+			if !served {
+				want, wantAsked, wantSends = slices.Concat(both, roles), 2, 0
+			}
+			if !slices.Equal(published, want) || len(asked) != wantAsked || len(service.Sends()) != wantSends || service.Asked() != 2-wantAsked {
+				t.Fatalf("the listener got %v and %d questions, and the role service %d sends and %d questions; want %v and %d, and %d and %d",
+					published, len(asked), len(service.Sends()), service.Asked(), want, wantAsked, wantSends, 2-wantAsked)
+			}
+		})
+	}
 	for _, row := range refusalRows {
 		for _, tc := range []struct {
-			reply roleReply
+			reply rolestandin.Reply
 			want  string
 		}{
 			{serviceUnclaimed, twin(row, refusedUnclaimed)}, {serviceGone, twin(row, refusedGone)}, {serviceLapsed, twin(row, refusedLapsed)},
 			{serviceMode, twin(row, refusedCapability)}, {serviceTooLarge, twin(row, refusedTooLarge)},
 			{serviceKeyTaken, twin(row, refusedLost)}, {serviceUnknownWord, twin(row, refusedStopped)},
-			{serviceUnavailable, twin(row, answeredBusDown)}, {serviceMaybeStored, twin(row, answeredMaybe)},
+			{serviceUnavailable, twin(row, answeredBusDown)}, {serviceLimited, twin(row, answeredBusDown)}, {serviceMaybeStored, twin(row, answeredMaybe)},
 			{serviceBroken, twin(row, answeredClaimUnread)}, {serviceSilent, twin(row, answeredNot)},
 			{serviceCaller, newKey}, {serviceProject, newKey}, {serviceUnreadable, newKey}, {serviceForbidden, newKey}, {serviceConflict, newKey},
 			{serviceStored, ends}, {serviceEnded, ends},
 		} {
-			t.Run(row.name+", "+tc.reply.name, func(t *testing.T) {
+			t.Run(row.name+", "+tc.reply.Name, func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, tc.reply)
 				first := publishKey(t, r.runner.pool, r.id)
 				r.run(t, 0)
-				if waits := r.waits(t); waits == (tc.want == ends) {
+				t.Cleanup(func() {
+					if published, asked := r.listener.topics(); len(published) != 0 || len(asked) != 0 {
+						t.Errorf("the listener got the publishes %v and the questions %v, want none", published, asked)
+					}
+				})
+				waits := r.waits(t)
+				if waits == (tc.want == ends) {
 					t.Fatalf("after the answer the row waits: %t; want: %s", waits, tc.want)
 				}
+				if waits && !strings.Contains(r.lastError(t), string(notify.RoleService)) && !strings.Contains(r.lastError(t), "until the release's bound") {
+					t.Fatalf("the row waits for %q, which does not name the role service", r.lastError(t))
+				}
 				if tc.want == ends {
-					if keys := r.service.keys(); !slices.Equal(keys, []string{first}) {
+					if keys := r.service.Keys(); !slices.Equal(keys, []string{first}) {
 						t.Fatalf("the ended send went out under %v, want once under %s", keys, first)
 					}
 					return
 				}
-				r.service.answers(serviceDelivers(r.target, 0))
+				r.service.Answers(rolestandin.Delivers(r.target, 0))
 				r.run(t, 5*time.Minute)
 				second := first
 				if tc.want == newKey {
 					second = record.AfterRefusals(first, 1)
 				}
-				if keys := r.service.keys(); !slices.Equal(keys, []string{first, second}) || r.waits(t) {
+				if keys := r.service.Keys(); !slices.Equal(keys, []string{first, second}) || r.waits(t) {
 					t.Fatalf("the send went out under %v and still waits: %t; want %s, then %s, and the row finished", keys, r.waits(t), first, second)
 				}
-				if reached := r.service.keysThatReached(r.target); !slices.Equal(reached, []string{second}) {
+				if reached := r.service.KeysThatReached(r.target); !slices.Equal(reached, []string{second}) {
 					t.Fatalf("%s got the message under %v, want once under %s", r.target, reached, second)
 				}
 			})
@@ -86,33 +140,33 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				listener := newListenerStandIn(t, 0, "")
 				onListener := listener.answersAsRoleService(answeredNot)
 				runner, id, topic := row.queue(t, listener)
-				r := &servedRow{refusalRow: row, runner: runner, id: id, topic: topic, service: newRoleService(t, serviceSilent)}
+				r := &servedRow{refusalRow: row, runner: runner, id: id, topic: topic, service: rolestandin.New(t, "legion", serviceSilent)}
 				role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
 				for held, session := range listener.holders {
-					r.service.holds(held, session, 0)
+					r.service.Holds(held, session, notify.StateLive, 0)
 				}
 				if row.heldMessage {
 					listener.holds(role, launchSession(t, runner, role))
-					r.service.holds(role, launchSession(t, runner, role), 0)
+					r.service.Holds(role, launchSession(t, runner, role), notify.StateLive, 0)
 				}
 				if !toService {
-					runner.notices = r.service
+					runner.notices = plan{roleService: r.service.Client()}.roles(listener.url, runner.pool, quietLogger())
 				}
 				r.run(t, 0)
 				if toService {
-					runner.notices = r.service
+					runner.notices = plan{roleService: r.service.Client()}.roles(listener.url, runner.pool, quietLogger())
 				} else {
 					runner.notices = listener.publisher
 				}
-				r.service.answers(serviceDelivers("", 0))
+				r.service.Answers(rolestandin.Example("delivered to a holder that the listener hides from the caller"))
 				onListener.holderTakes()
 				r.run(t, 5*time.Minute)
-				onTheListener, onTheService := listener.publishes(), r.service.sends()
+				onTheListener, onTheService := listener.publishes(), r.service.Sends()
 				if len(onTheListener) != 1 || len(onTheService) != 1 || r.waits(t) {
 					t.Fatalf("the listener got %d sends and the role service %d, and the row waits: %t; want one each and the row finished", len(onTheListener), len(onTheService), r.waits(t))
 				}
-				if a, b := onTheListener[0], onTheService[0]; a.DedupeKey != b.key || a.Message != b.message || *a.Payload != b.payload {
-					t.Fatalf("the two sides got %q (%s, %s) and %q (%s, %s); want one id and one text", a.DedupeKey, a.Message, *a.Payload, b.key, b.message, b.payload)
+				if a, b := onTheListener[0], onTheService[0]; a.DedupeKey != b.Key || rolecaller.OneLineSummary(a.Message) != b.Message || *a.Payload != b.Payload {
+					t.Fatalf("the two sides got %q (%s, %s) and %q (%s, %s); want one id and one text", a.DedupeKey, a.Message, *a.Payload, b.Key, b.Message, b.Payload)
 				}
 			})
 		}
@@ -121,9 +175,9 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 
 func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 	t.Parallel()
-	for _, reply := range []roleReply{serviceStored, serviceEnded} {
+	for _, reply := range []rolestandin.Reply{serviceStored, serviceEnded} {
 		for _, row := range refusalRows {
-			t.Run(reply.name+", "+row.name, func(t *testing.T) {
+			t.Run(reply.Name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
 				var told []workerevent.Event
@@ -138,7 +192,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				}
 				starts := roleStarts(t, r.runner)
 				r.run(t, 0)
-				if sends := r.service.sends(); len(sends) != 1 || r.waits(t) {
+				if sends := r.service.Sends(); len(sends) != 1 || r.waits(t) {
 					t.Fatalf("the send went out %d times and the row waits: %t; want one send and the row finished", len(sends), r.waits(t))
 				}
 				for _, event := range told {
@@ -152,7 +206,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			})
 		}
 
-		t.Run(reply.name+", a conflict notice", func(t *testing.T) {
+		t.Run(reply.Name+", a conflict notice", func(t *testing.T) {
 			t.Parallel()
 			row := rowNamed(t, "a merge-conflict notice")
 			r := row.served(t, reply)
@@ -182,10 +236,10 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 		})
 
-		t.Run(reply.name+", a conflict notice whose answer is heard only once a new launch is ready", func(t *testing.T) {
+		t.Run(reply.Name+", a conflict notice whose answer is heard only once a new launch is ready", func(t *testing.T) {
 			t.Parallel()
 			unheard := reply
-			unheard.unheard = true
+			unheard.Unheard = true
 			r := rowNamed(t, "a merge-conflict notice").served(t, unheard)
 			r.run(t, 0)
 			first, err := r.runner.heldClaim(t.Context(), nil, claim.Token(r.role))
@@ -193,11 +247,11 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				t.Fatal(err)
 			}
 			relaunchedOn(t, r.runner, r.role, "ses_second")
-			r.service.holds(r.role, launchSession(t, r.runner, r.role), 0)
+			r.service.Holds(r.role, launchSession(t, r.runner, r.role), notify.StateLive, 0)
 			r.runner = restarted(r.runner)
-			r.service.answers(reply)
+			r.service.Answers(reply)
 			r.run(t, 5*time.Minute)
-			if keys := r.service.keys(); len(keys) != 2 || keys[0] != keys[1] || r.waits(t) {
+			if keys := r.service.Keys(); len(keys) != 2 || keys[0] != keys[1] || r.waits(t) {
 				t.Fatalf("the notice went out under %v and waits: %t; want one id twice and the row finished", keys, r.waits(t))
 			}
 			var notice record.ConflictNoticeState
@@ -212,7 +266,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 		})
 
-		t.Run(reply.name+", the decisions of a catch-up", func(t *testing.T) {
+		t.Run(reply.Name+", the decisions of a catch-up", func(t *testing.T) {
 			t.Parallel()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			noticeTree(t, pool, records, false)
@@ -223,8 +277,8 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
-			service := newRoleService(t, reply)
-			runner := ownerRunner(pool, records, service, sup, time.Now)
+			service := rolestandin.New(t, "legion", reply)
+			runner := ownerRunner(pool, records, service.Client(), sup, time.Now)
 			catchUp := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: &record.CatchUp{
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
@@ -244,26 +298,26 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 		})
 
-		t.Run(reply.name+", the owner step", func(t *testing.T) {
+		t.Run(reply.Name+", the owner step", func(t *testing.T) {
 			t.Parallel()
 			base := time.Now().UTC().Truncate(time.Second)
 			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
-			if session := tellOwner(t, r, newRoleService(t, reply)); session != "" {
+			if session := tellOwner(t, r, rolestandin.New(t, "legion", reply)); session != "" {
 				t.Fatalf("the owner step counts as told to %s, want nobody", session)
 			}
 		})
 
-		t.Run(reply.name+", the notices of a pod that no path can read", func(t *testing.T) {
+		t.Run(reply.Name+", the notices of a pod that no path can read", func(t *testing.T) {
 			t.Parallel()
-			service := newRoleService(t, reply)
-			rig := newNoReaderReholdRig(t, false, service)
+			service := rolestandin.New(t, "legion", reply)
+			rig := newNoReaderReholdRig(t, false, service.Client())
 			registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-			service.holds(legionController, "ses_controller", 0)
+			service.Holds(legionController, "ses_controller", notify.StateLive, 0)
 			if err := rig.runner.RunOnce(t.Context()); err != nil {
 				t.Fatalf("run both notices: %v", err)
 			}
 			want := store.NoReaderStored
-			if reply.answer.Outcome == "ended" {
+			if reply.Answer.Outcome == native.RoleSendOutcomeEnded {
 				want = (&notify.EndedError{Reason: "expired"}).Error()
 			}
 			rig.wantOutcome(t, "after the answer", want, time.Time{})
@@ -271,23 +325,41 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				t.Fatalf("the controller's record is %+v, want %q and no time of delivery", got, want)
 			}
 		})
+
+		t.Run(reply.Name+", the notice of a pod that no path can read, whose stored notice came first", func(t *testing.T) {
+			t.Parallel()
+			service := rolestandin.New(t, "legion", reply)
+			rig := newNoReaderReholdRig(t, false, service.Client())
+			registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+			service.Holds(legionController, "ses_controller", notify.StateLive, 0)
+			const ended = "not delivered: its stored notice ended it (recipient_refused)"
+			service.OnAnswer(func(rolestandin.Reply) {
+				if err := rig.runner.endNotice(t.Context(), reportedNotice{issue: "LEGION-1", notice: rig.notice, key: record.OutboxKey(rig.row)}, ended); err != nil {
+					t.Errorf("end the notice by its stored notice: %v", err)
+				}
+			})
+			if err := rig.runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("run both notices: %v", err)
+			}
+			rig.wantOutcome(t, "after the answer", ended, time.Time{})
+		})
 	}
 }
 
-func tellOwner(t *testing.T, r *acceptanceRig, service *roleServiceStandIn) (told string) {
+func tellOwner(t *testing.T, r *acceptanceRig, service *rolestandin.Service) (told string) {
 	t.Helper()
 	told, _ = tellOwnerLogged(t, r, service, nil)
 	return told
 }
 
-func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn, event workerEventQueue) (told string, superseded []map[string]any) {
+func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *rolestandin.Service, event workerEventQueue) (told string, superseded []map[string]any) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Key, Issue: r.issue.Key,
 		Role: claim.RoleArchitect, State: supervise.StateIdle, Session: "ses-owner", SessionFile: "/tmp/ses-owner.jsonl", Generation: 1}); err != nil {
 		t.Fatalf("create the owner's claim: %v", err)
 	}
-	runner := ownerRunner(r.pool, r.records, service, sup, time.Now)
+	runner := ownerRunner(r.pool, r.records, service.Client(), sup, time.Now)
 	logs := &syncBuffer{}
 	runner.log, runner.queueWorkerEvent = slog.New(slog.NewJSONHandler(logs, nil)), event
 	step := &record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}
@@ -296,7 +368,7 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn
 	if err := runner.notice(r.ctx, row, notice); err != nil {
 		t.Fatalf("run the owner step's notice: %v", err)
 	}
-	if sends := service.sends(); len(sends) != 1 {
+	if sends := service.Sends(); len(sends) != 1 {
 		t.Fatalf("the owner step went out %d times, want once", len(sends))
 	}
 	if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
@@ -356,18 +428,18 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := notice.served(t, serviceDelivers("ses_live", tc.answers))
+			r := notice.served(t, rolestandin.Delivers("ses_live", tc.answers))
 			seenEpoch(t, r.runner, r.role, tc.seen)
 			const other = "legion-legion-legion-2-tester"
 			seenEpoch(t, r.runner, other, 3)
 			settled := func() {}
 			if tc.raceTo != 0 {
-				r.service.answered = func(roleReply) { settled = raiseUntilTheWriteWaits(t, r, tc.raceTo) }
+				r.service.OnAnswer(func(rolestandin.Reply) { settled = raiseUntilTheWriteWaits(t, r, tc.raceTo) })
 			}
 			seen := watched(r)
 			r.run(t, 0)
 			settled()
-			if keys := r.service.keys(); len(keys) != 1 || r.waits(t) {
+			if keys := r.service.Keys(); len(keys) != 1 || r.waits(t) {
 				t.Fatalf("the message went out under %v and waits: %t; want one send and the row finished", keys, r.waits(t))
 			}
 			if got := len(seen.events) == 1; got != tc.wantTold {
@@ -393,7 +465,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a newer holder cannot be seen between the comparison and the commit of the write that it allows", func(t *testing.T) {
 		t.Parallel()
-		r := notice.served(t, serviceDelivers("ses_live", 6))
+		r := notice.served(t, rolestandin.Delivers("ses_live", 6))
 		seenEpoch(t, r.runner, r.role, 5)
 		raised := make(chan error, 1)
 		r.runner.queueWorkerEvent = func(ctx context.Context, tx pgx.Tx, _ workerevent.Event) error {
@@ -434,7 +506,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a later answer with a higher number, for a notice whose record is written already", func(t *testing.T) {
 		t.Parallel()
-		r := notice.served(t, serviceDelivers("ses_live", 6))
+		r := notice.served(t, rolestandin.Delivers("ses_live", 6))
 		runner, role := r.runner, claim.Token(r.role)
 		var events []workerevent.Event
 		runner.queueWorkerEvent = func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
@@ -446,18 +518,18 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		if got := epochOf(t, runner, role); got != 6 || len(events) != 1 {
 			t.Fatalf("UNKNOWN: after the first answer the epoch is %d with the events %+v, want 6 and one record, or this case tests nothing", got, events)
 		}
-		withoutItsRecords := newRoleService(t, serviceDelivers("ses_newer", 8))
+		withoutItsRecords := rolestandin.New(t, "legion", rolestandin.Delivers("ses_newer", 8))
 		r.runner = restarted(runner)
-		r.runner.queueWorkerEvent, r.runner.notices = runner.queueWorkerEvent, withoutItsRecords
+		r.runner.queueWorkerEvent, r.runner.notices = runner.queueWorkerEvent, withoutItsRecords.Client()
 		r.run(t, outboxLease+time.Second)
-		if got := epochOf(t, runner, role); got != 8 || len(events) != 1 || len(withoutItsRecords.sends()) != 1 || r.waits(t) {
+		if got := epochOf(t, runner, role); got != 8 || len(events) != 1 || len(withoutItsRecords.Sends()) != 1 || r.waits(t) {
 			t.Fatalf("after the second answer the epoch is %d with the events %+v and the row waits: %t; want 8, the one record and the row finished", got, events, r.waits(t))
 		}
 	})
 
 	t.Run("an answer about an earlier holder that comes again after a restart", func(t *testing.T) {
 		t.Parallel()
-		r := notice.served(t, serviceDelivers("ses_live", 6))
+		r := notice.served(t, rolestandin.Delivers("ses_live", 6))
 		seenEpoch(t, r.runner, r.role, 7)
 		seen := watched(r)
 		r.runner.failFinish = func(record.OutboxRow) error { return fmt.Errorf("the daemon stopped before the finish") }
@@ -465,7 +537,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		r.runner = restarted(r.runner)
 		again := watched(r)
 		r.run(t, outboxLease+time.Second)
-		if keys := r.service.keys(); len(keys) != 2 || keys[0] != keys[1] || r.waits(t) {
+		if keys := r.service.Keys(); len(keys) != 2 || keys[0] != keys[1] || r.waits(t) {
 			t.Fatalf("the message went out under %v and waits: %t; want the same id twice and the row finished", keys, r.waits(t))
 		}
 		if len(seen.events)+len(again.events) != 0 {
@@ -479,7 +551,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		}
 		t.Run(row.name+", taken by an earlier holder", func(t *testing.T) {
 			t.Parallel()
-			r := row.served(t, serviceDelivers("ses_former", 6))
+			r := row.served(t, rolestandin.Delivers("ses_former", 6))
 			seenEpoch(t, r.runner, r.role, 7)
 			first := publishKey(t, r.runner.pool, r.id)
 			r.run(t, 0)
@@ -487,9 +559,9 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 				t.Fatal("the message for one certain session ended on an answer that names another one")
 			}
 			r.runner = restarted(r.runner)
-			r.service.answers(serviceDelivers(r.target, 7))
+			r.service.Answers(rolestandin.Delivers(r.target, 7))
 			r.run(t, 5*time.Minute)
-			if reached := r.service.keysThatReached(r.target); !slices.Equal(reached, []string{record.AfterRefusals(first, 1)}) || r.waits(t) {
+			if reached := r.service.KeysThatReached(r.target); !slices.Equal(reached, []string{record.AfterRefusals(first, 1)}) || r.waits(t) {
 				t.Fatalf("%s got the message under %v and it waits: %t; want it once under a new key", r.target, reached, r.waits(t))
 			}
 		})
@@ -506,12 +578,12 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		} {
 			t.Run(row.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				r := row.served(t, serviceDelivers("ses_former", 6))
+				r := row.served(t, rolestandin.Delivers("ses_former", 6))
 				seenEpoch(t, r.runner, r.role, 5)
-				r.service.holds(r.role, r.target, tc.question)
+				r.service.Holds(r.role, r.target, notify.StateLive, tc.question)
 				seen := watched(r)
 				r.run(t, 0)
-				if keys := r.service.keys(); len(keys) != 1 {
+				if keys := r.service.Keys(); len(keys) != 1 {
 					t.Fatalf("UNKNOWN: the message went out under %v, want one send, or this case tests nothing", keys)
 				}
 				if told := len(seen.events) == 1; told != tc.wantTold {
@@ -538,7 +610,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			base := time.Now().UTC().Truncate(time.Second)
 			rig := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
 			rig.exec(`insert into role_epochs (role, epoch) values ($1, $2)`, string(rig.token), int64(tc.seen))
-			told, lines := tellOwnerLogged(t, rig, newRoleService(t, serviceDelivers("ses-owner", 6)), nil)
+			told, lines := tellOwnerLogged(t, rig, rolestandin.New(t, "legion", rolestandin.Delivers("ses-owner", 6)), nil)
 			if told != tc.want {
 				t.Fatalf("the owner step counts as told to %q, want %q", told, tc.want)
 			}
@@ -552,7 +624,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		t.Parallel()
 		base := time.Now().UTC().Truncate(time.Second)
 		rig := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
-		told, lines := tellOwnerLogged(t, rig, newRoleService(t, serviceDelivers("ses-owner", 6)), func(ctx context.Context, _ pgx.Tx, _ workerevent.Event) error {
+		told, lines := tellOwnerLogged(t, rig, rolestandin.New(t, "legion", rolestandin.Delivers("ses-owner", 6)), func(ctx context.Context, _ pgx.Tx, _ workerevent.Event) error {
 			pg.OnCommit(ctx, func() { rig.exec(`update role_epochs set epoch = 7 where role = $1`, string(rig.token)) })
 			return nil
 		})
@@ -563,7 +635,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a notice under the project's own key raises the controller's epoch", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 6))
+		r := rowNamed(t, "a controller's notice").served(t, rolestandin.Delivers("ses_controller", 6))
 		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set issue = 'LEGION' where id = $1`, r.id); err != nil {
 			t.Fatal(err)
 		}
@@ -609,11 +681,12 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a fresh session whose second question is answered with a lower epoch than its first", aFreshSessionAnsweredLowerTheSecondTime)
 	t.Run("a record that is written again after a question named a higher epoch", anOwedRecordAfterAHigherEpoch)
+	t.Run("an answer that is repeated after a refusal named a later holder", anAnswerRepeatedAfterARefusalNamedALaterHolder)
 	t.Run("an epoch that the store does not keep", anEpochThatIsNotKept)
 	t.Run("the outbox and the claims that the daemon's start builds", theStartKeepsEachEpoch)
 	t.Run("an answer without an epoch asks nothing of the store", func(t *testing.T) {
 		t.Parallel()
-		k := epochKeeper{Roles: newRoleService(t, serviceDelivers("ses_live", 0)), log: quietLogger()}
+		k := epochKeeper{Roles: rolestandin.New(t, "legion", rolestandin.Delivers("ses_live", 0)).Client(), log: quietLogger()}
 		if _, err := k.Publish(t.Context(), notify.RoleTopicPrefix+"legion-legion-controller", "words", "words", "key"); err != nil {
 			t.Fatal(err)
 		}
@@ -627,8 +700,8 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	t.Parallel()
 	for _, row := range refusalRows {
 		kept := slices.Contains([]record.OutboxKind{record.OutboxKindHookPrompt, record.OutboxKindPhaseEnded, record.OutboxKindCapPrompt}, row.kind)
-		for _, reply := range []roleReply{serviceUnavailable, serviceSilent, serviceBroken} {
-			t.Run(row.name+", "+reply.name+" for more than an hour", func(t *testing.T) {
+		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceSilent, serviceBroken} {
+			t.Run(row.name+", "+reply.Name+" for more than an hour", func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
 				starts := roleStarts(t, r.runner)
@@ -639,17 +712,17 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 						t.Fatal("the message ended, though no answer has decided about it")
 					}
 				}
-				for _, key := range r.service.keys() {
+				for _, key := range r.service.Keys() {
 					if key != first {
-						t.Fatalf("the send went out under %v, want each under %s", r.service.keys(), first)
+						t.Fatalf("the send went out under %v, want each under %s", r.service.Keys(), first)
 					}
 				}
 				if got := roleStarts(t, r.runner); got != starts || keptDecisionCount(t, r.runner) != 0 {
 					t.Fatalf("no answer queued %d starts and parked %d decisions, want none", got-starts, keptDecisionCount(t, r.runner))
 				}
-				r.service.answers(serviceDelivers(r.target, 0))
+				r.service.Answers(rolestandin.Delivers(r.target, 0))
 				r.run(t, 5*time.Minute)
-				if reached := r.service.keysThatReached(r.target); len(reached) != 1 || r.waits(t) {
+				if reached := r.service.KeysThatReached(r.target); len(reached) != 1 || r.waits(t) {
 					t.Fatalf("%s got the message %d times once the service answered, and it waits: %t; want it once", r.target, len(reached), r.waits(t))
 				}
 			})
@@ -658,15 +731,15 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 			continue
 		}
 		for _, tc := range []struct {
-			reply roleReply
+			reply rolestandin.Reply
 			ends  bool
 		}{{serviceUnclaimed, true}, {serviceLapsed, true}, {serviceMode, true}, {serviceKeyTaken, true}, {serviceForbidden, true},
 			{serviceCaller, false}, {serviceProject, false}, {serviceUnreadable, false}} {
-			t.Run(row.name+", "+tc.reply.name+" as the first answer after its hour", func(t *testing.T) {
+			t.Run(row.name+", "+tc.reply.Name+" as the first answer after its hour", func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, serviceSilent)
 				r.run(t, 0)
-				r.service.answers(tc.reply)
+				r.service.Answers(tc.reply)
 				r.run(t, 61*time.Minute)
 				if waits := r.waits(t); waits == tc.ends {
 					t.Fatalf("the message waits: %t after its hour, want: %t", waits, !tc.ends)
@@ -680,15 +753,15 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		runner, id, _, _ := queueForAnUnheldSession(t, func(claim.Token) record.OutboxPayload {
 			return record.PhaseEnded{Role: claim.RoleTester, From: endedByTheWait.From, To: endedByTheWait.To, Reason: endedByTheWait.Reason}
 		})
-		service := newRoleService(t, serviceDelivers("ses-shared", 0))
-		runner.notices = service
+		service := rolestandin.New(t, "legion", rolestandin.Delivers("ses-shared", 0))
+		runner.notices = service.Client()
 		runRowAt(t, runner, id, 0)
 		if _, waits := outboxRowOf(t, runner.pool, id); !waits {
 			t.Fatal("the held message ended within its hour")
 		}
 		runRowAt(t, runner, id, 61*time.Minute)
-		if _, waits := outboxRowOf(t, runner.pool, id); waits || len(service.keys()) != 0 {
-			t.Fatalf("after its hour the held message waits: %t, and went out under %v; want it ended with no send", waits, service.keys())
+		if _, waits := outboxRowOf(t, runner.pool, id); waits || len(service.Keys()) != 0 {
+			t.Fatalf("after its hour the held message waits: %t, and went out under %v; want it ended with no send", waits, service.Keys())
 		}
 	})
 
@@ -696,20 +769,31 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		if !row.heldMessage {
 			continue
 		}
-		for name, unread := range map[string]func(*roleServiceStandIn, string){
-			"who holds the role cannot be read": func(s *roleServiceStandIn, _ string) { s.unread = errServiceNotReadIn },
-			"another session that the service has given up holds the role": func(s *roleServiceStandIn, role string) {
-				s.holders[role] = notify.Holder{Session: "ses_deleted", State: "gone", Gone: true, Side: notify.RoleService}
+		for name, unread := range map[string]func(*rolestandin.Service, string){
+			"the service answers the question who holds the role with unavailable": func(s *rolestandin.Service, _ string) { s.AnswersEachQuestion(leaseUnavailable) },
+			"the service answers the question who holds the role with not_allowed": func(s *rolestandin.Service, _ string) { s.AnswersEachQuestion(leaseNotAllowed) },
+			"the answer to the question who holds the role cannot be read": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Unheard: true})
+			},
+			"the service answers the question who holds the role with the error 500": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Code: 500})
+			},
+			"the service answers the question who holds the role with the error 400": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Code: 400})
+			},
+			"no answer comes to the question who holds the role": func(s *rolestandin.Service, _ string) { s.Mute(true) },
+			"another session that the service has given up holds the role": func(s *rolestandin.Service, role string) {
+				s.Holds(role, "ses_deleted", string(native.HolderGone), 0)
 			},
 		} {
 			t.Run(row.name+", "+name, func(t *testing.T) {
 				t.Parallel()
-				r := row.served(t, serviceDelivers("ses_deleted", 0))
+				r := row.served(t, rolestandin.Delivers("ses_deleted", 0))
 				unread(r.service, r.role)
 				for range 3 {
 					r.run(t, 25*time.Minute)
 				}
-				if keys := r.service.keys(); len(keys) != 0 || !r.waits(t) {
+				if keys := r.service.Keys(); len(keys) != 0 || !r.waits(t) {
 					t.Fatalf("the message for one certain session went out under %v and waits: %t; want no send and the row waiting", keys, r.waits(t))
 				}
 			})
@@ -737,7 +821,7 @@ func (r *servedRow) alerting(t *testing.T) *alertRig {
 		stateDir: t.TempDir(), log: quietLogger()}
 	w.attach(&supervision{supervisor: sup, log: quietLogger(), alerts: a.alerts})
 	a.runner = w.outbox
-	a.runner.notices, a.runner.owedDelivered, a.runner.corePoint, a.runner.coreNow = r.service, r.runner.owedDelivered, r.runner.corePoint, r.runner.coreNow
+	a.runner.notices, a.runner.owedDelivered, a.runner.corePoint, a.runner.coreNow = r.service.Client(), r.runner.owedDelivered, r.runner.corePoint, r.runner.coreNow
 	return a
 }
 
@@ -795,8 +879,8 @@ func rowNamed(t *testing.T, name string) refusalRow {
 
 func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	t.Parallel()
-	for _, reply := range []roleReply{serviceCaller, serviceProject, serviceUnreadable} {
-		t.Run(reply.name+" while the daemon runs", func(t *testing.T) {
+	for _, reply := range []rolestandin.Reply{serviceCaller, serviceProject, serviceUnreadable} {
+		t.Run(reply.Name+" while the daemon runs", func(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, "a hook prompt").served(t, reply)
 			for i, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
@@ -821,13 +905,13 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			if err := r.runner.pool.QueryRow(t.Context(), `select last_error from outbox where id = $1`, r.id).Scan(&lastError); err != nil {
 				t.Fatalf("the message is lost: %v", err)
 			}
-			if names, want := strings.Contains(lastError, "ENVOY_ROLE_TRUSTED_SCOPES"), reply.name == serviceCaller.name; names != want || !strings.Contains(lastError, "do not fit") {
+			if names, want := strings.Contains(lastError, "ENVOY_ROLE_TRUSTED_SCOPES"), reply.Name == serviceCaller.Name; names != want || !strings.Contains(lastError, "do not fit") {
 				t.Fatalf("the error of the waiting message is %q, want it to name releases that do not fit, and the setting: %t", lastError, want)
 			}
 
-			r.service.answers(serviceDelivers("ses_live", 0))
+			r.service.Answers(rolestandin.Delivers("ses_live", 0))
 			a.at(95 * time.Minute)
-			if reached := r.service.keysThatReached("ses_live"); len(reached) != 3 {
+			if reached := r.service.KeysThatReached("ses_live"); len(reached) != 3 {
 				t.Fatalf("%d of the three messages reached their role once the setup was right: %v", len(reached), reached)
 			}
 			a.wantClosed("once nothing waits", fmt.Sprint(line["fault"]))
@@ -837,22 +921,120 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	for _, name := range []string{"the merger's message that its pull request left the merge queue", "a controller's notice"} {
 		t.Run(name+", refused at the question who holds the role", func(t *testing.T) {
 			t.Parallel()
-			r := rowNamed(t, name).served(t, serviceDelivers("ses_live", 0))
-			r.service.unread = &notify.SetupError{Fault: notify.FaultCaller, Role: r.role, Fix: "a row is missing"}
+			r := rowNamed(t, name).served(t, rolestandin.Delivers("ses_live", 0))
+			r.service.AnswersEachQuestion(leaseNotAllowed)
 			a := r.alerting(t)
 			a.at(5 * time.Minute)
 			a.at(66 * time.Minute)
 			a.wantOpened("after an hour of refused questions", 1)
-			if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.keys()) != 0 {
-				t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.keys(), r.role)
+			if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.Keys()) != 0 {
+				t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.Keys(), r.role)
 			}
-			r.service.unread = nil
-			r.service.answers(serviceDelivers(r.target, 0))
+			r.service.AnswersEachQuestion(nil)
+			r.service.Answers(rolestandin.Delivers(r.target, 0))
 			a.at(80 * time.Minute)
 			if r.waits(t) {
 				t.Fatal("the message waits, though its role's holder can be read")
 			}
 			a.wantClosed("once nothing waits", notify.FaultCaller)
+		})
+	}
+
+	startOn := func(t *testing.T, service *rolestandin.Service) (ended chan error, logs *syncBuffer) {
+		t.Helper()
+		ended, logs = make(chan error, 1), &syncBuffer{}
+		ctx, pool := withBootTimeout(t.Context(), 300*time.Millisecond), isolatedOutboxPool(t)
+		p := plan{project: "legion", roleService: service.Client()}
+		go func() {
+			ended <- p.askRoleService(ctx, "", pool, slog.New(slog.NewJSONHandler(logs, nil)))
+		}()
+		return ended, logs
+	}
+	for name, row := range map[string]func(native.CanonicalScope) *native.CanonicalScope{
+		"no row": func(native.CanonicalScope) *native.CanonicalScope { return nil },
+		"a row with another scope": func(row native.CanonicalScope) *native.CanonicalScope {
+			row.Projects = []string{"OTHER"}
+			return &row
+		},
+	} {
+		t.Run("a start with "+name, func(t *testing.T) {
+			t.Parallel()
+			service := rolestandin.New(t, "legion", serviceStored)
+			service.Trusts(row)
+			ended, _ := startOn(t, service)
+			if err := testwait.Receive(t, "the start to end", ended); err == nil || !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") || !strings.Contains(err.Error(), "role_service") {
+				t.Fatalf("the start = %v, want it ended with an error that names both settings", err)
+			}
+			if asked := service.Asked(); asked != 1 {
+				t.Fatalf("the start asked %d times, want once", asked)
+			}
+		})
+	}
+	t.Run("the whole daemon, first with no row and then with its row", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckWakeRig(t)
+		listener := newListenerStandIn(t, http.StatusOK, `{"holder":""}`)
+		service := rolestandin.On(t, rig.cfg.NatsURLs[0], rig.cfg.Project, serviceStored)
+		rig.cfg.RoleService, rig.cfg.EnvoyURL = true, listener.url
+		rig.cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, rig.root, record.RoleMessage{Role: string(rig.implementer), Body: "words for the implementer"}, time.Now()))
+
+		var own native.CanonicalScope
+		service.Trusts(func(row native.CanonicalScope) *native.CanonicalScope { own = row; return nil })
+		started := make(chan error, 1)
+		go func() {
+			started <- run(t.Context(), rig.cfg, quietLogger(), bootEnviron(rig.cfg, overrides{listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime,
+				clock: stillClock{}, workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest}))
+		}()
+		if err := testwait.Receive(t, "the daemon without a row to end", started); err == nil || !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") {
+			t.Fatalf("the daemon without a row ended with %v, want an error that names ENVOY_ROLE_TRUSTED_SCOPES", err)
+		}
+
+		service.Trusts(func(native.CanonicalScope) *native.CanonicalScope { return &own })
+		rebindHeldPorts(t, &rig.cfg)
+		rig.boot(t)
+		testwait.Eventually(t, "the daemon's message to reach the role service", func() bool { return len(service.Sends()) != 0 })
+		if sent := service.Sends()[0]; sent.Topic != notify.RoleTopicPrefix+string(rig.implementer) {
+			t.Fatalf("the role service got a send to %s, want the implementer's", sent.Topic)
+		}
+		published, asked := listener.topics()
+		if strayed := slices.ContainsFunc(published, func(topic string) bool { return strings.HasPrefix(topic, notify.RoleTopicPrefix) }); strayed || len(asked) != 0 {
+			t.Fatalf("the listener got the publishes %v and the questions %v, want no role's", published, asked)
+		}
+	})
+	for name, silence := range map[string]func(s *rolestandin.Service, on bool){
+		"no right at the auth service":      func(s *rolestandin.Service, on bool) { s.LetDaemonCall(!on) },
+		"no service that answers questions": func(s *rolestandin.Service, on bool) { s.Mute(on) },
+	} {
+		t.Run("a start with "+name, func(t *testing.T) {
+			t.Parallel()
+			service := rolestandin.New(t, "legion", serviceStored)
+			silence(service, true)
+			ended, logs := startOn(t, service)
+			testwait.Eventually(t, "the start to say what it waits for", func() bool {
+				said := logs.String()
+				return strings.Contains(said, "envoy.roles.v1.read.daemon.legion") && strings.Contains(said, "no role service answers there") && strings.Contains(said, "the auth service gives this daemon no right")
+			})
+			select {
+			case err := <-ended:
+				t.Fatalf("the start went on without an answer: %v", err)
+			default:
+			}
+			silence(service, false)
+			if err := testwait.Receive(t, "the start to go on", ended); err != nil {
+				t.Fatalf("the start = %v once an answer comes, want it to go on", err)
+			}
+		})
+	}
+	for name, lease := range map[string]*native.RoleLeaseRead{"unavailable": leaseUnavailable, "no lease": nil} {
+		t.Run("a start on "+name, func(t *testing.T) {
+			t.Parallel()
+			service := rolestandin.New(t, "legion", serviceStored)
+			service.AnswersEachQuestion(lease)
+			ended, _ := startOn(t, service)
+			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
+				t.Fatalf("the start = %v after %d questions, want it to go on after one", err, service.Asked())
+			}
 		})
 	}
 
@@ -862,20 +1044,20 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(50 * time.Minute)
-		r.service.answers(serviceUnclaimed)
+		r.service.Answers(serviceUnclaimed)
 		a.at(58 * time.Minute)
 		a.at(70 * time.Minute)
 		a.at(3 * time.Hour)
 		a.wantOpened("while the message waits for its holder", 0)
 
-		r.service.answers(serviceCaller)
+		r.service.Answers(serviceCaller)
 		a.at(4 * time.Hour)
 		a.at(4*time.Hour + 50*time.Minute)
 		a.wantOpened("within an hour of the second fault", 0)
-		r.service.answers(serviceUnavailable)
+		r.service.Answers(serviceSilent)
 		a.at(5*time.Hour + 10*time.Minute)
-		a.wantOpened("after an hour whose last answer decided nothing", 1)
-		r.service.answers(serviceUnclaimed)
+		a.wantOpened("after an hour whose last send had no answer", 1)
+		r.service.Answers(serviceUnclaimed)
 		a.at(5*time.Hour + 30*time.Minute)
 		a.wantClosed("once the message waits for its holder again", notify.FaultCaller)
 		if !r.waits(t) {
@@ -889,11 +1071,11 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		a := r.alerting(t)
 		a.at(5 * time.Minute)
 		a.at(50 * time.Minute)
-		sends := len(r.service.sends())
-		r.service.holds(r.role, "ses_other", 0)
+		sends := len(r.service.Sends())
+		r.service.Holds(r.role, "ses_other", notify.StateLive, 0)
 		a.at(60 * time.Minute)
 		a.at(3 * time.Hour)
-		if again := len(r.service.sends()); again != sends || sends == 0 || !r.waits(t) {
+		if again := len(r.service.Sends()); again != sends || sends == 0 || !r.waits(t) {
 			t.Fatalf("%d and then %d sends reached the service and the row waits: %t; want none while another session holds the role, and the row waiting", sends, again-sends, r.waits(t))
 		}
 		a.wantOpened("while the message waits for its holder", 0)
@@ -929,17 +1111,18 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		listener := newListenerStandIn(t, 0, "")
 		listener.answersAsRoleService(refusedUnclaimed)
 		listener.holds(r.role, r.target)
-		a.runner.notices, a.runner.records = listener.publisher, &faultsUnreadOnce{Store: a.runner.records}
-		a.runner.now = func() time.Time { return a.start.Add(80 * time.Minute) }
-		a.runner.sweep(t.Context())
+		back := r.alerting(t)
+		back.start, back.runner.notices, back.runner.records = a.start, listener.publisher, &faultsUnreadOnce{Store: back.runner.records}
+		back.runner.now = func() time.Time { return a.start.Add(80 * time.Minute) }
+		back.runner.sweep(t.Context())
 		var marked int
-		if err := a.runner.pool.QueryRow(t.Context(), `select count(*) from outbox where send_fault is not null`).Scan(&marked); err != nil {
+		if err := back.runner.pool.QueryRow(t.Context(), `select count(*) from outbox where send_fault is not null`).Scan(&marked); err != nil {
 			t.Fatal(err)
 		}
 		if marked != 0 {
 			t.Fatalf("%d messages still wait for a fault of the role service after the first sweep on the listener's side, want none before a row has run", marked)
 		}
-		a.wantClosed("after the first sweep on the listener's side, though a read of the faults may fail", notify.FaultCaller)
+		back.wantClosed("after the first sweep on the listener's side, though a read of the faults may fail", notify.FaultCaller)
 	})
 }
 
