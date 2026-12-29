@@ -569,13 +569,13 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
+    method: "POST",
+    write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
     onSuccess: (_result, _variables, press) =>
       tooltips
         ? recoverAfterWrite(press)
         : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
-    method: "POST",
-    write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =

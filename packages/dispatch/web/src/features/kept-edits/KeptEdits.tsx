@@ -1,3 +1,4 @@
+import { editText } from "@legion/proof-editor/pending-rows";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -54,6 +55,11 @@ interface KeptDocument {
   readonly name: string | undefined;
 }
 
+interface KeptRows {
+  readonly rows: readonly KeptRow[];
+  readonly storageFailed: boolean;
+}
+
 async function nameFromDispatch(artifactId: string): Promise<string | null> {
   try {
     return (await api.getArtifact(artifactId)).name;
@@ -62,15 +68,19 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
   }
 }
 
-function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {
+function useKeptDocuments(): {
+  documents: readonly KeptDocument[];
+  loaded: boolean;
+  storageFailed: boolean;
+} {
   const login = useSignedInLogin();
   const query = useQuery({
     enabled: login !== undefined,
-    queryFn: async (): Promise<KeptDocument[]> => {
-      const { listKeptDocuments } = await loadKeptStore(login);
-      const held = await listKeptDocuments(login);
+    queryFn: async (): Promise<{ documents: KeptDocument[]; storageFailed: boolean }> => {
+      const { listKeptForInbox } = await loadKeptStore(login);
+      const held = await listKeptForInbox(login);
       const documents = await Promise.all(
-        held.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
+        held.documents.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
           const answer = await readDocumentAnswer(artifactId);
           if (keptGroups(rows, answer, false).length === 0) {
             return undefined;
@@ -83,12 +93,19 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
           return { answer, artifactId, name, rows };
         })
       );
-      return documents.filter((document) => document !== undefined);
+      return {
+        documents: documents.filter((document) => document !== undefined),
+        storageFailed: held.storageFailed,
+      };
     },
     queryKey: ["kept-edits", "documents", login],
     staleTime: 0,
   });
-  return { documents: query.data ?? [], loaded: query.isSuccess };
+  return {
+    documents: query.data?.documents ?? [],
+    loaded: query.isSuccess,
+    storageFailed: query.data?.storageFailed ?? false,
+  };
 }
 
 export function KeptEditsLine(): ReactNode {
@@ -107,6 +124,15 @@ export function KeptEditsLine(): ReactNode {
   );
 }
 
+function StorageFailed(): ReactNode {
+  return (
+    <p className={dangerText} role="status">
+      This browser's storage cannot be read now, so edits stored there may be missing from this
+      list.
+    </p>
+  );
+}
+
 function savedRange(entry: KeptEntry): string {
   const from = exactTimeLabel(new Date(entry.from));
   return entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
@@ -116,10 +142,12 @@ function KeptEditEntry({
   entry,
   login,
   onApply,
+  onDiscarded,
 }: {
   readonly entry: KeptEntry;
   readonly login: string | undefined;
   readonly onApply: ((press: WritePress) => Promise<void>) | undefined;
+  readonly onDiscarded: () => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
@@ -139,6 +167,7 @@ function KeptEditEntry({
     try {
       const { discardPendingEdits } = await loadKeptStore(login);
       await discardPendingEdits(entry.keys);
+      onDiscarded();
       await pressThroughReads(queryClient, press, () =>
         invalidateWaitingForPaused(queryClient, ["kept-edits"])
       );
@@ -154,9 +183,13 @@ function KeptEditEntry({
   };
   return (
     <li className="space-y-1" data-testid="kept-edit">
-      <p className={`text-xs ${textSecondaryOnSurface}`}>Edits saved {savedRange(entry)}</p>
+      <p className={`text-xs ${textSecondaryOnSurface}`}>
+        {entry.tabOnly
+          ? "This edit is not saved. Only this tab holds it, and closing or reloading the tab loses it."
+          : `Edits saved ${savedRange(entry)}`}
+      </p>
       <p className={textSecondaryOnSurface} data-testid="kept-edit-changes">
-        {entryChanges(entry.summary)}
+        {entryChanges(entry)}
       </p>
       {insertsText ? (
         <p className={`whitespace-pre-wrap break-words ${textPrimaryOnSurface}`}>
@@ -230,8 +263,6 @@ const APPLICABLE: Readonly<Record<KeptReason, boolean>> = {
   unread: false,
 };
 
-/**
- */
 function useCurrentDocument({
   artifactId,
   deleteCount,
@@ -346,8 +377,6 @@ function useCurrentDocument({
   };
 }
 
-/**
- */
 export function KeptEditsPanel({
   answer,
   artifactId,
@@ -362,13 +391,16 @@ export function KeptEditsPanel({
   const queryClient = useQueryClient();
   const signedIn = useSignedInLogin(hostLogin === undefined);
   const login = hostLogin ?? signedIn;
-  const rows = useQuery({
+  const rowsKey = ["kept-edits", "rows", artifactId, login];
+  const kept = useQuery({
     enabled: login !== undefined,
-    queryFn: async () => (await loadKeptStore(login)).readKeptRows(artifactId, login),
-    queryKey: ["kept-edits", "rows", artifactId, login],
+    queryFn: async (): Promise<KeptRows> =>
+      (await loadKeptStore(login)).listKeptRows(artifactId, login),
+    queryKey: rowsKey,
     staleTime: 0,
   });
-  const shows = (rows.data?.length ?? 0) > 0;
+  const rows = kept.data?.rows;
+  const shows = (rows?.length ?? 0) > 0;
   const transport = useQuery({
     enabled: shows,
     queryFn: loadKeptTransport,
@@ -382,7 +414,7 @@ export function KeptEditsPanel({
     staleTime: 0,
   });
   const documentAnswer = answer ?? read.data;
-  const recorded = rows.data === undefined ? undefined : recordedDocument(rows.data);
+  const recorded = rows === undefined ? undefined : recordedDocument(rows);
   const dispatchName = useQuery({
     enabled: recorded === undefined && documentAnswer?.kind === "live",
     queryFn: () => nameFromDispatch(artifactId),
@@ -392,15 +424,15 @@ export function KeptEditsPanel({
   const answerDeleteCount =
     documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
   const groups = useMemo(() => {
-    if (rows.data === undefined || answerKind === undefined) {
+    if (rows === undefined || answerKind === undefined) {
       return [];
     }
     const said: DocumentAnswer =
       answerKind === "live"
         ? { deleteCount: answerDeleteCount, kind: "live" }
         : { kind: answerKind };
-    return keptGroups(rows.data, said, waitingReadOnly);
-  }, [rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
+    return keptGroups(rows, said, waitingReadOnly);
+  }, [rows, answerKind, answerDeleteCount, waitingReadOnly]);
   const { applied, current, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
@@ -435,10 +467,19 @@ export function KeptEditsPanel({
       queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
     );
   };
+  const takeOut = (entry: KeptEntry): void => {
+    const gone = new Set(entry.keys.map(editText));
+    queryClient.setQueryData<KeptRows>(
+      rowsKey,
+      (current) =>
+        current && { ...current, rows: current.rows.filter((row) => !gone.has(editText(row.key))) }
+    );
+  };
   const name = recorded?.name ?? dispatchName.data ?? "A removed document";
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
+      {kept.data?.storageFailed ? <StorageFailed /> : null}
       {unopened ? (
         <p className={dangerText} role="status">
           This document could not be opened, so these edits cannot be applied to it now. Copy the
@@ -462,6 +503,7 @@ export function KeptEditsPanel({
                 key={entry.keys.map((key) => key.join(":")).join(" ")}
                 login={login}
                 onApply={entry.applies ? (press) => apply(entry, press) : undefined}
+                onDiscarded={() => takeOut(entry)}
               />
             ))}
           </ul>
@@ -483,8 +525,6 @@ export function KeptEditsLink({ artifactId }: { readonly artifactId: string }): 
   );
 }
 
-/**
- */
 export function KeptEditsNotFound({
   owner,
   slug,
@@ -507,26 +547,33 @@ export function KeptEditsNotFound({
 }
 
 function KeptDocumentsList(): ReactNode {
-  const { documents, loaded } = useKeptDocuments();
+  const { documents, loaded, storageFailed } = useKeptDocuments();
   if (!loaded) {
     return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
   }
   if (documents.length === 0) {
-    return <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>;
+    return storageFailed ? (
+      <StorageFailed />
+    ) : (
+      <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
+    );
   }
   return (
-    <ul className="space-y-2">
-      {documents.map((document) => (
-        <li key={document.artifactId}>
-          <Link
-            className={`inline-flex min-h-11 items-center underline ${linkText} ${linkHoverText}`}
-            to={keptEditsPath(document.artifactId)}
-          >
-            {document.name ?? "A removed document"}
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <>
+      {storageFailed ? <StorageFailed /> : null}
+      <ul className="space-y-2">
+        {documents.map((document) => (
+          <li key={document.artifactId}>
+            <Link
+              className={`inline-flex min-h-11 items-center underline ${linkText} ${linkHoverText}`}
+              to={keptEditsPath(document.artifactId)}
+            >
+              {document.name ?? "A removed document"}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

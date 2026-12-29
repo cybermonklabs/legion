@@ -2176,22 +2176,38 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
   expect(second.states.at(-1)).toMatchObject({ count: 2, kept: 2, stored: false });
 });
 
-test("a recovery row built on a history a rebuild replaced parks once the server closes the socket as rebuilt", async () => {
+test("a recovery row of a history a rebuild replaced is neither applied nor sent, and parks", async () => {
   const artifact = artifactId();
-  const lost = serverWith("shared", 100);
-  const recovered = browserDoc(8201, lost);
+  const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
   const recoveryKey = await storedRecovery(artifact, 8201, Y.encodeStateAsUpdate(recovered));
-  const page = await scripted(artifact, Y.encodeStateAsUpdate(serverWith("shared", 200)));
+  const rebuilt = serverWith("shared", 200);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(rebuilt));
   const provided = sentByProvider(page.doc);
+
   await admit(page.sync, false);
+
+  expect(shown(page.doc)).toBe(shown(rebuilt));
+  expect([...provided, ...page.sent]).toEqual([]);
+  expect(await rowsOf(artifact)).toEqual([recoveryKey]);
+  expect(await sendableKeys(artifact)).toEqual([]);
+  await eventually("the report of the kept row", () => expect(page.states.at(-1)?.kept).toBe(1));
+});
+
+test("a restored row the server refuses as it closes the socket as rebuilt parks", async () => {
+  const artifact = artifactId();
+  const typed = changeOf(browserDoc(8211, new Y.Doc()), (doc) => typeInto(doc, "typed first"));
+  const key = await storedRow(artifact, 8211, typed);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(serverWith("shared", 200)));
+  await admit(page.sync, false);
+  expect(page.sent).toEqual([typed]);
   page.sync.socketOpened();
-  page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+  page.sync.frameWritten(updateFrame(typed));
   await page.sync.frameReceived(syncStatusFrame(false));
 
   await page.sync.rebuilt();
 
-  expect(await rowsOf(artifact)).toEqual([recoveryKey]);
+  expect(await rowsOf(artifact)).toEqual([key]);
   expect(await sendableKeys(artifact)).toEqual([]);
   await eventually("the report of the kept row", () => expect(page.states.at(-1)?.kept).toBe(1));
 });
@@ -2504,8 +2520,8 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
     const keptKey = newFormKey(artifact, client, 1);
     const recoveryKey = newFormKey(artifact, client, 2);
     const parked = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
-    expect(parked.map((row) => [row.key, row.login, row.document])).toEqual([
-      [keptKey, keptWriter.login, keptWriter.document],
+    expect(parked.map((row) => [row.key, row.login, row.document, row.tabOnly])).toEqual([
+      [keptKey, keptWriter.login, keptWriter.document, true],
     ]);
     expect(parked.every((row) => carries(row.update, client, refusedAt))).toBe(true);
     const listed = (await listKeptDocuments(keptWriter.login)).find(
@@ -2640,7 +2656,7 @@ test("a refused edit typed after the store's connection closed is kept in this t
 
     const key = newFormKey(artifact, client, 1);
     const read = await readKeptRows(artifact, keptWriter.login);
-    expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+    expect(read.map((row) => [row.key, row.parked, row.tabOnly])).toEqual([[key, true, true]]);
     expect(read.every((row) => carries(row.update, client, refusedAt))).toBe(true);
     const listed = (await listKeptDocuments(keptWriter.login)).find(
       (entry) => entry.artifactId === artifact
@@ -2694,9 +2710,9 @@ for (const park of ["commits", "fails"] as const) {
         [1, park === "commits" ? true : undefined],
       ]);
       const read = await readKeptRows(artifact, keptWriter.login);
-      expect(read.map((row) => [row.key, row.parked])).toEqual([
-        [b1, true],
-        [newFormKey(artifact, client, 2), true],
+      expect(read.map((row) => [row.key, row.parked, row.tabOnly])).toEqual([
+        [b1, true, false],
+        [newFormKey(artifact, client, 2), true, true],
       ]);
       await eventually("the next page's count of B1 and B2 as kept", () =>
         expect(next.states.at(-1)).toMatchObject({ count: 0, kept: 2 })
@@ -2851,6 +2867,39 @@ test("the recovery a refusal kept in this tab is sent by the next admission thou
     expect(provided.some((update) => carries(update, client, unrefusedAt))).toBe(true);
     expect(provided.some((update) => carries(update, client, refusedAt))).toBe(false);
     expect(shown(next.doc)).toContain("shared unrefused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("a recovery a refusal kept in this tab, of a history a rebuild replaced, is neither applied nor sent, and stays kept in this tab", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const client = 9661;
+    await refusedBesideAFailedWrite(artifact, serverWith("shared", 100), client);
+    const rebuilt = serverWith("shared", 200);
+    const next = await writerPage(artifact, 9662, rebuilt);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    expect(shown(next.doc)).toBe(shown(rebuilt));
+    expect([...provided, ...next.sent]).toEqual([]);
+    const [copy, ...others] = (await readKeptRows(artifact, keptWriter.login)).filter(
+      (row) => row.key[1] !== client
+    );
+    expect(others).toEqual([]);
+    expect([copy?.parked, copy?.login, copy?.document]).toEqual([
+      true,
+      keptWriter.login,
+      keptWriter.document,
+    ]);
+    expect(copy !== undefined && carries(copy.update, 100) && carries(copy.update, client)).toBe(
+      true
+    );
+    await eventually("the next page's report of the refused edit and the copy", () =>
+      expect(next.states.at(-1)?.kept).toBe(2)
+    );
   } finally {
     logged.mockRestore();
   }
@@ -3222,9 +3271,16 @@ for (const kind of ["ordinary", "recovery"] as const) {
         appendParagraph(doc, "Another tab's paragraph.")
       );
       const invalid = listInRequirement(7001, server);
-      const save = kind === "recovery" ? storedRecovery : storedRow;
-      if (earlier) await save(artifact, 7000, valid);
-      const invalidKey = await save(artifact, 7001, invalid);
+      const save = (clientId: number, update: Uint8Array) =>
+        kind === "recovery"
+          ? storedRecovery(
+              artifact,
+              clientId,
+              Y.mergeUpdates([Y.encodeStateAsUpdate(server), update])
+            )
+          : storedRow(artifact, clientId, update);
+      if (earlier) await save(7000, valid);
+      const invalidKey = await save(7001, invalid);
       const { doc, sent, sync } = await retainingPage(artifact, server);
       await admit(sync, true);
       const provided = sentByProvider(doc);

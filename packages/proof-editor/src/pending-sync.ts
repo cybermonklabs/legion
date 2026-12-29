@@ -6,12 +6,13 @@ import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { keptEntries } from "./kept-text";
-import { addsParking, scratchOf } from "./parking";
+import { addsParking, documentClients, ofAnotherHistory, scratchOf } from "./parking";
 import {
   keepInMemory,
   keepRecoveryInMemory,
   memoryPendingEdits,
   parkedInMemory,
+  setAsideInMemory,
   takeRecoveriesInMemory,
 } from "./pending-memory";
 import {
@@ -139,9 +140,11 @@ function unsavedEntries(
       deletes: undefined,
       document: undefined,
       key: ["", clientId, edit.ordinal],
+      kind: undefined,
       login: undefined,
       parked: false,
       seq: edit.ordinal,
+      tabOnly: false,
       update: edit.update,
     })
   );
@@ -748,8 +751,13 @@ export function startPendingSync({
       return;
     }
     try {
+      const held = documentClients(doc);
       if (!readOnly) {
         for (const update of takeRecoveriesInMemory(artifactId, deleteCount, writer.login)) {
+          if (ofAnotherHistory(held, update)) {
+            setAsideInMemory(artifactId, update, deleteCount, writer);
+            continue;
+          }
           Y.applyUpdate(doc, update, CARRIED);
         }
       }
@@ -790,6 +798,10 @@ export function startPendingSync({
       try {
         for (const row of restored) {
           if (row.kind !== "recovery") {
+            continue;
+          }
+          if (ofAnotherHistory(held, row.update)) {
+            parked.push(row.key);
             continue;
           }
           nextOrdinal += 1;
@@ -899,7 +911,13 @@ export function startPendingSync({
       ...[...droppedRecorded].flatMap((entry) =>
         entry.seq === undefined
           ? []
-          : [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+          : [
+              {
+                key: newFormKey(artifactId, doc.clientID, entry.seq),
+                unwritten: entry.stored === false,
+                update: entry.update,
+              },
+            ]
       ),
     ];
     const kept = [
@@ -1116,7 +1134,13 @@ export function startPendingSync({
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
-            ? [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+            ? [
+                {
+                  key: newFormKey(artifactId, doc.clientID, entry.seq),
+                  unwritten: true,
+                  update: entry.update,
+                },
+              ]
             : []
         );
         let replaced = true;

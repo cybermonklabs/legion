@@ -9,6 +9,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
 import { newFormKey } from "@legion/proof-editor/pending-rows";
+import { listKeptRows } from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -18,6 +19,7 @@ import {
   carries,
   changeOf,
   closeStores,
+  failEveryTransaction,
   frame,
   paragraphText,
   rowsOf,
@@ -1732,7 +1734,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a recovery row built on a history a rebuild replaced parks when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
+test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
   const artifact = artifactId();
   const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
@@ -1740,31 +1742,117 @@ test("a recovery row built on a history a rebuild replaced parks when the server
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
     park: [],
   });
-  const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);
-  await withProvider(
-    artifact,
-    async ({ connection, outsideSchema, pending, socket, whenOutsideSchema }) => {
-      whenOutsideSchema(() => connection.destroy());
-      const first = await socket(0);
-      serveInYgoOrder(first, rebuilt, "read-write", artifact);
-      await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
-      first.receive(syncStatusFrame(false, artifact));
-      first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+  const text = rebuilt.getXmlFragment("prosemirror").toString();
+  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, rebuilt, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
 
-      await waitFor(() => expect(outsideSchema()).toBe(1));
-      expect(await rowsOf(artifact)).toEqual([recoveryKey]);
-      expect(pending.at(-1)?.kept).toBe(1);
-    }
-  );
-  await withProvider(artifact, async ({ outsideSchema, socket, synced }) => {
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
+    expect(syncPayloads(first, artifact, 2)).toEqual([]);
+    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
+    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
+    const { rows } = await listKeptRows(artifact, "alice");
+    expect(rows.map((row) => [row.key, row.parked])).toEqual([
+      [newFormKey(artifact, 8201, 1), true],
+    ]);
+    expect(outsideSchema()).toBe(0);
+    expect(OpenSocket.opened).toHaveLength(1);
+  });
+});
+
+test("an open page closed as rebuilt keeps its unsent edit stored, and its next connection parks that edit and sends nothing of it", async () => {
+  const artifact = artifactId();
+  let key: PendingKey | undefined;
+  const kept = async () =>
+    (await listKeptRows(artifact, "alice")).rows.map((row) => [row.key, row.parked]);
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, whenOutsideSchema }) => {
+    whenOutsideSchema(() => connection.destroy());
+    const first = await socket(0);
+    serveInYgoOrder(first, serverWith("shared", 100), "read-write", artifact);
+    first.drop();
+    typeInto(connection.doc, " typed");
+    key = newFormKey(artifact, connection.doc.clientID, 1);
+    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([key]));
+    const second = await socket(1);
+    second.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+
+    await waitFor(() => expect(outsideSchema()).toBe(1));
+    expect(await kept()).toEqual([[key, false]]);
+  });
+  const rebuilt = serverWith("shared", 200);
+  const text = rebuilt.getXmlFragment("prosemirror").toString();
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, synced }) => {
     const next = await socket(0);
     serveInYgoOrder(next, rebuilt, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
+
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
     expect(syncPayloads(next, artifact, 2)).toEqual([]);
+    await waitFor(async () => expect(await kept()).toEqual([[key, true]]));
     expect(outsideSchema()).toBe(0);
   });
 });
+
+test.each(["opens and then fails", "is missing"] as const)(
+  "where the browser's store %s, a page of a rebuilt document sends nothing of the whole copy a refusal kept in this tab, and lists it as parked",
+  async (store) => {
+    const realStorage = globalThis.indexedDB;
+    const logged = quietConsoleError();
+    let failing: { mockRestore(): void } | undefined;
+    if (store === "is missing") {
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
+    }
+    try {
+      const artifact = artifactId();
+      const server = serverWith("shared", 100);
+      let client = 0;
+      await withProvider(artifact, async ({ connection, refused, socket, synced }) => {
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        if (store === "opens and then fails") {
+          failing = failEveryTransaction();
+        }
+        const { doc } = connection;
+        client = doc.clientID;
+        typeInto(doc, " unanswered");
+        const refusedAt = Y.getState(doc.store, client);
+        appendParagraph(doc, "refused");
+        await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(2));
+        refuseUpdate(first, artifact, [[client, refusedAt]]);
+        expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 1 });
+      });
+      const rebuilt = serverWith("shared", 200);
+      const text = rebuilt.getXmlFragment("prosemirror").toString();
+      await withProvider(artifact, async ({ connection, socket, synced }) => {
+        const next = await socket(0);
+        serveInYgoOrder(next, rebuilt, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
+        expect(rebuilt.getXmlFragment("prosemirror").toString()).toBe(text);
+        expect(
+          payloadsOf(next, artifact).some(
+            (update) => carries(update, 100) || carries(update, client)
+          )
+        ).toBe(false);
+        const listed = await listKeptRows(artifact, "alice");
+        const copies = listed.rows.filter((row) => row.kind === "recovery");
+        expect(copies.map((row) => [row.parked, row.tabOnly])).toEqual([[true, true]]);
+        expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
+          true
+        );
+        expect(listed.storageFailed).toBe(store === "opens and then fails");
+      });
+    } finally {
+      failing?.mockRestore();
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
+      logged.mockRestore();
+    }
+  }
+);
 
 test("an update the room parks and answers 1 is cleared, and the page hears nothing more of it", async () => {
   const artifact = artifactId();
