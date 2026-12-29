@@ -202,7 +202,7 @@ const (
 		select taken from unnest($1::text[]) as taken where hashtext('issue-rank:' || taken)::bigint < tries.k
 	) from tries where not granted`
 	issueRankRenumberShared  = `select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint)`
-	issueRankRenumberTry     = `select k from (select hashtext('issue-rank-renumber')::bigint as k) renumber where not pg_try_advisory_xact_lock(k)`
+	issueRankRenumberTry     = `select k, '{}'::text[] from (select hashtext('issue-rank-renumber')::bigint as k) renumber where not pg_try_advisory_xact_lock(k)`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`

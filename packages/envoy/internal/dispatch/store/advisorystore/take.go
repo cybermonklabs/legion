@@ -217,9 +217,11 @@ func LockIssueRankRenumber() Take { return take(&IssueRankRenumber, Shared, Tran
 
 // TryIssueRankRenumber tries the board renumber key alone, as a move that gives other issues new
 // ranks does after the owner locks of the issues it moves and its issue rank keys, and before the
-// owner locks of their projects (boardrank.TryRenumber). Its one row
-// names the key where it was not granted, and it answers no row where it was. Read its answer
-// through Query; it goes out alone, never in a batch.
+// owner locks of their projects (boardrank.TryRenumber). Its one row names the key where it was not
+// granted, and it answers no row where it was. Read its answer through Query; it goes out alone,
+// never in a batch. Like TryIssueRanks, its row ends in a column of the keys granted below the
+// refused one, always empty here since it tries one key, which the registry reads and hides from
+// the caller.
 func TryIssueRankRenumber() Take {
 	t := take(&IssueRankRenumber, Tried, Transaction, "")
 	t.firstRefused = true
