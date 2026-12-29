@@ -344,6 +344,9 @@ func (s Store) Config() nats.StreamConfig {
 	return *s.Stream
 }
 
+// DeniesPurge reports whether the declared settings of store, a stream by its name, refuse a purge.
+func DeniesPurge(store string) bool { return false }
+
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {

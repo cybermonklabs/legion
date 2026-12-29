@@ -18,6 +18,11 @@ func operatorHeldRows() []string {
 	}
 }
 
+// HoldBarrier is the subject on which the held operator puts the writer hold's barrier on store.
+func HoldBarrier(store string) (subject string, has bool, err error) {
+	return "", false, nil
+}
+
 func heldPublishStream(subject string) string {
 	switch subject {
 	case bus.NotificationsHoldBarrier, native.AgentInputCutSubject:
