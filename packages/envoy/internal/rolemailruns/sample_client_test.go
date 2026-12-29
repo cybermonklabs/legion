@@ -97,7 +97,7 @@ type held struct {
 	stale   bool
 	inWork  map[string]bool
 	ends    map[string]*call
-	newer   map[string]bool
+	toldOf  map[string]bool
 	waits   map[string]time.Time
 	gap     uint64
 	gapDone uint64
@@ -151,7 +151,7 @@ func (c *sample) breaks(how string) bool { return c.broken == how }
 func (c *sample) role(r rolemailruns.Role) *held {
 	h := c.roles[r]
 	if h == nil {
-		h = &held{c: c, role: r, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, newer: map[string]bool{}, waits: map[string]time.Time{}}
+		h = &held{c: c, role: r, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, toldOf: map[string]bool{}, waits: map[string]time.Time{}}
 		c.roles[r] = h
 		c.order = append(c.order, h)
 	}
@@ -638,7 +638,7 @@ func (h *held) drop() {
 		delete(h.ends, id)
 	}
 	clear(h.inWork)
-	clear(h.newer)
+	clear(h.toldOf)
 }
 
 func (h *held) notAllowed() {
@@ -1045,11 +1045,17 @@ func (h *held) give() {
 		if c.breaks("gives the host a broken message") && kind == "broken" || c.breaks("gives the host a newer message") && kind == "newer" {
 			kind = ""
 		}
+		if kind == "broken" && (!h.toldOf[m.Copy] || c.breaks("tells of a broken message at each read")) {
+			h.toldOf[m.Copy] = true
+			if !c.breaks("never tells of a broken message") {
+				c.w.Tell(h.role, rolemailruns.ToldUnreadable)
+			}
+		}
 		if kind == "broken" && c.breaks("leaves a broken message in the mailbox") {
 			return
 		} else if kind == "newer" && !c.breaks("refuses a message of a newer format") {
-			if !h.newer[m.Copy] || c.breaks("tells of a newer message at each read") {
-				h.newer[m.Copy] = true
+			if !h.toldOf[m.Copy] || c.breaks("tells of a newer message at each read") {
+				h.toldOf[m.Copy] = true
 				if !c.breaks("never tells of a newer message") {
 					c.w.Tell(h.role, rolemailruns.ToldNewer)
 				}

@@ -330,7 +330,7 @@ func (o *Outside) Tell(r Role, t Told) {
 	}
 	w.say("host is told: %s %s", l, t)
 	w.judgeTold(l, t)
-	if t == ToldNewer || t == ToldSilent {
+	if t == ToldNewer || t == ToldUnreadable || t == ToldSilent {
 		return
 	}
 	if t != ToldHeld && w.run.Stuck != "host "+l {

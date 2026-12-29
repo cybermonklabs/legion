@@ -238,6 +238,12 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			"asks beside its release after an old not_allowed", "one at a time: a read of * goes out while a release has no answer",
 		},
 		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("refuse b 1", "request_lost"), lost("refuse b 2", "request_lost")}, Script: rolemailruns.Script{Name: "a message that cannot be read comes twice", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"broken"}}, {At: 6, Do: "break"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"refuse b"},
+			"tells of a broken message at each read", "only what it has to hear: the host is told * times that a message of role * could not be read, and a page has brought *",
+		},
+		{
 			rolemailruns.Run{Script: rolemailruns.Script{Name: "a newer gap comes while one is put off", Steps: []rolemailruns.Step{begins, {At: 5, Do: "gap", Role: "b"}, {At: 6, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 8, Do: "gap", Role: "b"}, {At: 9, Do: "store", Role: "b", Messages: []string{"plain"}}}}},
 			[]string{"", quick, slow, beside},
 			[]string{"host answers gap b", "host gets b2"},
@@ -520,6 +526,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"gives the host a newer message", "start with waiting mail/as it stands", "no loss: * is newer than the library knows, and it is gone"},
 	{"leaves a broken message in the mailbox", "start with waiting mail/as it stands", "at the end: the host has not heard that * waits for a newer release"},
 	{"never tells of a newer message", "start with waiting mail/as it stands", "at the end: the host has not heard that * waits for a newer release"},
+	{"never tells of a broken message", "start with waiting mail/as it stands", "at the end: the host of role * has heard * times that a message could not be read, and * were refused"},
 	{"always reads after its last message", "another process of the session/catchup a 3, page_misses_one", "at the end: *) is still in the mailbox; the host's record of it is *"},
 	{"gives up a receipt without an answer", "another process of the session/receipt a 3, request_lost", "at the end: *) is still in the mailbox; the host's record of it is *"},
 	{"only reads the holder after new rights", "the rights change twice/claim a 2, request_twice", "at the end: *) is still in the mailbox; the host's record of it is *"},
