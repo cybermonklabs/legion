@@ -8,9 +8,11 @@ export type FirstLine = NextStep | "file";
 
 export const LINE_DEADLINE_MS = 2_000;
 
-function askedLine(words: string, context: RunContext): Promise<FirstLine | null> {
+type LineAnswer = { readonly line: FirstLine; readonly decided: boolean };
+
+function askedLine(words: string, context: RunContext): Promise<LineAnswer | null> {
   return api.nameGoingLine({ context, words }, { deadlineMs: LINE_DEADLINE_MS }).then(
-    (answer) => answer.line,
+    (answer) => ({ decided: answer.decided, line: answer.line }),
     () => null
   );
 }
@@ -34,7 +36,7 @@ export function useFirstLine({
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     retry: false,
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: (query) => (query.state.data?.decided === false ? 0 : Number.POSITIVE_INFINITY),
   }).data;
-  return asks && answer !== null ? answer : undefined;
+  return asks && answer != null ? answer.line : undefined;
 }
