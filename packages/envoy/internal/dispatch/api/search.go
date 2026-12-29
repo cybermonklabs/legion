@@ -2009,7 +2009,7 @@ func (p searchParameters) keywordStatement() string {
 	return statements.keyword
 }
 
-func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
+func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (response displaymodel.SearchResponse, err error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -2074,7 +2074,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if queue != nil {
 		queue.fillUnread = fill == fillUnread
 		shape += searchShapeVectors
-		defer queue.stop()
+		defer func() {
+			queue.stop()
+			queue.recordHelpers(searchTraceOf(ctx), outcome(err))
+		}()
 	}
 	parameters.noteShape(ctx, shape)
 	if queue != nil && snapshot != "" {
@@ -2147,7 +2150,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
+	response, err = s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
 	rows.Close()
 	searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
