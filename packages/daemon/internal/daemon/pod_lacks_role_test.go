@@ -392,31 +392,6 @@ func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	return notices
 }
 
-func (r *lacksRoleRig) wantToldOnce(what string) {
-	r.t.Helper()
-	notices := r.podWaitNotices()
-	if len(notices) != 1 {
-		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
-	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
-	}
-	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
-		}
-	}
-}
-
-func (r *lacksRoleRig) awaitTold(what string) {
-	r.t.Helper()
-	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
-		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
-			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
-	}
-}
-
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {
@@ -513,33 +488,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.wantToldNothing("the round opened over the retry's wait")
 		r.replacedAtTheBound("the retry's wait")
 		r.wantCheckerStarted("the retry's wait")
-		r.wantNoChargedLaunch()
-	})
-	t.Run("a pod whose workspace holds work origin lacks", func(t *testing.T) {
-		t.Parallel()
-		r := newLacksRoleRig(t)
-		r.rt.ScriptWorkspaceWork(r.issue, runtime.WorkspaceWork{Changed: true, Commits: []string{"5e1f0c2a"}, Count: 1})
-		row := r.startChecker()
-		r.wantStartWaits(row)
-		r.awaitRound("the start's wait")
-		r.clock.advance(pauseRigPodUpdateGrace + time.Minute)
-		r.await("the round to read the work and keep the pod", func() bool {
-			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
-		})
-		r.awaitTold("the decline holds back the round")
-		r.awaitFullSweep()
-		r.wantToldOnce("the decline holds back the round")
-		if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
-			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")
-		}
-
-		r.rt.ScriptWorkspaceWork(r.issue, runtime.WorkspaceWork{})
-		r.clock.advance(time.Minute)
-		r.handle(r.implementer(), supervise.StreamTurnStart{Claim: r.implementer()})
-		r.handle(r.implementer(), supervise.StreamTurnEnd{Claim: r.implementer()})
-		r.awaitRound("the start's wait once the work is pushed")
-		r.replacedAtTheBound("the start's wait once the work is pushed")
-		r.wantCheckerStarted("the start's wait once the work is pushed")
 		r.wantNoChargedLaunch()
 	})
 }

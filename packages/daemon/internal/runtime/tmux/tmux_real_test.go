@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var (
@@ -230,23 +231,25 @@ func (d *fakeDaemon) resolve(bootToken string) (bootClaim, bool) {
 
 func (d *fakeDaemon) awaitReady(t *testing.T, bootToken string) claim.RegisterRequest {
 	t.Helper()
-	var registration claim.RegisterRequest
-	testwait.Eventually(t, "the agent to register and declare ready", func() bool {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		for _, r := range d.registers {
-			if r.BootToken == bootToken {
-				registration = r.RegisterRequest
-				for _, ready := range d.readies {
-					if ready.Secret == r.secret && ready.SessionID == r.SessionID {
-						return true
-					}
-				}
+	return testwait.Until(t, "the agent to register and declare ready", func() (claim.RegisterRequest, bool) {
+		return d.readyRegistration(bootToken)
+	})
+}
+
+func (d *fakeDaemon) readyRegistration(bootToken string) (claim.RegisterRequest, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, r := range d.registers {
+		if r.BootToken != bootToken {
+			continue
+		}
+		for _, ready := range d.readies {
+			if ready.Secret == r.secret && ready.SessionID == r.SessionID {
+				return r.RegisterRequest, true
 			}
 		}
-		return false
-	})
-	return registration
+	}
+	return claim.RegisterRequest{}, false
 }
 
 type streamStub struct {
@@ -789,6 +792,70 @@ func panePid(t *testing.T, loc runtime.Locator) int {
 		t.Fatal(err)
 	}
 	return inc.pid
+}
+
+type taskScopePeerFixture struct {
+	*stubConn
+	pid        int
+	generation uint64
+	ended      bool
+}
+
+func (c *taskScopePeerFixture) TaskScopePeer() (int, uint64, error) {
+	return c.pid, c.generation, nil
+}
+
+func (c *taskScopePeerFixture) TaskScopeEnded(context.Context) bool {
+	return c.ended
+}
+
+type taskScopeTestConns func(claim.Token) (runtime.Conn, bool)
+
+func (f taskScopeTestConns) Conn(token claim.Token) (runtime.Conn, bool) {
+	return f(token)
+}
+
+func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	spec.Generation = 17
+	loc, err := r.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := r.stream.await(t, loc.Claim)
+	conn.holdShutdowns.Store(true)
+	_, inc, err := r.rt.paneOf(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _, err := r.rt.paneShim(inc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &taskScopePeerFixture{stubConn: conn, pid: pid, generation: spec.Generation}
+	rt := r.newRuntime(func(o *Options) {
+		o.Conns = taskScopeTestConns(func(token claim.Token) (runtime.Conn, bool) {
+			return peer, token == loc.Claim
+		})
+	})
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation+1); err == nil || conn.shutdowns.Load() != 0 {
+		t.Fatalf("a different generation requested shutdown or proved end: %v", err)
+	}
+	peer.pid = os.Getpid()
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 0 {
+		t.Fatalf("a different shim requested shutdown or proved end: %v", err)
+	}
+	peer.pid = pid
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 1 {
+		t.Fatalf("shutdown without the end frame wrote no request or proved end: %v", err)
+	}
+	peer.ended = true
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
+		t.Fatalf("the exact peer's end frame did not settle the stop: %v", err)
+	}
 }
 
 func TestRealTmuxReleaseStopsDetachedWriter(t *testing.T) {
@@ -1563,11 +1630,14 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-9", claim.RoleReviewer)
 	base := r.rt.run
-	dropped := false
+	crashed := false
 	r.rt.run = func(ctx context.Context, argv []string) (result, error) {
+		if crashed {
+			return result{}, errors.New("the daemon crashed before it read the new-window report")
+		}
 		res, err := base(ctx, argv)
-		if err == nil && !dropped && verb(argv) == "new-window" {
-			dropped = true
+		if err == nil && verb(argv) == "new-window" {
+			crashed = true
 			return res, errors.New("the new-window report was lost")
 		}
 		return res, err
@@ -1766,11 +1836,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
-	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
+	claude := standinClaudeLauncher(t)
 	r := newRig(t, func(o *Options) { o.Launchers[runtime.BackendClaude] = claude })
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleImplementer)
@@ -1790,7 +1856,7 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Fatalf("Probe with both launchers = %+v, want alive", obs)
 	}
-	env := procEnviron(t, descendant(t, pid, "sleep"))
+	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
@@ -2085,6 +2151,108 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	want := []string{filepath.Join(bin, "git"), "pane", "", "Omp-Session: " + session, "Legion-Role: architect"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the pane's git and its commit = %q, want %q", got, want)
+	}
+}
+
+func TestRealTmuxReviewerReadsTheRecordedDiffWithoutInterveningHistory(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := newRig(t)
+	git := fixturegit.CompiledGit(t)
+	run := fixturegit.Isolated(t, t.TempDir())
+	repo := ghrepo.MustParse("acme/widgets")
+	control, err := workspace.Location(r.stateDir, repo, "LEGION-21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(control.Clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	init := fixturegit.InitWorkTree("", "main")
+	run.Run(control.Clone, append([]string{git}, init[1:]...)...)
+	commit := func(body string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(control.Clone, "notes.txt"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run.Run(control.Clone, git, "add", "notes.txt")
+		run.Run(control.Clone, git, "commit", "-qm", body)
+		return run.Run(control.Clone, git, "rev-parse", "HEAD")
+	}
+	ancestor := commit("root\n")
+	base := commit("target\n")
+	run.Run(control.Clone, git, "checkout", "--quiet", "--detach", ancestor)
+	middle := commit("middle\n")
+	head := commit("reviewed\n")
+	want := run.Out(control.Clone, git, "diff", "--full-index", "--no-renames", ancestor, head)
+	if !strings.Contains(want, "\n-root\n+reviewed\n") {
+		t.Fatalf("stock Git did not read the expected full comparison: %s", want)
+	}
+	treatment, err := workspace.Location(r.stateDir, repo, "LEGION-22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{control.Dir, treatment.Dir} {
+		run.Run(control.Clone, git, "worktree", "add", "--quiet", "--detach", dir, head)
+	}
+	if err := os.Remove(filepath.Join(control.Clone, ".git", "objects", middle[:2], middle[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Try(control.Clone, git, "merge-base", base, head); err == nil {
+		t.Fatal("stock Git could still traverse the intervening commit")
+	}
+	agent := filepath.Join(r.dir, "review-proof")
+	if err := testexec.WriteFile(agent, []byte(`#!/bin/sh
+proof=`+shellprefix.Literal(r.dir)+`/"$LEGION_ISSUE"
+mkdir "$proof" || exit 1
+pwd > "$proof/cwd"
+evidence=`+shellprefix.Literal(r.legion)+`
+"$evidence" review-read file --base notes.txt > "$proof/base" || exit 2
+"$evidence" review-read file notes.txt > "$proof/head" || exit 3
+"$evidence" review-read diff > "$proof/patch" 2> "$proof/diagnostic"
+printf '%s\n' "$?" > "$proof/status"
+exec `+shellprefix.Literal(r.omp)+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.rt = r.newRuntime(func(o *Options) { o.Launchers = ompOnly(shellprefix.Word(agent)) })
+	for _, tc := range []struct{ issue, dir, proof, status string }{
+		{issue: "LEGION-21", dir: control.Dir, status: "1"},
+		{issue: "LEGION-22", dir: treatment.Dir, status: "0",
+			proof: fmt.Sprintf(`{"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`, base, head, ancestor)},
+	} {
+		spec := r.spec(tc.issue, tc.issue, claim.RoleReviewer)
+		spec.Repository, spec.DefaultBranch = repo, "main"
+		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv] = base, head
+		spec.Env[workspace.ReviewGitExecEnv] = git
+		spec.Env[workspace.GitBaseURLVariable] = "https://127.0.0.1:1"
+		if tc.proof != "" {
+			spec.Env[workspace.ReviewComparisonEnv] = tc.proof
+		}
+		if _, err := r.rt.Spawn(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		r.daemon.awaitReady(t, spec.BootToken)
+		read := func(name string) string {
+			t.Helper()
+			body, err := os.ReadFile(filepath.Join(r.dir, tc.issue, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(body)
+		}
+		patch, diagnostic := read("patch"), read("diagnostic")
+		if cwd, status := strings.TrimSpace(read("cwd")), strings.TrimSpace(read("status")); cwd != tc.dir || status != tc.status ||
+			read("base") != "target\n" || read("head") != "reviewed\n" {
+			t.Fatalf("%s: cwd=%q status=%q patch=%q diagnostic=%q", tc.issue, cwd, status, patch, diagnostic)
+		}
+		if tc.proof == "" {
+			if patch != "" || !strings.Contains(diagnostic, "incomplete review ancestry") {
+				t.Fatalf("legacy control wrote %q and diagnostic %q", patch, diagnostic)
+			}
+		} else if patch != want || strings.Contains(diagnostic, "merge-base took") {
+			t.Fatalf("recorded comparison wrote %q and diagnostic %q, want %q without an ancestry walk", patch, diagnostic, want)
+		}
 	}
 }
 

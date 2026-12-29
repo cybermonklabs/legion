@@ -55,10 +55,16 @@ var (
 )
 
 var (
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
+
+	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
+	// serving process shares the plan and issue dependency graph. The caller can retry the same take.
+	TaskTakeFleetBehind = v2Only("TASK_TAKE_FLEET_BEHIND", http.StatusServiceUnavailable)
 )
 
 var (

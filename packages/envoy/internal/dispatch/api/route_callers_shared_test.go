@@ -15,18 +15,21 @@ import (
 
 var callerDaemonMounts = []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
 	"PUT /api/v2/issues/{key}/role-holder-set",
 	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v2/issues/{key}/steps/{id}/rating",
+}
+
+var callerIssuePlanMounts = []string{
+	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/v2/issues/{key}/plans/{id}",
 }
 
 type callerMount struct {
@@ -90,15 +93,23 @@ func daemonRule(kind callerKind) bool {
 
 func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
 	t.Parallel()
-	var daemon []string
+	var daemon, plans []string
 	for _, mount := range callerMounts(t) {
-		if daemonRule(mount.rule().Kind) {
+		kind := mount.rule().Kind
+		switch {
+		case daemonRule(kind):
 			daemon = append(daemon, mount.name())
+		case kind == callerIssuePlan:
+			plans = append(plans, mount.name())
 		}
 	}
 	slices.Sort(daemon)
 	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
 		t.Errorf("callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
+	}
+	slices.Sort(plans)
+	if listed := slices.Sorted(slices.Values(callerIssuePlanMounts)); !slices.Equal(listed, plans) {
+		t.Errorf("callerIssuePlanMounts names %v, and the routes whose rule is callerIssuePlan are %v", listed, plans)
 	}
 }
 
