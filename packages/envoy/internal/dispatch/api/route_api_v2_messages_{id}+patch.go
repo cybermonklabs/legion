@@ -23,7 +23,7 @@ var routePatchMessagesId = declareRow(func(s *server) routeRow {
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
-		Scope: scopeProject, ProjectOf: projectPathMessage,
+		Scope: scopeProject, ProjectOf: projectPathMessage, HidesRow: missingMessageV2,
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessage,
 		Refusals: []apicode.Refusal{

@@ -416,8 +416,8 @@ func givenUpRanges(notices []bus.KeptLaneGivenUp) []string {
 	return ranges
 }
 
-// formerLeader makes the listener's index rest on the reads of a leader that no longer leads.
-func formerLeader(x *keptLaneIndex) {
+// restOnFormerLeader makes the listener's index rest on the reads of a leader that no longer leads.
+func restOnFormerLeader(x *keptLaneIndex) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.leader = bus.StreamLeader{Name: "a-former-leader", Since: time.Unix(1, 0)}
@@ -496,7 +496,7 @@ func TestACopyBelowTheReadFloorIsDeliveredAfterALeaderChangeWithNoNotice(t *test
 				t.Fatalf("UNKNOWN: the time bound puts the read floor at %d (%v) and the byte bound at %d (%v); want the row's bound alone past the copy at %d", byTime, timeErr, byBytes, bytesErr, stuck)
 			}
 			publishIndexNaming(t, rig.cfg, keptLane{role: rig.role}, stuck)
-			formerLeader(rig.cfg.keptIndex)
+			restOnFormerLeader(rig.cfg.keptIndex)
 			gaveUp := func() int64 {
 				t.Helper()
 				return max(counterValue(t, metricsBody(t, rig.harness), "test_role_kept_sweep_floor_gave_up"), 0)
@@ -565,7 +565,7 @@ func TestACopyAFormerLeaderPassedOverIsDeliveredBeforeTheCopyItsIndexNames(t *te
 			walk.add(lane, walkedKeptCopy{seq: second, stored: namedAt.Time, window: keptCopyWindow(namedAt)})
 			rig.cfg.keptIndex.publish(walk, 1, last, end.Time, stream, leader)
 			if row.changed {
-				formerLeader(rig.cfg.keptIndex)
+				restOnFormerLeader(rig.cfg.keptIndex)
 			}
 			rig.claimAndWalk(t)
 			first := testwait.Receive(t, "the drain's first forward", rig.forwards)
@@ -624,7 +624,7 @@ func TestANamedCopyIsReadAtItsSequenceAloneAndGivenUpOnlyOnceItLeft(t *testing.T
 			rig.keep(t, rig.role+"-later", "a copy past the lane")
 			publishIndexNaming(t, rig.cfg, keptLane{role: rig.role}, beforeSeq, namedSeq, afterSeq)
 			if row.former {
-				formerLeader(rig.cfg.keptIndex)
+				restOnFormerLeader(rig.cfg.keptIndex)
 			}
 			namedAt, err := client.StoredMessageAt(ctx, namedSeq)
 			if err != nil {
@@ -950,7 +950,7 @@ func TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) 
 			lane := keptLane{role: rig.role}
 			publishIndexNaming(t, rig.cfg, lane, firstSeq, secondSeq)
 			if row.former {
-				formerLeader(rig.cfg.keptIndex)
+				restOnFormerLeader(rig.cfg.keptIndex)
 			}
 			if row.gone {
 				x := rig.cfg.keptIndex
@@ -1046,7 +1046,7 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 			if noted, ok := rig.cfg.keptIndex.foundIn(stream, lane); !ok || len(noted.copies) != 1 || noted.copies[0].seq != progress.Sequence {
 				t.Fatalf("UNKNOWN: the index noted the progress %+v (%v), want the copy at %d", noted, ok, progress.Sequence)
 			}
-			formerLeader(rig.cfg.keptIndex)
+			restOnFormerLeader(rig.cfg.keptIndex)
 			if err := client.PublishKeptSweepStart(ctx, bus.KeptSweepStart{Stream: stream, Base: 1, Through: endSeq, ThroughAt: end.Time, Leader: leader.Name, LeaderSince: leader.Since, Held: []bus.KeptSweepLane{{
 				Subject:     lane.subject(),
 				Open:        firstSeq,

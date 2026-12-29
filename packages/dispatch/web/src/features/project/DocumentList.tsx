@@ -1,3 +1,4 @@
+import { Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -13,7 +14,6 @@ import {
   borderDefault,
   borderStrong,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -106,18 +106,12 @@ export function DocumentList({ project }: { project: string }): ReactNode {
     <section aria-label="Project documents" className="space-y-4">
       <CreateDocument documents={documents.data ?? []} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
-        <label
-          className={`block text-sm font-medium ${textSecondaryOnSurface}`}
-          htmlFor="artifact-summary"
-        >
-          Summary (optional)
-          <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
-            id="artifact-summary"
+        <Field label="Summary (optional)">
+          <Input
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
           />
-        </label>
+        </Field>
         <ArtifactDropZone upload={upload}>
           <button
             className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}

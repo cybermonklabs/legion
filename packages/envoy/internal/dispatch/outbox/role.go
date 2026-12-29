@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -9,18 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
+
+func writeRoleSend(event model.Event, role string) {
+	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
+}
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's
 // stored copy, which is what counts the forward as reached: no holder answers a forward. A
@@ -375,7 +381,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+		now := deps.now()
+		if err == nil {
+			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
+		}
+		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
@@ -426,6 +436,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	go func() {
 		err := <-stored
 		if err == nil {
+			deps.observeSend(sendRoleKept, eventCreatedAt(item), deps.now())
 			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
 		}
 		answer <- err

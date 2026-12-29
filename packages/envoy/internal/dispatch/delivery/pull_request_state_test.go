@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -362,7 +362,10 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
 	}
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
-	intake.deliver(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized := envelopePayload(t, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized["pull_repository_id"], finalized["pull_request_id"] = "31", strconv.Itoa(merged)
+	intake.deliverPayload(merged, finalized)
+	requirePullProviderIDs(t, intake.ctx, intake.pool, "acme/widgets", merged, 31, merged)
 	second := time.Date(2026, 11, 23, 21, 20, 0, 0, time.UTC)
 	readAt := time.Now()
 	for _, pull := range []int{number, merged} {
@@ -450,7 +453,7 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 	t.Parallel()
 	connected := false
 	stop, err := startIntakes(t.Context(), tuningFor(t), IntakeDeps{
-		Connect: func(string) (*bus.Client, error) {
+		Connect: func(string) (*envoybustest.Client, error) {
 			connected = true
 			return nil, errors.New("an intake connected with no GitHub App client")
 		},

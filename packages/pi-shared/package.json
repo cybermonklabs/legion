@@ -77,6 +77,10 @@
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
     },
+    "./stop-told": {
+      "types": "./src/stop-told.ts",
+      "bun": "./src/stop-told.ts"
+    },
     "./shell-command": {
       "types": "./src/shell-command.ts",
       "bun": "./src/shell-command.ts"
@@ -137,10 +141,6 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
-    },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
@@ -196,6 +196,10 @@
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
+    },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
     },
     "./test/report-process": {
       "types": "./test/report-process.ts",

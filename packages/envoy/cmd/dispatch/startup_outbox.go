@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7486
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -53,20 +54,29 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"Stretches of a role's kept lane that a listener gave up below the read floor and that no live holder of the role took within outbox.GivenUpNoteLife (72 h): the outbox dropped their notes and logged one WARN for each role, so that role's holder was never told of them",
 	)
 	outboxGivenUpNotesExpired.Declare()
+	outboxSendTimes := outbox.NewSendTimes(met)
+	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
+		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker = broker
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
+	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	deps.SendTimes = outboxSendTimes
 	if natsClient != nil {
+		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
-		deps.QueueSystemComment = startup.background.QueueSystemComment
+		deps.QueueUndelivered = startup.background.QueueUndelivered
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.GivenUpNotesExpired = outboxGivenUpNotesExpired
+		deps.EventsPublished = outboxEventsPublished
+		deps.Metrics = met
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {
