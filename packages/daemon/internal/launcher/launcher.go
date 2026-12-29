@@ -932,7 +932,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
 		command.ResumeFile = file
 	}
-	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
+	if keeper, err = agentKeeper(command, env, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
 	keeper.takeSeams(m.cfg)
