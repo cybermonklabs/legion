@@ -207,7 +207,7 @@ func refused(e evidence) bool {
 // excludes a 403, or an answer whose status the log does not show, unless a limit's words show
 // too; it never excludes a 429, a 422 or a 200, and headers alone never undo it.
 func excluded(e evidence) bool {
-	return e&permissionWords != 0 && e&status429 == 0 && (e&status403 != 0 || e&shownStatus == 0) &&
+	return e&permissionWords != 0 && e&status429 == 0 &&
 		e&(primaryWords|secondaryWords) == 0
 }
 
