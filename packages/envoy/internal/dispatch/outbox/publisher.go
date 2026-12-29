@@ -348,8 +348,9 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // destinations with the batch's followers, authors, recipients and failed mentions read
 // in the statements loadLookups makes and its role routes' holders read once per role
 // (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
-// chains: the sends of one owner's events to one destination key reach it in id order; a topic
-// run is stream-ordered as one fast batch, and other sends wait for the preceding send's outcome.
+// chains: the sends of one owner's events to one destination key reach it in id order; a run of
+// plain publishes is stream-ordered as one fast batch, and other sends wait for the preceding send's
+// outcome.
 // A send to a key other than its owner's topic family waits until the owner's earlier topic sends reached that
 // family or were refused for good, while the chains of different owners and destination keys
 // proceed side by side (planChains, sendChains). That is the order a receiver needs and the only
@@ -1156,7 +1157,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // (deliveredGraph), as further arms of this one statement (graphstore.WriteArms): the nodes of
 // the roles and sessions it reached, the pages under them, each role's held_by tuple and the
 // delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
-// hold, as the reached destinations are: a delivery that happened is no schedule to make. They
+// hold, as the reached destinations are: a delivery that happened is no schedule to make. A
+// delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
+// holds the hold, as its destination is. They
 // take no owner row - this statement runs on a pooled connection with no transaction of its own
 // - and each is repeat-safe under the store's two partial repeat keys, which is what a record
 // that is retried needs.
@@ -1226,7 +1229,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take}
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
+	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
