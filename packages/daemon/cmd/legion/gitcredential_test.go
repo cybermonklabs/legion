@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
@@ -252,7 +253,7 @@ func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, 
 
 func renamedCredentialBundle(t *testing.T, source appauth.Source, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
 	t.Helper()
-	credential := appauth.GitHubCredential(source, servesOneOf(served), renames, nil, nil, appauth.RoleApps{}, slog.Default())
+	credential := appauth.GitHubCredential(source, legiontest.ServesOneOf(served), renames, nil, nil, appauth.RoleApps{}, slog.Default())
 	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)

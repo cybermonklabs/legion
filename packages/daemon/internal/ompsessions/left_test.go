@@ -204,10 +204,12 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 		"create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	run(s.admin, schema...)
-	run(s.adminRO, slices.Concat(schema, createTables, []string{
+	run(s.adminRO, slices.Concat(schema, createTables, idTable, refTables, []string{
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO " + n.client,
+		grantKeyTables(n.client),
 		fmt.Sprintf("INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ('%s', '%s', %d, %d)",
 			readOnlySession, readOnlyContent, readOnlyAt, len(readOnlyContent)),
+		fmt.Sprintf("INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ('%s', '%s')", readOnlySession, readOnlyID),
 	})...)
 	run(s.maintenance, "ALTER DATABASE "+n.readOnly+" SET default_transaction_read_only = on")
 }
@@ -220,7 +222,6 @@ func leftSession(n int) (path, id string) {
 }
 
 var (
-	leftFirst      = []byte("{\"type\":\"session\",\"version\":3,\"id\":\"left\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n")
 	leftAppended   = []byte("{\"type\":\"message\",\"message\":{\"content\":\"größer\"}}\n")
 	leftReplaced   = []byte("{\"type\":\"session\",\"version\":3,\"id\":\"left\"}\n{\"type\":\"compaction\",\"summary\":\"über alles\"}\n")
 	leftNUL        = []byte("{\"type\":\"session\"}\x00\n")
@@ -228,6 +229,13 @@ var (
 	leftAppendedAt = leftFirstAt.Add(time.Minute)
 	leftReplacedAt = leftFirstAt.Add(2 * time.Minute)
 )
+
+var leftBlob = blobHash("left")
+
+func leftFirst(id string) []byte {
+	return []byte("{\"type\":\"session\",\"version\":3,\"id\":\"" + id + "\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n" +
+		imageLine(leftBlob))
+}
 
 var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standard_conforming_strings", "application_name", "IntervalStyle"}
 
@@ -355,7 +363,7 @@ func (p packageClient) written(ctx context.Context, path string) (time.Time, boo
 	return Written(ctx, p.c, path)
 }
 
-func (p packageClient) findByID(ctx context.Context, id string) (string, bool, error) {
+func (p packageClient) findByID(ctx context.Context, id string) (path string, found, unlisted bool, err error) {
 	return FindByID(ctx, p.c, id)
 }
 
@@ -523,6 +531,16 @@ func storedRow(content string, byteLen int, mtime time.Time, parts ...[2]string)
 	return fmt.Sprintf("content %q, byte_len %d, mtime_ms %d, parts [%s]", content, byteLen, mtime.UnixMilli(), strings.Join(shown, " "))
 }
 
+func storedKeys(ctx context.Context, admin *pgx.Conn, path string) string {
+	var id string
+	var references []string
+	if err := admin.QueryRow(ctx, "SELECT coalesce((SELECT session_id FROM public.omp_session_files_ids WHERE path = $1), 'none'), "+
+		"ARRAY(SELECT sha256 FROM public.omp_session_files_refs WHERE path = $1 ORDER BY sha256)", path).Scan(&id, &references); err != nil {
+		return fmt.Sprintf("keys the admin cannot read (%v)", err)
+	}
+	return fmt.Sprintf("id %s, references %q", id, references)
+}
+
 const noRow = "no row, parts []"
 
 func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
@@ -645,8 +663,10 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	t.Helper()
 	ctx := context.Background()
 	path, id := r.session()
+	first := leftFirst(id)
 	refused := strings.TrimSuffix(path, ".jsonl") + "-nul.jsonl"
-	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
+	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts, "+
+		"public.omp_session_files_ids, public.omp_session_files_refs, public.omp_session_files_blobs"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
 	if timed {
@@ -671,21 +691,30 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	if err := client.createTables(ctx); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
 	}
-	if outcome, err := client.importSession(ctx, path, leftFirst, leftFirstAt); err != nil || outcome != Copied {
+	for _, statement := range slices.Concat(idTable, refTables, []string{grantKeyTables(r.server.names.client)}) {
+		if _, err := r.admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	putBlobs(t, r.admin, leftBlob)
+	if outcome, err := client.importSession(ctx, path, first, leftFirstAt); err != nil || outcome != Copied {
 		o.fail(condOperations, "Import = %q, %v; want %q", outcome, err, Copied)
 	}
-	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst), leftFirstAt); got != want {
+	if got, want := stored(ctx, r.admin, path), storedRow(string(first), len(first), leftFirstAt); got != want {
+		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
+	}
+	if got, want := storedKeys(ctx, r.admin, path), fmt.Sprintf("id %s, references %q", id, []string{leftBlob}); got != want {
 		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
 	}
 	if at, found, err := client.written(ctx, path); err != nil || !found || !at.Equal(leftFirstAt) {
 		o.fail(condOperations, "Written = %v, %t, %v; want the session at %v", at, found, err, leftFirstAt)
 	}
-	if got, found, err := client.findByID(ctx, id); err != nil || !found || got != path {
-		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
+	if got, found, unlisted, err := client.findByID(ctx, id); err != nil || !found || unlisted || got != path {
+		o.fail(condOperations, "FindByID(%q) = %q, %t, unlisted %t, %v; want %q through its id row", id, got, found, unlisted, err, path)
 	}
 	content, found, err := client.read(ctx, path)
-	if err != nil || !found || !bytes.Equal(content, leftFirst) {
-		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, leftFirst)
+	if err != nil || !found || !bytes.Equal(content, first) {
+		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, first)
 	}
 	if _, err := client.importSession(ctx, refused, leftNUL, leftFirstAt); err == nil ||
 		!strings.Contains(err.Error(), "invalid byte sequence") {
@@ -708,15 +737,15 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 			o.fail(condIsolation, "inside the client's transaction transaction_isolation reads %q, want read committed", isolation)
 		}
 	}
-	waited, shown, err := r.heldAppend(ctx, client, path, o, timed)
+	waited, shown, err := r.heldAppend(ctx, client, path, int64(len(first)), o, timed)
 	if err != nil {
 		o.fail(condApp, "pg_stat_activity never showed a backend waiting for the row the admin held (%v)", err)
 	} else if shown != clientName {
 		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", waited, shown, clientName)
 	}
-	saved := int64(len(leftFirst))
-	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst)+len(leftAppended), leftAppendedAt,
-		[2]string{strconv.Itoa(len(leftFirst)), string(leftAppended)}); got != want {
+	saved := int64(len(first))
+	if got, want := stored(ctx, r.admin, path), storedRow(string(first), len(first)+len(leftAppended), leftAppendedAt,
+		[2]string{strconv.Itoa(len(first)), string(leftAppended)}); got != want {
 		o.fail(condData, "after Append the tables hold %s; want %s", got, want)
 	}
 	saved += int64(len(leftAppended))
@@ -726,13 +755,16 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	if got, want := stored(ctx, r.admin, path), storedRow("", len(leftReplaced), leftReplacedAt, [2]string{"0", string(leftReplaced)}); got != want {
 		o.fail(condData, "after Replace the tables hold %s; want %s", got, want)
 	}
+	if got, want := storedKeys(ctx, r.admin, path), fmt.Sprintf("id left, references %q", []string{}); got != want {
+		o.fail(condData, "after Replace the tables hold %s; want %s", got, want)
+	}
 	if content, found, err := client.read(ctx, path); err != nil || !found || !bytes.Equal(content, leftReplaced) {
 		o.fail(condOperations, "Read after Replace = %q, %t, %v; want %q", content, found, err, leftReplaced)
 	}
 	return inside, waited, begin
 }
 
-func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, o *leftOutcome, timed bool) (uint32, string, error) {
+func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, saved int64, o *leftOutcome, timed bool) (uint32, string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
 		return 0, "", err
@@ -741,13 +773,13 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 	var one int
 	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
 		_ = lock.Rollback(ctx)
-		if err := client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt); err != nil {
+		if err := client.appendTo(ctx, path, saved, leftAppended, leftAppendedAt); err != nil {
 			o.fail(condOperations, "Append = %v", err)
 		}
 		return 0, "", fmt.Errorf("hold the session's row: %w", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	go func() { done <- client.appendTo(ctx, path, saved, leftAppended, leftAppendedAt) }()
 	var appended, unseen, read error
 	returned, seen, shown, waited := false, false, "", uint32(0)
 	for watching := time.Now(); !seen && !returned; {
@@ -771,7 +803,18 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 		}
 	}
 	if seen && timed {
-		time.Sleep(leftRowHold)
+		holding := time.Now()
+		returned = testwait.Holds(leftRowHold, 5*time.Millisecond, func() bool {
+			if !returned {
+				select {
+				case appended = <-done:
+					returned = true
+				default:
+				}
+			}
+			// An early Append failure must not shorten the row's timed hold.
+			return returned && time.Since(holding) >= leftRowHold
+		})
 	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
@@ -1008,7 +1051,7 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	if err != nil {
 		t.Fatalf("read the client's backend: %v", err)
 	}
-	path, _ := r.session()
+	path, id := r.session()
 	refused := func(what string, err error) {
 		var refusal *ReadOnlyDefaultError
 		if !errors.As(err, &refusal) {
@@ -1016,15 +1059,16 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 		}
 	}
 	refused("CreateTables", client.createTables(ctx))
-	_, err = client.importSession(ctx, path, leftFirst, leftFirstAt)
+	_, err = client.importSession(ctx, path, leftFirst(id), leftFirstAt)
 	refused("Import", err)
 	refused("Append", client.appendTo(ctx, readOnlySession, int64(len(readOnlyContent)), leftAppended, leftAppendedAt))
 	refused("Replace", client.replace(ctx, readOnlySession, int64(len(readOnlyContent)), leftReplaced, leftReplacedAt))
 	if at, found, err := client.written(ctx, readOnlySession); err != nil || !found || at.UnixMilli() != readOnlyAt {
 		o.fail(condOperations, "Written under the read-only default = %v, %t, %v; want the session at %d", at, found, err, readOnlyAt)
 	}
-	if got, found, err := client.findByID(ctx, readOnlyID); err != nil || !found || got != readOnlySession {
-		o.fail(condOperations, "FindByID under the read-only default = %q, %t, %v; want %q", got, found, err, readOnlySession)
+	if got, found, unlisted, err := client.findByID(ctx, readOnlyID); err != nil || !found || unlisted || got != readOnlySession {
+		o.fail(condOperations, "FindByID under the read-only default = %q, %t, unlisted %t, %v; want %q through its id row",
+			got, found, unlisted, err, readOnlySession)
 	}
 	if content, found, err := client.read(ctx, readOnlySession); err != nil || !found || string(content) != readOnlyContent {
 		o.fail(condOperations, "Read under the read-only default = %q, %t, %v; want %q", content, found, err, readOnlyContent)

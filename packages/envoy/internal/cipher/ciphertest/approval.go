@@ -11,11 +11,11 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,6 +48,7 @@ func NewApprovalPage(t *testing.T, signIn approval.SignIn, publicURL string, st 
 	t.Helper()
 	cfg := approval.Config{
 		SignIn: signIn, PublicURL: publicURL, MachineLoginURL: MachineLoginURL, Store: st, Machine: m,
+		WaitArm: testwait.BoundArm(t),
 	}
 	for _, option := range options {
 		option(&cfg)

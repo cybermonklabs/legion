@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -49,45 +48,10 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 	}
 }
 
-func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		at   phase.Phase
-		held bool
-	}{
-		{name: "retro", at: phase.Retro},
-		{name: "merging", at: phase.Merging},
-		{name: "held from retro", at: phase.Retro, held: true},
-		{name: "held from merging", at: phase.Merging, held: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, handlers, statuses := statusHarness(t)
-			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-			if tc.held {
-				holdFrom(t, h, statusRoot, tc.at)
-			} else {
-				acceptPhase(t, h, statusRoot, tc.at)
-			}
-			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("rerun under a root in %s = %d %s, want 200", tc.name, recorder.Code, recorder.Body)
-			}
-			if got := recordedChild(t, h, statusChild); got == nil || got.Tree != statusRoot || !record.InWorkflow(*got) {
-				t.Fatalf("rerun recorded the child as %#v, want it back in the workflow in %s", got, statusRoot)
-			}
-			wantPhase := tc.at
-			if tc.held {
-				wantPhase = phase.Held
-			}
-			if got := recordedChild(t, h, statusRoot); got == nil || got.Phase != wantPhase {
-				t.Fatalf("rerun left its root at %#v, want %s", got, wantPhase)
-			}
-		})
-	}
-}
-
+// The role that works a signed-off root's retro or merge moves the root back; the architect's own
+// move back is refused outside accepting. No role can move a root back while its owner's stop holds
+// it from retro, the hold this release writes there (an earlier release's generic hold is released
+// by store migration 20261223231252_obsolete_holds).
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	t.Parallel()
 	steps := []struct {
@@ -151,40 +115,13 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	}
 
 	t.Run("held from retro", func(t *testing.T) {
-		h, architect := seed(t)
-		holdFrom(t, h, statusRoot, phase.Retro)
+		h, _ := seed(t)
+		heldByStop(t, h, statusRoot, phase.Retro)
 
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
-
-		retry := map[string]any{"grantId": architect.grant(t), "issue": statusRoot, "decision": "retry",
-			"reason": "Move the root back to implementing to correct its work."}
-		if recorder := h.request(http.MethodPost, "/legion/v1/phase/retry", retry, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("the architect's retry of %s's hold = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held {
+			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
 		}
-		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro {
-			t.Fatalf("%s after the retry stands in %s, want retro", statusRoot, got.Phase)
-		}
-		movedBack(t, h, claim.RoleImplementer, implementer.grant(t))
 	})
-}
-
-func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
-	t.Parallel()
-	h, _, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	acceptPhase(t, h, statusRoot, phase.Merging)
-	acceptPhase(t, h, statusChild, phase.Done)
-	const grandchild = "LEGION-300"
-	parent := statusChild
-	statuses.issues[grandchild] = dispatch.Issue{Key: grandchild, ResolvedRepo: "acme/widgets", Title: "grandchild",
-		Status: "backlog", Parent: &parent, Rank: "C", LastSeq: 7}
-
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{grandchild}}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("release under a root in merging = %d %s, want 200", recorder.Code, recorder.Body)
-	}
-	if got := recordedChild(t, h, grandchild); got == nil || got.Tree != statusRoot || got.Parent == nil || *got.Parent != statusChild || !record.InWorkflow(*got) {
-		t.Fatalf("release recorded the grandchild as %#v, want it in %s's workflow under %s", got, statusRoot, statusChild)
-	}
 }

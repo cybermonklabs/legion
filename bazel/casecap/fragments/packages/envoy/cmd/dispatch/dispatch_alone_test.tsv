@@ -1,0 +1,9 @@
+["TestAProcessReportsASilentNATSCutWithinSeconds"]	120
+["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	120
+["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120
+["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120
+["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	120
+["TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps"]	120
+["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120
+["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120
+["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120

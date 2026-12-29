@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// A launch whose GitHub token GitHub refused (runtime.CredentialRefused: the App's installation on
-// the owner is missing or suspended) starts nothing and charges nothing, where a refusal of any
-// other kind is charged at every try until the claim fails: the claim stays launching with the
-// refusal as its last start failure, which its start's obligation records too, and the launch is
-// held and tried again each credentialHoldRetry, past the launch budget, until the token is minted.
-// The decision answers no error, as a try parked at its pod's gate answers none: its caller reads
-// the claim launching, as it is.
 func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -73,11 +66,6 @@ func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
 	}
 }
 
-// A launch whose GitHub token could not be minted for a reason a later try may not meet
-// (runtime.CredentialWaits: an outage, a rate limit, a token_command failure that does not say
-// which) starts nothing and charges nothing: the same launch is tried again after the launch
-// backoff, which doubles with each wait in a row, or after the Retry-After GitHub's rate limit asked
-// for where that is longer, past the launch budget, until the token is minted.
 func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -125,11 +113,6 @@ func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(
 	}
 }
 
-// A spec whose build met GitHub's trouble on a mint waits as a launch's own mint does
-// (runtime.CredentialWaits), however else its builder marked it: a reviewer's read of its pull
-// request whose token mint met a rate limit is also a spec that waits for what it reads
-// (ErrLaunchWaits), whose retry comes at the probe interval, as does a previous tree still in
-// use. The launch is tried again only once the 10 minutes GitHub asked for have passed.
 func TestASpecWhoseMintMetARateLimitWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -152,16 +135,6 @@ func TestASpecWhoseMintMetARateLimitWaitsItsRetryAfter(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// A launch with no start's obligation (an operator's spawn, the controller, or a relaunch after its
-// process ran) has no obligation whose deadline tells anyone of a launch that never starts, so its
-// hold or wait on its GitHub token ends an hour after its first hold or wait: the
-// claim fails at its first try at or after that hour that still meets a hold or a wait, which
-// GitHub's Retry-After can put past the hour, as a claim whose launch budget ran out, with
-// GitHub's last answer as its failure. A launch whose start's obligation holds it goes on being
-// held past that hour: the obligation's deadline tells its owner and the controller. A relaunch
-// after its process died counts its hour from its own first hold, not from the holds of the launch
-// that started that process, and a launch held again after a charged failure counts its hour from
-// that new hold.
 func TestAHeldLaunchOfNoStartsWorkFailsAtItsBound(t *testing.T) {
 	t.Parallel()
 	const refusal = "agent-secrets: github app has no installation on acme"
@@ -246,10 +219,6 @@ func TestAHeldLaunchOfNoStartsWorkFailsAtItsBound(t *testing.T) {
 	}
 }
 
-// The hour a launch with no start's obligation waits on its GitHub token starts at its first hold
-// or wait, not when the launch was raised: a spec that waited for what it reads (ErrLaunchWaits)
-// for more than an hour charges nothing and spends none of that hour, and a spec wait between two
-// waits on the token does not start the hour again.
 func TestASpecThatWaitedAnHourStillWaitsAnHourOnItsGitHubToken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

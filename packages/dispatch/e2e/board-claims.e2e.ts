@@ -1,3 +1,5 @@
+/** @stack real issue claims, agent tokens and the live-session list are the server's; the
+ *  Unclaimed column follows its claim reads and its session list */
 import { setListsState, setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
 import { expect, test } from "./test";

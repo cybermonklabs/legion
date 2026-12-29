@@ -146,8 +146,6 @@ export function useIssueHeaderWrites(
     onSettled: () => {
       pinGuard.release();
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
-      // The sidebar lists the pinned issues from their own read, which follows the pin however
-      // its write settled: with an answer, landed with none (`null`), or refused.
       void queryClient.invalidateQueries({ exact: true, queryKey: ["issues", "pinned"] });
     },
     onMutate: async ({ issueKey, pinned }) => {

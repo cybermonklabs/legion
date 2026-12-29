@@ -18,13 +18,13 @@ E2E_READS = {
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
+    "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",
         "web/src/features/issue-page/IssueComposer.tsx",
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
-    "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
     "e2e/task-drawing/paint-probes.ts": [
         "web/src/features/refs/MarkdownBody.tsx",
         "web/src/features/refs/markdown-engine.ts",

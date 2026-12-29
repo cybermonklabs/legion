@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,8 +85,9 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	closeNext()
 	start := time.Now()
 	dialClock := clocktest.New(start)
+	options := answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))...)
+		return Connect([]string{relayed}, options...)
 	})
 	testwait.Receive(t, "the constructor's first dial", dials)
 	end := start.Add(connectRetryWait)
@@ -180,8 +181,9 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	t.Parallel()
 	relayed, dials, closeNext := closingDial(t)
 	dialClock := clocktest.New(time.Now())
+	options := answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
+		return Connect([]string{relayed}, options...)
 	})
 	if err != nil {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)

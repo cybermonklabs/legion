@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A host:port whose host is an IP address without a zone, or a DNS name as Go's resolver reads one
-// (underscores allowed, as in a Compose service name), passes the check, as does a port written
-// with leading zeros or the highest port.
 func TestAWellFormedProxyIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{

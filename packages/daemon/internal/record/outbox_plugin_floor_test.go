@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A start's task may carry the plugin contract it needs (SuperviseRequest.MinPluginContract). Only
-// a start with a task carries one, never a negative one, and a row that carries none writes no key,
-// so a release before the field still decodes it.
 func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 	t.Parallel()
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}
@@ -22,7 +19,7 @@ func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 		{name: "a start with a task and a floor", row: func(r SuperviseRequest) SuperviseRequest { r.MinPluginContract = 300; return r }, ok: true},
 		{name: "a start with a task and no floor", row: func(r SuperviseRequest) SuperviseRequest { return r }, ok: true},
 		{name: "a start with no task and a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Task, r.MinPluginContract = "", 300; return r }},
-		{name: "a suspend with a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.MinPluginContract = "suspend", 300; return r }},
+		{name: "a step stop with a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.MinPluginContract = "step_stop", 300; return r }},
 		{name: "a negative floor", row: func(r SuperviseRequest) SuperviseRequest { r.MinPluginContract = -1; return r }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,8 +50,6 @@ func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 	}
 }
 
-// An architect's start with a task may name the run of the owner step it carries
-// (SuperviseRequest.OwnerStep); no other row may, and a start that names none writes no key.
 func TestOnlyAnArchitectsStartWithATaskNamesAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	run := &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
@@ -67,7 +62,7 @@ func TestOnlyAnArchitectsStartWithATaskNamesAnOwnerStep(t *testing.T) {
 		{name: "an architect's start with a task", row: func(r SuperviseRequest) SuperviseRequest { r.OwnerStep = run; return r }, ok: true},
 		{name: "an architect's start with no task", row: func(r SuperviseRequest) SuperviseRequest { r.Task, r.OwnerStep = "", run; return r }},
 		{name: "another role's start", row: func(r SuperviseRequest) SuperviseRequest { r.Role, r.OwnerStep = claim.RoleTester, run; return r }},
-		{name: "a suspend", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.OwnerStep = "suspend", run; return r }},
+		{name: "a step stop", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.OwnerStep = "step_stop", run; return r }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

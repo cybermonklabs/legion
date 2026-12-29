@@ -173,6 +173,23 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.replays).toBe(4);
 });
 
+test("a replayed and a live turn that hold a part of an unknown type show their known parts", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const withImage = (frame: Extract<AgentStreamFrame, { kind: "message" }>) => ({
+    ...frame,
+    message: { ...frame.message, parts: [...frame.message.parts, { type: "image" }] },
+  });
+  replay(socket, PLANNER, { earlier: null, frames: [withImage(turn("replayed", 1, 1))] });
+  liveFrame(socket, PLANNER, withImage(turn("live", 2, 2)));
+  expect(result.current.conversation.messages).toEqual([
+    turn("replayed", 1, 1).message,
+    turn("live", 2, 2).message,
+  ]);
+  expect([...result.current.replayedIds]).toEqual(["replayed"]);
+});
+
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();
@@ -196,7 +213,7 @@ test("a queued notice from a discarded branch does not restart the replacement's
 });
 
 test.each([true, false])(
-  "a watch after restart recovers missed turns outside the replay tail (announces chain: %s)",
+  "a watch after restart recovers missed turns outside the replay tail (announces chain: %j)",
   async (announcesChain) => {
     const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
       frames: [turn("t2", 2, 12), turn("t3", 3, 101), turn("t4", 4, 102)],
@@ -348,7 +365,7 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
 });
 
 test.each([true, false])(
-  "a live turn before the first replay leaves a loadable gap between them (watermark: %s)",
+  "a live turn before the first replay leaves a loadable gap between them (watermark: %j)",
   async (hasWatermark) => {
     const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
       frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)],
@@ -528,7 +545,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
 );
 
 test.each([undefined, true])(
-  "a history probe page restores support after an unsupported answer (supported: %s)",
+  "a history probe page restores support after an unsupported answer (support option %#)",
   async (supported) => {
     const read = spyOn(api, "getAgentStreamHistory")
       .mockResolvedValueOnce({
@@ -1115,7 +1132,7 @@ test("a same-session notice clears turns and results, cancels a pending page, an
   }
 });
 
-test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", async (covered) => {
+test.each([true, false])("a duplicate page needs coverage to clear a gap (%j)", async (covered) => {
   const frames = Array.from({ length: 5 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
     frames: covered ? frames : frames.slice(-1),

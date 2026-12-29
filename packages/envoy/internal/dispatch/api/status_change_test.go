@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -2618,7 +2618,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			header.Set("Content-Type", "application/json")
 			header.Set("X-Dispatch-User", "alice")
 			header.Set(contracts.IdempotencyKeyHeader, key)
-			return sendPartOfBody(t, server.Listener.Addr().String(), write.path, header, len(body), body[:5]), body
+			return sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, write.path, header, len(body), body[:5]), body
 		}
 
 		t.Run("a call refused midway while the body arrived answers the stored refusal", func(t *testing.T) {

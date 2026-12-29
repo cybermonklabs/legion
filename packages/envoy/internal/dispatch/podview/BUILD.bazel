@@ -21,17 +21,23 @@ go_library(
 
 go_test(
     name = "podview_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "bindings_refresh_test.go",
+        "disk_test.go",
+        "guest_disk_test.go",
         "podview_test.go",
         "shared_metrics_refresh_test.go",
         "shared_metrics_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":podview"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
 )

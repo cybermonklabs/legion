@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,7 +23,14 @@ type RebuildReport struct {
 	ValidationError    string `json:"validation_error"`
 }
 
-func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error) {
+// precondition carries the count of deletes the caller made supplied markdown at
+// (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
+// document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
+// replaces a history no reader can load, which no token describes.
+func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
+	if markdown != nil {
+		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
+	}
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
@@ -34,12 +42,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if cause != "" {
 		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
-	loadedHead, err := s.persistence.Head(ctx, artifactID)
+	judged, err := s.persistence.historyHead(ctx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
 	var validationErr error
-	loaded, err := s.persistence.Load(ctx, artifactID)
+	loaded, err := s.persistence.LoadRoom(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err
@@ -47,7 +55,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
 	default:
 		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
-		loadedHead = loaded.Version
+		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
 	}
 	if validationErr == nil {
 		latest, err := savedVersionNumber(ctx, tx, artifactID)
@@ -61,6 +69,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if owner.Removed {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s", ErrDocumentDeleted, artifactID)
+	}
+	if err := refuseStaleContent(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -149,9 +163,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
 
-	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, loadedHead, seed)
+	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
+		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()

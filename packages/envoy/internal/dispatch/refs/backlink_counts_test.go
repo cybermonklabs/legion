@@ -404,6 +404,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
+	}
 	return backlinkFixture{
 		database:     database,
 		manyArms:     "CORE-1",
@@ -813,8 +816,8 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 		if table == "" {
 			t.Fatalf("%s has no FROM line:\n%s", where, text)
 		}
-		if len(items) != 7 {
-			t.Fatalf("%s selects %d items; want the view's 7, one per column:\n%s", where, len(items), text)
+		if len(items) != 8 {
+			t.Fatalf("%s selects %d items; want the view's 8, one per column:\n%s", where, len(items), text)
 		}
 		for position, item := range items {
 			last := position == len(items)-1

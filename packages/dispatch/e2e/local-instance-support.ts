@@ -1,11 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, writeSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
-import { shellQuote } from "../scripts/shell-quote";
 import type { Ask, InboxRow } from "../web/src/api/types";
-import { splitDatabaseUrl } from "./pg-url";
+import { harnessVariables, stacksVariable } from "./harness-ports";
+import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import { type DatabaseAddress, DatabaseUrlRefused, databaseAddress } from "./pg-url";
 
 export class Interrupted extends Error {}
 
@@ -17,6 +18,20 @@ function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Pro
   step.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   if (signal.aborted) onAbort();
   return promise;
+}
+
+export function interruptedBefore(fact: string, since: number): Interrupted {
+  const seconds = ((Date.now() - since) / 1000).toFixed(1);
+  return new Interrupted(`interrupted ${seconds} s into the wait, before ${fact}`);
+}
+
+export function announceWait(who: string, fact: string): () => void {
+  const since = Date.now();
+  writeSync(2, `${who}: waiting, with no bound of its own, until ${fact}\n`);
+  return () => {
+    const seconds = ((Date.now() - since) / 1000).toFixed(1);
+    writeSync(2, `${who}: no longer waiting (after ${seconds} s) until ${fact}\n`);
+  };
 }
 
 interface Running {
@@ -42,8 +57,12 @@ function signalGroups(running: readonly Running[], signal: NodeJS.Signals): void
   }
 }
 
-async function stopGroups(running: readonly Running[], forceAfterMs: number): Promise<boolean> {
-  signalGroups(running, "SIGTERM");
+async function stopGroups(
+  running: readonly Running[],
+  forceAfterMs: number,
+  signal: NodeJS.Signals = "SIGTERM"
+): Promise<boolean> {
+  signalGroups(running, signal);
   let forced = false;
   const forceKill = setTimeout(() => {
     forced = true;
@@ -95,6 +114,7 @@ export class Supervisor {
     env: Record<string, string | undefined>,
     output: Output
   ) {
+    if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
     const [command, ...rest] = argv;
     const child = spawn(command, rest, {
       cwd,
@@ -103,7 +123,11 @@ export class Supervisor {
       stdio: ["ignore", output, output],
     });
     const ended = Promise.withResolvers<number | null>();
-    child.once("exit", (code) => ended.resolve(code));
+    const key = child.pid === undefined ? undefined : groupKey(child.pid);
+    child.once("exit", (code) => {
+      if (key !== undefined) stopReaping(key);
+      ended.resolve(code);
+    });
     child.once("error", (error) => ended.reject(error));
     const tracked: Tracked = { child, exited: ended.promise, expectedStop: false, name };
     ended.promise.then(
@@ -119,11 +143,19 @@ export class Supervisor {
       }
     );
     this.#children.push(tracked);
+    const start = startTimeOf(child.pid);
+    if (key !== undefined && start !== undefined) {
+      reapIfAbandoned(key, { group: child.pid, start });
+    }
     return tracked;
   }
 
-  async run(argv: readonly string[], cwd: string): Promise<void> {
-    const step = this.#spawn(argv.join(" "), argv, cwd, process.env, "inherit");
+  async run(
+    argv: readonly string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv = process.env
+  ): Promise<void> {
+    const step = this.#spawn(argv.join(" "), argv, cwd, env, "inherit");
     step.expectedStop = true;
     const code = await this.untilInterrupted(step.exited);
     const index = this.#children.indexOf(step);
@@ -143,10 +175,14 @@ export class Supervisor {
     return tracked;
   }
 
-  async stopOne(child: ChildProcess, forceAfterMs = 10_000): Promise<boolean> {
+  async stopOne(
+    child: ChildProcess,
+    forceAfterMs = 10_000,
+    signal?: NodeJS.Signals
+  ): Promise<boolean> {
     const tracked = this.#untrack(child);
     if (tracked === undefined) return false;
-    return stopGroups([tracked], forceAfterMs);
+    return stopGroups([tracked], forceAfterMs, signal);
   }
 
   async killOne(child: ChildProcess): Promise<void> {
@@ -177,6 +213,15 @@ export interface WatchedOutput {
   readonly log: string | undefined;
   readonly tail: readonly string[];
   readonly drained: Promise<void>;
+  readonly failedToStart: () => Error | undefined;
+}
+
+export function startFailure(running: PipedRunning): () => Error | undefined {
+  let failure: Error | undefined;
+  running.exited.catch((error: unknown) => {
+    failure = error instanceof Error ? error : new Error(String(error));
+  });
+  return () => failure;
 }
 
 export function watchOutput(
@@ -217,7 +262,7 @@ export function watchOutput(
     };
     return Promise.all([ended(file), ended(kept)]).then(() => undefined);
   });
-  return { child, drained, log, tail };
+  return { child, drained, failedToStart: startFailure(running), log, tail };
 }
 
 export function startRefusal(watched: WatchedOutput, head: string): Error {
@@ -231,100 +276,61 @@ export function startRefusal(watched: WatchedOutput, head: string): Error {
 export function startCheck(
   watched: WatchedOutput,
   supervisor: Supervisor,
-  boundMs: number,
+  name: string,
   refuse: (reason: string) => Error
-): (before: string, toDo: string) => Promise<void> {
+): (fact: string) => Promise<void> {
   const { child } = watched;
-  const deadline = Date.now() + boundMs;
-  return async (before, toDo) => {
+  const since = Date.now();
+  return async (fact) => {
+    const failed = watched.failedToStart();
+    if (failed !== undefined) throw refuse(`could not be started: ${failed.message}`);
     if (child.exitCode !== null || child.signalCode !== null) {
       await Promise.race([watched.drained, sleep(1000)]);
-      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
+      throw refuse(`exited ${child.exitCode ?? child.signalCode} before it ${fact}`);
     }
-    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
-    await supervisor.untilInterrupted(sleep(100));
+    try {
+      await supervisor.untilInterrupted(sleep(100));
+    } catch (error) {
+      if (error instanceof Interrupted) throw interruptedBefore(`${name} ${fact}`, since);
+      throw error;
+    }
   };
 }
 
-const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
+export function otherRunRefusal(env: NodeJS.ProcessEnv): string | undefined {
+  const named = ["PLAYWRIGHT_BASE_URL", stacksVariable].find((variable) => env[variable]);
+  if (named === undefined) return undefined;
+  return `unset ${named}: it names the servers and the database of another run, and this command truncates its database`;
+}
+
+export function holdConnectionsToTheUrl(env: NodeJS.ProcessEnv): void {
+  for (const name of ["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", harnessVariables.pgRelay]) {
+    delete env[name];
+  }
+  env.PGPORT ||= "5432";
+}
+
+const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
 
 export function databaseUrlRefusal(raw: string): string | undefined {
-  let named: string;
+  const rule =
+    "DATABASE_URL must be a postgres:// URL naming one loopback host (127.0.0.1, localhost or " +
+    "[::1]) or a Unix socket, since this command truncates its database";
+  let address: DatabaseAddress;
   try {
-    const url = new URL(raw);
-    named = url.searchParams.get("host") ?? decodeURIComponent(url.hostname);
-  } catch {
-    return "DATABASE_URL must be a single postgres:// URL naming a loopback host or a Unix socket: this command truncates it";
+    address = databaseAddress(raw);
+  } catch (error) {
+    if (error instanceof DatabaseUrlRefused) return `${rule}: ${error.message}`;
+    throw error;
   }
-  const remote = named
-    .split(",")
-    .map((host) => host.trim())
-    .filter((host) => host !== "" && !host.startsWith("/"))
-    .filter((host) => !loopbackHosts.includes(host.toLowerCase()));
-  if (remote.length === 0) return undefined;
-  return (
-    "DATABASE_URL must name a loopback Postgres (127.0.0.1, localhost or [::1]) or a Unix " +
-    `socket, not ${remote.join(", ")}: this command truncates it`
-  );
-}
-
-export interface HandOver {
-  readonly baseUrl: string;
-  readonly broadcastId: string;
-  readonly plannerSessionId: string;
-  readonly fakeEnvoy: string;
-  readonly databaseUrl: string;
-  readonly supplied: boolean;
-  readonly ports: Readonly<Record<string, string>>;
-  readonly env: Readonly<Record<string, string | undefined>>;
-}
-
-export function handOverMessage(handOver: HandOver): string {
-  const { baseUrl, env, fakeEnvoy } = handOver;
-  const database = handOver.supplied
-    ? splitDatabaseUrl(handOver.databaseUrl)
-    : { url: handOver.databaseUrl, password: undefined };
-  const passwordLeftOut = database.password !== undefined;
-  const switches = [
-    "DISPATCH_E2E_AGENT_SECRETS_URL",
-    "DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
-  ].filter((variable) => env[variable] !== undefined);
-  const harnessEnvironment = [
-    `DATABASE_URL=${shellQuote(database.url)}`,
-    ...Object.entries(handOver.ports).map(([variable, port]) => `${variable}=${port}`),
-    ...switches.map((variable) => `${variable}=${shellQuote(env[variable] ?? "")}`),
-  ].join(" ");
-  return (
-    "\nDispatch local instance is up.\n" +
-    `  Open (signed in as alice): ${baseUrl}/auth/_dev/signin?login=alice&next=/\n` +
-    `  Sign in as bob:            ${baseUrl}/auth/_dev/signin?login=bob&next=/\n` +
-    `  Seeded broadcast:          ${baseUrl}/agents/broadcasts/${handOver.broadcastId}\n` +
-    `  Planner's live view:       ${baseUrl}/agents/${handOver.plannerSessionId}/live\n` +
-    `  Agent bearer:              e2e-token (for a local Oh My Pi session: DISPATCH_URL=${baseUrl} ` +
-    "DISPATCH_TOKEN=e2e-token, with DISPATCH_TOKEN_FILE unset since it wins)\n" +
-    `  Database (truncated and reseeded on every start): ${database.url}\n` +
-    (passwordLeftOut
-      ? "  (The password of the DATABASE_URL you gave is printed nowhere here.)\n"
-      : "") +
-    `  Fake Envoy: live sessions GET ${fakeEnvoy}/v1/sessions; ` +
-    `reseed them with PUT ${fakeEnvoy}/__fixture/sessions\n` +
-    "  Run a spec against it from packages/dispatch (this empties the instance; restart it to " +
-    "reseed)" +
-    (passwordLeftOut
-      ? ", with the password of the DATABASE_URL you gave exported as PGPASSWORD in that shell, " +
-        "where the run's psql reads it"
-      : "") +
-    ":\n" +
-    `    DISPATCH_E2E_REUSE_SERVERS=1 ${harnessEnvironment} bunx ` +
-    "playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts\n" +
-    "Open exactly that origin: 'localhost' is another Host and the server refuses it (421).\n" +
-    "Press Ctrl-C to stop."
-  );
+  if ("path" in address || loopbackHosts.includes(address.host.toLowerCase())) return undefined;
+  return `${rule}: it names another host (the URL is not printed)`;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function answeredWithin<T>(step: Promise<T>, ms: number): Promise<T> {
+  if (!Number.isFinite(ms)) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const timer = setTimeout(() => {
     reject(new Error(`the read had not answered within ${(ms / 1_000).toFixed(1)} s`));
@@ -375,7 +381,8 @@ class FactGaveUp extends Error {
 
 export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
   const { boundMs, closing = [], fact, holds, intervalMs, read, show, signal } = wait;
-  if (signal?.aborted) throw new Interrupted("interrupted");
+  const interrupted = () => new Interrupted(`interrupted while waiting for: ${fact}`);
+  if (signal?.aborted) throw interrupted();
   const started = Date.now();
   const deadline = started + boundMs;
   let reads = 0;
@@ -393,12 +400,17 @@ export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
       failure = undefined;
       if (holds(value)) return { reads, value };
     } catch (error) {
-      if (signal?.aborted) throw new Interrupted("interrupted");
+      if (signal?.aborted) throw interrupted();
       failure = error instanceof Error ? error.message : String(error);
     }
     const left = deadline - Date.now();
     if (left > 0) {
-      await untilAborted(sleep(Math.min(intervalMs, left), undefined, { signal }), signal);
+      try {
+        await untilAborted(sleep(Math.min(intervalMs, left), undefined, { signal }), signal);
+      } catch (error) {
+        if (signal?.aborted) throw interrupted();
+        throw error;
+      }
     }
     if (Date.now() >= deadline) {
       throw new FactGaveUp({
@@ -507,7 +519,8 @@ export type OpenAskRead = Pick<Ask, "id" | "block_id">;
 export async function awaitDecisionBlock(
   issueKey: string,
   read: () => Promise<readonly OpenAskRead[]>,
-  boundMs: number
+  boundMs: number,
+  signal?: AbortSignal
 ): Promise<string> {
   const {
     value: { blockIds },
@@ -525,6 +538,7 @@ export async function awaitDecisionBlock(
       found.asks.length === 0
         ? "no open ask"
         : found.asks.map((ask) => `ask ${ask.id} (block ${ask.block_id ?? "none"})`).join(", "),
+    signal,
   });
   const [blockId, ...more] = blockIds;
   if (more.length > 0) {

@@ -1,84 +1,23 @@
+//go:build testhooks
+
 package api
 
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
-
-type socketDoor struct {
-	room, path, url string
-	process         string
-}
-
-type socketAnswer struct {
-	opened bool
-	status int
-	header http.Header
-	body   string
-}
-
-func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, door.url, nil)
-	if err != nil {
-		t.Fatalf("build the upgrade at %s: %v", door.path, err)
-	}
-	for name, values := range headers {
-		request.Header[name] = values
-	}
-	request.Header.Set("Connection", "Upgrade")
-	request.Header.Set("Upgrade", "websocket")
-	request.Header.Set("Sec-WebSocket-Version", "13")
-	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true}
-	defer transport.CloseIdleConnections()
-	response, err := (&http.Client{Transport: transport}).Do(request)
-	if err != nil {
-		t.Fatalf("the upgrade at %s got no answer: %v", door.path, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusSwitchingProtocols {
-		return socketAnswer{opened: true, status: response.StatusCode, header: response.Header}
-	}
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the answer to the upgrade at %s: %v", door.path, err)
-	}
-	return socketAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
-}
-
-func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
-	t.Helper()
-	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
-	door.url = server.URL + door.path
-	signedIn := door.knock(t, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
-	if !signedIn.opened {
-		t.Fatalf("the signed-in person's cookie at %s answered %d %s, want 101", door.path, signedIn.status, strings.TrimSpace(signedIn.body))
-	}
-	if door.process = signedIn.header.Get(docs.ProcessHeader); door.process == "" {
-		t.Fatalf("the 101 at %s names no process (%s), so a refusal that names none could not be told from one that names it", door.path, docs.ProcessHeader)
-	}
-	return door
-}
-
-func (door socketDoor) presenting(t *testing.T, caller *brokerCaller, token string) http.Header {
-	t.Helper()
-	return presentingAt(t, caller, door.room, token)
-}
 
 func credentialsIn(headers http.Header) []string {
 	var credentials []string
@@ -147,6 +86,10 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		broker.Says(token, liveNamedToken(caller.jkt))
 		return token
 	}
+	withBadParameter := func(door socketDoor) socketDoor {
+		door.url += "?schema_version=%00"
+		return door
+	}
 
 	for _, row := range []struct {
 		name       string
@@ -158,6 +101,12 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	}{
 		{name: "no credential", door: door, headers: alone(http.Header{}),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "no credential and an unstorable parameter", door: withBadParameter(door), headers: alone(http.Header{}),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an ended cookie and an unstorable parameter", door: withBadParameter(door), headers: alone(ended),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "a lapsed cookie and an unstorable parameter", door: withBadParameter(pooledDoor), headers: alone(lapsed),
+			status: http.StatusServiceUnavailable, code: "SIGNIN_UNAVAILABLE"},
 		{name: "a cookie whose session ended", door: door, headers: alone(ended),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
 		{name: "a cookie whose lapsed confirmation the issuer cannot renew", door: pooledDoor, headers: alone(lapsed),
@@ -173,9 +122,9 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			"X-Dispatch-Actor": {`{"kind":"session","id":"ses_the_shared_bearer_names"}`},
 		}), status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
 		{name: "a personal agent token that writes", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + writer}}),
-			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
-		{name: "a read-only personal token", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + reader}}),
-			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
+			status: http.StatusSwitchingProtocols},
+		{name: "a personal read-only token without person", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + reader}}),
+			status: http.StatusUnauthorized, code: "UNAUTHORIZED"},
 		{name: "a service-account token on a server that verifies them", door: door, headers: alone(http.Header{"Authorization": {"Bearer " + serviceAccount}}),
 			status: http.StatusUnauthorized, code: "DOC_SOCKET_CREDENTIAL_REFUSED"},
 		{name: "a read-only broker token", door: door, headers: func(t *testing.T) http.Header {
@@ -250,6 +199,12 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			headers := row.headers(t)
 			answer := row.door.knock(t, headers)
+			if row.status == http.StatusSwitchingProtocols {
+				if !answer.opened || answer.header.Get(docs.ProcessHeader) != row.door.process {
+					t.Fatalf("the upgrade answered %d %s with process %q, want 101 naming %q", answer.status, answer.body, answer.header.Get(docs.ProcessHeader), row.door.process)
+				}
+				return
+			}
 			if answer.opened {
 				t.Fatalf("the socket opened (%d), want the upgrade refused %d %s", answer.status, row.status, row.code)
 			}

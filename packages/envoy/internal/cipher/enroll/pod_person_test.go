@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -42,7 +43,7 @@ func newPodPersonRig(t *testing.T) podPersonRig {
 	issuer := oidctest.New(t)
 	key := podPersonTestKey.publish(t, issuer, "central-key")
 	svc.Issuers = []oidc.NamedIssuer{{Name: podPersonIssuer, URL: issuer.URL()}}
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -289,10 +290,6 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	}
 }
 
-// TestAnEnrolmentStatingAnUnusableSessionNameIsRefused: an enrolment refuses, ErrSessionInvalid,
-// a session name the token exchange refuses (exchange.ValidSession): one holding U+202E, a format
-// character that writes nothing visible, one holding whitespace and one holding a wildcard. The
-// control: the same box states a usable name and enrols.
 func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()

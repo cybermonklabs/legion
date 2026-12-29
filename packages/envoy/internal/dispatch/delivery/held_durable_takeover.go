@@ -10,8 +10,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
@@ -67,9 +68,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				if d.runBeforeTakeOver(ctx) {
-					d.keepDurable(kept, info, plan.start)
-				}
+				d.keepDurable(kept, info, plan.start)
 				return
 			}
 		}
@@ -85,24 +84,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
-	if !d.runBeforeTakeOver(ctx) {
-		return
-	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
-}
-
-func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
-	if d.beforeTakeOver == nil {
-		return true
-	}
-	before, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, takeOverCallTimeout)
-	err := d.beforeTakeOver(before)
-	cancel()
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
-		return false
-	}
-	return true
 }
 
 const (
@@ -186,10 +168,27 @@ func (d *heldDurable) updateDurable(call context.Context, config natsgo.Consumer
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
-	return d.retryHeld(finish, "bind NATS consumer", func(context.Context) error {
-		_, err := d.subscribe(config.DeliverSubject)
+	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
+		handling, abandon, err := d.handlingContext(call)
+		if err != nil {
+			return err
+		}
+		_, err = d.subscribeWith(handling, abandon, config.DeliverSubject)
 		return err
 	}, "subject", filterOf(config)) == nil
+}
+
+func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
+	if !d.fencedHold {
+		handling, abandon := context.WithCancel(context.Background())
+		return handling, abandon, nil
+	}
+	fence, err := duty.AdvanceGeneration(call, d.leases, intakeHoldName(d.name))
+	if err != nil {
+		return nil, nil, err
+	}
+	handling, abandon := duty.WithFence(context.Background(), fence)
+	return handling, abandon, nil
 }
 
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {

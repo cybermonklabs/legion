@@ -5,10 +5,10 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var slogsOwnHandler = slog.Default().Handler()
@@ -50,12 +50,12 @@ func TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler(t *testing.T) {
 				log.Print("a line of the log package")
 				slog.Info("a line of slog")
 			}()
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				logLockHeld = true
-				t.Fatal("log.Print has not returned after 10 seconds: the log package writes into slog's own handler, which writes back through the log package, and waits on its own lock")
-			}
+			// A log package pointed at slog's own handler waits on its own lock for good, so the
+			// lines never return and the wait fails naming them. Until they return the lock counts
+			// as held for good, so a later row, which would wait on it too, says so and stops.
+			logLockHeld = true
+			testwait.Receive(t, "log.Print and a line of slog to return: a log package that writes into slog's own handler, which writes back through the log package, waits on its own lock", done)
+			logLockHeld = false
 			written := out.String()
 			if strings.Count(written, "a line of the log package") != 1 || strings.Count(written, "INFO a line of slog") != 1 {
 				t.Fatalf("the log package wrote %q; want each line once", written)
@@ -64,12 +64,6 @@ func TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler(t *testing.T) {
 	}
 }
 
-// TestSetDefaultPointsTheLogPackageAtTheHandler: given any other handler, SetDefault makes it the
-// default logger's and points the log package at it with no flags through StandardLog. slog's own
-// writer for the log package, which slog.SetDefault alone installs, writes each write as one INFO
-// line of the same handler too, so the rows read what only StandardLog does: the bytes a line
-// quotes from a peer hidden, a first line cut to answer.FieldBytes, and the rest of a write its
-// stack, each with no date of the log package's own before its text.
 func TestSetDefaultPointsTheLogPackageAtTheHandler(t *testing.T) {
 	keepTheDefaults(t)
 	var out logtest.Buffer

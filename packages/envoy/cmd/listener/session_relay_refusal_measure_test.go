@@ -15,9 +15,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -682,10 +682,10 @@ func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.
 	at := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
 	m.framesMu.Lock()
 	for seq := uint64(1); seq <= bus.SessionConsumerMaxAckPending; seq++ {
-		m.noteRefusalLocked(frame(seq), at(int(seq)))
+		m.noteRefusalLocked(frame(seq), at(int(seq)), false)
 	}
-	m.noteRefusalLocked(frame(1), at(2000))
-	m.noteRefusalLocked(frame(5000), at(3000))
+	m.noteRefusalLocked(frame(1), at(2000), false)
+	m.noteRefusalLocked(frame(5000), at(3000), false)
 	m.noteRefusalClassLocked(frame(6000), 0, at(3001))
 	refusals := maps.Clone(m.refusals[run.sessionID])
 	m.framesMu.Unlock()

@@ -28,8 +28,6 @@ const (
 const (
 	conflictFirstReadLine  = "workflow: a conflict read waits for a second read"
 	conflictSecondReadLine = "outbox conflict confirm: GitHub answered; the workflow decides on the answer"
-	conflictAskedLine      = "workflow: merge forward asked"
-	conflictNoMergeLine    = "workflow: a confirmed conflict needs no merge yet"
 )
 
 const conflictSecondReadBound = 3 * time.Minute
@@ -47,6 +45,7 @@ func (r *conflictLive) bootLogged() {
 	r.notices.refuseUnheldRoles()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.outboxSweep = time.Second
 	o.githubAPI = r.github.url
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
@@ -135,8 +134,14 @@ func (r *conflictLive) architectNoticesSince() []record.Notice {
 
 func (r *conflictLive) published(issue string) {
 	r.t.Helper()
-	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt),
-		string(record.OutboxKindMergeForward)}
+	var kinds []string
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if kind.WaitsForRole() {
+				kinds = append(kinds, string(kind))
+			}
+		}
+	}
 	testwait.Eventually(r.t, "the outbox to publish every message of "+issue+" it holds", func() bool {
 		var rows int
 		if err := r.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = any($2)",
@@ -144,12 +149,6 @@ func (r *conflictLive) published(issue string) {
 			r.t.Fatalf("read the outbox rows of %s: %v", issue, err)
 		}
 		return rows == 0
-	})
-}
-
-func (r *conflictLive) mergeForwardsLogged(issue string) []loggedRecord {
-	return r.logged.matching(func(kept loggedRecord) bool {
-		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == issue
 	})
 }
 
@@ -165,17 +164,4 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 		r.t.Fatalf("the store records no pull request for %s", issue)
 	}
 	return *pr
-}
-
-func conflictRulesFor(base string, strict bool) map[string]any {
-	return map[string]any{
-		"/rules/branches/" + base: []map[string]any{
-			{"type": "pull_request"},
-			{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks":               []map[string]string{{"context": conflictRequiredCheck}},
-				"strict_required_status_checks_policy": strict,
-			}},
-		},
-		"/branches/" + base: map[string]any{"name": base, "protected": false},
-	}
 }

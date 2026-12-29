@@ -124,19 +124,13 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "aria-selected",
       "true"
     );
-    await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 1",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
+    const tabs = page.getByRole("tablist", { name: "Issue detail" });
+    await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await tabs.getByRole("tab", { name: "Conversation" }).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
@@ -543,7 +537,7 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     expect(answer.in_reply_to).toBe(message.id);
     await expect(card).toContainText("Answered by planner");
     await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Use BTW instead" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /instead$|^Send again/ })).toHaveCount(0);
     const stored = await getMessage(issue.key, message.id);
     expect(stored.message.deliveries).toMatchObject([
       { attempt: 1, error: null, reply_id: answer.id, state: "sent" },
@@ -679,7 +673,6 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
 
     const firstTurn = turn(page, "First turn");
     await expect(firstTurn).toBeVisible();
-    // The wait above drew the first turn, so the handle taken here is of that drawn turn.
     const handle = await firstTurn.elementHandle();
     if (handle === null) {
       throw new Error("the first conversation turn did not produce an element handle");
@@ -1181,10 +1174,6 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
         .filter({ hasText: /Phone turn \d/ })
     ).toHaveCount(10);
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    // The waits above drew every turn and the composer, so this one round trip measures every
-    // control: its opacity and the box a finger taps. A control wrapped in its own label is
-    // tapped through the label, so that is the target to measure; demanding 44 px of the box
-    // itself drew a checkbox three times the size of every other control.
     const measured = await controls.evaluateAll((elements) =>
       elements.map((element, index) => ({
         height: (element.closest("label") ?? element).getBoundingClientRect().height,

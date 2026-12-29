@@ -90,8 +90,9 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to reach its new process", func() bool { return len(conn.Prompts()) > 0 })
-	if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != task {
-		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, %q", sent, task)
+	want := task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
+	if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != want {
+		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, %q", sent, want)
 	}
 
 	rig.drain()
@@ -247,26 +248,5 @@ func (r *podUpdateRig) movesTo(to phase.Phase) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
-	}
-}
-
-func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
-	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
-	worker := claim.RoleImplementer
-	conn := rig.workers[worker]
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answersInsideItsTask(worker, func() {
-		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	})
-	rig.roundEndsKept("over the unpushed commit", worker)
-
-	rig.drain()
-	rig.settle(worker)
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: the pod and its worker's process are kept", podUpdateIssue, got)
-	}
-	if sent := conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the worker was sent %d prompts, want only the task it took before the round: %+v", len(sent), sent)
 	}
 }

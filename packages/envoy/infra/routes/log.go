@@ -213,7 +213,7 @@ func authorizationWindow(r *Report, s server, lines []logLine, auth authState) (
 	}
 	if hangup < 0 {
 		r.add(pod, Unknown, "its log, in the lines its server wrote, holds no %q after the routes stage's %q and before %q: the reload that loaded "+
-			"authorization publishes the new options after its hangup and before that line, at a time no line shows (reload.go:1561), so no "+
+			"authorization publishes the new options after its hangup and before that line, at a time no line shows (reload.go:2163), so no "+
 			"route connection can be placed after the password came into use", "[INF] "+hangupMessage, "[INF] "+routesReloadedMessage,
 			"[INF] "+clusterReloadedMessage)
 		return nil, true

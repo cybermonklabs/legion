@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,6 +64,9 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), SOCKS5ProxyEnvVar+"="+dialer.Address()) {
+		t.Fatalf("connect error %q, want the caller's deadline and the proxy's name", err)
 	}
 	if held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started); held > 2500*time.Millisecond {
 		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's one-second deadline", held)

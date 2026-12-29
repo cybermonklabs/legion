@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
@@ -90,6 +90,8 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 	return max(min(claimWindow-need, renewClaimInterval)-c.clock.Now().Sub(c.last), 0)
 }
 
+const lockedInKeyOrder = `order by e.kind, e.id for no key update of e`
+
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
 // claim on them.
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
@@ -104,9 +106,14 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// anyway would delay that write's own, fresher embeddings_enqueue up to claimWindow for no
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select e.kind, e.id
+			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e set next_attempt_at = now() + $4
-		from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from locked where e.kind = locked.kind and e.id = locked.id
 	`, kinds, ids, hashes, claimWindow)
 	return err
 }

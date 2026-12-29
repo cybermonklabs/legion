@@ -136,16 +136,7 @@ func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask, act
 			recordAskBlock(ctx, tx, *ask.BlockArtifactID, ask)
 		}
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.restored = append(ledger.restored, ids...)
-	}
-	return nil
-}
-
-func restoredAsksOf(ctx context.Context, tx pgx.Tx) []string {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		return ledger.restored
-	}
+	unsentAsks(ctx, tx).KeepRestored(ids)
 	return nil
 }
 

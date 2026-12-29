@@ -18,18 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-const recipientPreference = `return=representation; include="dispatch-recipients"`
+const RecipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
-const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
+const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
+	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
-	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
+	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
 	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
 
@@ -87,7 +89,7 @@ func (capture *writeEventCapture) markPartial() {
 }
 
 func reportsWriteRecipients(route apiRoute) bool {
-	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.storesNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
 }
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
@@ -102,6 +104,8 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 	}
 }
 
+var _ routing.JSONWriter = (*writeRecipientWriter)(nil)
+
 type writeRecipientWriter struct {
 	http.ResponseWriter
 	server  *server
@@ -111,7 +115,7 @@ type writeRecipientWriter struct {
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
 	if status == http.StatusNoContent {
-		w.writeJSON(status, nil)
+		w.WriteJSON(status, nil)
 		return
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -125,7 +129,7 @@ func (w *writeRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 func wantsWriteRecipients(r *http.Request) bool {
 	for _, value := range r.Header.Values("Prefer") {
 		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == recipientPreference {
+			if strings.TrimSpace(preference) == RecipientPreference {
 				return true
 			}
 		}
@@ -133,7 +137,7 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
-func (w *writeRecipientWriter) writeJSON(status int, body any) {
+func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
 		return
@@ -188,7 +192,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", recipientPreference)
+		w.Header().Set("Preference-Applied", RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
@@ -226,7 +230,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return answer
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	answer.Known = err == nil
+	viewer, limited := restrictedPersonViewer(ctx)
+	answer.Known = err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -242,9 +247,21 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		seen[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
+	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
+	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
+		addRecipient := add
+		if limited {
+			addRecipient = func(item model.WriteRecipient) {
+				if item.Kind == "person" {
+					pendingPeople = append(pendingPeople, item)
+					return
+				}
+				add(item)
+			}
+		}
 		for _, item := range event.Items {
-			add(item)
+			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {
@@ -260,15 +277,27 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if slices.ContainsFunc(interest.Topics, func(topic string) bool {
-					return topicMatchesSubject(topic, subject)
-				}) {
+				if len(interest.Topics) > 0 {
 					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, add); err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
+		}
+		if len(pendingPeople) != 0 {
+			names, err := filter.names(event.Event.Project)
+			if err != nil {
+				answer.Known = false
+			} else {
+				for _, item := range pendingPeople {
+					if _, seen := slices.BinarySearch(names, item.ID); seen {
+						add(item)
+					}
+				}
+			}
+			clear(pendingPeople)
+			pendingPeople = pendingPeople[:0]
 		}
 	}
 	holders := map[string]int{}
@@ -485,7 +514,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = append(encoded, '\n')
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", recipientPreference)
+			w.Header().Set("Preference-Applied", RecipientPreference)
 		}
 	}
 	w.WriteHeader(status)
@@ -542,7 +571,7 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case shapedComment, model.Comment:
+	case shapedComment, model.Comment, replayedComment:
 		kind = "comment.created"
 	case shapedMessage, model.Message:
 		kind = "message.created"

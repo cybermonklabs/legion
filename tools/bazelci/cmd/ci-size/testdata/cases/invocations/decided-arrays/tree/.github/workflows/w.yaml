@@ -1,8 +1,0 @@
-on: pull_request
-jobs:
-  live:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Live tests
-        run: scripts/live.sh ./core ./seed
-        working-directory: mod

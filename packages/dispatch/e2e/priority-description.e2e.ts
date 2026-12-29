@@ -1,13 +1,4 @@
-/** A priority's description against the real stack: what only a server can say about it. A
- *  priority with no description draws its box at the empty editor's height on its page and in
- *  the open row of the priorities table, so nothing under it moves when the editor is built; a
- *  reference drawn from the read of the priorities (`description_references`) is drawn again as
- *  its target now is when the target changes under an open page, with no reload; and the
- *  priorities table's closed rows draw their excerpts' titles from that read, reading none of the
- *  records the descriptions cite. Its stubbed counterpart, `priority-description.stub.e2e.ts`,
- *  holds the page's first row still while a description with references is built.
- *
- *  @stack real the empty description is the server's own text, the delete and the rename are the
+/** @stack real the empty description is the server's own text, the delete and the rename are the
  *  server's writes and reach the open page as its events over the live socket and the reads they
  *  move, and the titles a closed row draws are what the server's read of the priorities answers,
  *  counted against every request the page sends */

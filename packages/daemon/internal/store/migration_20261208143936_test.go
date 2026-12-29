@@ -95,6 +95,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 		t.Fatalf("control: the kept start %v decodes as the release before reads it, want it refused for its start commit", kept)
 	}
 
+	restorePositionalStorage(t, store)
 	for run := 1; run <= 2; run++ {
 		exec(wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 		for _, column := range []string{"start_commit", "end_commit"} {
@@ -126,8 +127,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 			[]byte(kept[0]), "startCommit")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want step commits and retained task history", applied, err)
 	}
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
 		t.Fatalf("after the roll forward the start reads as %s, want %s", got, want)
@@ -145,7 +146,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	all = slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version > workerEventsFenceVersion
+		return migration.Version > workerEventsFenceVersion && migration.Version != obsoleteHoldsVersion &&
+			migration.Version != obligationTimersRemovedVersion
 	})
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 	if len(mains) != len(all)-len(notOnMainVersions) {
@@ -204,8 +206,10 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("%s, the run of %+v names the commits %q and %q, want %q and %q", when, place, gotStart, gotEnd, start, end)
 		}
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the upgrade", testing3, testStart, testEnd)
 	readsCommits("after the upgrade", reviewing4, reviewStart, "")
+	restorePositionalStorage(t, store)
 
 	const folded = `select concat_ws(' ', place, starts, agent, run, quote_literal(start_commit), quote_literal(end_commit))
 		from step_starts where issue = 'LEGION-208' order by place`
@@ -213,12 +217,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
+	timersRemovedWayBack := wayBackOf(t, obligationTimersRemovedVersion, "the release that removes the obligation timers")
 	workerEventsFenceWayBack := wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease)
 	blockerMergeWayBack := wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges")
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack,
+		execAll(t, store, timersRemovedWayBack, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease), workerEventsFenceWayBack, blockerMergeWayBack,
+			sharedReturnReportsFenceWayBack, fenceWayBack,
 			wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
 			wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
 			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
@@ -236,10 +242,13 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
 		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
+	restorePositionalStorage(t, store)
 
-	execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
+	execAll(t, store, timersRemovedWayBack, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease), workerEventsFenceWayBack, blockerMergeWayBack,
+		sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
@@ -256,6 +265,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the full roll forward", testing3, "", "")
 	readsCommits("after the full roll forward", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {

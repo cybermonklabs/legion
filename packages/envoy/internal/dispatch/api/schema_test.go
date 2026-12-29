@@ -62,6 +62,29 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
+	wantNames := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role", "component", "conclusion"}
+	if served.Version != 25 || !slices.Equal(names, wantNames) {
+		t.Fatalf("schema = version %d, types %v; want version 25 and types %v", served.Version, names, wantNames)
+	}
+	for _, row := range []struct {
+		block, name string
+		kind        pmdoc.BlockAttributeKind
+		choices     []string
+		reads       int
+		creates     int
+	}{
+		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 23, 26},
+		{"check", "statement", pmdoc.BlockAttributeString, nil, 23, 26},
+		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 23, 26},
+		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 25},
+		{"plan_task", "role", pmdoc.BlockAttributeString, nil, 25, 25},
+	} {
+		typ := served.Types[slices.Index(names, row.block)]
+		attr, declared := typ.Attributes.Lookup(row.name)
+		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != row.reads || attr.CreatableSince != row.creates {
+			t.Errorf("%s.%s = %+v, want %s %v, readable from %d and creatable from %d", row.block, row.name, attr, row.kind, row.choices, row.reads, row.creates)
+		}
+	}
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {
 		types[typ.Name] = typ.Attributes

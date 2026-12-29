@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
@@ -24,7 +24,9 @@ export interface AskCardMenu {
   readonly asksBack: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
 }
 
@@ -94,7 +96,7 @@ export function useAskCardMenu({
       return;
     }
     if (keyTarget !== null && root?.contains(keyTarget) === true) {
-      armHeldControl(keyTarget);
+      armAcceptedPress(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
       setKeyPress(null);
@@ -156,9 +158,12 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewrite:
+            isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
           rewriteWithInstructions:
-            isApproval || !isOpen ? undefined : rewriting.startWithInstructions,
+            isApproval || !isOpen
+              ? undefined
+              : () => rewriting.startWithInstructions(document.activeElement),
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },

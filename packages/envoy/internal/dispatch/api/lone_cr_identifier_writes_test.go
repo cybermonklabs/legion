@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,16 +162,13 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
-// session id outside a session route's grammar; deploys and markers keep their stored bytes.
-// Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	live := true
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
-	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
+	options := architectureAppOptions(t, deliverySettingsGitHub())
 	options.envoyURL, options.files, options.relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := newTestServer(t, options)
 	projects := 0
@@ -247,72 +243,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
-			groupPath := prefix + "/session-groups"
-			if prefix == "/api/v1" {
-				groupPath = prefix + "/delivery/session-groups"
-			}
-			for _, field := range []string{"name", "sessions"} {
-				t.Run("create group "+field, func(t *testing.T) {
-					testcleanup.Add(t, func() {
-						if t.Failed() {
-							seedExec(t, database, "groups left by a failed write", `delete from delivery_session_groups`)
-						}
-					})
-					for _, sent := range identifierForms("crew-plain") {
-						name, session := "Crew "+uuid.NewString(), "session-"+uuid.NewString()
-						if field == "name" {
-							name = sent
-						} else {
-							session = sent
-						}
-						response := dispatchRequest(t, handler, http.MethodPost, groupPath, map[string]any{"name": name, "sessions": []string{session}}, "alice")
-						id := idOf(t, wantStatus(t, "create group", response, http.StatusCreated))
-						if got := stored(t, "the group", `select name from delivery_session_groups where id = $1::uuid`, id); got != strings.TrimSpace(name) {
-							t.Errorf("name = %q, want %q", got, strings.TrimSpace(name))
-						}
-						if got := stored(t, "the member", `select session_id from delivery_session_group_members where group_id = $1::uuid`, id); got != strings.TrimSpace(session) {
-							t.Errorf("session = %q, want %q", got, strings.TrimSpace(session))
-						}
-						wantStatus(t, "remove the group", dispatchRequest(t, handler, http.MethodDelete, groupPath+"/"+id, nil, "alice"), http.StatusNoContent)
-					}
-				})
-			}
-			for _, field := range []string{"name", "add", "remove"} {
-				t.Run("update group "+field, func(t *testing.T) {
-					testcleanup.Add(t, func() {
-						if t.Failed() {
-							seedExec(t, database, "groups left by a failed write", `delete from delivery_session_groups`)
-						}
-					})
-					for _, sent := range identifierForms("crew-edited") {
-						member, kept := "session-"+uuid.NewString(), "kept-"+uuid.NewString()
-						if field == "remove" {
-							member = strings.TrimSpace(sent)
-						}
-						id := idOf(t, wantStatus(t, "create group", dispatchRequest(t, handler, http.MethodPost, groupPath, map[string]any{"name": "Crew " + uuid.NewString(), "sessions": []string{member, kept}}, "alice"), http.StatusCreated))
-						var value any = sent
-						if field != "name" {
-							value = []string{sent}
-						}
-						response := dispatchRequest(t, handler, http.MethodPatch, groupPath+"/"+id, map[string]any{field: value}, "alice")
-						wantStatus(t, "update group", response, http.StatusOK)
-						if field == "name" {
-							if got := stored(t, "the renamed group", `select name from delivery_session_groups where id = $1::uuid`, id); got != strings.TrimSpace(sent) {
-								t.Errorf("name = %q, want trim of %q", got, sent)
-							}
-						} else {
-							want := int64(1)
-							if field == "remove" {
-								want = 0
-							}
-							if n := countRows(t, database, `select count(*) from delivery_session_group_members where group_id = $1::uuid and session_id = $2`, id, strings.TrimSpace(sent)); n != want {
-								t.Errorf("members under trim of %q = %d, want %d", sent, n, want)
-							}
-						}
-						wantStatus(t, "remove the group", dispatchRequest(t, handler, http.MethodDelete, groupPath+"/"+id, nil, "alice"), http.StatusNoContent)
-					}
-				})
-			}
 			for _, field := range []string{"url", "config_fingerprint"} {
 				t.Run("deploy "+field, func(t *testing.T) {
 					for _, sent := range identifierForms("external-resource") {
@@ -327,7 +257,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				})
 			}
-			texts := map[string]string{"deploy_workflow_path": "deploy.yaml", "pr_checks_workflow_path": "checks.yaml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
 			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
 			for _, values := range []map[string]string{texts, lists} {
 				for field, value := range values {
@@ -346,6 +276,10 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 								body[field] = sent
 							}
 							response := dispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
+							if strings.HasSuffix(field, "_workflow_path") && sent != value {
+								wantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+								continue
+							}
 							wantStatus(t, "delivery settings", response, http.StatusOK)
 							want := sent
 							if field == "production_job_names" || strings.HasSuffix(field, "_name") {
@@ -397,72 +331,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				}
 				if got := stored(t, "the event marker", `select payload->'state'->'dismissed'->>0 from events where type = 'user_state.updated' and project_key = $1 order by id desc limit 1`, strings.Split(key, "-")[0]); got != sent {
 					t.Errorf("event marker = %q, want %q", got, sent)
-				}
-			}
-		})
-	}
-}
-
-func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	t.Parallel()
-	stream := agentstream.NewMemory()
-	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
-	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url, relay: true})
-	handler, database := rig.handler, rig.database
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix+" turn_id", func(t *testing.T) {
-			for _, sent := range identifierForms("turn-plain") {
-				message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
-				setStopped(t, stream, interruptTestSession, message.ID)
-				response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: sent}, "alice")
-				wantStatus(t, "interrupt", response, http.StatusOK)
-				if got := storedText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
-					t.Errorf("turn = %q, want %q", got, sent)
-				}
-			}
-		})
-		t.Run(prefix+" artifact_id", func(t *testing.T) {
-			project := map[string]string{"/api/v1": "CGA", "/api/v2": "CGB"}[prefix]
-			created := createInteractionIssue(t, handler, project, "A gate's identifiers", "A spec\n")
-			for _, sent := range identifierForms(created.PrimaryArtifactID) {
-				before := eventCount(t, database, created.Key)
-				gates := []map[string]any{{"step": model.GatedStepSpec, "artifact_id": sent}}
-				var response *httptest.ResponseRecorder
-				if prefix == "/api/v1" {
-					response = publishDesignGatesResponse(t, handler, created.Key, map[string]any{"gates": gates, "actor": sessionActor()})
-				} else {
-					response = dispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}, "alice")
-				}
-				wantStatus(t, "publish gate", response, http.StatusOK)
-				if got := storedText(t, database, "the gate's document", `select artifact_id from design_gates where issue = $1 and step = $2`, created.Key, model.GatedStepSpec); got != sent {
-					t.Errorf("artifact_id = %q, want %q", got, sent)
-				}
-				if eventCount(t, database, created.Key) != before {
-					t.Fatal("a gate publish appended an event")
-				}
-			}
-		})
-		t.Run(prefix+" controller session", func(t *testing.T) {
-			project := map[string]string{"/api/v1": brokerTestProject, "/api/v2": otherControllerProject}[prefix]
-			for index, sent := range identifierForms("controller-plain") {
-				before := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project)
-				events := rig.controllerChanges(t, project)
-				response := rig.send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
-				want := sent + "|" + sent
-				if strings.TrimSpace(sent) != sent {
-					expectRefusal(t, "the existing controller trim check", response, http.StatusBadRequest, "INVALID_PROJECT")
-					want = before
-					if rig.controllerChanges(t, project) != events {
-						t.Fatal("an invalid controller appended an event")
-					}
-				} else {
-					wantStatus(t, "controller", response, http.StatusOK)
-					if got := storedText(t, database, "the controller event", `select payload->>'session' from events where project_key = $1 and type = 'project.controller_changed' order by id desc limit 1`, project); got != sent {
-						t.Errorf("event session = %q, want %q", got, sent)
-					}
-				}
-				if got := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project); got != want {
-					t.Errorf("controller = %q, want %q", got, want)
 				}
 			}
 		})

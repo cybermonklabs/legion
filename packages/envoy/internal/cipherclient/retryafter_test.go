@@ -335,11 +335,10 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 func TestAnAirlockPlaceholderWaitsOutA503sRetryAfter(t *testing.T) {
 	t.Parallel()
 	outage := keySetOutage(t)
-	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	clock := &waitingClock{now: outageStart, stop: context.Background()}
-	broker := newOutageBroker(t, clock, firstOnly(&outage), func(int) map[string]any { return c8Answer(held) })
+	broker := newOutageBroker(t, clock, firstOnly(&outage), func(int) map[string]any { return c8Answer(resultPlaceholder) })
 	grant, err := outageClient(t, broker, clock, nil).AirlockPlaceholder(t.Context())
-	if err != nil || grant == nil || grant.Placeholder != held {
+	if err != nil || grant == nil || grant.Placeholder != resultPlaceholder {
 		t.Fatalf("AirlockPlaceholder through a 503 asking for 5 s = %+v, %v; want the placeholder of the trade after the wait", grant, err)
 	}
 	if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {

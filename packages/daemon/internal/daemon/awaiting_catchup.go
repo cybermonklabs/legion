@@ -106,7 +106,7 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 				continue
 			}
 			root := catchUpRoot{issue: issue, mirrored: map[string]bool{}}
-			for _, step := range record.DesignSteps {
+			for _, step := range record.DesignSteps() {
 				if gate, ok := gates[issue.Key].Rows[step]; ok {
 					root.gates = append(root.gates, gate)
 				}
@@ -165,10 +165,6 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 
 func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Context) error {
 	return catchUpAttemptOf(parent, w.catchUpAwaiting)
-}
-
-func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
-	return catchUpAttemptOf(parent, w.catchUpCheckStates)
 }
 
 func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) error) func(context.Context) error {

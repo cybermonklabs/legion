@@ -10,17 +10,17 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
-	if !reviewround.IsHead(commit) {
+	format, ok := reviewFormatOf(commit)
+	if !ok {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
 	}
-	store, err := openReviewRead(ctx, start, git, dir)
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +36,7 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 			return nil, err
 		}
 		part, rest, more := strings.Cut(name, "/")
-		mode, oid, err := reviewTreeEntry(data, part)
+		mode, oid, err := reviewTreeEntry(data, part, store.format)
 		if err != nil {
 			return nil, fmt.Errorf("review path component %q in tree %s: %w", part, tree, err)
 		}
@@ -54,10 +54,11 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 }
 
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
-	if !reviewround.IsHead(commit) {
+	format, ok := reviewFormatOf(commit)
+	if !ok {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
-	store, err := openReviewRead(ctx, start, git, dir)
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return nil, err
 	}
@@ -67,12 +68,12 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	if err != nil {
 		return nil, err
 	}
-	if err := store.importTree(ctx, root); err != nil {
+	if err := store.readReviewTrees(ctx, []string{root}, true); err != nil {
 		return nil, err
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
+	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
 	if errors.Is(err, errCommandStdoutTooLarge) {
-		return nil, reviewTooLarge("the rendered listing's bytes", reviewLimits.patchBytes, "bytes")
+		return nil, reviewTooLarge("the rendered listing's bytes", store.limits.patchBytes, "bytes")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list the verified tree: %w", err)
@@ -80,11 +81,14 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	return result.stdoutBytes, nil
 }
 
-func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
-	level, walked := []string{root}, map[string]bool{root: true}
-	for len(level) != 0 {
+func (store *reviewObjectStore) readReviewTrees(ctx context.Context, roots []string, write bool) error {
+	walked := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		walked[root] = true
+	}
+	for level := roots; len(level) != 0; {
 		var next []string
-		if err := store.readEach(ctx, "tree", level, true, func(i int, data []byte) error {
+		if err := store.readEach(ctx, "tree", level, write, func(i int, data []byte) error {
 			entries, err := store.parseTree(level[i], data)
 			for _, entry := range entries {
 				if entry.mode == reviewTreeMode && !walked[entry.oid] {
@@ -108,7 +112,7 @@ func (store *reviewObjectStore) rootTree(ctx context.Context, head string) (stri
 	}
 	line, _, _ := bytes.Cut(commit, []byte{'\n'})
 	root, ok := bytes.CutPrefix(line, []byte("tree "))
-	if !ok || !reviewround.IsHead(string(root)) {
+	if !ok || !store.format.valid(string(root)) {
 		return "", fmt.Errorf("review commit %s has no valid root tree", head)
 	}
 	return string(root), nil
@@ -128,8 +132,8 @@ func isReviewFileMode(mode string) bool {
 	return false
 }
 
-func nextReviewEntry(tree []byte) (path, mode, oid, rest []byte, err error) {
-	const objectIDBytes = 20
+func nextReviewEntry(tree []byte, format reviewFormat) (path, mode, oid, rest []byte, err error) {
+	objectIDBytes := format.bytes
 	header, rest, ok := bytes.Cut(tree, []byte{0})
 	if !ok || len(rest) < objectIDBytes {
 		return nil, nil, nil, nil, fmt.Errorf("truncated Git tree entry")
@@ -141,9 +145,9 @@ func nextReviewEntry(tree []byte) (path, mode, oid, rest []byte, err error) {
 	return path, mode, rest[:objectIDBytes], rest[objectIDBytes:], nil
 }
 
-func reviewTreeEntry(tree []byte, name string) (mode, oid string, err error) {
+func reviewTreeEntry(tree []byte, name string, format reviewFormat) (mode, oid string, err error) {
 	for len(tree) > 0 {
-		path, mode, oid, rest, err := nextReviewEntry(tree)
+		path, mode, oid, rest, err := nextReviewEntry(tree, format)
 		if err != nil {
 			return "", "", err
 		}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Tests that explain a statement again with `ExplainBuffered` or `ExplainAfter` no longer fail because the machine is slow: that replay runs without the database's 30-second statement limit. The merge window's 30-second verdict test allows a push to be judged three times, once for each input that a correct product can see. A new test requires that a journal row of an input that the window has already judged is decided without another judgement.
+custom:
+  Issue: mergewindow-verdict-replay-limit

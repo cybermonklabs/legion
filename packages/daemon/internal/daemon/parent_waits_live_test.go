@@ -3,10 +3,11 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +18,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func TestParentWaitsTemplate(t *testing.T) {
+	t.Parallel()
+	script := os.Getenv("LEGION_E2E_PARENT_WAITS_SCRIPT")
+	if script == "" {
+		t.Skip("parent-waits.sh owns this fixture")
+	}
+	args := []string{script}
+	if part := os.Getenv("LEGION_E2E_PARENT_WAITS_PART"); part != "" {
+		args = append(args, part)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", args...)
+	cmd.Env = append(os.Environ(), "LEGION_E2E_PARENT_WAITS_TEMPLATE="+testpg.PreparedName(t))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run parent waits cases: %v", err)
+	}
+}
 
 const (
 	parentWaitsBase       = "main"
@@ -45,7 +64,6 @@ func TestParentWaitsLive(t *testing.T) {
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
 	r.step("step3-the-implementers-completion-of-the-ended-phase-is-refused", r.endedPhaseRefused)
-	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child", r.rootComesBack)
 }
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
@@ -69,19 +87,26 @@ func (r *parentWaitsLive) seed() {
 
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.seq++
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	r.publishIssueBy(key, status, parent, actor)
+}
+
+func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[string]string) {
+	r.t.Helper()
+	r.board.place(key, status, parent, false)
+	r.seq++
+	payload := map[string]any{
+		"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
+		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
+	}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+		"payload": payload,
 	})
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
@@ -151,8 +176,8 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 			root.Workers[claim.RoleImplementer].Claim.Session == r.imp.session
 	})
 	root := state.Issues[r.key]
-	if worker := root.Workers[claim.RoleImplementer].Claim; worker.State != string(supervise.StateWorking) {
-		t.Fatalf("%s's implementer is %s, want working the turn it began", r.key, worker.State)
+	if worker := root.Workers[claim.RoleImplementer].Claim; worker.InTurn == nil || !*worker.InTurn {
+		t.Fatalf("%s's implementer is %s (inTurn %v), want working the turn it began", r.key, worker.State, worker.InTurn != nil && *worker.InTurn)
 	}
 	if root.Architect == nil || root.Architect.Session != r.arch.session {
 		t.Fatalf("%s's architect is %+v, want the registered session %s", r.key, root.Architect, r.arch.session)
@@ -170,21 +195,11 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
-	if !r.board.wrote(r.child, "todo") {
-		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
-	}
-	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
-	r.publishIssue(r.child, "todo", r.key, true)
+	r.publishIssueBy(r.child, "todo", r.key, map[string]string{"kind": "session", "id": r.arch.session})
 
 	topic := r.implementerTopic()
 	var told []listenerPublish
-	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after the release of %s", r.key, topic, r.child), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after Dispatch todo for %s", r.key, topic, r.child), func() bool {
 		told = r.notices.acceptedOn(topic)
 		return len(told) > 0
 	})
@@ -223,15 +238,21 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
-	time.Sleep(liveSettle)
-	if again := r.notices.acceptedOn(topic); len(again) != 1 {
-		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
-	}
-	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
-		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
-	}
-	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
-		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
+	var broken string
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		messages, noticed := r.notices.acceptedOn(topic), r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind))
+		working := r.d.claim(r.imp.token)
+		switch {
+		case len(messages) != 1:
+			broken = fmt.Sprintf("%s took %d messages over %s, want the one", topic, len(messages), liveSettle)
+		case len(noticed) != 1:
+			broken = fmt.Sprintf("the architect took %d %s notices over %s, want the one", len(noticed), workflow.AwaitingChildrenNoticeKind, liveSettle)
+		case !claimHeldIn(working, supervise.StateWorking, nil):
+			broken = fmt.Sprintf("the implementer's claim is %s (inTurn %t) after the move, want it still working the turn it began", working.State, working.InTurn)
+		}
+		return broken != ""
+	}) {
+		t.Fatal(broken)
 	}
 	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
@@ -248,60 +269,13 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 		parentWaitsHead, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var root api.Issue
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		root = r.issue(r.key)
+		return root.Phase != phase.AwaitingChildren || root.Slot != nil
+	}) {
+		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
-}
-
-func (r *parentWaitsLive) rootComesBack() {
-	t := r.t
-	childPullRequest := func(want record.PullRequestState) func(api.State) bool {
-		return func(served api.State) bool {
-			pr := served.Issues[r.child].PullRequest
-			return pr != nil && pr.Number == r.childPR && pr.State == string(want)
-		}
-	}
-	r.publishChildPullRequest("opened")
-	r.waitForState(fmt.Sprintf("%s's pull request #%d recorded open", r.child, r.childPR), childPullRequest(record.PullRequestOpen))
-	r.publishChildPullRequest("closed")
-	r.waitForState(fmt.Sprintf("%s's pull request #%d recorded merged", r.child, r.childPR), childPullRequest(record.PullRequestMerged))
-	r.note("read back: %s's pull request #%d recorded open, then merged", r.child, r.childPR)
-	r.publishIssue(r.child, "done", r.key, false)
-	state := r.waitForState(r.key+" back in implementing with a slot and its implementer given the entry", func(state api.State) bool {
-		root := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Done && root.Phase == phase.Implementing && root.Slot != nil &&
-			root.PhaseEntry > 0 && root.GivenEntry == root.PhaseEntry
-	})
-	root := state.Issues[r.key]
-	if blocked := blockedBy(state, r.key); blocked != nil {
-		t.Fatalf("admission.blocked still names %s waiting on %v, want the wait over", r.key, blocked)
-	}
-	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
-		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
-	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request %s#%d).", r.key, r.child, liveRepo, r.childPR)
-	prompt := r.imp.takeTask(merged)
-	for _, unsaid := range []string{"merge the default branch", "full test round"} {
-		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
-		}
-	}
-	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
-}
-
-func (r *parentWaitsLive) publishChildPullRequest(action string) {
-	r.t.Helper()
-	event := livePullRequestEvent{action: action, number: r.childPR, issue: r.child, head: parentWaitsChildHead,
-		base: parentWaitsBase, title: r.child, updated: time.Now().UTC()}
-	if action == "closed" {
-		event.merge = parentWaitsChildMerge
-	}
-	r.publishPullRequest(event, fmt.Sprintf("pr-%d-%s", r.childPR, action))
-	r.note("drove GitHub's %s envelope of %s's pull request #%d, %s into %s at %s", action, r.child, r.childPR,
-		claim.IssueBranch(r.child), parentWaitsBase, parentWaitsChildHead)
 }

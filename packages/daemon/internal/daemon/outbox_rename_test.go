@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -153,37 +151,6 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 			launch, err := w.identityAs(context.Background(), appauth.Implement, claim.RoleImplementer, recorded)
 			if err != nil || launch != want {
 				t.Fatalf("the identity of a launch on %s = %+v, %v; want %+v", recorded, launch, err, want)
-			}
-		})
-	}
-}
-
-func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes(t *testing.T) {
-	t.Parallel()
-	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
-	for _, tc := range transferStates {
-		t.Run(tc.name, func(t *testing.T) {
-			github := newRenameGitHub(t, func(r *http.Request, _ string) string {
-				if r.Method == http.MethodGet {
-					return `{"object":{"sha":"` + branchBaseCommit + `","type":"commit"}}`
-				}
-				return `{}`
-			})
-			runner := renameOutbox(t, nil, record.NewStore(), github.url, tc.served, tc.renames)
-
-			if err := runner.createBranch(context.Background(), issue); err != nil {
-				t.Fatalf("create the branch of %s: %v", issue.Key, err)
-			}
-
-			github.assertAddressed(t, appauth.Implement, tc.want)
-			bearer := "Bearer implement-app-token-for-" + ghrepo.MustParse(tc.want).Owner()
-			want := []string{
-				"GET /repos/" + tc.want + "/git/ref/heads/main " + bearer,
-				"POST /repos/" + tc.want + "/git/refs " + bearer,
-			}
-			if got := github.requests(); !slices.Equal(got, want) {
-				t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 		})
 	}

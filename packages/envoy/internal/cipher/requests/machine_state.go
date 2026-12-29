@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -474,9 +474,10 @@ type Machine struct {
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
 	ScopeTokenReleases *metrics.Counter
 	// ScopeTokenCheck asks GitHub whether a scope's token it refused still works
-	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
-	// the token ended. nil drops none.
-	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
+	// (secrets.GitHubApp.TokenLive), naming the installation it was minted on, 0 where it names
+	// none: ScopeTokenRefused drops the token only once it answers that the token ended. nil drops
+	// none.
+	ScopeTokenCheck func(ctx context.Context, token string, installationID int64) (live bool, err error)
 	// ScopeTokenChecks counts each ScopeTokenCheck call by its result (NewScopeTokenChecks). nil
 	// counts nothing.
 	ScopeTokenChecks *metrics.Counter

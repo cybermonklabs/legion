@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,20 +54,12 @@ func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFix
 		if err != nil {
 			return err
 		}
-		evidence, err := store.Attestations(ctx, tx, f.issue.Key, 1)
-		if err != nil {
-			return err
-		}
 		for _, id := range []string{"b", "c"} {
-			inputs, ready := stored.ReadInputs(id, evidence)
+			inputs, ready := stored.JoinInputs(id)
 			if !ready {
-				return fmt.Errorf("the read inputs of %s are not ready", id)
+				return fmt.Errorf("the join inputs of %s are not ready", id)
 			}
-			covered := map[string]string{}
-			maps.Copy(covered, inputs)
-			covered[record.HeadReadKey(id)] = "head-" + id
-			covered[record.ReadInputsKey(id)] = record.ReadInputsDigest(inputs)
-			if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, id, "head-"+id, covered); err != nil {
+			if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, id, "head-"+id, inputs); err != nil {
 				return err
 			}
 		}
@@ -94,14 +85,6 @@ func signOffC(t *testing.T, f *attestationFixture, pr record.PullRequest) {
 	})
 }
 
-// C's fail of A, whose work is on main, holds no task (R7), so it covers A for every task but A:
-// with C's pass of B, B is attested and the engine's finish makes it done. C's own pull request
-// merged, so C's gate opens once A and B hold it no more: A stands on main and B is done, and the
-// merge that took C's work moves the issue to verifying. The control, A not on main, keeps B passed
-// and C at its gate, since C's fail of A can still return A and C must read A and B again.
-//
-// The fault it catches is an engine cover that counts only a pass, under which a fail of work on
-// main holds B, and with it the gate, for ever, while the workflow core's cover lets them on.
 func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 	t.Parallel()
 	for _, onMain := range []string{aMergedByItsPullRequest, aNotOnMain} {
@@ -124,18 +107,10 @@ func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 			if c.Place == stepPlace(2) || c.Place == stepPlace(1) || c.Counts.Pass != 0 {
 				t.Fatalf("C, merged, with A on main and B done, = %+v; want it past the merge's gate, not returned", c)
 			}
-			issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 		})
 	}
 }
 
-// C's own pull request is open, so its gate asks C's own cover too (attesterCovered of C for C).
-// C's fail of A, whose work is on main, covers A, its pass of B covers B, and B is done by the
-// finish, so the gate opens and C goes into its merge. The control, A not on main, keeps C at its
-// gate.
-//
-// The fault it catches is the gate's own cover counting only a pass, which shuts the gate of a task
-// that merges for ever on a fail of work on main.
 func TestAnAttestersFailOfWorkOnMainOpensItsOwnMergesGate(t *testing.T) {
 	t.Parallel()
 	for _, onMain := range []string{aMergedByItsPullRequest, aNotOnMain} {

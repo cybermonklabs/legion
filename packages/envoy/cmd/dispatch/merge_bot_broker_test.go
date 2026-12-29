@@ -153,11 +153,11 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 			return err
 		}},
 		{"merge a unit that changes no workflow", "PUT /repos/" + brokerBotRepo + "/pulls/7/merge", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
-			_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, false)
+			_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 			return err
 		}},
 		{"merge a unit that changes a workflow", "PUT /repos/" + brokerBotRepo + "/pulls/7/merge", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func() error {
-			_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, true)
+			_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", true)
 			return err
 		}},
 		{"merge a stack that changes no workflow", "PUT /repos/" + brokerBotRepo + "/pulls/8/merge-async", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
@@ -249,7 +249,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	}
 	writes := func(w mergebot.LandWrites) []error {
 		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
-		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, false)
+		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 		_, stacked := w.MergeStack(t.Context(), brokerBotRepo, 8, head, true)
 		_, read := w.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
 		return []error{posted, merged, stacked, read}
@@ -301,7 +301,7 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModePrint} {
+	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
@@ -335,7 +335,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
@@ -459,7 +459,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 				return err
 			}},
 			{"squash merge", true, func() error {
-				_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, false)
+				_, err := bot.Writes.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 				return err
 			}},
 			{"stack merge", true, func() error {

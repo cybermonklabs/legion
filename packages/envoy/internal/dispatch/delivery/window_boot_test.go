@@ -11,16 +11,18 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func publishWindowBody(t *testing.T, natsClient *bus.Client, kind, event string, body map[string]any) uint64 {
+func publishWindowBody(t *testing.T, natsClient *envoybustest.Client, kind, event string, body map[string]any) uint64 {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -104,7 +106,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			stop()
 
 			if row.lose {
-				if err := observer.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+				if err := observer.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 					t.Fatalf("delete the durable while no intake runs: %v", err)
 				}
 			}
@@ -174,25 +176,21 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 		t.Fatalf("hold the window's writes: %v", err)
 	}
 	start()
-	if !windowWaitFor(t, "the durable to hold four deliveries outstanding", func() bool {
-		info, err := observer.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	testwait.Eventually(t, "the durable to hold four deliveries outstanding", func() bool {
+		info, err := observer.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == 4
-	}) {
-		t.Fatalf("the durable never held four deliveries outstanding while the window's writes waited")
-	}
+	})
 	if got := windowGapsRecorded(t, ctx, pool); got != 0 {
 		t.Fatalf("control: %d gaps recorded before the purge, want none", got)
 	}
-	if err := observer.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.8"}); err != nil {
+	if err := observer.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.8"}); err != nil {
 		t.Fatalf("purge #8's events: %v", err)
 	}
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, observer)
-	if !windowWaitFor(t, "the purge's gap", func() bool { return windowGapsRecorded(t, ctx, pool) == 1 }) {
-		t.Fatalf("%d gaps recorded after the purge, want one", windowGapsRecorded(t, ctx, pool))
-	}
+	testwait.Eventually(t, "the purge's gap", func() bool { return windowGapsRecorded(t, ctx, pool) == 1 })
 	if got := windowFactsCounts(t, ctx, pool, 7); got != "head=head-9 files=1 +1 -0" {
 		t.Errorf("#7's facts after the purge = %s, want its last synchronize's head-9", got)
 	}
@@ -232,7 +230,7 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 
 	publishWindowBody(t, observer, "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
 	awaitAcknowledged(t, observer)
-	other, err := observer.JS().Publish(bus.DispatchTopicPrefix+"window.probe", []byte(`{}`))
+	other, err := observer.JS().Publish(envoybustest.DispatchTopicPrefix+"window.probe", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("publish a message of another lane: %v", err)
 	}
@@ -257,18 +255,3 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 			stamped, cold, consumer)
 	}
 }
-
-func windowWaitFor(t *testing.T, what string, holds func() bool) bool {
-	t.Helper()
-	deadline := time.Now().Add(windowTestWait)
-	for !holds() {
-		if time.Now().After(deadline) {
-			t.Logf("gave up waiting %s for %s", windowTestWait, what)
-			return false
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return true
-}
-
-const windowTestWait = 30 * time.Second

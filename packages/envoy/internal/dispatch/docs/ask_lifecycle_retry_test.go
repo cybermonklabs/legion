@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,10 +28,15 @@ func stopSettlementShort(service *Service, room string, stop func() bool) {
 
 func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string) {
 	t.Helper()
+	return newSettleRetryServiceWithin(t, fake, 0)
+}
+
+func newSettleRetryServiceWithin(t *testing.T, fake *clocktest.Fake, budget time.Duration) (*Service, string) {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
-	deps.Settle, deps.Clock = time.Hour, fake
+	deps.Settle, deps.Clock, deps.IssueSettleBudget = time.Hour, fake, budget
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
 	service.compactions.pause(context.Background())
@@ -128,5 +135,76 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 	}
 	if count := asksOn(t, service, artifactID); count != 0 {
 		t.Fatalf("a settlement that never landed indexed %d asks", count)
+	}
+}
+
+// The budget for the whole issue ends the retries before issueSettleAttempts does: an attempt that
+// stops short with the service's clock 1 ns short of the budget past the call's start is
+// followed by a pause cut to that last nanosecond, and once the clock reaches the budget's end no
+// third attempt starts. The test moves the clock past the first pause alone, then to that last
+// nanosecond from the second attempt's own warm, on the settling goroutine, before the attempt
+// reads the clock for its pause and with nothing armed on it: a move past the first pause to that
+// moment would leave the woken attempt free to read the pause's deadline instead
+// (clocktest's channel timers). It reads each pause from what is armed once its attempt has run.
+// The budget is issueSettleBudget, or Deps.IssueSettleBudget where that is set.
+func TestSettlingAnIssuesDocumentsStartsNoRetryOnceItsBudgetIsSpent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		set, budget time.Duration
+	}{
+		{"production's budget", 0, issueSettleBudget},
+		{"a budget of a minute", time.Minute, time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoRetryPastTheBudget(t, row.set, row.budget)
+		})
+	}
+}
+
+func requireNoRetryPastTheBudget(t *testing.T, set, budget time.Duration) {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	service, artifactID := newSettleRetryServiceWithin(t, fake, set)
+	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
+	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "stalled-session"}, freshBlock, withoutVersion)
+
+	end := fake.Now().Add(budget)
+	var attempts atomic.Int32
+	service.afterSettleWarm = func(room string) {
+		if room == artifactID && attempts.Add(1) == 2 {
+			fake.Set(end.Add(-time.Nanosecond))
+		}
+	}
+	stopSettlementShort(service, artifactID, func() bool { return true })
+	settled := settleInBackground(t, service)
+	awaitPauseAlone := func(attempt int32, due time.Time) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("the pause after attempt %d, and nothing else, to be armed on the service's clock at %v", attempt, due), func() ([]time.Time, bool) {
+			select {
+			case err := <-settled:
+				t.Fatalf("SettleIssueDocuments returned (%v) before its pause after attempt %d was armed", err, attempt)
+			default:
+			}
+			armed := fake.Armed()
+			return armed, attempts.Load() == attempt && len(armed) == 1 && armed[0].Equal(due)
+		})
+	}
+
+	awaitPauseAlone(1, fake.Now().Add(issueSettleRetryPause))
+	fake.Advance(issueSettleRetryPause)
+	awaitPauseAlone(2, end)
+	fake.Advance(time.Nanosecond)
+	err := testwait.Receive(t, "settling the issue's documents to give up once its budget was spent", settled)
+	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
+	if err == nil {
+		t.Fatal("settling a document whose settlement never lands succeeded")
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("the document's settlement ran %d times, want 2: no attempt starts once the budget is spent", got)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("settling the issue's documents returned leaving %v armed on the service's clock", armed)
 	}
 }

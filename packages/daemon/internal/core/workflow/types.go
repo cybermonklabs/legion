@@ -13,10 +13,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 const (
@@ -32,11 +32,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	TaskHeld TaskState = "held"
 )
 
 const (
@@ -63,7 +62,8 @@ type State struct {
 	Lingers     bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
-	Attests     bool
+	Attests     bool // The run records task attestations.
+	OwnerAlone  bool // The issue's recorded experiment assignment waives independence.
 	Evidence    []Attestation
 	Told        []Told
 	PullRequest PullRequest
@@ -83,7 +83,6 @@ type State struct {
 	ChildrenWaitedAt core.Time
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -93,7 +92,6 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
 
 	AwaitingPerson bool
@@ -119,12 +117,11 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo         string
-	Number       int64
-	Task         string
-	Branch       string
-	WorkingCopy  string
-	MergeForward MergeForward
+	Repo        string
+	Number      int64
+	Task        string
+	Branch      string
+	WorkingCopy string
 
 	Pushes             []Push
 	MergeState         string
@@ -144,34 +141,29 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID               string
-	Line             []LineStep
-	At               int64
-	State            TaskState
-	Pass             int64
-	OwnersRetro      bool
-	RetroHeldTold    []string
-	Needs            []string
-	PassedHead       string
-	JoinedHead       string
-	JoinedInputs     []Input
-	JoinAttempt      int64
-	Wait             string
-	JoinBlocked      bool
-	JoinUnqueued     bool
-	PullState        string
-	PullHead         string
-	PullMergeForward MergeForward
+	ID           string
+	Line         []LineStep
+	At           int64
+	State        TaskState
+	Pass         int64
+	OwnersRetro  bool
+	Needs        []string
+	PassedHead   string
+	JoinedHead   string
+	JoinedInputs []Input
+	JoinAttempt  int64
+	Wait         string
+	JoinBlocked  bool
+	JoinUnqueued bool
+	PullState    string
+	PullHead     string
 
 	AgentHeldByChildren bool
-	RetroHeldMovedBack  bool
 
-	PassedHeadOnMain  bool
-	ReadCompared      []Input
-	ReadComparedKnown bool
-	PullRepo          string
-	PullNumber        int64
-	Forward           Forward
+	PassedHeadOnMain bool
+	EndedUnmerged    bool
+	PullRepo         string
+	PullNumber       int64
 }
 
 type LineStep struct {
@@ -282,13 +274,10 @@ const (
 
 	EventAgentAvailable EventKind = "agent_available"
 	EventAwaitAgent     EventKind = "await_agent"
-	// EventSignOff is the owner's sign-off of the task SignOffTask names, "" for none (the engine's
-	// signOff): judged, and refused, as the engine's sign_off route and fact judge it, otherwise the
-	// acceptance's row completes and the settle's sign-off pass runs.
-	EventSignOff    EventKind = "sign_off"
-	EventBackward   EventKind = "backward"
-	EventRetry      EventKind = "retry"
-	EventWorkerLost EventKind = "worker_lost"
+	EventSignOff        EventKind = "sign_off"
+	EventBackward       EventKind = "backward"
+	EventRetry          EventKind = "retry"
+	EventWorkerLost     EventKind = "worker_lost"
 )
 
 type Event struct {
@@ -361,29 +350,27 @@ type WorkPoint struct {
 }
 
 type Report struct {
-	Key          string
-	Claim        string
-	Role         string
-	Task         string
-	Generation   int64
-	Serving      int64
-	ClaimHolds   string
-	Entry        int64
-	Commit       string
-	Verdict      string
-	Summary      string
-	ReturnTo     int64
-	FailedTasks  []string
-	Body         string
-	Record       string
-	Version      int64
-	Session      string
-	GitHubUnread bool
-	Rating       int64
-	Reason       string
-	OwnClaim     bool
-	Read         AttestationRead
-	Place        int64
+	Key         string
+	Claim       string
+	Role        string
+	Task        string
+	Generation  int64
+	Serving     int64
+	ClaimHolds  string
+	Entry       int64
+	Commit      string
+	Verdict     string
+	Summary     string
+	ReturnTo    int64
+	FailedTasks []string
+	Body        string
+	Record      string
+	Version     int64
+	Session     string
+	Rating      int64
+	Reason      string
+	OwnClaim    bool
+	Place       int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -406,7 +393,6 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
-// NewSignOff is the owner's sign-off of task, "" where the call names none.
 func NewSignOff(at core.Time, task string) Event {
 	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
 }
@@ -436,7 +422,6 @@ const EventPullRequest EventKind = "pull_request"
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Tells       bool
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -461,21 +446,20 @@ const (
 	EffectRoleMessage EffectKind = "role_message"
 )
 
-const EffectJudgeClose EffectKind = "judge_close"
-
 const EffectRound EffectKind = "round"
-
-const EffectReadMergeState EffectKind = "read_merge_state"
 
 const EffectTakeMerge EffectKind = "take_merge"
 
+const EffectEnterVerifying EffectKind = "enter_verifying"
+
+// EffectStartCarriedTask starts a step after its input revisions have been saved.
+// RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
+const EffectStartCarriedTask EffectKind = "start_carried_task"
+
 const EffectCarryDefects EffectKind = "carry_defects"
 
-// EffectRecordDefect records a failed step's finding about work already on main. The issue's next
-// change carries the defect because no return can take that work back.
 const EffectRecordDefect EffectKind = "record_defect"
 
-// Defect names the failed Task on main, the reporting Role and Head, and the finding's text (Why).
 type Defect struct {
 	Task string
 	Role string
@@ -498,17 +482,18 @@ type Effect struct {
 	Close     core.Close
 	Moot      core.Moot
 	Step      StepRecord
-	Read      PullRequestKey
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview
-	Inputs    ReadInputs
-	Join      Join
 	AgentWait AgentWaitIdentity
 
 	Message Message
-	Forward ReadForward
 	Defect  Defect
+
+	MergeEarly    bool   `json:",omitempty"`
+	CarriedTask   string `json:",omitempty"`
+	RestartFrom   Phase  `json:",omitempty"`
+	RestartReason string `json:",omitempty"`
 }
 
 const (
@@ -562,10 +547,9 @@ type Handoff struct {
 }
 
 const (
-	NoticePhaseFinished      = "phase-finished"
-	NoticePullRequestMissing = "pull-request-missing"
-	NoticeReviewStuck        = "review-stuck"
-	NoticeRestartsStopped    = "worker-restarts-stopped"
+	NoticePhaseFinished   = "phase-finished"
+	NoticeReviewStuck     = "review-stuck"
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 type Notice struct {

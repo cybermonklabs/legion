@@ -1,12 +1,12 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -16,44 +16,33 @@ const (
 	trClaim2  = "LEG-7/critic-2"
 	trHeadOne = "1111111111111111111111111111111111111111"
 	trHeadTwo = "2222222222222222222222222222222222222222"
+	// trHeadSHA256 is a head of a SHA-256 repository, 64 digits.
+	trHeadSHA256 = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
-func TestStepTechread(t *testing.T) {
+func TestStepReviewReports(t *testing.T) {
 	t.Parallel()
-	for _, c := range techreadSequences() {
+	for _, c := range reviewReportSequences() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := c.start
-			for i, st := range c.steps {
-				given := clone(s)
-				got, effects := Step(s, st.event)
-				if !reflect.DeepEqual(s, given) {
-					t.Fatalf("event %d (%s) changed the state Step was given; this case catches: %s", i+1, st.event.Kind, c.control)
-				}
-				if !reflect.DeepEqual(got, st.state) {
-					t.Errorf("after event %d (%s) the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.state), c.control)
-				}
-				if !reflect.DeepEqual(effects, st.effects) {
-					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
-				}
-				s = st.state
-			}
+			runSequence(t, c)
 		})
 	}
 }
 
-func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
+func TestIsHeadIsTheCommitIDRule(t *testing.T) {
 	t.Parallel()
 	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
-		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567"} {
-		if got, want := isHead(commit), reviewround.IsHead(commit); got != want {
-			t.Errorf("isHead(%q) = %v, reviewround.IsHead says %v", commit, got, want)
+		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567",
+		strings.Repeat("b2", 32), strings.Repeat("b", 63), strings.Repeat("b", 65), strings.Repeat("B", 64)} {
+		if got, want := isHead(commit), commitid.Valid(commit); got != want {
+			t.Errorf("isHead(%q) = %v, commitid.Valid says %v", commit, got, want)
 		}
 	}
 }
 
 func trPullRequest() PullRequest {
-	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
+	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, MergeState: "dirty", ConflictRead: "h2", ConflictingHead: "h2"}
 }
 
 func trConflicting() State {
@@ -72,14 +61,6 @@ func trReviewed(start State, last core.EffectID) State {
 		s.Owed = nil
 		s.LastEffect = last
 	})
-}
-
-func trDeferred() DeferredStuck {
-	return DeferredStuck{Repo: trRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-}
-
-func trRead(id core.EffectID) Effect {
-	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
 
 func trReviewStep() State {
@@ -126,19 +107,14 @@ func trTesterOwed(commit string, entry int64) []Effect {
 	}
 }
 
-func techreadSequences() []sequence {
-	mergeOwed := with(trConflicting(), func(s *State) {
-		s.PullRequest.MergeForward = MergeForward{Head: "h2", Role: Implementer, Phase: Reviewing}
-	})
-	outside := with(trConflicting(), func(s *State) { s.OutOfWorkflow = true })
+func reviewReportSequences() []sequence {
 	implementerLeft := with(trConflicting(), func(s *State) {
 		s.Rows[1] = Row{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}
 		s.Owed = nil
 		s.LastEffect = 0
 	})
 	reviewerBefore := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
-		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: ReviewDecision{Deferred: DeferredStuck{Repo: trRepo,
-			Number: 42, Head: "h1", Record: "rec-review", Version: 1}}, ReviewedHead: "h1",
+		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: approved("h1"), ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reviewerKept := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
@@ -161,33 +137,17 @@ func techreadSequences() []sequence {
 	secondRow := trCriticRow(trHeadTwo)
 	secondRow.ReviewedHead = trHeadTwo
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
+	sha256Row := trCriticRow(trHeadSHA256)
+	sha256Row.ReviewedHead = trHeadSHA256
+	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadSHA256, Entry: 1}}
 
 	return []sequence{
 		{
-			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read",
-			control: "the deferred read is never owed (technicalReadOwed answers false); and the read effect is not emitted; " +
-				"and the deferral names no handoff version",
-			start: trConflicting(),
+			name:    "a report at a confirmed conflict without a review decision records the report and tells the owner",
+			control: "a confirmed conflict suppresses the notice for an undecided round",
+			start:   trConflicting(),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
-					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4), trRead(4)}},
-			},
-		},
-		{
-			name:    "a merge forward owed for the conflicting head owes no read",
-			control: "technicalReadOwed reads no merge forward",
-			start:   mergeOwed,
-			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(mergeOwed, 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
-			},
-		},
-		{
-			name:    "an issue out of the workflow owes no read and its round is told stuck",
-			control: "technicalReadOwed reads no OutOfWorkflow",
-			start:   outside,
-			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(outside, 4), []Effect{
+				{NewReport(200, reviewerReport()), trReviewed(trConflicting(), 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 					roundAsked(4, "a", 4),
@@ -195,8 +155,8 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name:    "a report of a phase the task left, at the conflicting head, defers nothing on its row",
-			control: "the deferral is judged on a completion that is not current",
+			name:    "a report at the conflicting head from a phase the task left is recorded without moving the task",
+			control: "a report from a previous phase is refused or moves the task",
 			start:   implementerLeft,
 			steps: []step{
 				{NewReport(200, implementerReport()), with(implementerLeft, func(s *State) {
@@ -209,10 +169,9 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "entering the reviewer's place again clears its deferred read with its decision and keeps its reviewed commits",
-			control: "enter keeps the row's decision, and with it the deferred read; and enter clears the row's reviewed " +
-				"commit and review history",
-			start: reentering,
+			name:    "reentering the reviewer's place clears the previous decision but keeps its review history",
+			control: "enter keeps the row's decision or discards the row's reviewed head and review history",
+			start:   reentering,
 			steps: []step{
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.PullRequest = trPullRequest()
@@ -261,6 +220,15 @@ func techreadSequences() []sequence {
 			start:   secondAgent,
 			steps: []step{
 				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
+			},
+		},
+		{
+			name:    "a review step of a SHA-256 repository keeps its 64-digit head under the run's claim and entry",
+			control: "a 64-digit head is held to a SHA-1 head's 40 digits and kept in no review history",
+			start:   trReviewStep(),
+			steps: []step{
+				{NewReport(200, trCriticReport(trHeadSHA256)), trMovedOn(trReviewStep(), trCriticReport(trHeadSHA256), sha256Row),
+					trTesterOwed(trHeadSHA256, 1)},
 			},
 		},
 	}

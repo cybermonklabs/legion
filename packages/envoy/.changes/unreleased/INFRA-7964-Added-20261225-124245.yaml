@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The merge bot takes only pull requests whose head branch is in the repository.
+  A pull request from a fork stays out of every group, in every mode, as
+  `from_fork`, and a staging in flight that holds one ends before it builds or
+  pushes. In stage and land mode the bot records one departure for each head of
+  such a pull request and tells its Dispatch issue the reason.
+time: 2026-12-25T12:42:45Z
+custom:
+  Issue: INFRA-7964

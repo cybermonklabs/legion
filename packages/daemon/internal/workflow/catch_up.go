@@ -29,62 +29,15 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, nil
 	}
-	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
-			return intake.Result{}, err
-		}
-	} else {
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return intake.Result{}, err
-		}
-		rows, err := e.store.Phases(ctx, tx, issue.Key)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		ready, err := claimOf(*issue, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		scope, stepped, works, err := readyStepOf(*issue, stored, fact.Role, ready, runs)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if !works {
-			last, ran, err := claimRun(ctx, e.store, tx, *issue, ready)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			works = ran && last.Ref.Generation() == issue.Generation && last.Role == fact.Role
-		}
-		if !works {
-			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNotWorker)
-			return intake.Result{}, nil
-		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
-			return intake.Result{}, err
-		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, runs); err != nil {
-			return intake.Result{}, err
-		}
-		if !stepped {
-			scope, err = e.scopeOfRole(ctx, tx, *issue, fact.Role, ready)
-			if err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if err := e.holdSentWorker(ctx, tx, scope, fact.Role, ready, runs); err != nil {
-			return intake.Result{}, err
-		}
-		if !stepped {
-			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNoStep)
-			return intake.Result{}, nil
-		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
+	if fact.Role != claim.RoleArchitect {
+		// The task workflow owns every phase worker's step: a ready claim the task path holds no
+		// launch of is a session an earlier release left, and the issue's task reconcile binds or
+		// replaces it. A legacy start here would serve a step the task workflow does not stand at.
+		e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskTaskSynchronized)
+		return intake.Result{}, nil
+	}
+	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
+		return intake.Result{}, err
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -151,7 +104,7 @@ func CatchUpReason(relaunch, tree string) string {
 }
 
 func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
@@ -169,6 +122,8 @@ const (
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
+
+	ReadyNoTaskTaskSynchronized = "the task workflow owns the role's step"
 )
 
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
@@ -396,7 +351,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
-	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
 			continue
@@ -415,13 +369,8 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		if member.Phase == phase.Accepting {
 			accepting = append(accepting, member)
 		}
-		live = append(live, member.Key)
 	}
 	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting)
-	if err != nil {
-		return record.CatchUpTree{}, "", err
-	}
-	resting, err := record.RestingRootsOn(ctx, tx, store, live)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
@@ -434,10 +383,18 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
 	}
-	for _, key := range live {
-		if roots := resting[key]; len(roots) > 0 {
-			reason += restingClause(key, roots)
+	for _, step := range catchUp.Gates {
+		if !step.Unregistered {
+			continue
 		}
+		if step.Gated {
+			reason += "\n\nRegister only missing design-gate steps with `register_gate`. " +
+				"If you register both documents, register Verification before the spec. " +
+				"For a gated step, register the version sent for approval or already approved."
+		} else {
+			reason += "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
+		}
+		break
 	}
 	return catchUp, reason, nil
 }

@@ -10,6 +10,7 @@ const (
 	KeySetService      = "service"
 	KeySetEdgeListener = "edge listener"
 	KeySetOperator     = "operator"
+	KeySetHoldRead     = "hold read"
 )
 
 var keySetClasses = map[routeAuth]string{
@@ -17,6 +18,8 @@ var keySetClasses = map[routeAuth]string{
 	authService:      KeySetService,
 	authEdgeListener: KeySetEdgeListener,
 	authOperator:     KeySetOperator,
+	authSessionMove:  KeySetOperator,
+	authHoldRead:     KeySetHoldRead,
 }
 
 type KeySetRoute struct {
@@ -34,9 +37,6 @@ func KeySetRoutes() []KeySetRoute {
 	return rows
 }
 
-// BucketIsolationRoutes is the registered account, service, operator, edge-listener and
-// approval-page traffic. Public sign-in routes are included because their handlers spend the
-// account bucket without an authentication adapter. The stylesheet spends no such bucket.
 func BucketIsolationRoutes() []KeySetRoute {
 	rows := KeySetRoutes()
 	for _, route := range routes() {

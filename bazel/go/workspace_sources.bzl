@@ -2,9 +2,10 @@ load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
-    "context": ["context_files"],
+    "architecture": ["architecture_files"],
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
+    "go_files": ["go_files"],
     "imports": ["go_import_files"],
     "migrations": ["envoy_migration_up_sql"],
     "sleeps": ["go_sleeps"],
@@ -22,7 +23,7 @@ def workspace_sources(name, kind = "all"):
         srcs = [
             "//%s:%s" % (child, group)
             for child, child_module in PACKAGES
-            if (child == package or child[:len(prefix)] == prefix) and (kind != "go" or child_module == module)
+            if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module)
             for group in local_groups
         ],
         visibility = ["//visibility:public"],

@@ -1,6 +1,7 @@
 package ompsessions
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +144,77 @@ func connect(t *testing.T) (*Conn, string) {
 	return conn, dsn
 }
 
+func TestEnsureTablesNeedsNoCreatePrivilegeForExistingTables(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	testdb.RequireUnderBazel(t)
+	dsn := testdb.PlainDatabase(t, "legion_session_tables")
+	admin := connectFor(t, dsn)
+	for _, statement := range createTables {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := admin.Exec(ctx, "REVOKE CREATE ON SCHEMA public FROM PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	role, roleURL := testLogin(t, admin, dsn, "legion_session_writer",
+		"GRANT USAGE ON SCHEMA public TO %s",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO %s")
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "REVOKE USAGE ON SCHEMA public FROM "+role); err != nil {
+			t.Errorf("revoke the fixture's schema access: %v", err)
+		}
+	})
+	conn := tracedConn(t, roleURL, new(tracer))
+	session := raw(conn)
+	if _, err := session.Exec(ctx, createTables[0]); faultState(err) != "42501" {
+		t.Fatalf("control: a CREATE under the writer role returned %v, want insufficient privilege", err)
+	}
+	for _, create := range []bool{false, true} {
+		if err := EnsureTables(ctx, conn, create); err != nil {
+			t.Fatalf("EnsureTables with creation %t over the owner's tables: %v", create, err)
+		}
+	}
+	if _, err := admin.Exec(ctx, "DROP TABLE public.omp_session_files_parts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTables(ctx, conn, false); err == nil ||
+		!strings.Contains(err.Error(), CreateTableVariable) || !strings.Contains(err.Error(), "public.omp_session_files_parts") {
+		t.Fatalf("missing parts table with creation off: %v, want the setting and missing table", err)
+	}
+	var missing bool
+	if err := admin.QueryRow(ctx, "SELECT pg_catalog.to_regclass('public.omp_session_files_parts') IS NULL").Scan(&missing); err != nil || !missing {
+		t.Fatalf("the parts table is absent after refusal: %t, %v", missing, err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE VIEW public.omp_session_files_parts AS SELECT 1 AS fake"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTables(ctx, conn, false); err == nil || !strings.Contains(err.Error(), "public.omp_session_files_parts is a view, not a table") {
+		t.Fatalf("view in place of the parts table: %v", err)
+	}
+}
+
+func faultState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
+func TestCreatesTablesReadsTheVariableAsOhMyPiDoes(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]bool{
+		"0": false, "false": false, "FALSE": false, " 0 ": false, "\tFalse\n": false,
+		"": true, "1": true, "true": true, "off": true, "00": true,
+	} {
+		if got := CreatesTables(value); got != want {
+			t.Errorf("CreatesTables(%q) = %t, want %t", value, got, want)
+		}
+	}
+}
+
 func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)
@@ -261,10 +334,19 @@ const (
 
 var podSessionWritten = time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC).UnixMilli()
 
-func putSession(t *testing.T, fixture *pgx.Conn, path string, mtimeMs int64) {
+const podSession = `{"type":"session","version":3,"id":"` + podSessionID + `","cwd":"/legion/workspaces/cybermonklabs/legion/infra-4108"}
+{"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
+`
+
+func header(id string) string {
+	return `{"type":"session","version":3,"id":"` + id + `"}` + "\n"
+}
+
+func putSession(t *testing.T, fixture *pgx.Conn, path, id string, mtimeMs int64) {
 	t.Helper()
+	content := header(id)
 	if _, err := fixture.Exec(context.Background(), "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		path, "{}\n", mtimeMs, 3); err != nil {
+		path, content, mtimeMs, len(content)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -275,14 +357,14 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	later := podSessionWritten + time.Hour.Milliseconds()
 	finds := func(t *testing.T, conn *Conn, id, want string) {
 		t.Helper()
-		if path, found, err := FindByID(ctx, conn, id); err != nil || !found || path != want {
-			t.Errorf("FindByID(%q) = %q, %t, %v; want %s", id, path, found, err, want)
+		if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || !found || unlisted || path != want {
+			t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want %s, and no id table missed", id, path, found, unlisted, err, want)
 		}
 	}
 	findsNone := func(t *testing.T, conn *Conn, id string) {
 		t.Helper()
-		if path, found, err := FindByID(ctx, conn, id); err != nil || found || path != "" {
-			t.Errorf("FindByID(%q) = %q, %t, %v; want no session and no error", id, path, found, err)
+		if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || found || unlisted || path != "" {
+			t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want no session and no error", id, path, found, unlisted, err)
 		}
 	}
 
@@ -290,8 +372,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, newer, later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, newer, podSessionID, later)
 		finds(t, conn, podSessionID, newer)
 	})
 
@@ -299,8 +381,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		greater := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, greater, podSessionWritten)
-		putSession(t, fixture, podSessionFile, podSessionWritten)
+		putSession(t, fixture, greater, podSessionID, podSessionWritten)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
 		finds(t, conn, podSessionID, podSessionFile)
 	})
 
@@ -308,17 +390,18 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		other := podSessionID[:30] + "28aa01"
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
+		putSession(t, fixture, podSessions+"/--elsewhere--/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID[:30], later)
 		findsNone(t, conn, podSessionID[:30])
 	})
 
 	t.Run("a subagent's file under the session's own folder", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
 		if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
 			t.Fatal(err)
@@ -330,16 +413,31 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, literal, podSessionWritten)
-		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", later)
+		putSession(t, fixture, literal, podSessionID, podSessionWritten)
+		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, literal)
-		findsNone(t, conn, strings.Replace(podSessionID, "-", "_", 1))
-		findsNone(t, conn, podSessionID[:24]+"%")
+		for _, id := range []string{strings.Replace(podSessionID, "-", "_", 1), podSessionID[:24] + "%"} {
+			putSession(t, fixture, podSessions+"/--wildcard-"+strconv.Itoa(len(id))+"--/2026-11-19T21-12-27-829Z_"+podSessionID+".jsonl", id, later)
+			findsNone(t, conn, id)
+		}
+	})
+
+	t.Run("a newer row named for the session whose header names another session", func(t *testing.T) {
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		foreign := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
+		putSession(t, fixture, foreign, podSessionID[:30]+"28aa01", later)
+		finds(t, conn, podSessionID, podSessionFile)
+		if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
+			t.Fatal(err)
+		}
+		findsNone(t, conn, podSessionID)
 	})
 
 	t.Run("a table holding no row of it", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
-		putSession(t, connectFor(t, dsn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", later)
+		putSession(t, connectFor(t, dsn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", podSessionID, later)
 		findsNone(t, conn, podSessionID)
 	})
 
@@ -356,7 +454,7 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 						t.Errorf("FindByID(%q) reached for the table (%v), want the id refused before any query", id, queried)
 					}
 				}()
-				if path, found, err := FindByID(ctx, nil, id); err == nil || found || path != "" {
+				if path, found, _, err := FindByID(ctx, nil, id); err == nil || found || path != "" {
 					t.Errorf("FindByID(%q) = %q, %t, %v; want the id refused", id, path, found, err)
 				}
 			}()
@@ -526,6 +624,27 @@ func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 	}
 	if err := Append(ctx, conn, claudeTranscript+".absent", Absent, []byte(second), time.Now()); err == nil {
 		t.Error("an append to a session the table holds no row for was taken")
+	}
+}
+
+func TestAWholeWriteOfBytesThatAreNoUTF8IsRefused(t *testing.T) {
+	t.Parallel()
+	conn, _ := connectWithTables(t)
+	ctx := context.Background()
+	saved := "{\"n\":1}\n"
+	if err := Replace(ctx, conn, claudeTranscript, Absent, []byte(saved), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{
+		"continuation bytes alone":           bytes.Repeat([]byte{0x80}, partBytes+1),
+		"continuation bytes behind one part": append(bytes.Repeat([]byte{'a'}, partBytes), bytes.Repeat([]byte{0x80}, partBytes+1)...),
+	} {
+		if err := Replace(ctx, conn, claudeTranscript, int64(len(saved)), content, time.Now()); err == nil {
+			t.Errorf("a whole write of %s was taken, want the database's refusal", name)
+		}
+		if read, _, err := Read(ctx, conn, claudeTranscript); err != nil || string(read) != saved {
+			t.Errorf("after the refused write of %s the session reads %d bytes, %v; want %q as it was", name, len(read), err, saved)
+		}
 	}
 }
 

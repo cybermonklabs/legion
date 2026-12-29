@@ -86,6 +86,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
+	}
+}
+
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()
@@ -224,6 +262,42 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		"envoy_consumer_pending 5\n"
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every allocation of the process and panics during a parallel test.
+func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
+	r := New()
+	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")
+	person := charged.Series([2]string{"caller_kind", "person"})
+	address := charged.Series([2]string{"caller_kind", "address"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.000`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("the first scrape reads %q; want %q", body, want)
+	}
+
+	person.AddMilliseconds(1500)
+	person.AddMilliseconds(-40)
+	address.AddMilliseconds(7)
+	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
+		t.Fatal("binding the person series again gave another series")
+	}
+	var unset *SecondsSeries
+	unset.AddMilliseconds(5)
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
+		t.Fatalf("after 1500 ms to person, -40 ms to person and 7 ms to address, the scrape reads %q; want %q", body, want)
+	}
+	if text := string(r.Text("envoy_test_charged_seconds_total")); !strings.Contains(text, `{caller_kind="person"} 1.500`+"\n") {
+		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
+	}
+
+	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
 	}
 }
 

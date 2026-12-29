@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -54,7 +55,7 @@ func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *t
 
 	for _, target := range []string{"/v1/sessions", "/v1/sessions?ids=" + listed} {
 		answer := httptest.NewRecorder()
-		sessionsHandler(registry, sessions, nil, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
+		sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
 		var rows []listenerwire.SessionInfo
 		err := json.Unmarshal(answer.Body.Bytes(), &rows)
 		if answer.Code != http.StatusOK || err != nil || len(rows) != 1 || rows[0].SessionID != listed || string(rows[0].State) != string(session.Live) {

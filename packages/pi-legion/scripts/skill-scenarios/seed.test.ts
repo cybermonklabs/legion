@@ -14,6 +14,7 @@ import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { repositoryParser, storedText } from "./dispatch-fixtures";
@@ -23,12 +24,11 @@ import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
-import { fileRowLimit } from "./test-limit";
 
 repositoryParser();
 
-const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+fileLimit(60_000);
+setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let forwardSeed: typeof forwardSeedModule;
@@ -43,7 +43,7 @@ const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
   delete process.env.PLAYWRIGHT_BASE_URL;
-  useRowGuard(FILE_LIMIT_MS);
+  useRowGuard(65_000);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",
@@ -54,7 +54,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-});
+}, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {
   const dir = path.join(work, `${name}-${++dirs}`);
@@ -568,14 +568,15 @@ let dispatch: FakeDispatch;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 let logSpy: ReturnType<typeof spyOn<typeof console, "log">>;
 beforeEach(() => {
+  useRowGuard(60_000);
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
-});
+}, 65_000);
 afterEach(() => {
   fetchSpy.mockRestore();
   logSpy.mockRestore();
-});
+}, 65_000);
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
 function runDir(): string {

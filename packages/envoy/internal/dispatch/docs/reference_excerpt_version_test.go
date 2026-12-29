@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -266,6 +268,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -716,6 +719,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

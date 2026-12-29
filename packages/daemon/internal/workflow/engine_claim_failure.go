@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const phaseHeldLine = "workflow: a phase is held"
-
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -69,7 +67,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
-	if !running || record.OnNextChange(*issue) {
+	if !running || named || !fact.OpenedAt.IsZero() {
 		check, err := e.chargedCheck(ctx, tx, *issue, fact, running, named)
 		if err != nil {
 			return intake.Result{}, err
@@ -86,14 +84,17 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 				return intake.Result{}, err
 			}
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
-				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
+				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check, record.VerificationParked(*issue)),
 			})
 		}
+	}
+	if ended, err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || ended {
+		return intake.Result{}, err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	if named && record.OnNextChange(*issue) {
+	if named {
 		look := fact.PendingLook
 		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
 			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
@@ -111,13 +112,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
-		owed, err := e.owedAskClause(ctx, tx, s, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
-			Reason: reason + owed})
+			Reason: reason})
 	}
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
@@ -138,16 +135,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	held, fresh, err := e.holdLostWorker(ctx, tx, *issue, fact.Role, worker, fact.StartRow)
-	if err != nil || held && !fresh {
+	lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
+		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
+	if err != nil || lost.Duplicate {
 		return intake.Result{}, err
-	}
-	if !held {
-		lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
-			coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
-		if err != nil || lost.Duplicate {
-			return intake.Result{}, err
-		}
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
@@ -169,7 +160,7 @@ func (e *Engine) launchFailureLimit() int {
 
 func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed, running, named bool) (*record.ProductionCheck, error) {
 	check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || fact.Role != check.Role {
+	if err != nil || check == nil || !check.Open() || !check.CanRunIn(issue) || fact.Role != check.Role {
 		return nil, err
 	}
 	charged := true
@@ -177,8 +168,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 		pending := fact.PendingLook
 		switch {
 		case named:
-			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(issue))
-		case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(issue):
+			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt)
+		case pending != nil || fact.OpenedAt.IsZero():
 			charged = false
 		default:
 			s, err := e.scopeOfRole(ctx, tx, issue, fact.Role, fact.Claim)

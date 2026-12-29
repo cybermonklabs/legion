@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   type DispatchRun,
   dispatchCliLive,
@@ -68,6 +69,7 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
     }, 600_000);
     afterAll(async () => {

@@ -19,6 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -39,8 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -142,12 +142,12 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 
 	// BROKER_POD_REGISTRARS: both daemon accounts listed for every pod account this package's
 	// tests register — the worker's and the other pods', the rig exchange's two accounts, an
-	// account no exchange entry lists, and the first daemon's own account, whose sibling pod a
-	// rollout registers — so every test of the route reaches the refusal it asserts. A test of the
-	// list itself narrows it with adjust.
+	// account no exchange entry lists, the first daemon's own account, whose sibling pod a
+	// rollout registers, and panePodAccount, a pane registrar whose pods trade too — so every test
+	// of the route reaches the refusal it asserts. A test of the list itself narrows it with adjust.
 	podRegistrars := api.PodRegistrars{}
 	for _, registrar := range []string{daemonAccount, otherDaemonAccount} {
-		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount} {
+		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount, panePodAccount} {
 			podRegistrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 		}
 	}
@@ -895,16 +895,19 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
-		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"run", "WORKER_TOKEN"}} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", names...)
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
 		if status != http.StatusBadRequest {
-			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+			t.Fatalf("POST /v1/requests (%v) = %d, want 400: %s", names, status, body)
 		}
 		werr := decode[wireError](t, body)
 		if werr.Code != "UNKNOWN_SECRET" {
-			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+			t.Fatalf("POST /v1/requests (%v): code = %q, want UNKNOWN_SECRET", names, werr.Code)
+		}
+		if want := names[0] + ": "; !strings.HasPrefix(werr.Error, want) || strings.Contains(werr.Error, "WORKER_TOKEN") {
+			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, want)
 		}
 	}
 }
@@ -1042,12 +1045,6 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	}
 }
 
-// TestAFailedMintIs502MintFailed: a type secret whose minter fails, such as a Google login that
-// needs a new sign-in, answers the session 502 MINT_FAILED with the minter's words, so it can tell
-// its person what to fix, rather than an opaque 500; and the broker logs it at ERROR for its
-// operator, naming the secret and the error's class, never the stored value: the refresh token
-// it holds, a canary no JSON or log quoting changes, is in neither.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -1538,6 +1535,7 @@ func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 1},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	login := func(loginHint, service string) int {

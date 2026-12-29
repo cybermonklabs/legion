@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 var redialStart = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)
@@ -35,7 +35,7 @@ func newRedialRig(t *testing.T) *redialRig {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		end.codeReturned(m.serveUntil(ctx, end.Addr().String()))
+		end.codeReturned(m.serveUntil(ctx, end.Addr().String(), testDialTCP))
 	}()
 	t.Cleanup(func() {
 		cancel()

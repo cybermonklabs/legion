@@ -29,7 +29,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -342,6 +342,24 @@ func isKeySetOutage(err error) bool {
 	return errors.As(err, &api) && api.Status == http.StatusServiceUnavailable && api.Code == "ISSUER_UNAVAILABLE" && !IsPermanent(err)
 }
 
+func TestATokenLoginNamesTheClientsService(t *testing.T) {
+	for _, tc := range []struct{ name, service, want string }{
+		{"a client that names no service", "", "legion-daemon"},
+		{"a client that names its service", "example-daemon", "example-daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker, server := newFakeBroker(t)
+			c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Service: tc.service}
+			if _, err := c.Login(context.Background()); err != nil {
+				t.Fatalf("Login: %v", err)
+			}
+			if got := broker.login(0); got.identifier != tc.want || got.service != tc.want {
+				t.Fatalf("token login = %+v, want identifier and service %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoginPostsTheTokenAndAKeyItThenSignsWith(t *testing.T) {
 	broker, server := newFakeBroker(t)
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
@@ -418,7 +436,7 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 		{http.StatusForbidden, `{"code":"ACCOUNT_NOT_LISTED","error":"this ServiceAccount does not log in as this service"}`},
 		{http.StatusUnauthorized, `{"code":"TOKEN_EXPIRED","error":"the ServiceAccount token has expired"}`},
 	}
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token")}
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Service: "example-daemon"}
 	for i, code := range []string{"ACCOUNT_NOT_LISTED", "TOKEN_EXPIRED"} {
 		_, err := c.Login(context.Background())
 		var api *APIError
@@ -440,6 +458,11 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 	}
 	if got := broker.loginCount(); got != 2 {
 		t.Fatalf("the broker saw %d logins, want the two refused ones and none from a missing token", got)
+	}
+	for i := range 2 {
+		if got := broker.login(i); got.service != "example-daemon" || got.identifier != "example-daemon" {
+			t.Fatalf("refused login %d asked for identifier %q and service %q, want example-daemon for both: a refused login asks for no other service", i, got.identifier, got.service)
+		}
 	}
 }
 

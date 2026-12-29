@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
 
 const sideQuestionPoll = 250 * time.Millisecond
 
@@ -404,7 +403,7 @@ func callsOf(calls []reviewer.Call) []reviewerCall {
 	read := make([]reviewerCall, len(calls))
 	for i, call := range calls {
 		read[i] = reviewerCall{
-			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
+			Purpose: call.Purpose, Deployment: call.Deployment, Served: lineending.ToLF(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
 			QueuedMS: call.Queued.Milliseconds(), ElapsedMS: call.Elapsed.Milliseconds(),
@@ -632,7 +631,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	if ask.BlockID != nil {
 		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
 	} else {
-		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
+		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record, nil)
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return askRewriteWrite{}, reason, nil
@@ -677,19 +676,27 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
+	blockArtifact, err := blockArtifactOf(ask)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
+	deletes, err := docs.DocumentDeletes(ctx, tx, blockArtifact)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
 	wording := rewriteWording(rewrite)
 	wording.QuestionMarkdown = true
-	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
+	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record, &deletes)
 	return rewritten, event, err
 }
 
 func rewriteWording(rewrite reviewer.Text) askWording {
-	question, multiple := pmdoc.LineFeeds(rewrite.Body), rewrite.Multiple
+	question, multiple := lineending.ToLF(rewrite.Body), rewrite.Multiple
 	wording := askWording{Question: &question, Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {
-			options[i] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+			options[i] = model.AskOption{Label: lineending.ToLF(option.Label), Description: lineending.ToLF(option.Description)}
 		}
 		wording.Options = &options
 	}

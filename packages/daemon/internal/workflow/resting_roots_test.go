@@ -5,14 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,11 +18,10 @@ import (
 )
 
 const (
-	restingOwnChild    = "LEGION-301"
-	restingCarried     = "LEGION-302"
-	restingNeverLet    = "LEGION-303"
-	restingMember      = "LEGION-101"
-	restingAncestorsOf = "LEGION-50"
+	restingOwnChild = "LEGION-301"
+	restingCarried  = "LEGION-302"
+	restingNeverLet = "LEGION-303"
+	restingMember   = "LEGION-101"
 )
 
 func restingBasis() *record.GateBasis {
@@ -126,352 +123,20 @@ func lastCatchUpReason(t *testing.T, pool *pgxpool.Pool) string {
 	return reason
 }
 
-const restingNamed = "LEGION-208 (its spec step, in implementing)"
-
-const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
-
-func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
+func TestASignOffCountsADispatchChildInIceboxClosed(t *testing.T) {
 	t.Parallel()
-	t.Run("a resting root holds the sign-off until it is done, and the merge then closes the ancestor", func(t *testing.T) {
+	t.Run("control: a Dispatch child in icebox holds no sign-off, as at main", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-
-		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffRestingRoot, restingNamed, restingMover)
-		if want := "LEGION-100 is not accepted while these roots that rest on its approval are still in the workflow: " + restingNamed + ". " +
-			"The design-gate step of each rests on an approval of LEGION-100, so LEGION-100 is accepted after them. " + restingMover + " " +
-			"Sign off again once each one is done or out of the workflow"; message != want {
-			t.Fatalf("the refusal = %q, want %q", message, want)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Accepting {
-			t.Fatalf("P = %s after the refused sign-off, want accepting", got)
-		}
-
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off once R is done = %+v, want it accepted", result.Refusal)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
-			t.Fatalf("P = %s after the accepted sign-off, want retro", got)
-		}
-
-		standsAgainAt(t, pool, basisAncestor, phase.Merging, "retro")
-		applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41"})
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Verifying {
-			t.Fatalf("P = %s after its merge, want verifying: the merge stands it there as any merge does", got)
-		}
-		entered := engine.now()
-		closed := entered
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{Issue: basisAncestor, Project: "LEGION",
-				Tree: basisAncestor, Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41", OpenedAt: entered, BoundAt: entered.Add(48 * time.Hour),
-				Role: claim.RoleTester, Looks: 1, Generation: 1, ClosedAt: &closed, Outcome: record.CheckRecorded})
-		})
-		applyRefusingNothing(t, pool, engine, intake.CloseChecksRead{Issue: basisAncestor, Generation: 1, ReadAt: entered.Add(time.Minute),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: basisAncestor}}})
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
-			t.Fatalf("P = %s after the read of its checks, want done: nothing of R holds its close", got)
-		}
-	})
-
-	t.Run("a resting root on the backlog holds nothing", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-
-		closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
-		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off with R on the backlog = %+v, want it accepted", result.Refusal)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
-			t.Fatalf("P = %s after the sign-off, want retro", got)
-		}
-	})
-
-	t.Run("a Dispatch child on its own approval holds the sign-off as an open child", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedAcceptingAncestor(t, pool)
-		seedOwnApprovalChild(t, pool)
-
-		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
-		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
-			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it. " +
-			restingReturn +
-			"A child that runs as a tree of its own is moved by its own architect or a person. " +
-			endChildrenFirst("acceptance"); message != want {
-			t.Fatalf("the refusal = %q, want %q", message, want)
-		}
-
-		closeIssue(t, pool, engine, restingOwnChild, basisAncestor, "done", 2)
-		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off once S is done = %+v, want it accepted", result.Refusal)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
-			t.Fatalf("P = %s after the sign-off, want retro", got)
-		}
-	})
-
-	t.Run("a step carried to a handed-over child holds the sign-off as the root did", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
-			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)
-		carried := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
-		carried.Issue = restingCarried
-		seedGate(t, pool, carried)
-
-		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffRestingRoot, "LEGION-302 (its spec step, in implementing)")
-		if strings.Contains(message, gatedRoot) {
-			t.Fatalf("the refusal %q names %s, which is done", message, gatedRoot)
-		}
-		closeIssue(t, pool, engine, restingCarried, "", "done", 3)
-		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off once C is done = %+v, want it accepted", result.Refusal)
-		}
-	})
-
-	t.Run("close_root waits for a resting root and for a child never released", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
-			HandedOver: true, LastDispatchSeq: 1})
-		seedTreeLifecycle(t, pool, basisAncestor)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-
-		message := refusedWith(t, closeRootNow(t, pool, "close-held", basisAncestor), signOffRestingRoot, restingNamed, restingMover)
-		if want := "LEGION-100 is not closed while these roots that rest on its approval are still in the workflow: " + restingNamed + ". " +
-			"The design-gate step of each rests on an approval of LEGION-100, so LEGION-100 closes after them. " + restingMover + " " +
-			"Close the tree again once each one is done or out of the workflow"; message != want {
-			t.Fatalf("the refusal = %q, want %q", message, want)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Admitted {
-			t.Fatalf("P = %s after the refused close, want admitted", got)
-		}
-
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
-		message = refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
-		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it. " +
-			"A child that runs as a tree of its own is moved by its own architect or a person. " +
-			endChildrenFirst("close"); message != want {
-			t.Fatalf("the refusal = %q, want %q", message, want)
-		}
+		refusedWith(t, signOffNow(t, pool, "signoff-over-backlog", basisAncestor), "SIGNOFF_CHILD_OPEN", "LEGION-303 (backlog)")
 
 		mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
-		if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the close once R is done and U in icebox = %+v, want it accepted", result.Refusal)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
-			t.Fatalf("P = %s after the close, want done", got)
-		}
-	})
-
-	t.Run("a step a new version of the root's spec closed still holds the sign-off", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		apply := applyFacts(t, pool, engine)
-		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, apply)
-
-		apply("root-v5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5, Mark: askSeq(9)})
-		if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; record.GateOpen(gate) || gate.Basis != nil || !slices.Equal(gate.RestsOn, []string{basisAncestor}) {
-			t.Fatalf("R's spec step after version 5 = %#v, want it closed with no basis, still resting on %s", gate, basisAncestor)
-		}
-		refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffRestingRoot, restingNamed)
-	})
-
-	t.Run("every hold at once is answered in R8's order", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedAcceptingAncestor(t, pool)
-		seedBeneath(t, pool, restingMember, basisAncestor, basisAncestor, phase.Implementing, "in_progress")
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		seedMirrorChild(t, pool, gatedRoot, "in_progress", basisAncestor)
-		seedOwnApprovalChild(t, pool)
-
-		message := refusedWith(t, signOffNow(t, pool, "signoff-beneath", basisAncestor), signOffChildInWorkflow, restingMember)
-		if strings.Contains(message, gatedRoot) || strings.Contains(message, restingOwnChild) {
-			t.Fatalf("the refusal %q names the holds that come after the first", message)
-		}
-		standsAgainAt(t, pool, restingMember, phase.Done, "done")
-
-		message = refusedWith(t, signOffNow(t, pool, "signoff-resting", basisAncestor), signOffRestingRoot, restingNamed)
-		if strings.Contains(message, restingOwnChild) {
-			t.Fatalf("the refusal %q names S, which rests on nothing", message)
-		}
-		closeIssue(t, pool, engine, gatedRoot, basisAncestor, "done", 20)
-
-		message = refusedWith(t, signOffNow(t, pool, "signoff-open", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
-		if strings.Contains(message, gatedRoot) {
-			t.Fatalf("the refusal %q names R, which is done", message)
-		}
-		closeIssue(t, pool, engine, restingOwnChild, basisAncestor, "done", 2)
-
-		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off once nothing holds it = %+v, want it accepted", result.Refusal)
+		if result := signOffNow(t, pool, "signoff-over-icebox", basisAncestor); result.Refusal != nil {
+			t.Fatalf("the sign-off with LEGION-303 in icebox = %+v, want it accepted: an ordinary acceptance counts icebox closed, and only the close counts it open", result.Refusal)
 		}
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
 			t.Fatalf("P = %s after the sign-off, want retro", got)
-		}
-	})
-
-	for _, tc := range []struct {
-		name, status, said string
-	}{
-		{"the ancestor's architect is told at the root's registration and at its close", "done", "LEGION-208 is done."},
-		{"the ancestor's architect is told at the root's registration and at its move to the backlog", "backlog",
-			"LEGION-208 left the workflow: its status is backlog."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			seedLiveAncestor(t, pool)
-			registerResting(t, pool, applyFacts(t, pool, engine))
-			closeIssue(t, pool, engine, gatedRoot, "", tc.status, 20)
-
-			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			if len(resting) != 2 {
-				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the leave's", resting)
-			}
-			for _, notice := range resting {
-				for _, part := range []string{gatedRoot, "spec step", "dispatch://LEGION-100/spec#b-p2@v3"} {
-					if !strings.Contains(notice.Reason, part) {
-						t.Fatalf("the resting-root reason %q names no %q", notice.Reason, part)
-					}
-				}
-				if notice.Ref != "dispatch://LEGION-100/spec" || notice.Version != 3 || notice.Role != claim.RoleArchitect {
-					t.Fatalf("the resting-root notice = %#v, want it to name P's spec at version 3 to its architect", notice)
-				}
-			}
-			want := tc.said + " Its spec step rests on the approval of LEGION-100. The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
-				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if resting[1].Reason != want {
-				t.Fatalf("the leave's resting-root reason = %q, want %q", resting[1].Reason, want)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name     string
-		criteria record.DesignGate
-		ref      string
-		version  int
-	}{
-		{"both steps open on P's approval", record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria,
-			ArtifactID: criteriaDoc, LatestVersion: 2}, record.GateBasis{Issue: basisAncestor, ArtifactID: "artifact-100-verification", Version: 2,
-			Approval: record.EventMark{Seq: 41, At: basisApprovedAt}, Approver: "user:alice", Serves: restingBasis().Serves, RegisteredAt: basisEngineNow}),
-			"dispatch://LEGION-100/artifact/verification-md", 2},
-		{"the criteria step resting on P after its basis ended", record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria,
-			ArtifactID: criteriaDoc, LatestVersion: 3, EverOpened: true, RestsOn: []string{basisAncestor}},
-			"dispatch://LEGION-100/spec", 3},
-	} {
-		t.Run("two steps that rest on the ancestor, "+tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := stepsEngine(twoSteps(), nil)
-			seedLiveAncestor(t, pool)
-			registerResting(t, pool, applyFacts(t, pool, engine))
-			seedGate(t, pool, tc.criteria)
-			closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-
-			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			if len(resting) != 2 {
-				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the close's", resting)
-			}
-			want := "LEGION-208 is done. Its criteria and spec steps rest on the approval of LEGION-100. " +
-				"The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
-				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if closed := resting[1]; closed.Reason != want || closed.Ref != tc.ref || closed.Version != tc.version {
-				t.Fatalf("the close's resting-root notice = %#v, want %q naming %s at version %d", closed, want, tc.ref, tc.version)
-			}
-		})
-	}
-
-	t.Run("an ancestor under a sub-architect is told through notices keyed by it", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedAt(t, pool, record.Issue{Key: restingAncestorsOf, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: restingAncestorsOf, Project: "LEGION", Title: "tree root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "R",
-			HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
-		seedTreeLifecycle(t, pool, restingAncestorsOf)
-		seedBeneath(t, pool, basisAncestor, restingAncestorsOf, restingAncestorsOf, phase.Implementing, "in_progress")
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 2 {
-			t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the close's", got)
-		}
-		if got := noticesOfKind(t, pool, restingAncestorsOf, "resting-root"); len(got) != 0 {
-			t.Fatalf("resting-root notices keyed by the tree's root = %#v, want none: they are keyed by P", got)
-		}
-	})
-
-	t.Run("an ancestor the daemon does not record gets no notice, and its start task names the root", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
-			t.Fatalf("resting-root notices = %#v, want none for an ancestor the daemon does not record", got)
-		}
-
-		ancestor := record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
-			HandedOver: true, LastDispatchSeq: 1}
-		seedIssue(t, pool, ancestor)
-		seedRecord(t, pool, func(tx pgx.Tx) error { return engine.StartArchitect(t.Context(), tx, ancestor) })
-		start := architectStartOf(t, pool, basisAncestor)
-		resting := "These roots rest on the approval of LEGION-100 and are still in the workflow: " + restingNamed + ". " +
-			"The daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-			"Each root's own architect, or a person, moves it."
-		fresh := ArchitectStartTask(ArchitectStart{Root: ancestor, Gate: record.TreeGate{Steps: engine.GatedSteps()}})
-		if want := resting + "\n\n" + fresh; start.Task != want || start.Kept != nil || start.Entry == 0 {
-			t.Fatalf("P's start = task %q naming %#v at entry %d, want %q naming no decision, at the entry it raised", start.Task, start.Kept, start.Entry, want)
-		}
-
-		var narrowed string
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			read, err := ArchitectStartOf(t.Context(), tx, engine.store, engine.RepositoryRenames(), engine.GatedSteps(), ancestor)
-			narrowed = NarrowRootTask(read, start.Entry, "")
-			return err
-		})
-		if narrowed != start.Task {
-			t.Fatalf("P's held task narrowed of every decision = %q, want the task it was, %q, naming R", narrowed, start.Task)
-		}
-	})
-
-	t.Run("the ancestor's catch-up names a resting root while it is in the workflow", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedLiveAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-			t.Fatalf("resting-root notices = %#v, want the registration's", got)
-		}
-
-		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 1)
-		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says" +
-			"; resting on the approval of LEGION-100 and still in the workflow: " + restingNamed +
-			" (the daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)"
-		if got := lastCatchUpReason(t, pool); got != want {
-			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
-		}
-
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 2)
-		if got := lastCatchUpReason(t, pool); strings.Contains(got, "resting on the approval") {
-			t.Fatalf("P's catch-up reason once R is done = %q, want no resting root named", got)
 		}
 	})
 }

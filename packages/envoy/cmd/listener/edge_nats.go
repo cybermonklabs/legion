@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -33,6 +33,10 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return reader.present(client, start.clock, streamRead) })
 	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+}
+
+func connectRelaySockets(cfg config.Service, edge *edgeGrant, dialOptions []bus.ConnectOption) (*bus.Client, error) {
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, dialOptions)...)
 }
 
 type streamReader struct{ mode, who string }

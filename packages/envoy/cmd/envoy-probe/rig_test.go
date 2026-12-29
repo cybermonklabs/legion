@@ -25,7 +25,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 func newProbeHTTPClient(t *testing.T) *http.Client {
@@ -314,6 +314,22 @@ func (p *probeProcess) step(t *testing.T, at time.Time) {
 	if status, raw := p.controlCall(t, http.MethodPost, "/test/clock", map[string]time.Time{"set": at}); status != http.StatusOK {
 		t.Fatalf("set the probe's clock to %s: %d %s", at, status, raw)
 	}
+}
+
+func (p *probeProcess) armedBetween(t *testing.T, what string, from, to time.Time, n int) []time.Time {
+	t.Helper()
+	return testwait.Until(t, "the probe's clock to hold "+what, func() ([]time.Time, bool) {
+		p.requireRunning(t)
+		var armed []time.Time
+		for _, at := range p.clock(t).Armed {
+			if at.After(from) && at.Before(to) {
+				armed = append(armed, at)
+			}
+		}
+		count := len(armed)
+		slices.SortFunc(armed, time.Time.Compare)
+		return slices.CompactFunc(armed, time.Time.Equal), count >= n
+	})
 }
 
 func (p *probeProcess) scrape(t *testing.T) string {

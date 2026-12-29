@@ -99,6 +99,7 @@ func settlementPayload(repo string, number int, sha string) string {
 
 func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	t.Parallel()
+	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedMarksIssues(t, ctx, pool)
 	natsClient := intakeTestClient(t)
@@ -106,7 +107,7 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos = []string{marksRepo}
 	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
+	awaitOpenHeadsMarked(t, logs, deliveryLines, 1)
 
 	const (
 		h1 = "1111111111111111111111111111111111111111"

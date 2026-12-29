@@ -31,6 +31,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	brokerapi "github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -50,8 +52,6 @@ import (
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -1213,7 +1213,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	t.Run("token decisions and lookups", func(t *testing.T) {
 		for _, action := range []string{"approve", "deny"} {
 			for _, row := range machineCredentialRelays(third.ID, third.Code, action) {
-				t.Run(row.path+"/"+action, func(t *testing.T) {
+				t.Run(row.method+" "+strings.ReplaceAll(row.path, third.ID, "{id}")+", in the "+action+" pass", func(t *testing.T) {
 					proxy := caller.presenting(t, row.method, row.path, proxyToken, row.body)
 					person := brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
 					for _, r := range []*http.Request{proxy, person} {

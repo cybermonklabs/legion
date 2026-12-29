@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 var probeClock = clocktest.New(time.Now().Truncate(time.Second))

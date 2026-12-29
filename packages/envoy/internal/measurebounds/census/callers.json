@@ -256,7 +256,7 @@
     "Function": "Client.TakeoverRecords",
     "Helper": "RequestOnConnection",
     "Calls": 1,
-    "RecoversIn": "cmd/listener.runTakenRoleDrain; releases the role guard before waiting for reconnect",
+    "RecoversIn": "cmd/listener.runTakenRolePasses; holds no role guard, waits for Reconnected and reads the records again",
     "Kind": "read",
     "OnLoss": "sends-again",
     "Holds": "none",
@@ -352,7 +352,7 @@
     "Function": "KeyValue.DeleteAtRead",
     "Helper": "KeyValue.DeleteWithin",
     "Calls": 1,
-    "RecoversIn": "session.Delete or store.deleteInterest; returns the loss",
+    "RecoversIn": "session.Delete; returns the loss",
     "Kind": "write-twice-safe",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -1202,18 +1202,6 @@
   {
     "Package": "internal/session",
     "Function": "KnownSessions.writeWithin",
-    "Helper": "KeyValue.CreateWithin",
-    "Calls": 1,
-    "RecoversIn": "RecordWithin or TouchWithin warns; RecordRegistrationWithin reads the leader after a failed write",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/session.TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/session",
-    "Function": "KnownSessions.writeWithin",
     "Helper": "KeyValue.UpdateWithin",
     "Calls": 2,
     "RecoversIn": "RecordRegistrationWithin reads the leader and reports ErrRecordStands or ErrPrincipalUnrecorded; other writes warn",
@@ -1498,18 +1486,6 @@
     "Holds": "none",
     "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/store",
-    "Function": "Registry.deleteInterest",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "unsubscribe or reap caller; returns the failed delete after releasing the registry lock",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/store.TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
   },
   {
     "Package": "internal/store",

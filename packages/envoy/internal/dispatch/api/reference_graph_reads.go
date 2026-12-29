@@ -29,6 +29,9 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 		registerGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
 	registerGraphText(reader, n.GraphNode, "", &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	if reader != nil {
+		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
+	}
 }
 
 func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
@@ -81,13 +84,14 @@ type graphExcerptRead struct {
 }
 
 type graphEdgeRead struct {
-	Kind      string            `json:"kind"`
-	Direction string            `json:"direction"`
-	Node      model.GraphNode   `json:"node"`
-	Block     *model.GraphNode  `json:"block,omitempty"`
-	Excerpt   *graphExcerptRead `json:"excerpt,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	SourceSeq *int64            `json:"source_seq"`
+	Kind           string            `json:"kind"`
+	DependencyKind string            `json:"dependency_kind,omitempty" enum:"build,runtime"`
+	Direction      string            `json:"direction"`
+	Node           model.GraphNode   `json:"node"`
+	Block          *model.GraphNode  `json:"block,omitempty"`
+	Excerpt        *graphExcerptRead `json:"excerpt,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
+	SourceSeq      *int64            `json:"source_seq"`
 }
 
 func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
@@ -99,8 +103,8 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSou
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
-				Kind: edge.Kind, Direction: edge.Direction, Node: edge.Node, Block: edge.Block,
-				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
+				Kind: edge.Kind, DependencyKind: edge.DependencyKind, Direction: edge.Direction, Node: edge.Node,
+				Block: edge.Block, CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
 			if edge.Excerpt == nil {
 				continue

@@ -18,10 +18,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -77,6 +79,9 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 	if config.BrokerURL == "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
 			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
+	}
+	if cipherclient.ProxiedLocalhost(config.BrokerURL) {
+		return listenerBrokerConfig{}, fmt.Errorf("%s %w", EnvBrokerURL, cipherclient.ErrProxiedLocalhost)
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
@@ -211,12 +216,12 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
-func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
+func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
-		return ciphertoken.Caller{}, errBrokerTokensStarting
+		return ciphertoken.Verified{}, errBrokerTokensStarting
 	}
-	return verifier.Verify(r.Context(), r)
+	return verifier.VerifyHeld(r.Context(), r)
 }
 
 func (b *brokerTokens) registerGauges(met *metrics.Registry) {
@@ -366,13 +371,31 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
+type brokerTokenExpiresKey struct{}
+
+func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
+	return context.WithValue(ctx, brokerTokenExpiresKey{}, expires)
+}
+
+func brokerTokenExpires(r *http.Request) (time.Time, bool) {
+	expires, ok := r.Context().Value(brokerTokenExpiresKey{}).(time.Time)
+	return expires, ok
+}
+
 func daemonCaller(r *http.Request) bool {
+	return provedDaemonProject(r) != ""
+}
+
+func provedDaemonProject(r *http.Request) string {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return false
+		return ""
 	}
 	project := caller.Projects[0]
-	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
+		return ""
+	}
+	return project
 }
 
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
@@ -392,13 +415,22 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-func registryWriteBySession(r *http.Request, logger *logging.Logger) string {
+func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return ""
+		return "", ""
+	}
+	if daemonCaller(r) {
+		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {
+			return "", project
+		}
+		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
+			slog.String("token_session", caller.Session),
+			slog.String("path", r.URL.Path))
+		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
 		slog.String("path", r.URL.Path))
-	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session)
+	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

@@ -9,19 +9,22 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
+// Four of the migrations that restate graph_edges after 20261109215947: the one that adds the
 // tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
-// that restates the view with every change of the restatements before it, and the one that
-// restates the view last, its tuple arm's block_ref probe read by the tuple's source alone.
+// that restates the view with every change of the restatements before it, the one that restates
+// that view with its tuple arm's block_ref probe read by the tuple's source alone, and the one
+// that restates that definition with dependency_kind as an eighth column, last of all.
 const (
 	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
-	lastRestatement           = "20261218043224_graph_edges_block_ref_probe_by_source"
+	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
+	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -53,12 +56,31 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
-	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, lastRestatement)); err != nil {
-		t.Fatalf("migrate without %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, lastRestatement, err)
+	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
+	fresh := openTestStore(t)
+	const readKind = "select kind from component_depends limit 0"
+	reader := readerTx(t, upgraded)
+	role := readerProbeRole(t, reader)
+	if err := readAs(t, reader, role, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("before the graph upgrade, %s as a member of dispatch_reader: %v, want undefined column", readKind, err)
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
+	reader = readerTx(t, upgraded)
+	role = readerProbeRole(t, reader)
+	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
+		if err := readAs(t, reader, role, query); err != nil {
+			t.Errorf("after the graph upgrade, %s as a member of dispatch_reader: %v", query, err)
+		}
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
 	answers := func(database *Store) []graphEdgeAnswer {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -71,14 +93,37 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		requireGraphEdgeRelationships(t, edges)
 		return edges
 	}
-	fresh, afterUpgrade := answers(openTestStore(t)), answers(upgraded)
-	if len(fresh) != len(afterUpgrade) {
-		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(fresh), len(afterUpgrade))
+	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
+	if len(freshEdges) != len(afterUpgrade) {
+		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
 	}
 	for i, got := range afterUpgrade {
-		if got != fresh[i] {
-			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
+		if got != freshEdges[i] {
+			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
 		}
+	}
+}
+
+func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	writeEveryGraphEdgesArm(t, tx)
+	requireEveryGraphEdgesArmAnswers(t, tx)
+	withKinds := graphEdgesInOrder(t, tx)
+	if _, err := tx.Exec(ctx, readMigrationText(t, kindsRestatement+".down.sql")); err != nil {
+		t.Fatalf("run %s's rollback: %v", kindsRestatement, err)
+	}
+	probe := graphEdgesInOrder(t, tx)
+	if !slices.Equal(withKinds, probe) {
+		t.Errorf("graph_edges as %s states it answers %d rows and as %s states it %d\nonly with the kinds: %q\nonly before them: %q",
+			kindsRestatement, len(withKinds), probeRestatement, len(probe),
+			rowsMissingFrom(withKinds, probe), rowsMissingFrom(probe, withKinds))
 	}
 }
 
@@ -114,7 +159,6 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"constraint", restatedConstraint, "authored_by", "person", restatedAuthor},
 		{"interaction", restatedRun, "part_of", "issue", "CORE-1"},
 		{"interaction", restatedRun, "authored_by", "session", restatedSession},
-		// A finding's relations.
 		{"lens_block", restatedFinding, "part_of", "lens", restatedLens},
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},
@@ -135,7 +179,7 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 	rows, err := tx.Query(t.Context(), `
 		select from_kind, from_id, kind, to_kind, to_id,
 			row(case when created_at = now() then 'fixture transaction start'
-			         else created_at::text end, source_seq)::text
+			         else created_at::text end, source_seq, dependency_kind)::text
 		from graph_edges
 		order by 1, 2, 3, 4, 5, 6
 	`)
@@ -152,6 +196,14 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 		t.Fatalf("read graph edge answers: %v", err)
 	}
 	return edges
+}
+
+// Leave the read-role migration pending because its grants name columns the graph fixture omits.
+func migrateGraphBeforeReaderGrant(t *testing.T, database *Store, pending ...string) {
+	t.Helper()
+	if err := database.migrateThrough(t.Context(), migrationsWithout(t, pending...), migrationBefore(t, readerGrantVersion)); err != nil {
+		t.Fatalf("migrate before the read-role grants with %v pending: %v", pending, err)
+	}
 }
 
 // migrationsWithout is the embedded set without every file of the migrations it names, each
@@ -420,11 +472,11 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// graphEdgesInOrder is every row of graph_edges as text, ordered by every column.
 func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
-		select edge::text from graph_edges edge
+		select row(edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq)::text
+		from graph_edges edge
 		order by edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)

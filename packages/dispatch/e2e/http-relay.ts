@@ -1,6 +1,6 @@
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
-type Message = ArrayBuffer | string | Uint8Array;
+type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
 export interface RelaySocket {
   readonly headers: Record<string, string>;
@@ -112,6 +112,7 @@ function sendUpstream(socket: RelaySocket, message: Message): void {
 
 export interface RelaySocketHooks<T extends RelaySocket> {
   readonly opened?: (ws: ServerWebSocket<T>) => void;
+  readonly upstreamClosed?: (ws: ServerWebSocket<T>, code: number, reason: string) => void;
   readonly closed?: (ws: ServerWebSocket<T>) => void;
 }
 
@@ -130,6 +131,16 @@ export function relayWebSocket<T extends RelaySocket>(
     },
     open(ws) {
       hooks.opened?.(ws);
+      const closeBrowserSide = (code: number, reason: string) => {
+        hooks.upstreamClosed?.(ws, code, reason);
+        const forwarded = sendableCloseCode(code, false);
+        if (forwarded === undefined) ws.close();
+        else ws.close(forwarded, reason);
+      };
+      const failBrowserSide = () => {
+        hooks.upstreamClosed?.(ws, 1006, "upstream WebSocket failed");
+        ws.close(1011, "upstream WebSocket failed");
+      };
       const upstream = new BunWebSocket(ws.data.url, { headers: ws.data.headers });
       upstream.binaryType = "arraybuffer";
       upstream.addEventListener("open", () => {
@@ -139,13 +150,9 @@ export function relayWebSocket<T extends RelaySocket>(
         ws.send(event.data as ArrayBuffer | string);
       });
       upstream.addEventListener("close", (event) => {
-        const forwarded = sendableCloseCode(event.code, false);
-        if (forwarded === undefined) ws.close();
-        else ws.close(forwarded, event.reason);
+        closeBrowserSide(event.code, event.reason);
       });
-      upstream.addEventListener("error", () => {
-        ws.close(1011, "upstream WebSocket failed");
-      });
+      upstream.addEventListener("error", failBrowserSide);
       ws.data.upstream = upstream;
     },
   };

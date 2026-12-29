@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -150,7 +151,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}
 	answersWritten = f.answersValues
@@ -499,6 +500,12 @@ func (f *answersFixture) commentDelivery(c *writtenComment, session, state strin
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, $4, $5)
 	`, c.ID, "session:"+session, session, state, at)
+}
+
+func (f *answersFixture) commentReceipt(c *writtenComment, session, state string, at time.Time) {
+	f.event(c.owner, "comment.delivery", c.Author, model.CommentDeliveryEventPayload{
+		CommentID: c.ID, Target: "session:" + session, Attempt: 1, Delivery: "steer", SessionID: &session, State: state,
+	}, at)
 }
 
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {

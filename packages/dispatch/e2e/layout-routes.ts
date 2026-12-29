@@ -60,7 +60,6 @@ async function openCappedGroups(
     )
     .filter({ visible: true });
   for (let presses = 0; ; presses += 1) {
-    // The caller settled the page, and each press below waits for its own group to open.
     const left = await closed.count();
     if (left === 0) {
       if (presses < atLeast) {
@@ -165,32 +164,6 @@ const priorityLabelsShown: LayoutState = {
   requiredGroups: ["labels"],
 };
 
-const sessionGroupsEdited: LayoutState = {
-  act: async (page) => {
-    await page.locator('[data-control="control-row"] [data-control="panel-trigger"]').click();
-    await page.getByRole("button", { exact: true, name: "Edit groups" }).click();
-    await page
-      .getByRole("dialog", { name: "Session groups" })
-      .locator('[data-layout-group="group-sessions"]')
-      .first()
-      .waitFor();
-  },
-  name: "session-groups",
-  requiredGroups: ["group-sessions"],
-};
-
-const sessionGroupsOpened: LayoutState = {
-  act: async (page) => {
-    await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
-      atLeast: 1,
-      group: "group-sessions",
-    });
-  },
-  after: sessionGroupsEdited.name,
-  name: "session-groups-opened",
-  requiredGroups: ["group-sessions"],
-};
-
 const groupsExpanded: LayoutState = {
   act: async (page) => {
     await openCappedGroups(page, { atLeast: 1, group: "roles" });
@@ -221,7 +194,6 @@ async function openInboxRow(page: Page, id: string): Promise<void> {
 
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
-    // The list has settled before a state acts, and a row carries its id from its first frame.
     const id = await page.locator("[data-inbox-row]").first().getAttribute("data-inbox-row");
     if (id === null) throw new Error("the Inbox's first row carries no data-inbox-row id");
     await openInboxRow(page, id);
@@ -336,11 +308,6 @@ const additions: Readonly<
   broadcast: { minElements: shortPage(48), reuseWide: true },
   broadcasts: { minElements: shortPage(14), reuseWide: true },
   "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
-  delivery: {
-    fillsWidth: true,
-    minElements: shortPage(86),
-    states: [sessionGroupsEdited, sessionGroupsOpened],
-  },
   done: { minElements: shortPage(111), states: [doneAnsweredOpened] },
   "issue-children": {
     requiredGroups: [...ISSUE_HEADER_GROUPS, "child-links"],

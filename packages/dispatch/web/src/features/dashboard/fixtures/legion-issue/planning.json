@@ -1,24 +1,28 @@
 {
-  "issue": "ACME-2",
+  "issue": "ACME-3",
   "project": "ACME",
   "configured": true,
   "state": {
     "phase": "planning",
-    "phase_since": "2026-11-25T14:04:41.308496Z",
+    "phase_since": "2026-12-19T05:53:59.524641Z",
     "phase_start_seen": false,
     "roles": [
-      { "role": "role-failed", "state": "failed" },
-      { "role": "role-idle", "state": "idle" },
-      { "role": "role-launch-uncertain", "state": "launch_uncertain" },
-      { "role": "role-launching", "state": "launching" },
-      { "role": "role-queued", "state": "queued" },
-      { "role": "role-ready", "state": "ready" },
-      { "role": "role-registered", "state": "registered" },
-      { "role": "role-retired", "state": "retired" },
-      { "role": "role-shim-connected", "state": "shim_connected" },
-      { "role": "role-suspended", "state": "suspended" },
-      { "role": "role-unlisted", "state": "unknown_state" },
-      { "role": "role-working", "state": "working" }
+      { "role": "role-failed", "state": "failed", "in_turn": false },
+      { "role": "role-failed-to-start", "state": "failed to start", "in_turn": false },
+      { "role": "role-idle", "state": "idle", "in_turn": false },
+      { "role": "role-launch-uncertain", "state": "launch_uncertain", "in_turn": false },
+      { "role": "role-launching", "state": "launching", "in_turn": false },
+      { "role": "role-queued", "state": "queued", "in_turn": false },
+      { "role": "role-ready", "state": "ready", "in_turn": false },
+      { "role": "role-registered", "state": "registered", "in_turn": false },
+      { "role": "role-retired", "state": "retired", "in_turn": false },
+      { "role": "role-running", "state": "running", "in_turn": false },
+      { "role": "role-running-in-turn", "state": "running", "in_turn": true },
+      { "role": "role-shim-connected", "state": "shim_connected", "in_turn": false },
+      { "role": "role-starting", "state": "starting", "in_turn": false },
+      { "role": "role-suspended", "state": "suspended", "in_turn": false },
+      { "role": "role-unlisted", "state": "unknown_state", "in_turn": false },
+      { "role": "role-working", "state": "working", "in_turn": true }
     ],
     "slot": null,
     "waiting_line": null,
@@ -26,6 +30,6 @@
     "needs": [],
     "waiting_on": null
   },
-  "read": { "at": "2026-11-25T14:04:41.308496Z", "ok": true, "error": null },
+  "read": { "at": "2026-12-19T06:53:59.524641Z", "ok": true, "error": null },
   "runs_revision": 0
 }

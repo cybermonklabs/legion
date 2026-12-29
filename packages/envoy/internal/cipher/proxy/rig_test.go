@@ -24,13 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -828,14 +828,19 @@ type called struct {
 // goroutine fails nothing itself, since only the test's own goroutine may end it; the row reads
 // err once it has received the outcome.
 func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
-	ctx := testwait.Context(r.t)
+	request, err := newRequest(testwait.Context(r.t), method, target, body, headers...)
+	if err != nil {
+		done := make(chan called, 1)
+		done <- called{err: err}
+		return done
+	}
+	return sendInBackground(client, request)
+}
+
+// sendInBackground is callInBackground for a request the row made itself.
+func sendInBackground(client *http.Client, request *http.Request) <-chan called {
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(ctx, method, target, body, headers...)
-		if err != nil {
-			done <- called{err: err}
-			return
-		}
 		answer, err := client.Do(request)
 		if err != nil {
 			done <- called{err: err}

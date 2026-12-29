@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
@@ -9,6 +10,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetTimestampTick } from "../components/list/age";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -17,7 +19,7 @@ import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
-import { resetTimestampTick } from "../features/refs/Timestamp";
+import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
@@ -61,6 +63,11 @@ configure({
 
 afterEach(resetRouteAnswers);
 afterEach(forgetTestAnswers);
+afterEach(() => {
+  for (const key of Object.keys(window.localStorage)) {
+    if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
+  }
+});
 
 class WebSocketStub {
   binaryType = "arraybuffer";
@@ -103,6 +110,18 @@ Object.defineProperty(Node.prototype, Bun.inspect.custom, {
   writable: true,
 });
 
+const INTERACTIVE_CONTENT =
+  'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden"]), label, select, textarea, video[controls]';
+const activatingDispatch = HTMLLabelElement.prototype.dispatchEvent;
+const plainDispatch: typeof activatingDispatch = Object.getPrototypeOf(
+  HTMLLabelElement.prototype
+).dispatchEvent;
+HTMLLabelElement.prototype.dispatchEvent = function (this: HTMLLabelElement, event: Event) {
+  const inner = event.target instanceof Element ? event.target.closest(INTERACTIVE_CONTENT) : null;
+  const ownContent = inner !== null && inner !== this && this.contains(inner);
+  return (ownContent ? plainDispatch : activatingDispatch).call(this, event);
+};
+
 notifyManager.setScheduler((callback) => callback());
 
 afterEach(resetReplyDrafts);
@@ -120,7 +139,9 @@ afterEach(() => {
 afterEach(resetWriteStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
+afterEach(resetKnownSessions);
 afterEach(resetPageGoing);
+afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));
 afterEach(resetTimestampTick);

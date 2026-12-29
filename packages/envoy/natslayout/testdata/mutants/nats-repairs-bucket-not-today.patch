@@ -1,0 +1,16 @@
+# nats-repairs-bucket-not-today: the store table marks KV_envoy_consumer_repairs as a store today's clients do not reach, so at the containment cut CLIENTS imports none of its API calls.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -97,7 +97,7 @@
+ 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
+ 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
+ 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+-	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
++	bucket(bus.ConsumerRepairsBucket, StoreAccount, flowReplies)
+ 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+ 	bucket(native.MarksBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)

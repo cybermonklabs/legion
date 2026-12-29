@@ -6,6 +6,8 @@ import type {
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
 
+export const PUSH_DEVICE_LABEL_MAX_RUNES = 64;
+
 export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
 
 export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
@@ -51,6 +53,7 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
+  issueMessage: "/api/v1/issues/{key}/messages/{id}",
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
   live: "/api/v1/agents/{session_id}/messages",
@@ -167,9 +170,19 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
 
+/**
+ */
 export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
+
+/**
+ */
+export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
+
+/**
+ */
+export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
 
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
 
@@ -200,6 +213,11 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
+export const WEB_CAPABILITIES_PARAM = "web_capabilities";
+export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
+export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
+export const WEB_CAPABILITY_UNSUBSCRIBE_REQUEST = "unsubscribe-request";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -107,18 +106,6 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
-func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return root == nil, err
-	}
-	if root.Lingers() {
-		return false, nil
-	}
-	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
-	return !running, err
-}
-
 func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || !root.Lingers() {
@@ -148,16 +135,6 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
-// a failed step of role named, at head, a task whose work is already on main, which no return can
-// take back (R7). It is the write a role's report_defect makes (defectReport) past that report's
-// gates, which judge a role's call and not the core's finding: a defect whose text, trimmed with its
-// white space folded, is an open reported defect's of the issue is that defect, and nothing is
-// written; otherwise the defect is recorded at the issue's generation for role at head, the stored
-// wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
-// (defect-reported). The next change of the issue carries it (R22), starting as every change does:
-// in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
-// starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
 func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
@@ -172,9 +149,6 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
 		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()})
 	if err != nil {
-		return err
-	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
 		return err
 	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
@@ -206,7 +180,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}
@@ -281,10 +255,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
-	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks)
 }
 
 func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
@@ -301,10 +272,6 @@ func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	runs.carried[issue.Key+"/"+task] = carried
 	return nil
-}
-
-func (e *Engine) JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	return e.judgeClose(ctx, tx, issue)
 }
 
 func (e *Engine) FactOpen(ctx context.Context) bool {
@@ -352,14 +319,6 @@ func (e *Engine) RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	return e.rateRetro(ctx, tx, s, rating)
 }
 
-func (e *Engine) ReadMergeStateOnCommit(ctx context.Context, repo string, number int) {
-	if e.cfg.ReadMergeState == nil {
-		return
-	}
-	read := PullRequestKey{Repo: repo, Number: number}
-	pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
-}
-
 func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error) {
 	pulls, err := e.issuePullRequests(ctx, tx, issue, own)
 	return pulls.scoped, err
@@ -375,10 +334,13 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if recoveredJoin && !s.reviewRoundStands() {
+		return nil
 	}
 	return e.dropDismissedDecisions(ctx, tx, s)
 }

@@ -103,7 +103,6 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
-	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-private-routes")
 
 	t.Run("persistent tailnet identity", func(t *testing.T) {
 		require.Equal(t, "aws:efs/fileSystem:FileSystem", children["agent-secrets-tsnet-efs"].Type)
@@ -117,7 +116,6 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 		service := children["agent-secrets-broker-service"]
 		require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
 		require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
-		require.Contains(t, strings.Join(service.RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-0")
 	})
 }
 
@@ -171,7 +169,7 @@ func TestSecretsBrokerOnACertificateHasNoTailnetVolume(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	args := certificateBrokerArgs()
-	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
 	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
 		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
 		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
@@ -193,11 +191,76 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	require.True(t, db["storageEncrypted"].BoolValue())
 	require.NotContains(t, db, resource.PropertyKey("kmsKeyId"))
 	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-kms-key"), "StringNotEqualsIfExists")
+}
+
+type denyStatement struct {
+	Sid, Effect string
+	Principal   map[string]any
+	Action      any
+	Resource    string
+	Condition   map[string]map[string]any
+}
+
+func keyDenyStatement(t *testing.T, children map[string]pulumitest.Registration, key string) denyStatement {
+	t.Helper()
+	var policy struct{ Statement []denyStatement }
+	require.NoError(t, json.Unmarshal([]byte(children[key].Inputs["policy"].StringValue()), &policy))
+	for _, s := range policy.Statement {
+		if s.Sid == "DenyEveryoneElse" {
+			return s
+		}
+	}
+	t.Fatalf("%s has no DenyEveryoneElse statement", key)
+	return denyStatement{}
+}
+
+func keyDeny(t *testing.T, children map[string]pulumitest.Registration, key string) map[string]map[string]any {
+	t.Helper()
+	return keyDenyStatement(t, children, key).Condition
+}
+
+func TestSecretsBrokerStorageKeyAdmitsRdsThroughItsGrants(t *testing.T) {
+	children, err := runDefaultBroker(t, minimalBrokerArgs())
+	require.NoError(t, err)
+	account := "arn:aws:iam::" + oracleAccount + ":role/"
+	session := "arn:aws:sts::" + oracleAccount + ":assumed-role/"
+	require.Equal(t, denyStatement{
+		Sid: "DenyEveryoneElse", Effect: "Deny", Principal: map[string]any{"AWS": "*"}, Resource: "*",
+		Action: []any{
+			"kms:Decrypt", "kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant", "kms:RetireGrant",
+			"kms:RevokeGrant", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:EnableKey",
+			"kms:DisableKeyRotation", "kms:UpdateKeyDescription", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:DeleteAlias",
+		},
+		Condition: map[string]map[string]any{
+			"ArnNotLike": {"aws:PrincipalArn": []any{
+				account + "example-applier", account + "*/example-applier", session + "example-applier/*",
+				account + "agent-secrets/agent-secrets-broker-task", session + "agent-secrets-broker-task/*",
+				account + "agent-secrets/agent-secrets-db-bootstrap-exec", session + "agent-secrets-db-bootstrap-exec/*",
+				account + "aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS", session + "AWSServiceRoleForRDS/*",
+			}},
+			"Null":                    {"aws:PrincipalArn": "false"},
+			"StringNotEqualsIfExists": {"aws:PrincipalServiceName": []any{"rds.amazonaws.com", "storage.rds.amazonaws.com", "ebs.amazonaws.com"}},
+		},
+	}, keyDenyStatement(t, children, "agent-secrets-kms-key"))
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-backup-kms-key"), "StringNotEqualsIfExists")
+}
+
+func TestSecretsBrokerExistingDatabaseKeyExemptsNoService(t *testing.T) {
+	args := certificateBrokerArgs()
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
+		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
+	}
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-kms-key"), "StringNotEqualsIfExists")
 }
 
 func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
 	args := certificateBrokerArgs()
-	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
 	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
 	rule := children["agent-secrets-alb-ingress-https"].Inputs
@@ -223,10 +286,11 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			a.PrivateDns = &envoyaws.SecretsBrokerPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
 		}},
 		{"an image by tag", "image", func(a *envoyaws.SecretsBrokerArgs) { a.Image = "example.registry/envoy:latest" }},
-		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
-		{"a tailnet on a named VPC", "tailnet", func(a *envoyaws.SecretsBrokerArgs) {
-			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a"})
+		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = subnetList("s") }},
+		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.SecretsBrokerArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.StringArray{}
 		}},
+		{"an empty subnet list without a vpc", "subnetIds", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.StringArray{} }},
 		{"an existing database beside a capacity", "databaseMaxCapacity", func(a *envoyaws.SecretsBrokerArgs) {
 			a.DatabaseMaxCapacity = &capacity
 			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{

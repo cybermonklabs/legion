@@ -537,7 +537,7 @@ func (dr *openDocsDrive) typeOn(ctx context.Context, i int, s *openDocsDriveSock
 			stats.add(func(st *editorStats) { st.notSent["disconnected"]++ })
 			return true
 		}
-		stats.recordSend(c.send(positions, " "+word, true, nil), false)
+		stats.recordSend(c.send(positions, " "+word, 0, true, nil), false)
 		return true
 	})
 }

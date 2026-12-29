@@ -12,11 +12,12 @@ diff --git a/packages/dispatch/web/src/features/project/issues-table-rows.tsx b/
              >
                Start next
 diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+index 8112a106ad3b673b540149dd85fcf20b208d0053..8448ea337cf6733b1576dce35d7da89bbbfba7b5 100644
 --- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
 +++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
-@@ -660,7 +660,6 @@
-    *  off the page, and each one is a write, so the count is put to them first. Only the bar asks
-    *  first (`IssueTableSelection`), so that question is the bar's. */
+@@ -478,7 +478,6 @@
+     );
+   };
    const startNext = (keys: readonly string[], confirmFirst = false) => {
 -    if (!canBegin()) return;
      const queued = queuedInOrder(items, keys);

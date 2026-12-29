@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,12 +32,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Run("different sessions", func(t *testing.T) {
 		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
 			`{"session_id":"s2","title":"reviewer","capabilities":["steer"]}]`
+		clock := clocktest.Held()
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				writeSessionRecord(t, w, sessions, "s1")
+				writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s2":
-				writeSessionRecord(t, w, sessions, "s2")
+				writeSessionRecordAt(t, w, sessions, "s2", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 				_, _ = w.Write([]byte(sessions))
 			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -47,7 +48,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
@@ -68,10 +69,11 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 
 	t.Run("role and direct mention share a session", func(t *testing.T) {
 		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+		clock := clocktest.Held()
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				writeSessionRecord(t, w, sessions, "s1")
+				writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 				_, _ = w.Write([]byte(sessions))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
@@ -83,7 +85,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",
@@ -300,7 +302,11 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			t.Fatalf("direct message to %s: status=%d body=%s", targeted, created.Code, created.Body.String())
 		}
 		message := decodeBody[model.Message](t, created)
-		if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 ||
+		attempts := testwait.Until(t, fmt.Sprintf("message %s's attempt to settle", message.ID), func() ([]model.MessageDelivery, bool) {
+			attempts := messageAttempts(t, database, message.ID)
+			return attempts, len(attempts) != 1 || attempts[0].State != model.DeliveryStatePending
+		})
+		if len(attempts) != 1 ||
 			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
 		}

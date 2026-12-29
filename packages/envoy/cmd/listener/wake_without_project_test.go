@@ -15,8 +15,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -298,7 +298,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 			key := sweptRoleWakeID(role, time.Now())
 			report := wakeReport{Kind: wakeKindRole, Role: role, At: time.Now().UnixMilli()}
 			for store := 1; store <= 2; store++ {
-				if err := storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
+				if err := (wakeStore{}).storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
 					t.Fatalf("store %d of the wake as the %s user: %v", store, user, err)
 				}
 			}

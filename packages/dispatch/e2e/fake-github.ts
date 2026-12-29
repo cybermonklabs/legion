@@ -30,6 +30,7 @@ import {
   waitForHolds,
 } from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
+import { serveOnLoopbacks } from "./loopback-listener";
 
 const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
@@ -114,7 +115,7 @@ interface FakeWorkflowRun {
   readonly check_suite_id: number;
   readonly event: string;
   readonly id: number;
-  readonly name: string;
+  readonly path: string;
 }
 
 function pageOf<T>(items: readonly T[], url: URL): T[] {
@@ -149,6 +150,20 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
   };
 }
 
+function pullCommitsOf(number: string, pull: FakePull) {
+  const messages = pull.messages ?? [];
+  return messages.map((message, index) => ({
+    commit: {
+      author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" },
+      message,
+    },
+    sha:
+      index === messages.length - 1
+        ? pull.head_sha
+        : `${Number(number).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
+}
+
 type CommitPull = number | string;
 
 function commitPullOf(
@@ -172,6 +187,7 @@ interface FakeRepo {
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
   readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
+  readonly workflows?: readonly string[];
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly CommitPull[]>;
@@ -382,7 +398,8 @@ async function repositoryRead(
   request: Request,
   query: string,
   variables: Record<string, string>,
-  body: string
+  body: string,
+  server: { timeout(request: Request, seconds: number): void }
 ): Promise<Response> {
   const fullName = `${variables.owner}/${variables.name}`;
   const fileRead = query.includes("object(expression:");
@@ -989,7 +1006,7 @@ const fake = {
       const body = await request.text();
       const read = JSON.parse(body) as { query?: string; variables?: Record<string, string> };
       if (read.query?.includes("repository(") === true) {
-        return repositoryRead(request, read.query, read.variables ?? {}, body);
+        return repositoryRead(request, read.query, read.variables ?? {}, body, server);
       }
       return Response.json({
         data: {
@@ -1006,6 +1023,24 @@ const fake = {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
       return Response.json({ total_count: 0, workflow_runs: [] });
+    }
+
+    const workflow = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows\/([^/]+)$/);
+    if (request.method === "GET" && workflow !== null) {
+      const repo = repos.get(`${workflow[1]}/${workflow[2]}`);
+      if (
+        repo === undefined ||
+        request.headers.get("Authorization") !== `Bearer ghs_fake_${repo.installation_id}`
+      ) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const name = decodeURIComponent(workflow[3] ?? "");
+      const path = repo.workflows?.find(
+        (path) => path === name || path.slice(path.lastIndexOf("/") + 1) === name
+      );
+      return path === undefined
+        ? Response.json({ message: "Not Found" }, { status: 404 })
+        : Response.json({ path });
     }
 
     const commitWorkflowRuns = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/runs$/);
@@ -1044,18 +1079,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1197,8 +1221,15 @@ const fake = {
       }
       const commits = repo.branch_commits?.[base] ?? [];
       const held = commits.indexOf(head);
+      const compared =
+        held === -1
+          ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
+          : undefined;
+      const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
       return Response.json({
+        commits: pageOf(ahead, url),
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
       });
     }
 
@@ -1298,17 +1329,23 @@ const fake = {
   },
 };
 
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: harnessPorts().fakeGithub.port,
-  fetch(request, server) {
-    const path = new URL(request.url).pathname;
-    if (request.method === "GET" && !path.startsWith("/__fixture/")) {
-      pathReads[path] = (pathReads[path] ?? 0) + 1;
-    }
-    if (path.startsWith("/__fixture/") || path === "/healthz") return fake.answer(request, server);
-    return answerCounted(request, server, () => fake.answer(request, server));
-  },
-});
+function serveOn(hostname: string, port: number) {
+  return Bun.serve({
+    hostname,
+    port,
+    fetch(request, server) {
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && !path.startsWith("/__fixture/")) {
+        pathReads[path] = (pathReads[path] ?? 0) + 1;
+      }
+      if (path.startsWith("/__fixture/") || path === "/healthz") {
+        return fake.answer(request, server);
+      }
+      return answerCounted(request, server, () => fake.answer(request, server));
+    },
+  });
+}
 
-console.log(`fake github listener on 127.0.0.1:${server.port}`);
+const listener = serveOnLoopbacks("fake github", harnessPorts().fakeGithub, serveOn).v4;
+
+console.log(`fake github listener on 127.0.0.1:${listener.port}`);

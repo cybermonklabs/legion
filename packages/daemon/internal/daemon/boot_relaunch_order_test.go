@@ -2,8 +2,8 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -24,13 +24,13 @@ type releaseRefusingStore struct {
 	refuse map[claim.Token]bool
 }
 
-func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	refuse := c.State == supervise.StateQueued && s.refuse[c.Token]
 	delete(s.refuse, c.Token)
 	s.mu.Unlock()
 	if refuse {
-		return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 			Severity: "ERROR", ConstraintName: "claims_state_check"}
 	}
 	return s.outboxClaimStore.PutClaim(ctx, c)
@@ -74,7 +74,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	}
 	r.claims = append(r.claims, restored...)
 	for _, c := range r.claims {
-		if err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
+		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
 		}
 		if c.Pending != nil {
@@ -178,33 +178,48 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	}
 }
 
-func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T) {
+func TestABootRelaunchGivesEachRecordedDeathATurnInItsPass(t *testing.T) {
 	t.Parallel()
-	const n = 4
-	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
-	dead := r.claims[n].Token
-	m, _ := r.sup.Machine(dead)
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByOperator}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatal(err)
-	}
-	if !m.View().Claim.SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
-	}
+	for _, tc := range []struct {
+		name       string
+		unfinished int
+		reconciled bool
+	}{
+		{name: "the boot reconciled its orphans", unfinished: 4, reconciled: true},
+		{name: "the boot's reconciliation failed", unfinished: 0, reconciled: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootRig(t, tc.unfinished, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
+			dead := r.claims[tc.unfinished].Token
+			deaths := recordedDeaths(r.claims)
+			if !slices.Equal(deaths, []claim.Token{dead}) {
+				t.Fatalf("the boot reads the recorded deaths %v, want %s alone", deaths, dead)
+			}
+			if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
+				t.Fatal("the fresh pacer's first place waits, want it let out at its join")
+			}
+			tokens := unfinishedOf(r.claims[:tc.unfinished])
+			r.s.plan.orphanSweep = time.Hour
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), dead); len(refused) != 0 {
-		t.Fatalf("the relaunch refused %v", refused)
-	}
+			r.s.relaunchUnfinished(tokens, deaths, tc.reconciled)
+			r.s.wg.Wait()
 
-	r.wantSpawned(n - 1)
-	for i := n - 2; i >= 0; i-- {
-		r.wantWaitingAt(i, n-1-i)
-	}
-	r.wantNextTurn(n)
-	if held := m.View().WakeWaiting; held != nil {
-		t.Fatalf("the suspended claim waits on wake %+v, want none: its death's report ends the hold", *held)
+			r.wantSpawned()
+			m, _ := r.sup.Machine(dead)
+			if m.View().WakeWaiting == nil {
+				t.Fatalf("the recorded death %s holds no wake after the boot's relaunch, want one waiting at a turn of its pass", dead)
+			}
+			for _, token := range tokens {
+				launch, _ := r.sup.Machine(token)
+				if launch.View().WakeWaiting == nil {
+					t.Fatalf("the unfinished launch %s holds no wake after the boot's relaunch, want one waiting at a turn of its pass", token)
+				}
+			}
+			r.wantNextTurn(1 + len(tokens) + len(deaths))
+		})
 	}
 }
-
 func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")

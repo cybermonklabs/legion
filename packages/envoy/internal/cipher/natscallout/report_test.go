@@ -49,10 +49,6 @@ func (t *tally) count(key string) int64 {
 	return t.counts[key]
 }
 
-// A stalled log must hold only the reporter's write and keep at most one count per label.
-// A refusal that logged its own line, even after answering, would wait behind the reporter
-// and raise the log handler's high-water mark above one record.
-//
 //nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
@@ -85,9 +81,10 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)}, replicaWaitingBound(0), replicaRefusingBound(0))
 	log.stalled.Store(true)
 
+	giveUp := testwait.UntilGiveUp(t)
 	for attempt := 1; attempt <= 2; attempt++ {
 		go func() {
-			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
+			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
 				nc.Close()
 			}
 		}()
@@ -112,8 +109,9 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
+	giveUp := testwait.UntilGiveUp(t)
 	connect := func() {
-		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
+		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
 			nc.Close()
 		}
 	}

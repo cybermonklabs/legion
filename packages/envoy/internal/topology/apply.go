@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Change is one change Apply made to the hub: a stream or a consumer it made (Field ""), or a field
-// of one that it set.
 type Change struct {
 	Stream   string
 	Consumer string
@@ -22,7 +20,6 @@ type Change struct {
 	From, To string
 }
 
-// String is the line that names the change.
 func (c Change) String() string {
 	if c.Field == "" {
 		return "made " + named(c.Stream, c.Consumer)
@@ -30,26 +27,15 @@ func (c Change) String() string {
 	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To)
 }
 
-// Refusal is a difference Apply leaves as the hub holds it, sending no request for it, and the
-// reason: a byte limit, a message limit, a per-subject message limit, an age, a replica count or a
-// consumer's limit of unacknowledged deliveries above the one Apply would set, which a lower value
-// would cut; a change of retention, which could delete stored messages; a change nats-server makes
-// on no update; or a key Check holds no rule for.
 type Refusal struct {
 	Difference
 	Reason string
 }
 
-// Error names the store, the field, both values and the reason.
 func (r *Refusal) Error() string {
 	return r.String() + ": " + r.Reason
 }
 
-// UnansweredWrite is a create or an update that the hub answered ErrCodeTemporarilyUnavailable,
-// with the changes it carried. A member gives that answer while it knows no leader, and the leader
-// the hub chooses next can still take the same request (jsStreamCreateRequest,
-// server/jetstream_api.go:1560-1567 of v2.15.4), so the write may have been made, and a later read
-// that finds the store as declared cannot tell it from one the hub held.
 type UnansweredWrite struct {
 	Changes []Change
 	Err     error
@@ -60,7 +46,8 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
 func unansweredWrite(err error, changes ...Change) error {
-	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
+	var answer *APIError
+	if errors.As(err, &answer) && answer.momentary() {
 		return &UnansweredWrite{Changes: changes, Err: err}
 	}
 	return err
@@ -101,8 +88,12 @@ func unansweredWrite(err error, changes ...Change) error {
 // the read found missing with the create action, which nats-server refuses where a consumer of
 // another configuration took the name meanwhile.
 //
-// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
-// UnansweredWrite naming the changes that write carried, since the hub may have made it.
+// A create or an update the hub answers ErrCodeTemporarilyUnavailable, or ErrCodeNoSuitablePeers
+// for a peer offline, ends Apply with an UnansweredWrite naming the changes that write carried,
+// since the hub may have made it: each member keeps the requests it takes in a queue with no age
+// limit and checks that it leads the meta group only when it handles one, so a member that leads
+// by then can make the request after another member answered it (nats-server v2.15.4,
+// server/jetstream_api.go: processJSAPIRoutedRequests, and each create and update handler).
 func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
 	var changes []Change
 	var refusals []error

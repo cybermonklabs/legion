@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,7 @@ import (
 )
 
 func countedSocketURL(serverURL, artifactID, count string) string {
-	url := socketURL(serverURL, artifactID)
+	url := socketURL(serverURL, artifactID) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 	if count != "" {
 		url += "&delete_count=" + count
 	}
@@ -33,16 +32,9 @@ func dialCounted(t *testing.T, serverURL, artifactID, count string) (*gws.Conn, 
 	return documentDialer(t).Dial(countedSocketURL(serverURL, artifactID, count), http.Header{"X-Dispatch-User": []string{"alice"}})
 }
 
-func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
-	t.Helper()
-	connection.SetReadDeadline(socketDeadline(t))
-	_, message, err := connection.ReadMessage()
-	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentDeletedCloseCode || closed.Text != contracts.DocumentDeletedCloseReason {
-		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
-	}
-}
-
+// A page with the document-delete capability is admitted at the document's count of deletes, and
+// at a higher one: a page that read the document after its delete and restore carries the count
+// they raised. A page below the count is closed with the deleted code (TestTheDeleteCheck).
 func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -54,21 +46,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("a count below the document's is closed with the deleted code before any sync", func(t *testing.T) {
-		connection, response, err := dialCounted(t, server.URL, artifactID, "0")
-		if err != nil {
-			t.Fatalf("connect a page that read the document before its delete: response=%#v err=%v, want an upgrade the server closes", response, err)
-		}
-		testcleanup.Add(t, func() { _ = connection.Close() })
-		requireClosedWithTheDeletedCode(t, connection)
-		if service.srv.GetDoc(artifactID) != nil {
-			t.Fatalf("the refused socket loaded a room of %s", artifactID)
-		}
-	})
 	for _, admitted := range []struct{ name, count string }{
 		{"the document's own count is admitted", "1"},
 		{"a count above the document's is admitted", "2"},
-		{"no count is admitted, as a page of the build before sends", ""},
 	} {
 		t.Run(admitted.name, func(t *testing.T) {
 			peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, admitted.count),
@@ -90,6 +70,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	}
 }
 
+// A deleted document's socket of a page with the document-delete capability is refused 404
+// whatever count it carries: the row reads as one that has gone until the restore, so the count is
+// never judged. An earlier page's is refused 409 (TestTheDeleteCheck).
 func TestADeletedDocumentsSocketIsRefusedWhateverCountItCarries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -117,31 +100,6 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 	if !errors.As(err, &closed) || closed.Code != code {
 		t.Fatalf("first frame = %q (%v), want the close %d before any sync", message, err, code)
 	}
-}
-
-func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
-	t.Parallel()
-	room := openRoomAcrossDelete(t)
-	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
-		t.Fatal(err)
-	}
-	room.requireHeldAcrossTheRestore(t)
-
-	bob, response, err := dialCounted(t, room.serverURL, room.artifactID, "1")
-	if err != nil {
-		t.Fatalf("connect a page that read the restored document: response=%#v err=%v, want an upgrade the server closes", response, err)
-	}
-	testcleanup.Add(t, func() { _ = bob.Close() })
-	requireClosedBeforeAnySync(t, bob, documentAdmissionRevokedCloseCode)
-
-	room.requireNothingStored(t)
-	stored := storedMarkdown(t, room.database, room.artifactID)
-	if strings.Contains(stored, refusedKeystrokeText) {
-		t.Fatalf("the store holds %q, which holds what alice typed while the document was deleted", stored)
-	}
-	again := docstest.Dial(t, countedSocketURL(room.serverURL, room.artifactID, "1"),
-		http.Header{"X-Dispatch-User": []string{"bob"}}, room.artifactID, crdt.New())
-	requireScopeAndText(t, again, "bob", "read-write", stored)
 }
 
 type dialledPeer struct {

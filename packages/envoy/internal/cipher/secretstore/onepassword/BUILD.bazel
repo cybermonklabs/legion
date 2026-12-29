@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+SIMULATIONS = [
+    "TestOneDayStaysInTheBudget",
+    "TestOneDayStaysInTheBudgetInSteadyState",
+    "TestOneDayStaysInTheBudgetWithRereads",
+]
 
 go_library(
     name = "onepassword",
@@ -61,7 +68,6 @@ go_test(
         "ceiling_isolation_test.go",
         "ceiling_test.go",
         "client_test.go",
-        "contract_test.go",
         "long_outage_test.go",
         "op_test.go",
         "outage_test.go",
@@ -72,20 +78,23 @@ go_test(
         "store_test.go",
         "writer_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(SIMULATIONS),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":onepassword"],
     services = ["postgres"],  # keep
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/testexec",
@@ -113,4 +122,16 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "onepassword_simulation_test",
+    size = "small",
+    of = "onepassword_test",
+    args = [
+        "-test.run",
+        anchored(SIMULATIONS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
 )

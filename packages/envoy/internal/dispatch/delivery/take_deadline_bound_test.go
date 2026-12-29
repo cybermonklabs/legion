@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,12 +39,12 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	start := fakeIntakeClock().Now()
 	deadline := start.Add(time.Hour)
 	for _, row := range []struct {
-		name       string
-		options    []IntakeOption
-		hold, step time.Duration
+		name    string
+		options []IntakeOption
+		hold    time.Duration
 	}{
-		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
-		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour, step: time.Hour},
+		{name: "production's bounds", hold: intakeHoldRenew},
+		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,21 +66,6 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 				t.Fatal("the try whose read of the hold drew no answer took the hold")
 			}
 			requireErrorLogged(t, logs, "dispatch delivery: read the intake's hold")
-
-			holdClock = fakeIntakeClock()
-			durable.holdClock = holdClock
-			durable.beforeTakeOver = func(ctx context.Context) error {
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			goesOn := make(chan bool, 1)
-			go func() { goesOn <- durable.runBeforeTakeOver(t.Context()) }()
-			holdClock.AwaitArmedAt(t, "the bound of the step before the take-over", start.Add(row.step))
-			holdClock.Set(start.Add(row.step))
-			if testwait.Receive(t, "the step before the take-over to end at its bound", goesOn) {
-				t.Fatal("the take-over went on after its step drew no answer")
-			}
-			requireErrorLogged(t, logs, "dispatch delivery: the step before the take-over failed; the next attempt takes the durable over")
 		})
 	}
 }

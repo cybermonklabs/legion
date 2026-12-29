@@ -61,8 +61,7 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 
 const malformedAsOf = "yesterday"
 
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
-	t.Parallel()
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
@@ -88,7 +87,7 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 		rows[row.route] = row
 	}
 	answers := 0
-	reads := declaredReads()
+	reads := declaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != asOfAnswers {
 			continue
@@ -211,7 +210,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				rig.served.routeHandler(route).ServeHTTP(response, request)
 
 				missingScope := ""
-				for _, scope := range route.OAuthScopes {
+				for _, scope := range callerRuleScopes(route.Caller) {
 					if missingScope == "" && !credential.Holds(scope) {
 						missingScope = scope
 					}
@@ -285,6 +284,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	}
 }
 
+// TestTheLiveSocketRefusesACutTokenNamingTheCut: GET /ws/live and GET /ws/doc/{room} under a
+// read-only token that carries a cut are each 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the
+// socket, and no socket opens: a socket delivers the present as it changes, so it holds no past
+// answer. The token is sent through each socket's own chain (liveSocketHandler,
+// documentSocketHandler), with the socket replaced by a counter, which shows the socket never
+// opens, and through the mounted server, which shows the refusal is what a client is answered. The
+// control is the same broker-issued token with no cut: both sockets then answer 403
+// READ_ONLY_TOKEN instead, so the cut decides which refusal the caller receives.
 func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -310,6 +317,24 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)), cut, name); why != "" {
 		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 	}
+	documentOpened := 0
+	document := rig.served.documentSocketHandler(socketStandIn(func(w http.ResponseWriter, _ *http.Request) {
+		documentOpened++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+	documentName := http.MethodGet + " " + documentSocketPattern
+	response = httptest.NewRecorder()
+	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, token, nil))
+	if documentOpened != 0 {
+		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", room, cut, documentOpened)
+	}
+	if why := cutTokenRefusalDifference(response, cut, documentName); why != "" {
+		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", room, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, documentName))
+	}
+	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, room, token, nil)), cut, documentName); why != "" {
+		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", room, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, documentName))
+	}
 
 	const uncut = "the-same-token-with-no-cut-at-the-live-socket"
 	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
@@ -325,5 +350,13 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	}
 	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
 		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+	}
+	response = httptest.NewRecorder()
+	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, uncut, nil))
+	if documentOpened != 0 {
+		t.Fatalf("GET %s under the read-only broker token opened a socket, want none", room)
+	}
+	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
+		t.Errorf("GET %s under the token with no cut %s, want 403 %s", room, why, contracts.DispatchReadOnlyToken)
 	}
 }

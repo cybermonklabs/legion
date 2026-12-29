@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -39,7 +40,7 @@ func requestSessionID(r *http.Request) (string, error) {
 }
 
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil
@@ -57,11 +58,7 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
-// withinSessionScope refuses another session's path before the handler runs, so what is left
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -301,6 +301,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       writeProbeSpec(specFiles);
       writeProbeSpec(unservedFiles);
       writeFileSync(
@@ -404,7 +405,16 @@ describe.skipIf(!dispatchStackEnabled)(
       const ref = "refs/heads/a/b/c";
 
       const ran = await writeResult(runAt(at, 105, { ref }), at);
-      refused(ran, ref);
+      const said = `${ran.stderr}${ran.stdout}`;
+      expect({
+        code: ran.code,
+        named: said.includes("error_description"),
+        quoted: said.includes(ref),
+      }).toEqual({
+        code: 1,
+        named: true,
+        quoted: false,
+      });
       expect(await running().results(at)).toEqual([]);
     }, 120_000);
 
@@ -600,7 +610,7 @@ console.log(JSON.stringify(answers));
         live,
       }).toEqual({ placeholder: true, values: true, live: [] });
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand(resultArgv(running().project, at)),
         env,
@@ -650,11 +660,12 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A2: a write around the proxy cannot authenticate", async () => {
+      useRowGuard(120_000);
       const at = "a2".repeat(20);
       const checkRunId = 202;
       const env = running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const around = await exec(
         running().jobCommand([
           "env",
@@ -769,7 +780,7 @@ console.log(JSON.stringify(answers));
       const checkRunId = 206;
       const env = running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand([
           "sh",
@@ -837,8 +848,8 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       };
       const send = async (
         withPlaceholder: boolean
-      ): Promise<{ answer: unknown; access: string[] }> => {
-        const mark = running().logMark();
+      ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
+        const mark = await running().logMark();
         return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
           env,
@@ -847,22 +858,22 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
             const unforwarded = (): string | false =>
               answer.forwarded !== "true" &&
               `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
-            const resultPosts = (): string[] =>
+            const resultPosts = (): Record<string, unknown>[] =>
               running()
                 .linesSince(mark)
-                .access.filter(
-                  (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-                );
-            const access = withPlaceholder
-              ? await step.until(
-                  "Dispatch's access log to show the job's write",
-                  unforwarded,
-                  () => {
-                    const lines = resultPosts();
-                    return lines.length > 0 && lines;
-                  }
-                )
-              : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
+                .access.filter((record) => record.method === "POST" && record.path === resultsPath);
+            if (!withPlaceholder) {
+              await running().accessWritten();
+              return { answer, access: resultPosts() };
+            }
+            const access = await step.until(
+              "Dispatch's access log to show the job's write",
+              unforwarded,
+              () => {
+                const lines = resultPosts();
+                return lines.length > 0 && lines;
+              }
+            );
             return { answer, access };
           }
         );
@@ -872,7 +883,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((line) => / address=(\S+)/.exec(line)?.[1] ?? line),
+        addresses: stored.access.map((record) => record.address),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,
@@ -926,7 +937,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               `the brokers ended ${endedGrants} grant rows of check run 204, not one`
             );
           }
-          const mark = live.logMark();
+          const mark = await live.logMark();
           writeFileSync(go, "");
           const ran = await step.end("the gated step to end after its gate's release");
           const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
@@ -951,6 +962,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         }
       );
       const said = `${ran.stdout}${ran.stderr}`;
+      await live.accessWritten();
       const access = live.linesSince(mark).access;
       expect({
         first,

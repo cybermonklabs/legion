@@ -51,7 +51,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
 		       coalesce((select a.ref_key from artifacts a where a.issue_key = $1 and a.is_primary), ''),
-		       exists (select 1 from artifacts a where a.issue_key = $1 and `+aliasedPlanRole+`)
+		       exists (select 1`+roleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`)
 	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
@@ -171,7 +171,7 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 }
 
 func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
-	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
+	markdown, texts, err := typedBlockMarkdown(ctx, s.deps.Docs, artifactID, blockType, trees)
 	if err != nil {
 		return err
 	}
@@ -226,9 +226,9 @@ type typedBlockTree struct {
 	source   blockTreeSource
 }
 
-func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType string, trees bool) (string, map[string]string, error) {
+func typedBlockMarkdown(ctx context.Context, documents docs.API, artifactID, blockType string, trees bool) (string, map[string]string, error) {
 	if trees {
-		markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
+		markdown, blocks, err := documents.TextWithBlocks(ctx, artifactID)
 		if err == nil {
 			texts := map[string]string{}
 			for _, block := range blocks {
@@ -243,7 +243,7 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 		}
 		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", docs.LoggedError(err))
 	}
-	markdown, err := s.deps.Docs.Text(ctx, artifactID)
+	markdown, err := documents.Text(ctx, artifactID)
 	return markdown, nil, err
 }
 

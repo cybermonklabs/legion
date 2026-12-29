@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const statusEffect = "ci_status"
@@ -64,13 +65,17 @@ func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for i, key := range keys {
 		repos[i], shas[i], contexts[i] = key.repo, key.sha, key.context
 	}
-	if _, err := tx.Exec(ctx, `select s.context from ci_commit_statuses s
-		join unnest($1::text[], $2::text[], $3::text[]) k (repo, sha, context)
-			on lower(s.repo) = k.repo and s.head_sha = k.sha and s.context = k.context
-		order by lower(s.repo), s.head_sha, s.context for update of s`, repos, shas, contexts); err != nil {
+	if err := lockStatusRows(ctx, tx, repos, shas, contexts); err != nil {
 		return fmt.Errorf("cievents: lock %d status contexts: %w", len(keys), err)
 	}
 	return nil
+}
+
+func lockStatusRows(ctx context.Context, tx pgx.Tx, repos, shas, contexts []string) error {
+	return store.ExecLockWait(ctx, tx, `select s.context from ci_commit_statuses s
+		join unnest($1::text[], $2::text[], $3::text[]) k (repo, sha, context)
+			on lower(s.repo) = k.repo and s.head_sha = k.sha and s.context = k.context
+		order by lower(s.repo), s.head_sha, s.context for update of s`, repos, shas, contexts)
 }
 
 func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {

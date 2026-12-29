@@ -2,6 +2,7 @@ import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { replayStateFile } from "./replay-state"
@@ -27,10 +28,18 @@ const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
+const WaitingPostSchema = z.object({
+  attempt: z.string(),
+  message_id: z.string(),
+  body: z.string(),
+  mode: z.enum(["aside", "steer"]),
+})
+
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  waiting: z.array(WaitingPostSchema).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -64,8 +73,13 @@ export interface UserTurnState {
     guardStart: (start: () => void) => Promise<void>,
   ): Promise<void>
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  waiting(key: string): AcceptedUserTurn | undefined
+  wait(key: string, turn: AcceptedUserTurn): Promise<void>
+  endWait(messageId: string): Promise<void>
   messageOf(row: string): string | undefined
+  rowsOf(messageId: string): string[]
   delivered(row: string, messageId: string): Promise<void>
+  refusalsSettled(): Promise<void>
   idle(): Promise<void>
 }
 
@@ -74,6 +88,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  const waiting = new Map(
+    (restored.waiting ?? []).map(({ attempt, message_id: messageId, body, mode }) => [
+      attempt,
+      { messageId, body, mode },
+    ]),
+  )
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
 
@@ -82,6 +102,14 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       commands: [...commands],
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
+      ...(waiting.size > 0 && {
+        waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
+          attempt,
+          message_id: messageId,
+          body,
+          mode,
+        })),
+      }),
     }
     return `${JSON.stringify(state)}\n`
   }
@@ -93,6 +121,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const dropWaiting = (messageId: string): boolean => {
+    for (const [key, turn] of waiting) {
+      if (turn.messageId === messageId) return waiting.delete(key)
+    }
+    return false
+  }
 
   return {
     handled: (key) => handled.has(key),
@@ -141,11 +175,21 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       refusing.set(key, refusal)
       return refusal
     },
+    waiting: (key) => waiting.get(key),
+    wait(key, turn) {
+      rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
     messageOf: (row) => rows.get(row),
+    rowsOf: (messageId) => [...rows].flatMap(([row, id]) => (id === messageId ? [row] : [])),
     delivered(row, messageId) {
       if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
+    },
+    async refusalsSettled() {
+      while (refusing.size > 0) await Promise.allSettled(refusing.values())
     },
     idle: () => settled,
   }

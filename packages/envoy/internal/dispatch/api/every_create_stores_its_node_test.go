@@ -12,20 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
-// without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST route whose declaration
-// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
-// server's own - on a server seeded with one object of each kind, settles every document the
-// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
-// read, which names any row left without a node, with no project, or with another than its row's.
-//
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
@@ -41,14 +32,13 @@ import (
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
-func TestEveryCreateStoresItsNode(t *testing.T) {
-	t.Parallel()
+func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for _, route := range routeRegistry {
+	for _, route := range declarationsOf(routes) {
 		if route.Method == http.MethodPost && route.WriteClass != "" {
 			posts = append(posts, route.Method+" "+route.Pattern)
 		}
@@ -125,7 +115,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	}
 	fixture.message = decodeBody[model.Message](t, direct).ID
 	rig.settleIntents(t, fixture.message)
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -229,7 +219,7 @@ func askBlockEdit(block, question string) postCall {
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -299,6 +289,8 @@ var postCalls = map[string]postCall{
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,
+	"POST /api/v1/issues/{key}/result-carries":                             noObject,
+	"POST /api/v1/issues/{key}/result-carries/dry-run":                     noObject,
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
@@ -326,6 +318,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
+	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
@@ -337,7 +330,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
 	"POST /api/v1/comments/{id}/reject":                                    noObject,
 	"POST /api/v1/messages/{id}/deliveries":                                noObject,
-	"POST /api/v1/going/requests":                                          noObject,
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
 	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
@@ -348,7 +340,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
-	"POST /api/v1/delivery/session-groups":                                 noObject,
 	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
@@ -361,6 +352,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
+	"POST /api/v1/issues/{key}/_test/events":                               noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/github/_test/age":                                        noObject,

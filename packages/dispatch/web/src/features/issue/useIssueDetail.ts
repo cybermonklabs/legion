@@ -38,12 +38,13 @@ export function useIssueDetail(route: IssueRoute) {
   });
   const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
   const artifactMissing =
-    (artifactRead?.error instanceof ApiError && artifactRead.error.status === 404) ||
-    isArtifactDeleted(artifactRead?.error);
+    readArtifact &&
+    ((artifact.error instanceof ApiError && artifact.error.status === 404) ||
+      isArtifactDeleted(artifact.error));
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
     route,
     issue.data,
-    (readArtifact ? artifact.data : undefined) ?? listed
+    (readArtifact && !artifactMissing ? artifact.data : undefined) ?? listed
   );
   const conversationFocusItemId =
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"

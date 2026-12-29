@@ -1,0 +1,157 @@
+import { type FocusEvent, type ReactNode, useContext } from "react";
+
+import type { AskUrgency } from "../../api/types";
+import type { PriorityView } from "../../features/issue/issue-priority";
+import { closestMatching } from "../../features/shell/roving";
+import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { CompactAge, Timestamp } from "./age";
+import { WindowSlotContext } from "./ListFrame";
+import { PriorityTag } from "./priority";
+import { compactAgeWords } from "./relative-time";
+import { UrgencyBadge } from "./urgency";
+
+const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
+
+const AGE_CLASS = `shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+
+export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
+  return at === undefined ? undefined : compactAgeWords(at, clock);
+}
+
+export function InboxRowShell({
+  children,
+  group: groupKey,
+  id,
+  onRelease,
+  onSelect,
+  section,
+  selected,
+}: {
+  children: ReactNode;
+  group: string;
+  id: string;
+  onRelease: (() => void) | undefined;
+  onSelect: ((id: string, event?: Event) => void) | undefined;
+  section: string;
+  selected: boolean;
+}): ReactNode {
+  const slot = useContext(WindowSlotContext);
+  const releaseOnFocusOut =
+    onRelease === undefined
+      ? undefined
+      : (event: FocusEvent<HTMLLIElement>) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
+        };
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
+    <li
+      aria-current={selected ? "true" : undefined}
+      aria-posinset={slot === undefined ? undefined : slot.index + 1}
+      aria-setsize={slot?.count}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
+      data-inbox-group={groupKey}
+      data-inbox-row={id}
+      data-inbox-section={section}
+      data-inbox-selected={selected ? "true" : undefined}
+      data-index={slot?.index}
+      data-list-part="inbox-row-frame"
+      onBlur={releaseOnFocusOut}
+      onClick={
+        onSelect === undefined
+          ? undefined
+          : (event) => {
+              if (
+                event.target instanceof Element &&
+                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
+              ) {
+                return;
+              }
+              onSelect(id, event.nativeEvent);
+            }
+      }
+      onPointerLeave={onRelease}
+      ref={slot?.measure}
+      tabIndex={-1}
+    >
+      {children}
+    </li>
+  );
+}
+
+export type ShortRowPart = "approval" | "check" | "kind" | "title" | "owner" | "text" | "after";
+
+export function ShortRowFrame({
+  age,
+  ageWords,
+  at,
+  children,
+  group: groupKey,
+  id,
+  onRelease,
+  onSelect,
+  priority,
+  section,
+  selected,
+  urgency,
+}: {
+  age: "compact" | "relative";
+  ageWords?: string;
+  at: string;
+  children: (part: ShortRowPart) => ReactNode;
+  group: string;
+  id: string;
+  onRelease: (() => void) | undefined;
+  onSelect: (id: string, event?: Event) => void;
+  priority: PriorityView;
+  section: string;
+  selected: boolean;
+  urgency: AskUrgency | null;
+}): ReactNode {
+  const text = children("text");
+  return (
+    <InboxRowShell
+      group={groupKey}
+      id={id}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      section={section}
+      selected={selected}
+    >
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
+      <div className={`flex flex-col py-1.5 ${text == null ? "gap-0.5" : "gap-1"}`}>
+        <div className="flex items-center gap-2" data-inbox-row-head="">
+          {children("check")}
+          {children("kind")}
+          {children("title")}
+          {age === "compact" ? (
+            <CompactAge
+              at={at}
+              className={AGE_CLASS}
+              elementTiming="inbox-content"
+              words={ageWords}
+            />
+          ) : (
+            <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
+          )}
+        </div>
+        <div
+          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
+          data-inbox-row-context=""
+        >
+          {children("approval")}
+          <PriorityTag priority={priority} tooltip />
+          <UrgencyBadge urgency={urgency} />
+          <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
+        </div>
+        {text == null ? null : (
+          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
+            {text}
+          </div>
+        )}
+        {children("after")}
+      </div>
+    </InboxRowShell>
+  );
+}

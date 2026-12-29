@@ -86,7 +86,7 @@ func stallWithALine(t *testing.T, server *testnats.Server, url string, log *stal
 func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, reason string) {
 	t.Helper()
 	before := len(server.Log())
-	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
+	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}
@@ -117,10 +117,6 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 	})
 }
 
-// A refused client must hear the replica's answer while the broker's log cannot be written.
-// A refusing bound of one would run out of room if even one refusal kept its place while
-// waiting on the log.
-//
 //nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 	for name, row := range map[string]struct {
@@ -145,10 +141,6 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 	}
 }
 
-// A refusal must release its decision slot even when the broker's log cannot be written.
-// A live session admitted through the only slot proves refusals did not keep it while the
-// reporter's write was stalled.
-//
 //nolint:paralleltest // the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)

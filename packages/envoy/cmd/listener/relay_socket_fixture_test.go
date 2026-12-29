@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -79,7 +80,11 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	held                      *heldWrites
+	movedAfterAdmission       time.Duration
+	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
+	ownerOptions              []bus.ConnectOption
+	ownerClock                clock.Clock
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -88,6 +93,14 @@ func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
 
 func withSocketNATSProxy() relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.proxied = true }
+}
+
+func withOwnerClient(options ...bus.ConnectOption) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerOptions = options }
+}
+
+func withOwnerClock(c clock.Clock) relaySocketRigOption {
+	return func(config *relaySocketRigConfig) { config.ownerClock = c }
 }
 
 func withCheckEvery(every time.Duration) relaySocketRigOption {
@@ -122,6 +135,14 @@ func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
 
+func withClockMovedAfterAdmission(d time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.movedAfterAdmission = d }
+}
+
+func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.newExpiryTimer = newTimer }
+}
+
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
 	t.Helper()
 	config := relaySocketRigConfig{checkEvery: relaySocketTestCheck}
@@ -132,7 +153,8 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	if err != nil {
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
-	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	owner := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant, config.ownerOptions...)
+	owner.relays.clock = config.ownerClock
 	owner.relays.setOwned(true)
 
 	url := owner.url
@@ -202,13 +224,23 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	if config.closeGrace > 0 {
 		sockets.closeGrace = config.closeGrace
 	}
+	if config.newExpiryTimer != nil {
+		sockets.newExpiryTimer = config.newExpiryTimer
+	}
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
 	}
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	var admitted http.Handler = routes
+	if config.movedAfterAdmission > 0 {
+		admitted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clock.advance(config.movedAfterAdmission)
+			routes.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, admitted))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}

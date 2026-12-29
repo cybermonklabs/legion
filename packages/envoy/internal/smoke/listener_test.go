@@ -1,8 +1,5 @@
 //go:build smoke
 
-// Package smoke exercises the Envoy listener image against a disposable NATS server.
-// Bazel loads both images from the test's inputs. Direct go test uses the image named by
-// ENVOY_SMOKE_IMAGE and the digest-pinned NATS image used by the hub.
 package smoke
 
 import (
@@ -15,15 +12,18 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testbridge"
+	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -31,14 +31,18 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// capped limits a smoke container to cpus CPUs and mib MiB, as every container the repository's
-// tests start is capped on a shared host. NATS holds the smoke's few messages; the listener serves
-// one client.
 func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	return testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
 		hostConfig.NanoCPUs = cpus * 1_000_000_000
 		hostConfig.Memory = mib << 20
 	})
+}
+
+func bridgeNATS(name string) (string, bool) {
+	if name == bus.AllowRemoteEnvVar {
+		return "1", true
+	}
+	return "", false
 }
 
 // failInContainer ends the test with the container's state and output beside its message: an exec
@@ -67,22 +71,14 @@ func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Contain
 
 func TestSmoke(t *testing.T) {
 	t.Parallel()
-	image := smokeImage(t)
-	net, natsC := startSmokeNATS(t)
-	natsURL, err := natsC.ConnectionString(t.Context())
-	if err != nil {
-		t.Fatalf("NATS connection string: %v", err)
-	}
-	// The listener copies buckets; it does not create them.
-	bustest.ProvisionURL(t, natsURL, 1)
-	baseURL, listener := startSmokeListener(t, net, image)
+	baseURL, readImageFile := startSmoke(t)
 
 	t.Run("notices", func(t *testing.T) {
-		assertImageNotices(t, listener)
+		assertImageNotices(t, readImageFile)
 	})
 
 	t.Run("healthz", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/healthz")
+		resp, err := testbridge.Client.Get(baseURL + "/healthz")
 		if err != nil {
 			t.Fatalf("GET /healthz: %v", err)
 		}
@@ -107,7 +103,7 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("metrics", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/metrics")
+		resp, err := testbridge.Client.Get(baseURL + "/metrics")
 		if err != nil {
 			t.Fatalf("GET /metrics: %v", err)
 		}
@@ -120,7 +116,7 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("sessions_require_bearer", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/v1/sessions")
+		resp, err := testbridge.Client.Get(baseURL + "/v1/sessions")
 		if err != nil {
 			t.Fatalf("GET /v1/sessions: %v", err)
 		}
@@ -138,12 +134,6 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("subscribe_and_verify", func(t *testing.T) {
-		// No port: this listener delivers nothing to a session's port and refuses a registration
-		// that names one (subscribeHandler). A session is registered only with a consumer of its
-		// own, which the delivery field asks for, and a notifications.team.<name> topic is one
-		// the stream stores: the route leaves out of the row a notifications. topic that neither
-		// this build nor the deployed stream captures, with a warning naming it, since nothing
-		// would be delivered on it.
 		subBody := `{"session_id":"ses_smoke_test","topics":["notifications.team.smoke"],"port":0,"self_subscribed":true,"delivery":{"consumer":true,"epoch":"smoke"}}`
 		resp, err := apiRequest(http.MethodPost, baseURL+"/v1/interests/subscribe", subBody)
 		if err != nil {
@@ -162,32 +152,21 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
-func assertImageNotices(t *testing.T, listener testcontainers.Container) {
+func assertImageNotices(t *testing.T, readImageFile func(*testing.T, string) []byte) {
 	t.Helper()
 	const combined = "/usr/share/doc/legion/THIRD_PARTY_NOTICES"
 	const web = "/srv/dispatch-web/THIRD_PARTY_NOTICES.txt"
 
 	licensePath := "../dispatch/writingcheck/plainwords/skill/LICENSE"
-	if root := os.Getenv("TEST_SRCDIR"); root != "" {
-		path := os.Getenv("ENVOY_SMOKE_EMBEDDED_LICENSE")
-		if path == "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_EMBEDDED_LICENSE to the license runfile")
-		}
-		licensePath = filepath.Join(root, path)
+	if underBazel() {
+		licensePath = testimage.Runfile(t, "ENVOY_SMOKE_EMBEDDED_LICENSE")
 	}
 	license, err := os.ReadFile(licensePath)
 	if err != nil || len(bytes.TrimSpace(license)) == 0 {
 		t.Fatalf("read nonempty embedded license %s: %v", licensePath, err)
 	}
 	for _, path := range []string{combined, web} {
-		reader, err := listener.CopyFileFromContainer(t.Context(), path)
-		if err != nil {
-			failInContainer(t, t.Context(), listener, "copy image notices %s: %v", path, err)
-		}
-		data, err := io.ReadAll(reader)
-		if err := errors.Join(err, reader.Close()); err != nil {
-			t.Fatalf("read image notices %s: %v", path, err)
-		}
+		data := readImageFile(t, path)
 		found := false
 		for line := range bytes.Lines(data) {
 			if text, ok := bytes.CutPrefix(line, []byte("License: ")); ok && len(bytes.TrimSpace(text)) != 0 {
@@ -204,8 +183,6 @@ func assertImageNotices(t *testing.T, listener testcontainers.Container) {
 	}
 }
 
-// assertStartupMetrics reads the Prometheus type declarations and the two unlabelled gauge
-// samples we expect on an empty listener. The counter has no series until a message arrives.
 func assertStartupMetrics(t *testing.T, body io.Reader) {
 	t.Helper()
 	types := map[string]string{
@@ -289,43 +266,63 @@ func listSmokeSessions(t *testing.T, baseURL string) []listenerwire.SessionInfo 
 	return sessions
 }
 
-// smokeImage returns the already-built image. In Bazel it names the loader's tag; direct
-// go test must be given the image explicitly.
+func startSmoke(t *testing.T) (string, func(*testing.T, string) []byte) {
+	t.Helper()
+	if underBazel() {
+		image := openSmokeArchive(t)
+		return startArchiveListener(t, image), func(t *testing.T, path string) []byte {
+			t.Helper()
+			return readArchiveFile(t, image, path)
+		}
+	}
+
+	image := smokeImage(t)
+	net, natsAddress := startSmokeNATS(t)
+	bustest.ProvisionURL(t, "nats://"+natsAddress+":4222", 1, bus.WithEnvironment(bridgeNATS))
+	baseURL, listener := startSmokeListener(t, net, image)
+	return baseURL, func(t *testing.T, path string) []byte {
+		t.Helper()
+		return readContainerFile(t, listener, path)
+	}
+}
+
+func readContainerFile(t *testing.T, image testcontainers.Container, path string) []byte {
+	t.Helper()
+	reader, err := image.CopyFileFromContainer(t.Context(), path)
+	if err != nil {
+		failInContainer(t, t.Context(), image, "copy %s from the image: %v", path, err)
+	}
+	data, err := io.ReadAll(reader)
+	if err := errors.Join(err, reader.Close()); err != nil {
+		t.Fatalf("read %s from the image: %v", path, err)
+	}
+	return data
+}
+
 func smokeImage(t *testing.T) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
-		if os.Getenv("TEST_SRCDIR") != "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_IMAGE to the declared image tag")
-		}
 		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
 			"From the repository root:\n" +
 			"  img=$(docker buildx build --load -q " +
 			"-f packages/envoy/docker/Dockerfile .)\n" +
 			"then, in packages/envoy:\n" +
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
-			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
+			"  TESTCONTAINERS_RYUK_DISABLED=true ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
+			"`-q` prints the image id, and go's test cache keys on the value of ENVOY_SMOKE_IMAGE, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
 			"image that had since changed.")
 	}
+	testbridge.RequireReaperOff(t)
 	return image
 }
 
 const smokeNATSURL = "nats://nats:4222"
 
-// startSmokeNATS gives each test a fresh JetStream server and a private container network.
-func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer) (*testcontainers.DockerNetwork, *tcnats.NATSContainer) {
+func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer) (*testcontainers.DockerNetwork, string) {
 	t.Helper()
 	ctx := context.Background()
 
-	image := testnats.HubImage
-	if os.Getenv("TEST_SRCDIR") != "" {
-		image = os.Getenv("ENVOY_SMOKE_NATS_IMAGE")
-		if image == "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_NATS_IMAGE to the declared image tag")
-		}
-	}
-	// Shared Docker network for container-to-container communication.
 	net, err := network.New(ctx)
 	if err != nil {
 		t.Fatalf("create network: %v", err)
@@ -336,13 +333,20 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 		}
 	})
 
-	options = append(options, network.WithNetwork([]string{"nats"}, net), capped(1, 512))
-	natsC, err := tcnats.Run(ctx, image, options...)
+	options = append(options, network.WithNetwork([]string{"nats"}, net), capped(1, 512),
+		testbridge.NoPublish(),
+		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
+	)
+	natsC, err := tcnats.Run(ctx, testnats.HubImage, options...)
 	testcontainers.CleanupContainer(t, natsC)
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
-	return net, natsC
+	address, err := testbridge.Address(ctx, natsC, net.Name)
+	if err != nil {
+		t.Fatalf("read the NATS container's address: %v", err)
+	}
+	return net, address
 }
 
 func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) (string, testcontainers.Container) {
@@ -352,59 +356,140 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),
 		capped(1, 512),
+		testbridge.NoPublish(),
 		testcontainers.WithEnv(map[string]string{
-			"NATS_URLS": smokeNATSURL,
-			// The listener owns ENVOY_NOTIFICATIONS on a NATS that is not its own container, as
-			// every deployed listener does; without this the connect refuses it
-			// (internal/bus/reach.go).
+			"NATS_URLS":               smokeNATSURL,
 			"ENVOY_ALLOW_REMOTE_NATS": "1",
 			"ENVOY_LISTEN_HOST":       "0.0.0.0",
 			"ENVOY_MACHINE_ID":        "smoke-test",
 			"PORT":                    "9020",
-			// A non-loopback bind refuses to start without a token; the smoke
-			// exercises the same bearer path a deployed listener requires.
-			"ENVOY_API_TOKEN": smokeAPIToken,
+			"ENVOY_API_TOKEN":         smokeAPIToken,
 		}),
-		testcontainers.WithExposedPorts("9020/tcp"),
-		// /healthz answers 200 from the moment the port binds: "starting" until the durable consumer
-		// binds, then "healthy" (a liveness answer, docs/solutions/envoy/async-health-startup-pattern.md).
-		// /v1 answers 503 "service starting" until NATS is connected and the interest and session
-		// caches are warm, so the subtests below start once the body says "healthy"; a 200 alone
-		// released them into that window.
-		testcontainers.WithWaitStrategy(
-			wait.ForHTTP("/healthz").
-				WithPort("9020/tcp").
-				WithStatusCodeMatcher(func(status int) bool {
-					return status == http.StatusOK
-				}).
-				WithResponseMatcher(func(body io.Reader) bool {
-					var health struct {
-						Status string `json:"status"`
-					}
-					return json.NewDecoder(body).Decode(&health) == nil && health.Status == "healthy"
-				}).
-				WithStartupTimeout(60*time.Second),
-		),
 	)
 	testcontainers.CleanupContainer(t, listenerC)
 	if err != nil {
 		t.Fatalf("start listener: %v", err)
 	}
+	baseURL, err := awaitHealthy(ctx, testbridge.Client.Transport, func(ctx context.Context) (string, error) {
+		return testbridge.Address(ctx, listenerC, net.Name)
+	}, listenerC.State)
+	if err != nil {
+		failInContainer(t, ctx, listenerC, "start listener: %v", err)
+	}
+	return baseURL, listenerC
+}
 
-	host, err := listenerC.Host(ctx)
+// awaitHealthy keeps the bounds of testcontainers' wait.ForHTTP, which cannot ask a container on a Docker
+// network: it sends each request to the proxy that the environment names, and no proxy reaches that network.
+func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(context.Context) (string, error), state func(context.Context) (*container.State, error)) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	host, err := address(ctx)
 	if err != nil {
-		t.Fatalf("get host: %v", err)
+		return "", fmt.Errorf("read the container's address: %w", err)
 	}
-	port, err := listenerC.MappedPort(ctx, "9020")
-	if err != nil {
-		t.Fatalf("get mapped port: %v", err)
+	baseURL := "http://" + host + ":9020"
+	client := &http.Client{Transport: direct, Timeout: time.Second}
+	last := "none"
+	for {
+		listener, err := state(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read the container's state: %w; the last answer to /healthz: %s", err, last)
+		}
+		if !listener.Running {
+			return "", fmt.Errorf("the container is %s, exit code %d; the last answer to /healthz: %s", listener.Status, listener.ExitCode, last)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
+		if err != nil {
+			return "", err
+		}
+		if response, err := client.Do(request); err != nil {
+			last = err.Error()
+		} else {
+			healthy := response.StatusCode == http.StatusOK && healthySmokeBody(response.Body)
+			_ = response.Body.Close()
+			if healthy {
+				return baseURL, nil
+			}
+			last = response.Status + ", not healthy"
+		}
+		if _, over := testwait.Within(ctx.Done(), testwait.Poll); over {
+			return "", fmt.Errorf("no healthy answer to /healthz within a minute, the last: %s", last)
+		}
 	}
-	return fmt.Sprintf("http://%s:%s", host, port.Port()), listenerC
+}
+
+type answers func(*http.Request) (*http.Response, error)
+
+func (a answers) RoundTrip(request *http.Request) (*http.Response, error) { return a(request) }
+
+func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
+	answer := func(code int, status string) (*http.Response, error) {
+		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(`{"status":"` + status + `"}`))}, nil
+	}
+	hang := func(request *http.Request) (*http.Response, error) {
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	}
+	listener := func(context.Context) (string, error) { return "listener", nil }
+	for _, c := range []struct {
+		name    string
+		answer  func(asked int, request *http.Request) (*http.Response, error)
+		exits   bool
+		address func(context.Context) (string, error)
+		want    string
+		longest time.Duration
+	}{
+		{"a request that hangs ends after a second and the next is asked", func(asked int, request *http.Request) (*http.Response, error) {
+			if asked == 1 {
+				return hang(request)
+			}
+			return answer(http.StatusOK, "healthy")
+		}, false, listener, "", 2 * time.Second},
+		{"an exited container ends the wait", func(_ int, request *http.Request) (*http.Response, error) { return hang(request) }, true, listener, "exit code 3", 2 * time.Second},
+		{"a listener that stays unhealthy ends it after a minute", func(int, *http.Request) (*http.Response, error) {
+			return answer(http.StatusServiceUnavailable, "starting")
+		}, false, listener, "within a minute", time.Minute},
+		{"an address lookup that hangs ends after a minute", nil, false, func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}, "read the container's address", time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				asked, began := 0, time.Now()
+				baseURL, err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
+					asked++
+					return c.answer(asked, request)
+				}), c.address, func(context.Context) (*container.State, error) {
+					if c.exits && asked > 0 {
+						return &container.State{Status: "exited", ExitCode: 3}, nil
+					}
+					return &container.State{Status: "running", Running: true}, nil
+				})
+				if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+					t.Errorf("the wait ended with %v, want %q", err, c.want)
+				}
+				if err == nil && baseURL != "http://listener:9020" {
+					t.Errorf("the wait answered %q, not the listener it asked", baseURL)
+				}
+				if took := time.Since(began); took > c.longest {
+					t.Errorf("the wait took %s, want at most %s", took, c.longest)
+				}
+			})
+		})
+	}
+}
+
+func healthySmokeBody(body io.Reader) bool {
+	var health struct {
+		Status string `json:"status"`
+	}
+	return json.NewDecoder(body).Decode(&health) == nil && health.Status == "healthy"
 }
 
 const smokeAPIToken = "smoke-api-token"
 
-// apiRequest calls a /v1 route with the listener's bearer; body is JSON when non-empty.
 func apiRequest(method, url, body string) (*http.Response, error) {
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
@@ -414,5 +499,5 @@ func apiRequest(method, url, body string) (*http.Response, error) {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return http.DefaultClient.Do(req)
+	return testbridge.Client.Do(req)
 }

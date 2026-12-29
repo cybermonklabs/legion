@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
@@ -23,6 +23,7 @@ type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
+	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 
@@ -105,7 +106,14 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 	return entries, nil
 }
 
+type StoredKeyReads interface {
+	StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error)
+}
+
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
+	if reads, ok := kv.legacy.(StoredKeyReads); ok {
+		return reads.StoredKeys(ctx, keys, through)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -42,14 +42,46 @@ func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 		s.applyCheckRun(st, run(2, "completed", "success", after, after))
 		st.SettledEmitted, st.SettledHash = true, st.Hash()
 		generation := st.Generation
-		if !s.applyCheckRun(st, run(1, "completed", "success", before, before)) {
-			t.Fatal("the earlier run arriving late changed nothing, want it kept")
+		if applied, decided := s.applyCheckRun(st, run(1, "completed", "success", before, before)); !applied || decided != DecisionTransition {
+			t.Fatalf("the earlier run arriving late changed the record %t as %q, want it kept as a transition", applied, decided)
 		}
 		if got := kept(st); got != 1 || st.Checks["ci-ok"].CheckRunID != 2 {
 			t.Fatalf("the record holds run %d and keeps run %d, want 2 and 1", st.Checks["ci-ok"].CheckRunID, got)
 		}
 		if st.SettledEmitted || st.SettledHash != "" || st.Generation != generation+1 {
 			t.Fatalf("the record is settled %t at %q, generation %d, want it re-armed past generation %d", st.SettledEmitted, st.SettledHash, st.Generation, generation)
+		}
+	})
+
+	t.Run("the earlier run sent again with its start is a repeat", func(t *testing.T) {
+		t.Parallel()
+		st := &State{}
+		s.applyCheckRun(st, run(2, "completed", "success", after, after))
+		if _, decided := s.applyCheckRun(st, run(1, "completed", "success", before, "")); decided != DecisionTransition {
+			t.Fatalf("the earlier run arriving late with no start is a %q, want a transition", decided)
+		}
+		if applied, decided := s.applyCheckRun(st, run(1, "completed", "success", before, before)); !applied || decided != DecisionRepeat {
+			t.Fatalf("the earlier run sent again with its start changed the record %t as %q, want its start kept as a repeat", applied, decided)
+		}
+		if got := st.Checks["ci-ok"].BeforeCIOKEnd.StartedAt; got != before {
+			t.Fatalf("the record keeps the earlier run's start %q, want %q", got, before)
+		}
+		if _, decided := s.applyCheckRun(st, run(1, "completed", "failure", after, before)); decided != DecisionTransition {
+			t.Fatalf("the earlier run sent again with another conclusion is a %q, want a transition", decided)
+		}
+	})
+
+	t.Run("a replay of a run a later one replaced is a repeat", func(t *testing.T) {
+		t.Parallel()
+		st := &State{}
+		s.applyCheckRun(st, run(1, "completed", "success", before, before))
+		s.applyCheckRun(st, run(2, "completed", "success", after, after))
+		s.applyCheckRun(st, run(3, "completed", "success", after, after))
+		if _, decided := s.applyCheckRun(st, run(2, "completed", "success", after, after)); decided != DecisionRepeat {
+			t.Fatalf("run 2 delivered again unchanged is a %q, want a repeat", decided)
+		}
+		if _, decided := s.applyCheckRun(st, run(2, "completed", "failure", after, after)); decided != DecisionTransition {
+			t.Fatalf("run 2 delivered again with another conclusion is a %q, want a transition", decided)
 		}
 	})
 

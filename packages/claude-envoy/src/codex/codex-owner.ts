@@ -3,7 +3,8 @@ import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "nod
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { processStarted } from "../session-identity"
+import { procStarted } from "../session-identity"
+import { processStarted, processStartedLater } from "./codex-process-reads"
 
 export interface CodexServerEntry {
   readonly seq: number
@@ -87,14 +88,40 @@ export interface ProcessProbe {
   readonly started: (pid: number) => string | undefined
 }
 
-const startedOf = new Map<number, string | undefined>()
+const startedOf = new Map<number, string>()
+const reading = new Map<number, symbol>()
 
 const SYSTEM_PROBE: ProcessProbe = {
   signal: (pid) => process.kill(pid, 0),
   started: (pid) => {
-    if (!startedOf.has(pid)) startedOf.set(pid, processStarted(pid))
-    return startedOf.get(pid)
+    const known = startedOf.get(pid) ?? procStarted(pid)
+    if (known !== undefined) {
+      startedOf.set(pid, known)
+      return known
+    }
+    if (!reading.has(pid)) {
+      const token = Symbol(String(pid))
+      reading.set(pid, token)
+      void processStartedLater(pid).then((started) => {
+        if (reading.get(pid) !== token) return
+        reading.delete(pid)
+        if (started !== undefined) startedOf.set(pid, started)
+      })
+    }
+    return undefined
   },
+}
+
+export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
+  const read = new Map<number, string>()
+  return {
+    signal: (pid) => process.kill(pid, 0),
+    started: (pid) => {
+      const known = read.get(pid) ?? processStarted(pid, psTimeoutMs())
+      if (known !== undefined) read.set(pid, known)
+      return known
+    },
+  }
 }
 
 function gone(pid: number, probe: ProcessProbe): boolean {
@@ -102,8 +129,9 @@ function gone(pid: number, probe: ProcessProbe): boolean {
     probe.signal(pid)
     return false
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false
+    if (!hasErrnoCode(error, "ESRCH")) return false
     startedOf.delete(pid)
+    reading.delete(pid)
     return true
   }
 }
@@ -289,15 +317,16 @@ export async function markCodexServerStopping(
 
 export async function acceptingCodexOwner(
   directory: string,
+  probe: ProcessProbe = SYSTEM_PROBE,
 ): Promise<CodexServerEntry | undefined> {
-  const owner = await currentOwner(directory)
+  const owner = await currentOwner(directory, probe)
   if (owner === undefined) return undefined
   try {
     await access(stoppingFile(directory, owner))
     return undefined
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
-    const current = await currentOwner(directory)
+    const current = await currentOwner(directory, probe)
     return current?.pid === owner.pid &&
       current.seq === owner.seq &&
       current.started === owner.started

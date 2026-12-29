@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 import type { StepCopy } from "../../packages/pi-shared/src/handoff-record";
 
 interface Request {
@@ -20,6 +19,7 @@ if (raw === undefined || raw === "") {
 }
 const request = JSON.parse(raw) as Request;
 const root = resolve(process.env.OWNER_STEPS_CLIENT_ROOT || resolve(import.meta.dir, "../.."));
+const { daemonContract } = await import(resolve(root, "packages/contracts/src/daemon-contract.ts"));
 const clientModule = await import(resolve(root, "packages/pi-shared/src/daemon-client.ts"));
 const phaseOps = await import(resolve(root, "packages/pi-shared/src/legion-phase-ops.ts"));
 const handoffModule = await import(resolve(root, "packages/pi-shared/src/handoff-record.ts"));

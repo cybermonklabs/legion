@@ -1,6 +1,6 @@
 ---
 title: Design package
 parent: legion
-depends_on: []
+depends_on: {}
 paths: [packages/design]
 ---

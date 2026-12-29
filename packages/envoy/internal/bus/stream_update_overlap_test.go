@@ -46,7 +46,7 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 			js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, answers: test.answers, landed: test.landed, otherWrite: test.otherWrite}
 			update := nats.StreamConfig{Name: Stream, Replicas: 3}
 
-			_, err := updateStream(countedReads(t.Context()), slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+			_, err := updateStream(countedReads(t.Context()), slog.Default(), js, &nats.StreamInfo{Config: js.config}, servedSettings{}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
 			if !errors.Is(err, test.want) {
 				t.Fatalf("updateStream = %v, want %v", err, test.want)
@@ -82,7 +82,7 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
 	defer cancel()
 
-	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, servedSettings{}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("an update the server never answers = %v, want it to end with the wait's context.DeadlineExceeded", err)
@@ -96,13 +96,13 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error
+		run  func(t *testing.T, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig) error
 	}{
-		{"a start", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-			_, err := ensureStreamWithConfig(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream, atStart)
+		{"a start", func(t *testing.T, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig) error {
+			_, err := ensureStreamWithConfig(countedReads(t.Context()), slog.Default(), js, pages, cfg, capsAnUnsetStream, atStart)
 			return err
 		}},
-		{"a keeper pass", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
+		{"a keeper pass", func(t *testing.T, js nats.JetStreamContext, _ consumerNamesPages, cfg *nats.StreamConfig) error {
 			restored, err := keepStream(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream)
 			if len(restored) != 0 {
 				t.Errorf("the keeper reported %v restored, want nothing: it wrote nothing that landed", restored)
@@ -111,15 +111,15 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			js := streamTestJetStream(t)
+			js, pages := streamTestJetStream(t)
 			own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, pages, &own, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("this build creates the stream: %v", err)
 			}
 			limited := parseConnectOptions([]ConnectOption{WithStreamMaxBytes(keeperByteLimit)}).streamConfig()
 			lost := &newerWriteDuringLostUpdateJetStream{JetStreamContext: js}
 
-			if err := row.run(t, lost, &limited); err != nil {
+			if err := row.run(t, lost, pages, &limited); err != nil {
 				t.Fatalf("%s whose update was lost while a newer build wrote the stream = %v, want nil", row.name, err)
 			}
 			got := deployedStream(t, js).Config

@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -162,6 +162,7 @@ func unfinishedEnrollment(dir string) (string, error) {
 		{pendingMarker, "a stale " + pendingMarker},
 		{enrollmentErrorFile, enrollmentErrorFile},
 		{enrollmentFile, "an " + enrollmentFile + " with no key.pem"},
+		{lostKeyMarker, "an " + lostKeyMarker + " with no key.pem"},
 		{keyFile, "a " + keyFile + " that cannot be read"},
 	} {
 		_, err := os.Lstat(filepath.Join(dir, file.name))

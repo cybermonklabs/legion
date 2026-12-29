@@ -1,7 +1,5 @@
 //go:build ignore
 
-// The daemon Go Job builds this probe explicitly. psql's connection diagnostics
-// do not expose the server's SQLSTATE separately from its message.
 package main
 
 import (

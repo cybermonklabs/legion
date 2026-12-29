@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -227,14 +228,18 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	at := time.Now().UTC()
 	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
 		News: copied, Carried: copied, ConfirmedAt: at}
-	if err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
+	if _, err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 
-	applyFact(t, r.pool, "api", "release-"+member, intake.ChildAdoption{Tree: pathRoot,
-		Children: []intake.AdoptedChild{{Issue: member, Parent: pathRoot}}}, r.engine, r.admission)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set tree = $1, parent = $1, generation = 2 where key = $2`, pathRoot, member)
+		return err
+	}); err != nil {
+		t.Fatalf("record the new tree and generation of %s: %v", member, err)
+	}
 	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 2 {
-		t.Fatalf("%s = %+v after the release, want generation 2 in the tree of %s: the adoption this case is about never happened", member, adopted, pathRoot)
+		t.Fatalf("%s = %+v, want generation 2 in the tree of %s", member, adopted, pathRoot)
 	}
 	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
 

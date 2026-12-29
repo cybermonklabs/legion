@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,9 +30,9 @@ type countedServiceVerifier struct {
 	calls atomic.Int64
 }
 
-func (v *countedServiceVerifier) Verify(ctx context.Context, raw string) (string, oidc.Claims, error) {
+func (v *countedServiceVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (string, oidc.Claims, error) {
 	v.calls.Add(1)
-	return v.ServiceTokenVerifier.Verify(ctx, raw)
+	return v.ServiceTokenVerifier.VerifyClaims(ctx, raw, into...)
 }
 
 func (rig *documentSocketTokenRig) serve(request *http.Request) *httptest.ResponseRecorder {
@@ -133,137 +132,18 @@ func pendingAuthorsOf(t *testing.T, database *store.Store, room string) []model.
 	return authors
 }
 
-func asStored(t *testing.T, actor model.Actor) model.Actor {
-	t.Helper()
-	encoded, err := json.Marshal(actor)
-	if err != nil {
-		t.Fatalf("encode %+v: %v", actor, err)
-	}
-	var stored model.Actor
-	if err := json.Unmarshal(encoded, &stored); err != nil {
-		t.Fatalf("decode %s: %v", encoded, err)
-	}
-	return stored
-}
-
-func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
-	t.Parallel()
-	rig := newDocumentSocketTokenRig(t, time.Hour, nil, withBrokerTokenServer)
-	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", brokerTestProject, created.Code, created.Body.String())
-	}
-	for index, token := range []struct {
-		name                 string
-		title, first, second string
-		answer               func(jkt string) ciphertoken.Introspection
-	}{
-		{"a token of the document's project", "Harbor buoy maintenance", "Buoys bob near the jetty.", "Lanterns glow at dusk.", liveNamedToken},
-		{"a token acting as its person", "Alpine trail markers", "Cairns guide hikers upward.", "Snowfields glare at noon.", personScopedTokenAnswer},
-		{"a named token naming its person and no project", "Desert cactus census", "Saguaros store rainwater.", "Coyotes howl past midnight.",
-			func(jkt string) ciphertoken.Introspection {
-				answer := liveNamedToken(jkt)
-				answer.Projects = nil
-				return answer
-			}},
-	} {
-		t.Run(token.name, func(t *testing.T) {
-			room := rig.issueSpec(t, brokerTestProject, token.title, token.first)
-			caller := newBrokerCaller(t)
-			value := fmt.Sprintf("a-token-that-opens-its-own-document-%d", index)
-			rig.broker.Says(value, token.answer(caller.jkt))
-
-			edited := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/artifacts/"+room+"/edits", value, map[string]any{
-				"ops": []map[string]string{{"op": "replace", "find": token.first, "with": token.second}},
-			}))
-			if edited.Code != http.StatusOK {
-				t.Fatalf("the API write with the token: status=%d body=%s", edited.Code, edited.Body.String())
-			}
-			waitForArtifactVersion(t, rig.tokens.handler, room, 2)
-			var encoded []byte
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select authors from artifact_versions where artifact_id = $1 and number = 2
-			`, room).Scan(&encoded); err != nil {
-				t.Fatalf("read the API write's version: %v", err)
-			}
-			var written []model.Actor
-			if err := json.Unmarshal(encoded, &written); err != nil || len(written) != 1 {
-				t.Fatalf("the API write's version lists the authors %s (%v), want its writer alone", encoded, err)
-			}
-			requireSessionProven(t, "the API write's author", written[0], true)
-
-			peer := rig.openDocument(t, room, false, presentingAt(t, caller, room, value))
-			if scope := tokenMessageScope(t, peer); scope != "readonly" {
-				t.Fatalf("the token's socket is answered %q, want readonly: a token's connection writes nothing", scope)
-			}
-			registered := rig.documents.ConnectedActors(room)
-			if len(registered) != 1 {
-				t.Fatalf("the room registered %+v, want the token's session alone", registered)
-			}
-			connection := asStored(t, registered[0])
-			if !reflect.DeepEqual(connection, written[0]) {
-				t.Fatalf("the room registered the socket as %+v, want the author %+v the API write with the same token recorded", connection, written[0])
-			}
-			encoded, _ = graphstore.ActingCredential(connection).([]byte)
-			var credential struct {
-				Author struct{ Kind, ID string } `json:"author"`
-			}
-			if err := json.Unmarshal(encoded, &credential); err != nil || credential.Author.Kind != "person" || credential.Author.ID != brokerTestPerson {
-				t.Fatalf("graphstore reads the socket's connection as %s (%v), want the token's person %s", encoded, err, brokerTestPerson)
-			}
-		})
-	}
-}
-
-func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
-	t.Parallel()
-	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
-	rig.createSpec(t)
-	caller := newBrokerCaller(t)
-
-	t.Run("a sound token beside the cookie of another person", func(t *testing.T) {
-		const token = "a-sound-token-beside-a-cookie"
-		rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
-		peer := rig.openDocument(t, rig.artifactID, true, presentingAt(t, caller, rig.artifactID, token))
-		if scope := tokenMessageScope(t, peer); scope != "readonly" {
-			t.Fatalf("the socket is answered %q, want readonly: the token decides, and a token's connection writes nothing", scope)
-		}
-		registered := rig.documents.ConnectedActors(rig.artifactID)
-		if len(registered) != 1 {
-			t.Fatalf("the room registered %+v, want one connection", registered)
-		}
-		requireSessionProven(t, "the actor the room registered for the socket", registered[0], true)
-		if registered[0].Owner == nil || *registered[0].Owner != brokerTestPerson {
-			t.Fatalf("the room registered the socket for the owner %v, want the token's person %s", registered[0].Owner, brokerTestPerson)
-		}
-	})
-
-	t.Run("a token the broker does not hold live beside a sound cookie", func(t *testing.T) {
-		door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
-		headers := door.presenting(t, caller, "a-token-the-broker-never-issued")
-		headers.Set("Cookie", rig.cookie.Name+"="+rig.cookie.Value)
-		answer := door.knock(t, headers)
-		if answer.opened {
-			t.Fatalf("the socket opened (%d) on the cookie beside a token the broker does not hold live, want 401 BROKER_TOKEN_NOT_ACTIVE", answer.status)
-		}
-		var refusal refusalAnswer
-		if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil || answer.status != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
-			t.Fatalf("answered %d %s, want 401 BROKER_TOKEN_NOT_ACTIVE as JSON: the token decides", answer.status, strings.TrimSpace(answer.body))
-		}
-	})
-}
-
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
 	rig.createSpec(t)
 	logged := captureLog(t)
 	caller := newBrokerCaller(t)
-	path := "path=/ws/doc/" + rig.artifactID
+	path := "/ws/doc/" + rig.artifactID
 	socketLines := func(t *testing.T) []string {
 		t.Helper()
 		var lines []string
 		for _, line := range accessLines(t, logged) {
-			if strings.Contains(line, path) {
+			if accesslogtest.Field(line, "path") == path {
 				lines = append(lines, line)
 			}
 		}
@@ -272,15 +152,11 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	for index, token := range []struct {
 		name   string
 		answer func(jkt string) ciphertoken.Introspection
-		want   []string
-		person bool
+		writer string
 	}{
-		{"a token that names a person", liveNamedToken,
-			[]string{"caller_kind=session", "caller=" + brokerTestSession + " ", "credential=broker-token:" + brokerTestPerson}, true},
-		{"a service's token", serviceOnlyToken,
-			[]string{"caller_kind=broker-token", "caller=service:" + brokerTestService + " "}, false},
-		{"an account entry's token naming no person", personlessAccountToken,
-			[]string{"caller_kind=broker-token", "caller=service:" + brokerTestAccount + " "}, false},
+		{"a token that names a person", liveNamedToken, brokerTestPerson},
+		{"a service's token", serviceOnlyToken, "service:" + brokerTestService},
+		{"an account entry's token naming no person", personlessAccountToken, "service:" + brokerTestAccount},
 	} {
 		t.Run(token.name, func(t *testing.T) {
 			value := fmt.Sprintf("a-token-the-access-log-names-%d", index)
@@ -293,47 +169,58 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 				t.Fatalf("the socket's request wrote %d access-log lines, want one:\n%s", len(lines)-before, strings.Join(lines[before:], "\n"))
 			}
 			line := lines[before]
-			for _, want := range token.want {
-				if !strings.Contains(line, want) {
-					t.Errorf("the socket's access-log line %q does not carry %q", line, want)
-				}
-			}
-			if !token.person && strings.Contains(line, "credential=") {
-				t.Errorf("the socket's access-log line %q names a credential, want the service the token names as its caller and nothing else", line)
-			}
+			carries(t, line, "caller_kind=session", "caller="+brokerTestSession, "credential=broker-token:"+token.writer)
 		})
 	}
 }
 
-// refuseLimitedToken mounted on every request as on GET /ws/live, refuses the read-only personal
-func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
+// A nonblank bearer decides the upgrade without reading a cookie beside it. A personal
+// token is looked up once and keeps its own write or read-only authority. The socket rejects
+// the shared bearer and service-account token without asking the service account's verifier.
+func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
 	rig.createSpec(t)
 	writer := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
-	reader := readOnlyPersonalTokens(t, rig.tokens)[0].token
+	reader := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "read-only socket", []string{model.ScopeRead, model.ScopePerson}).Token
 	serviceAccount := rig.serviceTokens.mint(t, serviceTokenAudience)
-	person := model.Actor{Kind: "user", ID: documentSocketPerson, Proven: true}
-
-	for index, bearer := range []struct{ name, authorization string }{
-		{"the shared bearer", "Bearer agent-token"},
-		{"a personal token that writes", "Bearer " + writer},
-		{"a read-only personal token", "Bearer " + reader},
-		{"a service-account token on a server that verifies them", "Bearer " + serviceAccount},
-	} {
-		t.Run(bearer.name, func(t *testing.T) {
-			peer := rig.openDocument(t, rig.artifactID, true, http.Header{"Authorization": {bearer.authorization}})
-			if scope := tokenMessageScope(t, peer); scope != "read-write" {
-				t.Fatalf("the cookie's socket is answered %q, want read-write", scope)
+	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
+	header := func(token string) http.Header {
+		return http.Header{"Cookie": {rig.cookie.Name + "=" + rig.cookie.Value}, "Authorization": {"Bearer " + token}}
+	}
+	lookups := rig.logins.looked.Load()
+	for _, token := range []string{"agent-token", serviceAccount} {
+		answer := door.knock(t, header(token))
+		if answer.opened || answer.status != http.StatusUnauthorized || refusalCode([]byte(answer.body)) != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+			t.Fatalf("unsupported bearer with a cookie answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED", answer.status, answer.body)
+		}
+	}
+	for _, row := range []struct{ token, scope string }{{writer, "read-write"}, {reader, "readonly"}} {
+		start := rig.statements.count()
+		peer := rig.openDocument(t, rig.artifactID, true, header(row.token))
+		if scope := tokenMessageScope(t, peer); scope != row.scope {
+			t.Fatalf("the personal bearer's socket was granted %q, want %q", scope, row.scope)
+		}
+		var reads int
+		for _, statement := range rig.statements.since(start) {
+			if agentTokenLookup.MatchString(statement.sql) {
+				reads++
 			}
-			requireEditStored(t, rig.database, peer, rig.artifactID, fmt.Sprintf("Typed by the cookie's person beside bearer %d.", index))
-			for _, author := range pendingAuthorsOf(t, rig.database, rig.artifactID) {
-				if !reflect.DeepEqual(author, person) {
-					t.Fatalf("an edit is recorded as %+v, want the cookie's person %+v", author, person)
-				}
+		}
+		if reads != 1 {
+			t.Errorf("resolving the %s personal bearer read its token row %d times, want once", row.scope, reads)
+		}
+		if row.scope == "read-write" {
+			requireEditStored(t, rig.database, peer, rig.artifactID, "Typed by the personal bearer.")
+			authors := pendingAuthorsOf(t, rig.database, rig.artifactID)
+			if len(authors) != 1 || authors[0].ID != brokerTestPerson || authors[0].Act == nil {
+				t.Fatalf("the edit records %+v, want the personal bearer and its recorded act", authors)
 			}
-			peer.closeAndWait(t)
-		})
+		}
+		peer.closeAndWait(t)
+	}
+	if got := rig.logins.looked.Load() - lookups; got != 0 {
+		t.Errorf("the document sockets read the cookie %d times, want none", got)
 	}
 	if verified := rig.serviceVerifies.calls.Load(); verified != 0 {
 		t.Errorf("the document sockets asked the service-account verifier %d times, want none", verified)

@@ -6,10 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -67,50 +64,62 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 }
 
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
-	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
+	rendered := Render("ghs_race_token", "implement", time.Time{})
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			dir, side := t.TempDir(), t.TempDir()
+			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			content := rendered.Config
+			if file == HostsFile {
+				content = rendered.Hosts
+			}
 			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(dir, file)
-			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
-			if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
+			if err := os.WriteFile(regular, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			var stop atomic.Bool
-			var swapping sync.WaitGroup
-			swapping.Add(1)
+			next := filepath.Join(side, "next")
+			swap := func(source string) {
+				t.Helper()
+				if err := os.Link(source, next); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(next, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := make(chan struct{})
+			answered := make(chan error, 1)
+			finished := make(chan struct{})
 			go func() {
-				defer swapping.Done()
-				for i := 0; !stop.Load(); i++ {
-					for _, swapped := range []string{regular, pipe} {
-						link := filepath.Join(dir, ".swap"+strconv.Itoa(i)+filepath.Base(swapped))
-						if os.Link(swapped, link) == nil {
-							_ = os.Rename(link, target)
-						}
-					}
+				defer close(finished)
+				for range write {
+					_, err := Write(dir, rendered, paneuser.Modes{})
+					answered <- err
 				}
 			}()
 			defer func() {
-				stop.Store(true)
-				swapping.Wait()
-				if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-					_ = f.Close()
+				close(write)
+				f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					t.Errorf("open the FIFO for cleanup: %v", err)
+					return
 				}
+				defer f.Close()
+				<-finished
 			}()
+			swap(regular)
 			for round := range 2000 {
-				done := make(chan error, 1)
-				go func() {
-					_, err := Write(dir, rendered, paneuser.Modes{})
-					done <- err
-				}()
-				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
+				write <- struct{}{}
+				swap(pipe)
+				swap(regular)
+				if err := testwait.Receive(t, "write while a pipe was swapped onto "+file, answered); err != nil {
 					t.Fatalf("Write %d: %v", round, err)
 				}
 			}
@@ -271,6 +280,12 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 
 func ghBinary(t *testing.T) string {
 	t.Helper()
+	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
+		return path
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		t.Fatal("LEGION_TEST_GH is unset: ghconfig_test must declare the gh tool")
+	}
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
 		return path
 	}
@@ -317,9 +332,10 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 		"GH_HOST=",
 		"GH_NO_UPDATE_NOTIFIER=1",
 	}
+	ctx := testwait.Context(t)
 	run := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(gh, args...)
+		cmd := exec.CommandContext(ctx, gh, args...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(stdin)
 		var stderr bytes.Buffer

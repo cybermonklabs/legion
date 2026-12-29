@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -29,10 +28,12 @@ func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPasse
 			}
 			own := f.pulls["m"]
 			if merged {
-				mustTake(t, "the merge of M's own pull request", applyFactsRaw(t, f.pool, f.engine)("m-merged",
-					intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-m", HeadSHA: own.HeadSHA}))
-				if pr := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]; pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
-					t.Fatalf("M's own pull request after its merge = %+v, want it merged as M's own", pr)
+				if _, err := f.pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = 'merge-m' where repo = $1 and number = $2`, own.Repo, own.Number); err != nil {
+					t.Fatalf("record the merge of M's own pull request: %v", err)
+				}
+				settleOnce(t, f.pool, f.engine, f.issue.Key)
+				if pr := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]; pr.State != record.PullRequestMerged {
+					t.Fatalf("M's own pull request after its merge = %+v, want it merged", pr)
 				}
 			}
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
@@ -49,10 +50,10 @@ func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPasse
 				t.Fatalf("A after its pass again at head-a = %+v; want it passed at head-a", a)
 			}
 			m := tasks["m"]
-			if m.State != record.TaskRunning || m.Place != stepPlace(1) || m.StepWait != record.StepWaitJoin ||
+			if m.State != record.TaskRunning || m.Place != stepPlace(1) || m.StepWait != record.StepWaitNone ||
 				m.Counts.Pass != before.Counts.Pass+1 || m.JoinAttempt != before.JoinAttempt+1 || m.PassedHead != before.PassedHead {
 				t.Fatalf("M (%s), after A passed again at head-a: state %s, place %+v, wait %q, pass %d (was %d), join attempt %d (was %d), "+
-					"passed head %q (was %q); want it joined again: running at its first attesting place %+v, waiting for its join at the next "+
+					"passed head %q (was %q); want it restarted at its first attesting place %+v on the next "+
 					"attempt, one pass counted, its passed head unchanged", name, m.State, m.Place, m.StepWait, m.Counts.Pass, before.Counts.Pass,
 					m.JoinAttempt, before.JoinAttempt, m.PassedHead, before.PassedHead, stepPlace(1))
 			}

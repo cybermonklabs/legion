@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -64,6 +65,19 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 		t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
 	}
 	return plan
+}
+
+func seedHeldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
+	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task.id, task.issue, task.generation, reason)
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
+	}
+	return nil
 }
 
 func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {

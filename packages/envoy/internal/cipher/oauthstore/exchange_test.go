@@ -3,6 +3,7 @@ package oauthstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -224,12 +226,7 @@ func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session,
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %q's claim of %q: %v", first, session, err)
 	}
-	var a answer
-	select {
-	case a = <-answers:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%q's claim of %q did not end within ten seconds of %q's claim committing", second, session, first)
-	}
+	a := testwait.Receive(t, fmt.Sprintf("%q's claim of %q to end once %q's claim committed", second, session, first), answers)
 	return firstTaken, a.taken, a.err
 }
 
@@ -516,10 +513,6 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 }
 
-// TestCreateAccessTokenSessionRefusesUnsupportedActorClaim verifies that an ExchangeSession whose
-// SetClaimActor received an act map with an extra member (such as a nested act map copied from a
-// subject token by rfc8693's buildActClaim) fails issuance with ErrUnsupportedActorClaim and
-// stores no access-token row.
 func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

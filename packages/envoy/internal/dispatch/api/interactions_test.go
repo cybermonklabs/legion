@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -71,7 +71,7 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	return mux, database, deps, srv
 }
 
-func shutDownAtEnd(t *testing.T, service *docs.Service) {
+func shutDownAtEnd(t testing.TB, service *docs.Service) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	testcleanup.Add(t, func() {
@@ -1463,36 +1463,6 @@ func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, 
 	}
 }
 
-const documentSettleReach = docs.DefaultSettle
-
-type settleReading[T any] struct {
-	Read  T
-	Ahead [][]time.Duration
-}
-
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	last := testwait.Until(t, what+", with no settlement left within reach on the document services' clocks", func() (settleReading[T], bool) {
-		value, holds := read()
-		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
-		moved := false
-		for index, settles := range clocks {
-			_, moves := settles.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				for _, at := range armed {
-					reading.Ahead[index] = append(reading.Ahead[index], at.Sub(now))
-				}
-				if len(armed) == 0 || armed[0].Sub(now) > documentSettleReach {
-					return time.Time{}, false
-				}
-				return armed[0], true
-			})
-			moved = moved || moves
-		}
-		return reading, holds && !moved
-	})
-	return last.Read
-}
-
 func settleArmed(t *testing.T, what string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	awaitSettledOn(t, what, func() (struct{}, bool) { return struct{}{}, true }, clocks...)
@@ -1564,7 +1534,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 		t.Fatalf("replace the document with the upload: %v", err)
 	}
 	peer.appendParagraph(t, "Third, alice.")
-	peer.barrier(t)
+	waitForLiveText(t, documentService, issue.PrimaryArtifactID, "Third, alice.")
 	var nextNumber int
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)

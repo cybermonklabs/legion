@@ -46,7 +46,7 @@ func withPayloadMember(t *testing.T, event json.RawMessage, member string, value
 func TestApprovalEventsCrossTheBaselineFrameValidator(t *testing.T) {
 	t.Parallel()
 	events := approvalEvents(t)
-	scenarios := []string{"own_approved", "carried_approved", "plan_review_approved", "changes_requested", "carried_version", "draft_created"}
+	scenarios := []string{"own_approved", "carried_approved", "plan_review_approved", "changes_requested", "carried_version", "draft_created", "parent_approved"}
 	if got := slices.Sorted(maps.Keys(events)); !slices.Equal(got, slices.Sorted(slices.Values(scenarios))) {
 		t.Fatalf("the captured events are %v, want %v", got, scenarios)
 	}

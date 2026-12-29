@@ -29,7 +29,7 @@ func (r *outbox) tellHookPromptUndelivered(ctx context.Context, tx pgx.Tx, issue
 func hookPromptUndeliveredNotice(issue string, prompt record.HookPrompt, why string, posts time.Time) record.Notice {
 	return record.Notice{Kind: record.HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("Legion hook %s's prompt to the %s of %s was not delivered, because %s. "+
-			"A message on %s names it with its words, with every other prompt to the %s that ends undelivered before that message posts at %s. "+
+			"A comment on %s names it with its words, with every other prompt to the %s that ends undelivered before that comment posts at %s. "+
 			"Give the words to the %s another way if its round still needs them.",
 			prompt.Hook, prompt.Role, issue, why, issue, prompt.Role, posts.UTC().Format(time.RFC3339), prompt.Role)}
 }

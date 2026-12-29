@@ -15,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -128,9 +128,14 @@ func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 
 func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.t.Helper()
+	r.publishBy(key, typ, busPerson, changed...)
+}
+
+func (r *livenessRig) publishBy(key, typ string, actor map[string]any, changed ...string) {
+	r.t.Helper()
 	issue := r.board.issue(key)
 	r.eventID++
-	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: busPerson, At: r.clock.Now(), Payload: map[string]any{
+	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: actor, At: r.clock.Now(), Payload: map[string]any{
 		"key": key, "status": issue.status, "title": issue.title, "rank": issue.rank, "labels": []string{"legion"}, "parent": nil,
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
 		"rank_revision": issue.revision,
@@ -181,14 +186,15 @@ func (r *livenessRig) rerank(key, rank string) {
 
 func (r *livenessRig) finish(key string) {
 	r.t.Helper()
+	r.closed[key] = true
+	r.logf("%s finishes", key)
+	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
 		i.status = "done"
 	})
-	r.closed[key] = true
-	r.logf("%s finishes", key)
-	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
+	r.publishBy(key, "issue.closed", map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}, "status")
 	r.quiet()
 	r.check()
 }
@@ -338,7 +344,6 @@ type livenessBoard struct {
 	reads, answers int
 	inRead         bool
 	answered       context.Context
-	afterStart     func(context.Context)
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -404,9 +409,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		defer b.mu.Unlock()
 		b.inRead = false
 	}()
-	if b.afterStart != nil {
-		b.afterStart(ctx)
-	}
 	select {
 	case <-b.answered.Done():
 	case <-ctx.Done():
@@ -534,24 +536,6 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 					holders, waiting, livenessKey(4), livenessKey(9))
 			}
 		})
-	}
-}
-
-func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
-	t.Parallel()
-	const latency = 5 * time.Second
-	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
-		b.afterStart = func(ctx context.Context) {
-			for b.holding() && ctx.Err() == nil {
-				time.Sleep(testwait.Poll)
-			}
-		}
-	})
-	r.arrive(livenessKey(1), "r01")
-	r.arrive(livenessKey(2), "r02")
-	r.runFor(30 * time.Second)
-	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1)}) {
-		r.fail("holders after the first reads = %v, want %s", holders, livenessKey(1))
 	}
 }
 

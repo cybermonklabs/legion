@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -25,6 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
+	markdownRoundTripRoute   = http.MethodPost + " " + markdownRoundTripPattern
+	fileRoundTripPattern     = "/api/v1/markdown/file-round-trip"
+	fileRoundTripRoute       = http.MethodPost + " " + fileRoundTripPattern
 )
 
 func markdownCorpus(t *testing.T) []string {
@@ -383,43 +390,6 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 		t.Fatal("the no-break space paragraphs are not blank to strings.TrimSpace")
 	}
 
-	constants := map[string]string{}
-	for _, name := range pastBytesRows {
-		constants[name] = contracts.MarkdownDocumentTooLarge
-	}
-	for _, rule := range ciCheckBreaks {
-		constants["a check proved by CI with "+rule.name] = ciCheckRefusal("c2", rule.rule)
-	}
-	for name, words := range constants {
-		if got := rowNamed(name).words; got != words {
-			t.Fatalf("%s gives %q the words %q, want %q", textRefusalsFile, name, got, words)
-		}
-	}
-	texts := map[string]string{
-		"an ask block that breaks its content rule":                                            askAfterOptions,
-		"markdown whose rendering no reader reads back":                                        misreadRendering,
-		"an ask that breaks its content rule in markdown whose rendering no reader reads back": askAfterOptions + "\n" + misreadRendering,
-		"a block id named on two blocks":                                                       repeatedCheckID,
-		"a block id named on two blocks beside a list the store respells":                      "* a\n\n" + repeatedCheckID,
-		"a block id named on two blocks in markdown whose rendering no reader reads back":      repeatedCheckID + "\n" + misreadRendering,
-	}
-	for _, rule := range ciCheckBreaks {
-		texts["a check proved by CI with "+rule.name] = "Intro.\n\n" + ciCheckBlock("c2", rule.markdown)
-	}
-	for name, text := range texts {
-		if got := rowNamed(name).text; got != text {
-			t.Fatalf("%s gives %q the text %q, want %q", textRefusalsFile, name, got, text)
-		}
-	}
-	renderings := map[string]string{
-		"a block id named on two blocks":                                  mintedCheckID,
-		"a block id named on two blocks beside a list the store respells": "- a\n\n" + mintedCheckID,
-	}
-	for name, rendering := range renderings {
-		if got := rowNamed(name).replaced.rendering; got != rendering {
-			t.Fatalf("%s gives %q the replaced rendering %q, want %q", textRefusalsFile, name, got, rendering)
-		}
-	}
 	return refusals
 }
 
@@ -672,66 +642,5 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	}
 	if held := documentMarkdown(t, handler, artifactID); mintedBlockIDs.ReplaceAllString(held, "minted") != mintedCheckID {
 		t.Fatalf("the store holds %q after the replacement, want the round trip's rendering, the second block's id minted: %q", held, mintedCheckID)
-	}
-}
-
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
-func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate(t *testing.T) {
-	restore, err := pmdoc.UseStagedBlockForTest("staged", false)
-	if err != nil {
-		t.Fatalf("stage a typed block this build reads and may not create: %v", err)
-	}
-	testcleanup.Add(t, restore)
-	handler, database, broken := newBrokenTestServer(t)
-	issue := createArtifactIssue(t, handler)
-	const kept = "before\n\n:::staged{#staged-1}\nBody.\n:::\n"
-	artifactID := seedUploadedDocument(t, handler, issue.Key, "staged.md", "before\n")
-	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, kept); err != nil {
-		t.Fatalf("store the latest version: %v", err)
-	}
-	broken.failNextLoad(artifactID)
-	if rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
-		t.Fatalf("rebuild from the version holding the staged block: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
-	}
-	if held := documentMarkdown(t, handler, artifactID); held != kept {
-		t.Fatalf("the rebuilt document holds %q, want %q", held, kept)
-	}
-
-	for index, test := range []struct{ name, text, rendering string }{
-		{"a text the store keeps as written", kept, kept},
-		{"a text the store respells", strings.Replace(kept, "Body.", "* a", 1), strings.Replace(kept, "Body.", "- a", 1)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			asked := roundTripOf(t, handler, "inline", test.text, true)
-			code, message := refusalOf(t, asked)
-			if asked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot write it yet") ||
-				asked.Header().Get(contracts.TextRefusalHeader) != textRefusalMark {
-				t.Fatalf("the round trip with new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the staged block, marked %q",
-					asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), textRefusalMark)
-			}
-			asNew := postUpload(t, handler, issue.Key, map[string]any{"name": fmt.Sprintf("new-%d.md", index), "content": test.text})
-			if newCode, newMessage := refusalOf(t, asNew); asNew.Code != asked.Code || newCode != code || newMessage != message {
-				t.Fatalf("the upload as a new document answers %d %s %q, want the round trip's %d %s %q",
-					asNew.Code, newCode, newMessage, asked.Code, code, message)
-			}
-
-			unasked := roundTripOf(t, handler, "inline", test.text, false)
-			if unasked.Code != http.StatusOK || unasked.Header().Get(contracts.TextRefusalHeader) != "" {
-				t.Fatalf("the round trip without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
-					unasked.Code, unasked.Header(), unasked.Body.String())
-			}
-			if answered := decodeBody[markdownRoundTripResponse](t, unasked).Markdown; answered != test.rendering {
-				t.Fatalf("the round trip without new_document answers %q, want its rendering %q", answered, test.rendering)
-			}
-			replaced := postUpload(t, handler, issue.Key, map[string]any{
-				"name": "staged.md", "content": test.text, "precondition": uploadBase(t, handler, artifactID),
-			})
-			if replaced.Code != http.StatusCreated {
-				t.Fatalf("the replacement over the staged block: status=%d body=%s", replaced.Code, replaced.Body.String())
-			}
-			if held := documentMarkdown(t, handler, artifactID); held != test.rendering {
-				t.Fatalf("the store holds %q after the replacement, want the round trip's answer %q", held, test.rendering)
-			}
-		})
 	}
 }

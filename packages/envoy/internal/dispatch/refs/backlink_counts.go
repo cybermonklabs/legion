@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,35 +33,34 @@ import (
 // counts once for that ask. A node with no inbound edge is absent from the result; the caller
 // decides what zero means.
 //
-// It is the sequential half of the one count: QueueBacklinkCounts queues the same statement and
-// reads it with the same scan, for a caller that counts beside its other reads (the issue read's
-// own count), so the two paths cannot drift.
+// It is the sequential half of the one count: QueueBacklinkCounts's statements, sent on q as a
+// pipeline of their own, so the statement runs under the same bound (backlinkCountStatementTimeout)
+// and is read with the same scan as for a caller that counts beside its other reads (the issue
+// read's own count), and the two paths cannot drift. The pipeline is one round trip, the count's
+// own.
 func BacklinkCounts(
 	ctx context.Context,
-	q store.Queryer,
+	q BatchQueryer,
 	who model.Actor,
 	toKind string,
 	ids []string,
 	excludeKinds []string,
 ) (map[string]int, error) {
 	counts := make(map[string]int, len(ids))
-	if len(ids) == 0 {
-		return counts, nil
-	}
-	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
-	if err != nil {
+	batch := &pgx.Batch{}
+	if err := QueueBacklinkCounts(ctx, batch, who, toKind, ids, excludeKinds, counts); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("count %s backlinks: %w", toKind, err)
+	if batch.Len() == 0 {
+		return counts, nil
 	}
-	defer rows.Close()
-	if err := scanBacklinkCounts(rows, toKind, counts); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	return counts, nil
 }
+
+const backlinkCountStatementTimeout = 170 * time.Second
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round
@@ -68,6 +68,10 @@ func BacklinkCounts(
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
+//
+// The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
+// given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
+// the bound they have.
 func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
@@ -76,9 +80,11 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 	if err != nil {
 		return err
 	}
+	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		return scanBacklinkCounts(rows, toKind, counts)
 	})
+	restore()
 	return nil
 }
 
@@ -153,10 +159,9 @@ func WithCountStatement(ctx context.Context, rewrite CountStatement) context.Con
 }
 
 // scanBacklinkCounts reads the rows the count statement returns into counts, which a node with no
-// inbound edge stays absent from. A batch can hand it rows that already hold an error - one the
-// sequential Query would have returned itself - and that error is wrapped here as BacklinkCounts
-// wraps its Query's; an error that arrives while the rows are read is the last rows.Err(),
-// unwrapped on both paths.
+// inbound edge stays absent from. The batch hands it rows that already hold the statement's own
+// error where it failed, and that error is wrapped here, naming the count; an error that arrives
+// while the rows are read is the last rows.Err(), unwrapped.
 func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("count %s backlinks: %w", toKind, err)
@@ -375,13 +380,13 @@ func TupleKinds() []string {
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
 // one node, in one read of an index that leads with the far end and one sort of what that read
-// reaches. Two indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
-// graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
-// a node, under a predicate of literals: the kinds of node the graph resolves and graph_edges' own
-// tests of kinds; this read writes toKind as a literal, so the planner reads through that index
-// where its callers' narrow proves one of those tests and it costs less. Its rows answer asserted,
-// which the caller keeps them by, so a relation whose newest tuple retracts it is absent rather
-// than answered as ended. narrow tests columns of the relation's key alone, so it
+// reaches. Three indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// graph_tuples_current_in and graph_tuples_requirement_check_in key the far end, then the near
+// end, for the graph's own reads into a node, under predicates of literals: kinds of node and
+// graph_edges' own tests of kinds; this read writes toKind as a literal, so the planner reads
+// through one of those where its callers' narrow proves its test and it costs less. Its rows
+// answer asserted, which the caller keeps them by, so a relation whose newest tuple retracts it
+// is absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
 // (`collate "C"`): the default collation is deterministic, so it groups exactly the rows byte
 // order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against

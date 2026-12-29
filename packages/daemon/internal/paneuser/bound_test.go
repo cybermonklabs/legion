@@ -15,7 +15,6 @@ func standInAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}
 }
 
-//
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpSelfTest, paneusertest.RowBound)
@@ -42,7 +41,6 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 	}
 }
 
-//
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpSelfTest, paneusertest.RowBound)

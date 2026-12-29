@@ -131,8 +131,10 @@ EOF
 
   go -C "$root/packages/daemon" build -o "$legion_binary" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
     fail "packages/daemon/cmd/legion did not build; see $evidence/logs/build.log"
-  chmod 0755 "$legion_binary"
-  note "legion is $legion_binary, built from the disposable checkout $root"
+  go -C "$root/packages/daemon" build -o "$(dirname "$legion_binary")/legiond" ./cmd/legiond >>"$evidence/logs/build.log" 2>&1 ||
+    fail "packages/daemon/cmd/legiond did not build; see $evidence/logs/build.log"
+  chmod 0755 "$legion_binary" "$(dirname "$legion_binary")/legiond"
+  note "legion is $legion_binary, with legiond beside it, built from the disposable checkout $root"
 
   printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_binary" \
     >"$sudoers_file"

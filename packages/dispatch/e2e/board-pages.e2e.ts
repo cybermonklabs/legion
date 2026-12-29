@@ -1,3 +1,5 @@
+/** @stack real the server pages and counts each column's issues, stores a dragged card's rank
+ *  and searches; the rows read its list requests, the rank after a reload and the search hits */
 import { writeFile } from "node:fs/promises";
 
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
@@ -40,7 +42,7 @@ test("the Board's first load reads pages and counts, not the entire project @pho
       }
     });
     await page.goto("/projects/BOARD/issues");
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     const triage = board.getByRole("region", { name: "Triage", exact: true });
     await expect(
       triage.getByRole("article", { name: `${first.key} First visible card` })

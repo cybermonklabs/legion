@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -6,47 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const laterKeystrokeText = "typed once the refusal was lifted"
-
-func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client crdt.ClientID) int {
-	t.Helper()
-	holding := 0
-	for _, row := range storedRows(t, database, artifactID) {
-		ids, err := crdt.ContentIDsFromUpdateV1(row.update)
-		if err != nil {
-			t.Fatalf("read the items of stored update %d: %v", row.version, err)
-		}
-		if len(ids.Inserts.Ranges(client)) > 0 {
-			holding++
-		}
-	}
-	return holding
-}
-
-func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
-	t.Helper()
-	artifactID := parked.artifactID
-	if stored := storedRowsOf(t, parked.database, artifactID, parked.alice.Doc.ClientID()); stored != 0 {
-		t.Fatalf("%d stored updates of %s hold what alice typed into the room whose first keystroke the gate refused (%s): the store holds an update of that room whose predecessor it never took",
-			stored, artifactID, parked.refusal.name)
-	}
-	parked.let()
-	parked.waitForClose(t)
-	requireEnds(t, parked.alice, "the close of the refused append left alice's browser on the room that took the edits the store refused")
-	stored := storedMarkdown(t, parked.database, artifactID)
-	if strings.Contains(stored, refusedKeystrokeText) || strings.Contains(stored, laterKeystrokeText) {
-		t.Fatalf("the store renders %q, which holds a keystroke of alice's", stored)
-	}
-	connectWithScope(t, parked.serverURL, artifactID, "bob", "read-write", stored)
-}
 
 func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 	t.Parallel()
@@ -57,10 +22,10 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 			parked.lift(t)
 
 			typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
-			requireRoomAnswers(t, parked.alice, "alice's room after her keystroke once the refusal was lifted")
-			if markdown := residentRoomMarkdown(t, parked.service, parked.artifactID); !strings.Contains(markdown, laterKeystrokeText) {
-				t.Fatalf("the room reads %q, without alice's keystroke once the refusal was lifted, so nothing here is tested", markdown)
-			}
+			testwait.Until(t, "the room to hold alice's keystroke once the refusal was lifted (the room's text)", func() (string, bool) {
+				markdown := residentRoomMarkdown(t, parked.service, parked.artifactID)
+				return markdown, strings.Contains(markdown, laterKeystrokeText)
+			})
 			waitForLandedAppends(t, parked.service, parked.artifactID)
 			requireNothingOfAliceStored(t, parked)
 		})
@@ -81,13 +46,14 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	})
 
 	restorer := model.Actor{Kind: "user", ID: "alice"}
+	precondition := madeAtCurrent(t, parked.database, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
 			return err
 		}
 		_, err := service.ApplyOps(withLifecycleWrite(withOwnerVerified(ctx)), artifactID,
-			[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the restore.\n"}}, restorer, nil)
+			[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the restore.\n"}}, restorer, precondition)
 		return err
 	}); err != nil {
 		t.Fatalf("restore the document with a write of its own: %v", err)

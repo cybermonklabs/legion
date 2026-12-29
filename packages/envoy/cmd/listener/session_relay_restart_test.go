@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -43,7 +43,26 @@ func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan st
 		return errCreateFault
 	})
 	t.Cleanup(func() { consumers.SetCreateFault(nil) })
+	leavePullRequest(t, rig, sessionID)
 	return failed
+}
+
+func leavePullRequest(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	before, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before a pull request is left on it: %v", sessionID, err)
+	}
+	leavePullWaiting(t, conn, sessionID)
+	testwait.Until(t, fmt.Sprintf("the pull request left at the server to wait beside the %d before it", before.NumWaiting), func() (string, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d waiting", info.NumWaiting), info.NumWaiting > before.NumWaiting
+	})
 }
 
 func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {

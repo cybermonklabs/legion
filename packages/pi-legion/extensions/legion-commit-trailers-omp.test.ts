@@ -49,8 +49,22 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
+}, 300_000);
 
 const isSubagentRequest = isRequestOf(
   path.resolve(import.meta.dir, "..", "agents", "deep-worker.md")
@@ -301,7 +315,6 @@ const MERGING = {
   },
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {
@@ -383,6 +396,6 @@ for (const role of ROLES) {
         )
       ).toEqual([]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }

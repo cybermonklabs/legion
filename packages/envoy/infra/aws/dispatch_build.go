@@ -67,14 +67,10 @@ func (b *dispatchBuild) build() error {
 	b.account = caller.AccountId()
 	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
-	if b.args.SubnetIds != nil {
-		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
-	} else {
-		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
-			return err
-		}
-		b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
+	if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
+		return err
 	}
+	b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
 	if err := b.newTaskGroup(); err != nil {
 		return err
 	}

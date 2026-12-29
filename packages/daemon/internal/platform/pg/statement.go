@@ -55,7 +55,7 @@ var ErrLockArgument = errors.New("platform/pg: a lock takes bound arguments, not
 
 var ErrStatementArgument = errors.New("platform/pg: a typed statement refuses query options and non-binding rewriters")
 
-var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock or LockEach")
+var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock, LockEach or LockEngineKeys")
 
 func Write(sql string, args ...any) Statement { return typed(KindWrite, sql, args) }
 
@@ -69,6 +69,20 @@ func Lock(key Key, params ...any) Statement {
 
 func LockEach(key Key, args ...any) Statement {
 	return build(KindLock, args, func(args []any) (string, error) { return lockText(key, takeEachByKey, args) })
+}
+
+const MaxEngineLockKeys = 16
+
+func LockEngineKeys(keys []string) Statement {
+	return build(KindLock, []any{slices.Clone(keys)}, func(args []any) (string, error) {
+		if !registered(KeyEngine) {
+			return "", fmt.Errorf("%w: engine", ErrUnknownKey)
+		}
+		if len(keys) == 0 || len(keys) > MaxEngineLockKeys {
+			return "", fmt.Errorf("platform/pg: engine keys must number 1 to MaxEngineLockKeys (%d)", MaxEngineLockKeys)
+		}
+		return takeEngineKeys, checkLockArgs(KeyEngine, takeEngineKeys, args)
+	})
 }
 
 func typed(kind Kind, sql string, args []any) Statement {

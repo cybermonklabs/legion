@@ -43,7 +43,7 @@ func heldWordIssues(t *testing.T) State {
 	t.Helper()
 	state := heldIssues(t)
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{beneath}},
+		HeldIssue{Issue: childrenIssue, Reason: heldChildrenBeforeRetro, HeldBy: []string{beneath}},
 		HeldIssue{Issue: stoppedInMerge, Reason: record.HeldTaskStopped})
 	return state
 }
@@ -112,8 +112,6 @@ func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 	}{
 		{"a caller stating the contract", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract)), newer},
 		{"a caller stating the contract before it", holdsServed(t, stateStating(t, handler, remote, OwnerPlanContract-1)), older},
-		{"a pod stating nothing at the contract before shapedAnswersContract",
-			holdsServed(t, stateFrom(t, state, statePodAddr+":41000", podClaims(shapedAnswersContract-1))), older},
 	} {
 		for key, hold := range tc.want {
 			if tc.served[key] != hold {
@@ -162,7 +160,7 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
 
 	at := heldRowsServed(t, stateStating(t, handler, remote, OwnerPlanContract))
-	if row := at[childrenIssue]; row["reason"] != string(record.HeldChildrenBeforeRetro) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
+	if row := at[childrenIssue]; row["reason"] != string(heldChildrenBeforeRetro) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
 		t.Errorf("%s is served to a caller at the contract as %v, want children_before_retro held by %s", childrenIssue, row, beneath)
 	}
 	if row := at[stoppedInMerge]; row["reason"] != string(record.HeldTaskStopped) {
@@ -174,10 +172,6 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 		body []byte
 	}{
 		{"a caller stating the contract before it", stateStating(t, handler, remote, OwnerPlanContract-1)},
-		{"a pod stating nothing at the contract before shapedAnswersContract",
-			stateFrom(t, state, statePodAddr+":41000", podClaims(shapedAnswersContract-1))},
-		{"a pod recording the floor and the contract before shapedAnswersContract",
-			stateFrom(t, state, statePodAddr+":41000", mixedPodClaims(ServingFloor, shapedAnswersContract-1))},
 	} {
 		below := heldRowsServed(t, tc.body)
 		for _, key := range []string{childrenIssue, stoppedInMerge} {
@@ -191,7 +185,7 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 			}
 		}
 	}
-	if got := state.Admission.Held[golden].Reason; got != record.HeldChildrenBeforeRetro {
+	if got := state.Admission.Held[golden].Reason; got != heldChildrenBeforeRetro {
 		t.Errorf("the state the source answered holds %s's word as %q after the narrowing, want it kept", childrenIssue, got)
 	}
 }

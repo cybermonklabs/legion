@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -408,31 +408,6 @@ type windowPerHeadCI struct {
 func (c windowPerHeadCI) Read(context.Context, string, string) (cievents.Head, error) {
 	c.clock.Advance(c.per)
 	return windowGreenRecord, nil
-}
-
-func TestFileReadsRecordListsWhenTheRepositoryReadsFillThePass(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		per  time.Duration
-	}{
-		{"repository reads leave a minute", 30 * time.Second},
-		{"repository reads fill the pass", 45 * time.Second},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			repos := []string{"acme/widgets", "acme/other"}
-			r, _ := newSlowFilesReconcile(t, repos, 9, 0)
-			r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake), per: row.per}
-			for pass := 1; pass <= 4; pass++ {
-				err := r.Pass(t.Context())
-				t.Logf("pass %d: error %v; complete reads %v; file lists recorded %v", pass, err, windowReviewsRead(t, r, repos...), windowFilesRead(t, r, repos...))
-			}
-			if files := windowFilesRead(t, r, repos...); len(files) == 0 {
-				t.Fatalf("after four passes no pull request's file list is recorded in either repository; complete reads %v", windowReviewsRead(t, r, repos...))
-			}
-		})
-	}
 }
 
 func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {

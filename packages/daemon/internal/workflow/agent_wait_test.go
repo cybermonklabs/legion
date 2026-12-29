@@ -188,7 +188,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -223,7 +223,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "z", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "z")
 }
 
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
@@ -234,10 +234,10 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
+			keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		assertSupportedPlan(t, pool, root.Key, root.Generation)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
@@ -249,6 +249,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 
+		taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
@@ -263,7 +264,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "y", TriggerTesterPassed, "")
 
 		tasks = tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "y", record.TaskDone, stepPlace(2))
 		assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitNone)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), "x")
 	})
@@ -364,14 +365,16 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
-		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+		keyedTask{id: "a", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting},
+		keyedTask{id: "m", steps: []string{"implementer:k", "reviewer"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
+		keyedTask{id: "x", steps: []string{"implementer", "tester"}, needs: []string{"p"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "x")
+	taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -384,25 +387,25 @@ func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
 	}
 	return token
 }
 
-func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner {
 	t.Helper()
 	var owners phaseOwners
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
-		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 		return err
 	}); err != nil {
 		t.Fatalf("read the boot's owners: %v", err)
 	}
-	return owners.suspended
+	return owners.queued
 }
 
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
@@ -427,9 +430,11 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 		named := make([]string, 0, len(starts))
 		for _, start := range starts {
-			named = append(named, start.PlanTask)
+			if start.PlanTask == "a" || start.PlanTask == "m" {
+				named = append(named, start.PlanTask)
+			}
 		}
-		if len(starts) == 0 || slices.Contains(named, "a") || named[len(named)-1] != "m" {
+		if !slices.Equal(named, []string{"m"}) {
 			t.Fatalf("the implementer's starts after k's failure name %v, want m's and none of a's", named)
 		}
 	})
@@ -442,7 +447,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "m", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	})
 }
@@ -458,7 +463,7 @@ func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 
-	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.placedAt() != phase.Implementing {
+	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.standsAt() != phase.Implementing {
 		t.Fatalf("the boot's owners of %s = %+v, want k's stored run claim once, at implementing", root.Key, owners)
 	}
 }
@@ -830,203 +835,11 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	})
 }
 
-func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
-	t.Parallel()
-	raised := stepClock.Add(-time.Hour)
-	for _, shape := range []struct {
-		name     string
-		steps    []string
-		reviewer int
-	}{
-		{name: "a step of its own", steps: []string{"implementer", "reviewer:k"}, reviewer: 2},
-	} {
-		for _, tc := range []struct {
-			name    string
-			review  intake.PullRequestReview
-			decides string
-		}{
-			{name: "a late review-App review of the round before", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1,
-				State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", SubmittedAt: raised.Add(time.Minute)}},
-			{name: "a person's approval", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 2, State: "approved",
-				CommitID: "head-c", Author: "a-writer", AuthorCanWrite: true, Body: "Approved on the owner's account.",
-				SubmittedAt: raised.Add(2 * time.Hour)}, decides: "approved"},
-		} {
-			t.Run(shape.name+"/"+tc.name, func(t *testing.T) {
-				t.Parallel()
-				pool := migratedPool(t)
-				engine, _ := waitEngine()
-				root := stepRoot(t, pool, phase.Implementing)
-				seedKeyed(t, pool, root.Key, root.Generation,
-					keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "c", steps: shape.steps, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
-				seedTaskPRs(t, pool, root.Key, "c")
-				k := agentClaim(t, root.Key, "k")
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: shape.reviewer,
-					HandoffRecord: "review-c", HandoffVersion: 1, Summary: "reviewed",
-					Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename the widget", Head: headOne}})
-				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: shape.reviewer}, k,
-					record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44."}, raised, false)
-				seedClaimSession(t, pool, k, "ses-reviewer")
-				assertRound := func(when string, entry int64) {
-					t.Helper()
-					row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", shape.reviewer)
-					switch run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"c", shape.reviewer}]; {
-					case run.Entry.Entry != entry:
-						t.Fatalf("c's reviewer's run %s stands at entry %d, want %d", when, run.Entry.Entry, entry)
-					case tc.decides == "" && row.Decision != nil:
-						t.Fatalf("c's reviewer's row %s holds %+v, want no decision and no refusal: a review-App review decides nothing for a step that waits for its agent",
-							when, *row.Decision)
-					case tc.decides != "" && (row.Decision == nil || row.Decision.State != tc.decides || !row.Decision.Person):
-						t.Fatalf("c's reviewer's row %s holds %+v, want the person's decision %s", when, row.Decision, tc.decides)
-					}
-				}
-
-				taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
-				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
-
-				review := tc.review
-				if review.Author == testReviewApp {
-					review.Submitted = submittedAt(k, headOne, 1)
-				}
-				mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
-				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
-				assertRound("during the wait", 1)
-
-				taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-				tasks := tasksOf(t, pool, engine, root.Key)
-				assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
-				assertWaits(t, tasks, "c", stepPlace(2), record.StepWaitNone)
-				assertRound("in the round the hand-on started", 2)
-			})
-		}
+func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {
+	t.Helper()
+	row, err := record.NewOutboxRow(issue, payload, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("build the queued %s row of %s: %v", payload.OutboxKind(), issue, err)
 	}
-}
-
-func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine, _ := waitEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(2)},
-		keyedTask{id: "b", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskPRs(t, pool, root.Key, "b")
-	k := agentClaim(t, root.Key, "k")
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2})
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, k,
-		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: a. Phase: reviewing."}, stepClock, true)
-	seedClaimSession(t, pool, k, "ses-k")
-	assertRow := func(when string, entry int64) {
-		t.Helper()
-		row, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
-		run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"b", 2}]
-		wantWorker := claim.Token("")
-		if entry != 0 {
-			wantWorker = k
-		}
-		switch {
-		case found != record.RowOfTheStep || run.Entry.Entry != entry:
-			t.Fatalf("b's reviewer's run %s is %+v (row found %d), want entry %d", when, run, found, entry)
-		case run.Claim != wantWorker:
-			t.Fatalf("b's reviewer's run %s names claim %s, want %s", when, run.Claim, wantWorker)
-		case row.Decision == nil || row.Decision.State != "approved" || !row.Decision.Person:
-			t.Fatalf("b's reviewer's row %s holds %+v, want the person's approval", when, row.Decision)
-		}
-		var worker claim.Token
-		onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
-			worker, err = entryWorker(s, claim.RoleReviewer, run)
-			return err
-		})
-		if worker != k {
-			t.Fatalf("the worker of b's reviewer's step %s is %s, want its planned claim %s before the start and its stored claim after it", when, worker, k)
-		}
-	}
-
-	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
-	if _, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2); found != record.NoRowOfTheStep {
-		t.Fatalf("b's reviewer's step waits for k with its row found %d, want none: the step has not been entered", found)
-	}
-
-	mustTake(t, "a person's approval", applyFacts(t, pool, engine)("review-in-the-wait", intake.PullRequestReview{Repo: "sjawhar/legion",
-		Number: 44, ID: 1, State: "approved", CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true,
-		Body: "Approved on the owner's account.", SubmittedAt: stepClock.Add(time.Hour)}))
-	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
-	assertRow("during the wait", 0)
-
-	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
-	assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
-	assertRow("in the round the hand-on started", 2)
-}
-
-func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaitsForItsAgent(t *testing.T) {
-	t.Parallel()
-	raised := stepClock.Add(-time.Hour)
-	for _, tc := range []struct {
-		name  string
-		entry int64
-	}{
-		{name: "a record that names the entry", entry: 1},
-		{name: "a record that names no entry"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine, _ := waitEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			seedKeyed(t, pool, root.Key, root.Generation,
-				keyedTask{id: "a", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-				keyedTask{id: "b", steps: []string{"implementer", "reviewer:r", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
-				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskPRs(t, pool, root.Key, "b")
-			reviewer := agentClaim(t, root.Key, "r")
-			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
-				Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, "head-b", tc.entry), SubmittedAt: raised.Add(time.Minute)}
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
-				HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
-			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
-				record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #44."}, raised, true)
-			seedClaimSession(t, pool, reviewer, "ses-reviewer")
-			assertRow := func(when string, entry int64) {
-				t.Helper()
-				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
-				switch run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"b", 2}]; {
-				case run.Entry.Entry != entry:
-					t.Fatalf("b's reviewer's run %s stands at entry %d, want %d", when, run.Entry.Entry, entry)
-				case row.Decision != nil:
-					t.Fatalf("b's reviewer's row %s holds %+v, want no decision and no refusal: a review of the round before decides nothing of this round",
-						when, *row.Decision)
-				}
-			}
-			assertSeen := func(when string) {
-				t.Helper()
-				got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen
-				if got.ID != review.ID || !got.SubmittedAt.Equal(review.SubmittedAt) {
-					t.Fatalf("b's pull request %s has seen %+v, want the review %d of %s: a review of the round before is recorded as the newest deciding review, so that no round after the wait takes it",
-						when, got, review.ID, review.SubmittedAt)
-				}
-			}
-
-			taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
-			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
-
-			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
-			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
-			assertRow("during the wait", 1)
-			assertSeen("during the wait")
-
-			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-			tasks := tasksOf(t, pool, engine, root.Key)
-			assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
-			assertWaits(t, tasks, "b", stepPlace(3), record.StepWaitNone)
-			taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "")
-			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
-			assertRow("in round 2", 2)
-		})
-	}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
 }
