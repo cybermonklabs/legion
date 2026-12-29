@@ -40,6 +40,9 @@ func (state *startupState) runCodegraphRole() {
 		}
 	}
 	defer database.Pool.Close()
+	if boot.Codegraph.testOnly {
+		logCodegraphStartupCatalog(ctx, database.Pool)
+	}
 
 	github, err := githubapp.New(state.appCfg, boot.GitHubAPIBase, githubapp.WithLimits(ratelimit.New(database.Pool)))
 	if err != nil {
@@ -70,6 +73,25 @@ func (state *startupState) runCodegraphRole() {
 		os.Exit(1)
 	default:
 	}
+}
+
+func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	var empty bool
+	err := database.QueryRow(read, `
+		select (select count(*) = 2 and bool_and(revision = 0) from codegraph_lists)
+		    and not exists (select 1 from codegraph_sources)
+		    and not exists (select 1 from codegraph_engines)
+		    and not exists (select 1 from codegraph_chains)
+		    and not exists (select 1 from codegraph_runs)
+		    and not exists (select 1 from codegraph_attempts)
+		    and not exists (select 1 from codegraph_withdrawals)`).Scan(&empty)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch codegraph bases: could not read the startup catalog", "error", err)
+		return
+	}
+	slog.InfoContext(ctx, "dispatch codegraph bases: startup catalog", "catalog_empty", empty)
 }
 
 func codegraphHTTP(database *store.Pool, registry *metrics.Registry, stats *codegraphMetrics) http.Handler {
