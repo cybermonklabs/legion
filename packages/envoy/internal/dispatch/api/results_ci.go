@@ -760,14 +760,16 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 		}
 	}
 	// A former head of a parent's pull request the bridge admits (ciScopedBridgeHead,
-	// ciUnscopedBridgeHead) is keyed under its own row, which no longer holds the commit: another
-	// repository's current pull request at the same commit must not take its place, as main, which
-	// names that head by its row, reads the row's own record there (review of 0b0561a4, blocker 2).
+	// ciUnscopedBridgeHead) is keyed under its own row, which no longer holds the commit, and reads
+	// that row's record, as main, which named the head by its row, did. It is the only candidate
+	// there: another repository's current pull request at the same commit must not take its place,
+	// and with no ci_repo to filter them CIHeadFor would take the lowest number, which is the
+	// current row's wherever it is numbered below the parent's (review of 0b0561a4, blocker 2).
 	if !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0 &&
 		!slices.ContainsFunc(candidates, func(c delivery.NewestHead) bool {
 			return c.Number == head.Number && strings.EqualFold(c.Repo, head.Repo)
 		}) {
-		candidates = append(candidates, head)
+		candidates = []delivery.NewestHead{head}
 		open[ciPullKey(head.Repo, head.Number)] = true
 	}
 	if row, found := r.gateRow(head); found {
