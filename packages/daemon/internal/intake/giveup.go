@@ -157,7 +157,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 	if metadata == nil {
 		return nil
 	}
-	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
+	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), physical: metadata.Consumer, seq: metadata.Sequence.Stream,
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 

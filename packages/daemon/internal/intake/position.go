@@ -15,6 +15,7 @@ import (
 type streamPosition struct {
 	project     string
 	consumer    string
+	physical    string
 	seq         uint64
 	time        time.Time
 	openFailure bool
@@ -46,6 +47,11 @@ func recordStreamPosition(ctx context.Context, tx pgx.Tx) error {
 func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
 	if err := record.RecordStreamPosition(ctx, tx, p.consumer, p.seq, p.time); err != nil {
 		return fmt.Errorf("record the position of durable consumer %s at stream sequence %d: %w", p.consumer, p.seq, err)
+	}
+	if p.physical != "" && p.physical != p.consumer {
+		if err := record.RecordStreamPosition(ctx, tx, p.physical, p.seq, p.time); err != nil {
+			return err
+		}
 	}
 	if !p.openFailure {
 		return nil
