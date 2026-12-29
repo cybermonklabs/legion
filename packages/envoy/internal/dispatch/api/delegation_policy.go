@@ -14,20 +14,45 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type DelegationWrite string
+// DelegationWrite is routing.DelegationWrite: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type DelegationWrite = routing.DelegationWrite
 
-const (
-	DelegationIssueComment    DelegationWrite = "issue-comment"
-	DelegationDocumentComment DelegationWrite = "document-comment"
-	DelegationCommentReply    DelegationWrite = "comment-reply"
-	DelegationIssueMessage    DelegationWrite = "issue-message"
-	DelegationMessageReply    DelegationWrite = "message-reply"
-	DelegationResolve         DelegationWrite = "resolve"
-)
+// DelegationIssueComment is routing.DelegationIssueComment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationIssueComment = routing.DelegationIssueComment
+
+// DelegationDocumentComment is routing.DelegationDocumentComment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationDocumentComment = routing.DelegationDocumentComment
+
+// DelegationCommentReply is routing.DelegationCommentReply: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationCommentReply = routing.DelegationCommentReply
+
+// DelegationIssueMessage is routing.DelegationIssueMessage: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationIssueMessage = routing.DelegationIssueMessage
+
+// DelegationMessageReply is routing.DelegationMessageReply: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationMessageReply = routing.DelegationMessageReply
+
+// DelegationResolve is routing.DelegationResolve: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationResolve = routing.DelegationResolve
 
 func applyDelegationPolicy(table []apiRoute, declared []registeredDecl) []string {
 	position := make(map[string]int, len(table))

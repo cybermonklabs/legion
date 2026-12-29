@@ -2,7 +2,8 @@ package api
 
 import (
 	"fmt"
-	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type page[T any] struct {
@@ -37,36 +38,23 @@ func pageOf[T any](items []T, query pageQuery) page[T] {
 	return newPage(items[start:end:end], total, pageQuery{Limit: limit, Offset: query.Offset})
 }
 
-const IncludedPageMax = 20
+// IncludedPageMax is routing.IncludedPageMax: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const IncludedPageMax = routing.IncludedPageMax
 
-func includedPageDefault(bounds ListBounds) int {
-	_, fallback, _ := bounds.Limits()
-	if fallback == 0 || fallback > IncludedPageMax {
-		return IncludedPageMax
-	}
-	return fallback
-}
-
-func includeMembersText(members []string, conjunction string) string {
-	words := make([]string, len(members))
-	for index, member := range members {
-		words[index] = "include=" + member
-	}
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " " + conjunction + " " + words[len(words)-1]
-}
-
+// RendersEachRowText is routing.RendersEachRowText: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func RendersEachRowText(members []string) string {
-	if len(members) > 1 {
-		return ", which render each listed row"
-	}
-	return ", which renders each listed row"
+	return routing.RendersEachRowText(members)
 }
 
+// IncludedPageText is routing.IncludedPageText: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, includedPageDefault(bounds), includeMembersText(members, "or"))
+	return routing.IncludedPageText(bounds, members)
 }
 
 func includedPageLimitText(bounds listBounds, query any) string {
