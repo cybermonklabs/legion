@@ -382,7 +382,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}{
 		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > searchUpkeepLastVersion && version <= readerGrantVersion
 			}); err != nil {
 				t.Fatal(err)
@@ -441,7 +441,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
 			`)
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
 			}); err != nil {
