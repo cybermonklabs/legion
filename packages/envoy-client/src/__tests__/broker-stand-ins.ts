@@ -159,7 +159,7 @@ export function natsBrokerStandIns(prefix: string) {
             project_scope: "person",
             jkt: held.jkt,
             exp: Math.floor(held.expiresAt / 1000),
-            valid_for: Math.min(8, Math.floor((held.expiresAt - now) / 1000)),
+            valid_for: Math.min(6, Math.floor((held.expiresAt - now) / 1000)),
           });
         }
         state.trades += 1;

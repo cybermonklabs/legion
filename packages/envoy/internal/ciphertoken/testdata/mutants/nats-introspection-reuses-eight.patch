@@ -1,0 +1,8 @@
+# nats-introspection-reuses-eight: a reader keeps a historical answer beyond six seconds.
+# package: ./internal/ciphertoken/
+# must fail: TestOldAndNewIntrospectionAnswersRollOutInEitherOrder/old8-new-reader
+--- a/packages/envoy/internal/ciphertoken/introspect.go
++++ b/packages/envoy/internal/ciphertoken/introspect.go
+@@ -144,1 +144,1 @@
+-	return min(time.Duration(seconds)*time.Second, oauthwire.MaxValidFor), nil
++	return min(time.Duration(seconds)*time.Second, oauthwire.MaxAcceptedValidFor), nil

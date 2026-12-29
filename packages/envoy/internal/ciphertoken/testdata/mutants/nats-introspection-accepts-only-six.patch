@@ -1,0 +1,8 @@
+# nats-introspection-accepts-only-six: a new reader refuses a live old broker's eight-second answer.
+# package: ./internal/ciphertoken/
+# must fail: TestOldAndNewIntrospectionAnswersRollOutInEitherOrder/old8-new-reader
+--- a/packages/envoy/internal/ciphertoken/introspect.go
++++ b/packages/envoy/internal/ciphertoken/introspect.go
+@@ -141,1 +141,1 @@
+-	if seconds < 0 || seconds > int64(oauthwire.MaxAcceptedValidFor/time.Second) {
++	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
