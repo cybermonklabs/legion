@@ -80,8 +80,13 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	if chip != nil {
 		request.Issue, request.Project = chip.Issue, chip.Project
 	}
+	return s.readFirstLine(ctx, decide, request)
+}
+
+func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
 	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
 	go func() {
+		defer s.surviveChange("read what a first line changes", "", func() { writes <- nil })
 		wants, err := changeplan.ReadWants(ctx, decide, request)
 		if err != nil {
 			writes <- nil
@@ -90,7 +95,8 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
 	}()
 	go func() {
-		state, _ := json.Marshal(map[string]string{"request": words})
+		defer s.surviveChange("read whether a first line asks", "", func() { asks <- nil })
+		state, _ := json.Marshal(map[string]string{"request": request.Words})
 		found, err := decide(ctx, state, question.AsksQuestions())
 		if err != nil {
 			asks <- nil
