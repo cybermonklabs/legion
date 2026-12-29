@@ -163,7 +163,7 @@ export function answerBtw(
     result: { readonly body?: string; readonly error?: string },
   ) => Promise<void>,
   warn: (text: string) => void,
-  writes: Pick<RouterWrites, "answer" | "take">,
+  writes: Pick<RouterWrites, "answer" | "take" | "stopped">,
   acceptingSessionId: string,
 ): void {
   const post = async (body: string): Promise<void> => {
@@ -186,8 +186,10 @@ export function answerBtw(
     try {
       body = await ask(delivery.body)
     } catch (error) {
+      if (writes.stopped()) return
       return writes.answer(() => reply(delivery, { error: messageFor(error) }))
     }
+    if (writes.stopped()) return
     await writes.answer(() => post(body))
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
@@ -296,6 +298,7 @@ export interface RouterWrites {
   readonly answer: (post: () => Promise<void>, takes?: TakenMessage) => Promise<void>
   readonly answersPosted: () => Promise<void>
   readonly idle: () => Promise<void>
+  readonly stopped: () => boolean
 }
 
 export function routerWrites(
@@ -305,6 +308,7 @@ export function routerWrites(
 ): RouterWrites {
   const writes = pendingWrites()
   const answers = pendingWrites()
+  let isStopped = false
   const take = (message: TakenMessage): Promise<void> =>
     writes.track(
       taken(message).catch((error: unknown) => {
@@ -328,9 +332,13 @@ export function routerWrites(
         const queued = state.idle()
         await writes.idle()
         await queued
-        if (writes.pending() === 0 && state.idle() === queued) return
+        if (writes.pending() === 0 && state.idle() === queued) {
+          isStopped = true
+          return
+        }
       }
     },
+    stopped: () => isStopped,
   }
 }
 

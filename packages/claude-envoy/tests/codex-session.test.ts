@@ -948,6 +948,102 @@ describe("the Codex router of a person's messages", () => {
     await until("the Codex side-turn error reply", () => session.replies.length === 1)
     expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
   })
+
+  test("answerBtw: resolving ask after Codex shutdown produces no reply, no take, no unhandled rejection", async () => {
+    const askHold = Promise.withResolvers<string>()
+    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
+    const replies: DeliveryReplyArgs[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      ask: () => askHold.promise,
+      deliver: async () => {},
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            message_id: id,
+          }),
+          acceptCommentDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            comment_id: id,
+          }),
+        }) as unknown as DispatchClient,
+      taken: async (take) => {
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+      },
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      sessionId: () => "s1",
+      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    const write = await router.prepare(
+      frame("btw", "held question"),
+      () => undefined,
+      () => undefined,
+    )
+    write?.handoff()
+    await router.answersPosted()
+    await router.idle()
+    askHold.resolve("late answer")
+    await settled("the late-ask microtasks", Promise.resolve())
+    expect(replies).toHaveLength(0)
+    expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
+  })
+
+  test("answerBtw: rejecting ask after Codex shutdown produces no reply, no take, no unhandled rejection", async () => {
+    const askHold = Promise.withResolvers<string>()
+    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
+    const replies: DeliveryReplyArgs[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      ask: () => askHold.promise,
+      deliver: async () => {},
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            message_id: id,
+          }),
+          acceptCommentDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            comment_id: id,
+          }),
+        }) as unknown as DispatchClient,
+      taken: async (take) => {
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+      },
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      sessionId: () => "s1",
+      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    const write = await router.prepare(
+      frame("btw", "held question"),
+      () => undefined,
+      () => undefined,
+    )
+    write?.handoff()
+    await router.answersPosted()
+    await router.idle()
+    askHold.reject(new Error("ask failed after shutdown"))
+    await settled("the late-ask microtasks", Promise.resolve())
+    expect(replies).toHaveLength(0)
+    expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
+  })
 })
 
 describe("the environment a side question and codex queue run in", () => {
