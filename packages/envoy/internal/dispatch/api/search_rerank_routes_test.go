@@ -344,6 +344,7 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 	afterAsk := rig.issue(t, brokerTestProject, "Orrery repair manual", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" + task})
 	braced := rig.issue(t, brokerTestProject, "Orrery brace ledger", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" +
 		":::plan_task{#brace role=\"implementer\" docs=\"[&#x22;docs/{name}.md&#x22;]\" issue=\"dispatch://" + producer + "\"}\n" + prose + "\n:::\n"})
+	footnoted := rig.issue(t, brokerTestProject, "Orrery footnote ledger", map[string]any{"spec": "Text[^1].\n\n[^1]: " + task})
 	rig.makePrivate(t)
 	var sent []rerank.Input
 	rig.served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
@@ -362,8 +363,9 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 		for _, input := range sent {
 			held[input.OwnerKey+" "+input.Kind] = input.Text
 		}
-		if len(sent) != 6 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
-			!strings.Contains(held[braced+" document"], prose) || indexed && !strings.Contains(held[plain+" issue"], prose) {
+		if len(sent) != 8 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
+			!strings.Contains(held[braced+" document"], prose) || !strings.Contains(held[footnoted+" document"], prose) ||
+			indexed && !strings.Contains(held[plain+" issue"], prose) {
 			t.Fatalf("control, indexed=%t: the reranker got %+v, want each issue and its spec with the text of the plan task", indexed, sent)
 		}
 		for item, text := range held {
