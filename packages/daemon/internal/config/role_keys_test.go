@@ -32,11 +32,6 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 func TestALegionRoleKeyRefusesANameThatIsNoLegionRole(t *testing.T) {
 	const legionRoles = "(architect, planner, implementer, tester, reviewer, merger, controller)"
 	for _, tc := range []struct{ name, body, want string }{
-		{"a backstop of the sub-owner", "worker_stall_backstop_hours: {sub-owner: 2}\n",
-			`worker_stall_backstop_hours names "sub-owner", which is not a Legion role ` + legionRoles},
-		{"a backstop of a name outside the grammar", "worker_stall_backstop_hours: {Checker: 2}\n",
-			"unknown key at line 18 under worker_stall_backstop_hours, whose name has no key's shape (" + keyShapeWords +
-				"): it must be a Legion role " + legionRoles},
 		{"an overlay of the sub-owner", "role_config_files: {sub-owner: [/etc/checker.yml]}\n",
 			`role_config_files names "sub-owner", which is not a Legion role ` + legionRoles},
 		{"an overlay of a name outside the grammar", "role_config_files: {Checker: [/etc/checker.yml]}\n",

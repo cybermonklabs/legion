@@ -1,27 +1,22 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func takenSubjects(session string) []string {
-	agent := contracts.LegacyAgentSubject(session)
-	return slices.DeleteFunc(bus.SessionOwnSubjects(session), func(subject string) bool {
-		return strings.HasPrefix(subject, contracts.AgentTopicPrefix) && subject != agent
-	})
-}
 
 var formLanes = [...]string{native.DispatchAgentPrefix, native.GithubMergeStatePrefix, native.BrokerWakePrefix, native.NoticePrefix}
 
@@ -32,7 +27,8 @@ type formMail struct {
 }
 
 func listFormMail(ctx context.Context, client *bus.Client) (*formMail, error) {
-	filters := make([]string, 0, len(formLanes))
+	filters := make([]string, 0, len(formLanes)+1)
+	filters = append(filters, contracts.AgentTopicPrefix+"*.*")
 	for _, lane := range formLanes {
 		filters = append(filters, lane+">")
 	}
@@ -40,9 +36,8 @@ func listFormMail(ctx context.Context, client *bus.Client) (*formMail, error) {
 }
 
 func listSessionMail(ctx context.Context, client *bus.Client, session string) (*formMail, error) {
-	return listMail(ctx, client, slices.DeleteFunc(takenSubjects(session), func(subject string) bool {
-		return strings.HasPrefix(subject, contracts.AgentTopicPrefix)
-	}))
+	agent := contracts.LegacyAgentSubject(session)
+	return listMail(ctx, client, slices.DeleteFunc(bus.SessionOwnSubjects(session), func(subject string) bool { return subject == agent }))
 }
 
 func listMail(ctx context.Context, client *bus.Client, filters []string) (*formMail, error) {
@@ -52,12 +47,13 @@ func listMail(ctx context.Context, client *bus.Client, filters []string) (*formM
 		if err != nil {
 			return nil, fmt.Errorf("list the subjects under %s: %w", filter, err)
 		}
+		ctx = bus.WithStreamReach(ctx, end.Sequence)
 		if end.Sequence < mail.last {
 			mail.last, mail.lastStored = end.Sequence, end.Stored
 		}
 		for _, subject := range subjects {
-			if form, ok := contracts.PerSessionFormOf(subject); ok {
-				mail.forms[form.Session] = append(mail.forms[form.Session], subject)
+			if session := sessionNamedBy(subject); session != "" && bus.ConcreteSubject(subject) {
+				mail.forms[session] = append(mail.forms[session], subject)
 			}
 		}
 	}
@@ -68,9 +64,17 @@ func (m *formMail) subjects(session string) []string {
 	return append([]string{contracts.LegacyAgentSubject(session)}, m.forms[session]...)
 }
 
-func (m *formMail) settledPlace(ctx context.Context, client *bus.Client, age time.Duration) uint64 {
-	first, err := client.FirstSequenceSince(ctx, m.lastStored.Add(-age))
+func (m *formMail) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
 	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
 		return 0
 	}
 	return min(first, m.last+1)
@@ -79,7 +83,7 @@ func (m *formMail) settledPlace(ctx context.Context, client *bus.Client, age tim
 func lastTakenSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
 	var last uint64
-	for _, subject := range takenSubjects(session) {
+	for _, subject := range bus.SessionOwnSubjects(session) {
 		seq, err := client.LastStoredSequence(ctx, subject)
 		if err != nil {
 			return 0, fmt.Errorf("read the end of %s: %w", subject, err)
