@@ -32,8 +32,13 @@ type replaySession struct {
 
 func startReplaySession(t *testing.T, url string) *replaySession {
 	t.Helper()
+	return startReplaySessionFor(t, url, plannerSessionID)
+}
+
+func startReplaySessionFor(t *testing.T, url, sessionID string) *replaySession {
+	t.Helper()
 	session := &replaySession{conn: testnats.Connect(t, url), asked: make(chan struct{}, 16)}
-	control, err := session.conn.Subscribe(contracts.AgentStreamControlSubject(plannerSessionID), func(request *natsgo.Msg) {
+	control, err := session.conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(request *natsgo.Msg) {
 		var body struct {
 			Type string `json:"type"`
 		}
