@@ -246,6 +246,8 @@ To move from one address to another, such as from a tailnet address to a load ba
 3. Serve the load balancer's address alone.
    Move the tailnet address from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`.
    On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
+   The component builds no front door, so this apply deletes the front door's objects.
+   With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
 A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
 So a connection that a load balancer opens after the signal is refused.
@@ -261,16 +263,31 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 ## Frames and the page policy
 
-Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy in report-only mode, and every file it serves carries `nosniff`.
-The report-only policy allows Dispatch's own scripts alone: `'self'`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
-It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
-A later change enforces the policy once the reports show what Dispatch's own pages need.
+Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and enforced Content-Security-Policy headers, and every file it serves carries `nosniff`.
+The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, `/push-label.js`, which push notifications load, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+A worker starts from a file below `/assets/` or from `/sw.js`, the service worker of push notifications, and from no other.
+A file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
+A form may lead only to Dispatch, also through a redirect, so Dispatch answers Connect GitHub in Settings with a page that goes on to GitHub.
+Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
-Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
+A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too.
+Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
+
+The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
+A proxy in front of Dispatch must pass the browser's `Host` on unchanged; if it substitutes another host that a policy can name, the browser refuses the page's own scripts and the page stays empty.
+At an IP address other than `127.0.0.1`, a host name with an underscore, a final-dot name or another address that the policy cannot name, Dispatch sends two enforced policies.
+One admits its own origin alone, and the other admits only the build's script and worker paths at any HTTP or HTTPS host and port; a request must satisfy both.
+Both policies carry the page's inline-script hashes and, where applicable, the assets' WebAssembly permission; both report to `/api/csp-reports`.
+Chromium, Firefox and WebKit match wildcard sources to IP addresses, which [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts) does not promise.
+A browser that follows the standard's IP restriction refuses the build at that address rather than allowing an upload.
+
+A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
+
+Every page refuses to be shown in a frame of any site, with `frame-ancestors 'none'` in its policy and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
 Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash, is another page and refuses every frame.
 `DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
-That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
-Unset or empty, the conversation page carries no frame protection, so any site may frame it, and every other page still refuses every frame.
+That page's `frame-ancestors` then names those origins alone, and it carries no `X-Frame-Options`, which can name no site.
+Unset or empty, the conversation page refuses every frame, as every other page does.
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 
@@ -532,7 +549,9 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
+  (while this build's receipt is missing),
+  `pass workflow-step-order-fill` (until the fill is done),
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1306,7 +1325,7 @@ earlier version again.
 An unset or empty value, or `all` on its own, selects all three, so a deployment that sets nothing runs every role in every process.
 Names are case-sensitive, and whitespace is not ignored.
 Dispatch refuses to start with any other word, naming it, with a pool size below that pool's floor, or with a size for a pool its roles do not open; `config check` and `migrate` refuse the same settings, naming each.
-On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes (`packages/envoy/infra/docs/gcp-dispatch.md`, "Dispatch role Deployments").
+On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes.
 
 | Role | HTTP routes |
 | --- | --- |
@@ -1357,10 +1376,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `worker` or `rooms,worker` | 135 | 45 |
+| `api,worker` or `all` | 140 | 48 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 
@@ -1522,10 +1541,10 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the decisions step's first phase, the parent status repair
-   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
-   dashboard assets' publication and pruning. It logs how many asks are outside the anchor
-   artifact index, zero included. After the release passes, it builds the
+   the `person_answers` fill, the workflow step order fill, the decisions step's first phase,
+   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
+   are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1628,7 +1647,7 @@ select priority_members_recompute(array(select key from issues), null, false);
 While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 **Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand.**
-`legion-envoy-v56.0.0` and each later release raise them at each start ([Restoring the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-operations.md#restoring-the-database)), and an older one does not.
+`legion-envoy-v56.0.0` and each later release raise them at each start, and an older one does not.
 New events would then get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
 Stop the auto-deployer's service and every Dispatch process, restore the database, and run this as a role with `SELECT` and `UPDATE` on the sequence:
 
@@ -1658,6 +1677,24 @@ What most of the release passes leave, and how some of them fail:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
+- The `person_answers` fill writes the row of each answer and each reply stored before the table's
+  triggers. `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
+  without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
+  what is missing. It ends with a vacuum of the table, and records a receipt in
+  `release_pass_receipts` for this build.
+- The workflow step order fill indexes runs stored before the triggers were installed. It commits
+  each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
+  again with the same database. The triggers index writes from serving versions while the fill runs.
+  With the migrate step off, the server runs the fill before it listens.
+  With the step on, the starting server serves only `/livez`, `/readyz`, and `/metrics` while it
+  waits for prerequisites. `/readyz` names `pass workflow-step-order-fill` while the fill is incomplete.
+
+  If a logical replication subscriber receives both source and projection rows, disable the
+  workflow step order triggers on the subscriber before applying rows. The triggers also fire in
+  replica sessions and would recreate the projection rows the publisher sends. For a data-only
+  restore that includes the projection, restore the source, projection and `workflow_step_fill`
+  singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
+  mode before letting the restored database accept writes.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1680,9 +1717,10 @@ What most of the release passes leave, and how some of them fail:
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
-of the text it counts as applied: the earliest text the file is or names whose statements are the
-file's, so that a release before an edit starts on a database that this one created from empty.
-Before applying anything, the migration runner compares each recorded
+of the text it counts as applied. For an edited file that is the first text its `-- replaces:` lines
+name, whichever text ran, also where the edit changed a statement, so that a release before the
+edit starts on a database that this one created from empty. A few older files record a later text,
+their own or one that they name. Before applying anything, the migration runner compares each recorded
 migration with the file of the same version in the release it runs. A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing; its applied text

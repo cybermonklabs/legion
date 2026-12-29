@@ -1,4 +1,7 @@
 /** @stack real a thread row's type is the server's ask_type, and Mark all read by type is a server write */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -28,7 +31,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings } from "./inbox-view";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const PROBE = { intervals: [50, 100, 200, 500] };
@@ -183,6 +186,94 @@ test("the Type filter groups comment, message and agent rows as Threads without 
     await expectEachType(page, seeded, "the Dismissed view", false);
   } finally {
     await alice.close();
+  }
+});
+
+async function drawnBlank(mark: Locator): Promise<Buffer> {
+  await mark.evaluate((element) => {
+    const held = document.createElement("span");
+    held.dataset.heldMark = "";
+    held.hidden = true;
+    held.append(...element.childNodes);
+    element.replaceChildren(held);
+  });
+  try {
+    return await mark.screenshot();
+  } finally {
+    await mark.evaluate((element) => {
+      const held = element.querySelector(":scope > [data-held-mark]");
+      if (held !== null) element.replaceChildren(...held.childNodes);
+    });
+  }
+}
+
+// SLOW(>=2s): six threads seeded through the server, and a second Chromium launched with no font.
+test("each thread type's mark draws in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  const seeded = await seedEveryThreadType();
+  const fonts = testInfo.outputPath("no-fonts");
+  mkdirSync(join(fonts, "none"), { recursive: true });
+  const conf = join(fonts, "fonts.conf");
+  writeFileSync(
+    conf,
+    `<?xml version="1.0"?><fontconfig><dir>${join(fonts, "none")}</dir><cachedir>${join(fonts, "cache")}</cachedir></fontconfig>`
+  );
+  const {
+    FONTCONFIG_PATH: _path,
+    FONTCONFIG_SYSROOT: _sysroot,
+    ...env
+  } = launchOptions.env ?? process.env;
+  const fontless = await playwright[browserName].launch({
+    ...launchOptions,
+    channel,
+    env: { ...env, FONTCONFIG_FILE: conf, LEGION_BROWSER_FONTCONFIG_FILE: conf },
+    headless,
+  });
+  try {
+    const alice = await asUser(fontless, "alice", { baseURL });
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/?group=type");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await page.evaluate(() => {
+      const probe = document.createElement("span");
+      probe.dataset.fontProbe = "";
+      probe.style.cssText =
+        "position:fixed;left:0;top:0;padding:4px;font-size:24px;background:#fff";
+      probe.textContent = "Mm?";
+      document.body.append(probe);
+    });
+    const probe = page.locator("[data-font-probe]");
+    expect(
+      (await probe.screenshot()).equals(await drawnBlank(probe)),
+      "this browser draws text, so it has a font"
+    ).toBe(true);
+    await probe.evaluate((element) => element.remove());
+    const blank: string[] = [];
+    for (const name of [
+      "question",
+      "decision",
+      "approval",
+      "comment",
+      "message",
+      "agent",
+    ] as const) {
+      const mark = page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first();
+      await expect(mark).toBeVisible();
+      if ((await mark.screenshot()).equals(await drawnBlank(mark))) blank.push(name);
+    }
+    expect(blank, "the thread types whose mark draws nothing without a system font").toEqual([]);
+  } finally {
+    await fontless.close();
   }
 });
 

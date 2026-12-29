@@ -86,6 +86,7 @@ export class StandIn {
         sessionID: standIn.id,
         title: control ? "Live Stop stand-in" : "Silent Stop stand-in",
         topics: [legacyAgentSubject(standIn.id)],
+        transcriptSources: { kind: "none" },
       });
     try {
       const { delivery } = await register();
