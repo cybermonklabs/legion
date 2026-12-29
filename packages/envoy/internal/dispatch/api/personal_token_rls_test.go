@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -318,4 +319,109 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 	rig.makeRestricted(t, accessFull)
 	requireAgreementRefusal(t, "a limited member reads their agreements",
 		dispatchRequest(t, requests, http.MethodGet, "/api/v1/me/agreements", nil, accessFull), http.StatusForbidden, "RESTRICTED_MEMBER")
+}
+
+func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
+	t.Parallel()
+	for _, version := range tokenRouteVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newPersonalTokenRig(t)
+			for _, project := range []string{"OPEN", "PRIV", "GONE"} {
+				rig.project(t, project)
+			}
+			handler, path := rig.onRequests(t), version+"/me/agent-tokens"
+			missing := "NOT_FOUND"
+			if version == "/api/v2" {
+				missing = "AGENT_TOKEN_NOT_FOUND"
+			}
+			mint := func(name string, projects ...string) agentTokenResponse {
+				t.Helper()
+				minted := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+					"name": name, "projects": projects, "scopes": []string{model.ScopePerson, model.ScopeApprove},
+				}, accessFull)
+				requireTaken(t, "mint "+name, minted, http.StatusCreated)
+				return decodeBody[agentTokenResponse](t, minted)
+			}
+			narrow, public, wide := mint("narrow"), mint("public", "OPEN"), mint("wide", "OPEN", "PRIV")
+			spare, stale := mint("spare", "PRIV"), mint("stale", "GONE")
+			seedExec(t, rig.database, "name a project that is no more on a token", `update agent_tokens set projects = '{NOWHERE}' where id = $1`, stale.ID)
+			call := func(token, method, id string) *httptest.ResponseRecorder {
+				var body any
+				target := path
+				if id != "" {
+					target += "/" + id
+				}
+				if method == http.MethodPatch {
+					body = map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}
+				}
+				if token == "" {
+					return dispatchRequest(t, handler, method, target, body, accessFull)
+				}
+				return agentRequest(t, handler, method, target, body, token)
+			}
+			lists := func(when, token string, want ...agentTokenResponse) {
+				t.Helper()
+				answer := call(token, http.MethodGet, "")
+				requireTaken(t, when, answer, http.StatusOK)
+				var rows []agentTokenRow
+				total := len(want)
+				if version == "/api/v2" {
+					listed := decodeBody[page[agentTokenRow]](t, answer)
+					rows, total = listed.Items, listed.Total
+				} else {
+					rows = decodeBody[[]agentTokenRow](t, answer)
+				}
+				var got, names []string
+				for _, row := range rows {
+					got = append(got, row.Name)
+				}
+				for _, token := range want {
+					names = append(names, token.Name)
+				}
+				slices.Sort(got)
+				slices.Sort(names)
+				if !slices.Equal(got, names) || total != len(want) {
+					t.Errorf("%s: it lists %v of %d, want %v", when, got, total, names)
+				}
+			}
+			refused := func(when, token string, target agentTokenResponse) {
+				t.Helper()
+				for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+					requireAgreementRefusal(t, when+": "+method+" "+target.Name, call(token, method, target.ID), http.StatusNotFound, missing)
+				}
+			}
+			changes := func(when, token string, target agentTokenResponse) {
+				t.Helper()
+				requireTaken(t, when+": PATCH "+target.Name, call(token, http.MethodPatch, target.ID), http.StatusOK)
+			}
+
+			lists("the narrow token with every project public", narrow.Token, narrow, public, wide, spare, stale)
+			changes("with every project public", narrow.Token, wide)
+			changes("with every project public", narrow.Token, stale)
+
+			rig.makePrivate(t, "PRIV")
+			rig.admit(t, "PRIV", accessFull)
+			lists("the narrow token beside a private project", narrow.Token, narrow, public)
+			refused("the narrow token beside a private project", narrow.Token, wide)
+			refused("the narrow token beside a private project", narrow.Token, stale)
+			changes("the narrow token beside a private project", narrow.Token, public)
+			lists("the wide token beside a private project", wide.Token, narrow, public, wide, spare)
+			changes("the wide token beside a private project", wide.Token, spare)
+			requireTaken(t, "the wide token revokes the spare one", call(wide.Token, http.MethodDelete, spare.ID), http.StatusNoContent)
+			lists("the person beside a private project", "", narrow, public, wide, spare, stale)
+
+			accessWrite(t, rig.database, "take PRIV from its reader", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "PRIV", access.PrincipalPerson, accessFull, model.Actor{Kind: "user", ID: accessOwner})
+				return err
+			})
+			lists("the wide token after its person lost the project", wide.Token, narrow, public, wide)
+			lists("the person after they lost the project", "", narrow, public, wide, spare, stale)
+			requireTaken(t, "the wide token revokes itself", call(wide.Token, http.MethodDelete, wide.ID), http.StatusNoContent)
+			requireTaken(t, "the person revokes a token whose project is no more", call("", http.MethodDelete, stale.ID), http.StatusNoContent)
+			if row := listedToken(t, handler, version, accessFull, wide.ID); row.RevokedAt == nil {
+				t.Errorf("the wide token revoked itself and stays live: %+v", row)
+			}
+		})
+	}
 }

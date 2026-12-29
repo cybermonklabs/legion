@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that already holds it, since the set sent is the whole set. Each of them may be held alone or removed by omission; settings writes Dispatch settings. Answers the token, with no plaintext; it keeps its " +
 			"expires_at. Needs the person and " +
 			"approve scopes. " +
-			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
