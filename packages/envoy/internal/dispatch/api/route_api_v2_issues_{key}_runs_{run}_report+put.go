@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyJSON, Type: report.Submission{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
 		Replay: replayRecovered(s, s.replayRunReport),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, issueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal},
 	}

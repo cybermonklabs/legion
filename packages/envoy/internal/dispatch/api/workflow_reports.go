@@ -115,15 +115,11 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run fun
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	write := runReportWrite{runReportTarget: target, request: r, tx: tx, writer: writer}
-	err = lockFoundIssueAndRead(ctx, tx, target.issue,
-		`select project_key, closed_at is null from issues where key = $1`, &write.project, &write.open)
+	write := runReportWrite{runReportTarget: target, request: r, writer: writer}
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return lockFoundIssueAndRead(ctx, tx, target.issue,
+			`select project_key, closed_at is null from issues where key = $1`, &write.project, &write.open)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -131,6 +127,8 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run fun
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(ctx)
+	write.tx = tx
 	answer, err := run(&write)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
