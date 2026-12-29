@@ -87,21 +87,27 @@ func linkedPassHead(t *testing.T, rig *checkStatesRig, number int, issue string)
 // the parent on main. held is false where it publishes none, or more than one.
 func linkedPassState(t *testing.T, r *linkedPassRig, check string) (repo string, state stateAt, held bool) {
 	t.Helper()
+	return linkedPassStateAt(t, r, check, eachHeadH1)
+}
+
+// linkedPassStateAt is linkedPassState at head.
+func linkedPassStateAt(t *testing.T, r *linkedPassRig, check, head string) (repo string, state stateAt, held bool) {
+	t.Helper()
 	rows, err := r.database.Pool.Query(t.Context(), `select repo, state, reason, roles, ci_case from check_states
-		where issue_key = $1 and head_sha = $2 and check_block_id = $3`, r.issue, eachHeadH1, check)
+		where issue_key = $1 and head_sha = $2 and check_block_id = $3`, r.issue, head, check)
 	if err != nil {
-		t.Fatalf("read the published states of %s at %.7s: %v", check, eachHeadH1, err)
+		t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
 	}
 	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		count++
 		if err := rows.Scan(&repo, &state.state, &state.reason, &state.roles, &state.ciCase); err != nil {
-			t.Fatalf("read the published states of %s at %.7s: %v", check, eachHeadH1, err)
+			t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the published states of %s at %.7s: %v", check, eachHeadH1, err)
+		t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
 	}
 	return repo, state, count == 1
 }
@@ -189,6 +195,52 @@ func TestAnOrdinaryPassTheWriterRecordsAtALinkedInstalledParentsHeadStandsAtEver
 			if !slices.Contains(gate.Failing, "lf") {
 				t.Errorf("control lf: the gate does not list it failing at %s#70 (%v), want its pass naming the fork standing nowhere", linkedPassParent, gate.Failing)
 			}
+		})
+	}
+}
+
+// TestAnOrdinaryLinkedPassKeepsItsStandingAtTheFormerHeadOfTheLinkedParentsPullRequest: the parent's
+// #70, which the issue links, moves from eachHeadH1 to eachHeadH2 while it stays open. The state the
+// settler publishes at eachHeadH1, now a former head of #70, keeps the tester's pass of lp (ci_repo
+// the parent) and of ln (no ci_repo) that the results writer recorded there under the link, as on
+// main, whose former subject is the parent at eachHeadH1 (review of 49e9b5cf, finding 4). At
+// eachHeadH2 neither pass stands, until the tester records one there.
+//
+// Controls: lf's pass naming the fork under a ci_repo of the parent and lo's naming another
+// repository stand at neither head; lp's own pass at eachHeadH2 stands there.
+//
+// Mutant: the former head's state compares the pass with the fork alone (M-LinkedFormerDrops).
+func TestAnOrdinaryLinkedPassKeepsItsStandingAtTheFormerHeadOfTheLinkedParentsPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, issueRepo := range []string{linkedPassFork, linkedPassThird} {
+		t.Run("the issue resolves to "+issueRepo, func(t *testing.T) {
+			t.Parallel()
+			r := newLinkedPassRig(t, issueRepo)
+			writeHead(t, r.database, linkedPassParent, 70, eachHeadH2, "open", "")
+			r.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`,
+				linkedPassParent, eachHeadH1)
+			r.owe(t, r.issue)
+			settleOwed(t, r.checkStatesRig)
+			want := func(stage, check, head string, state stateAt) {
+				t.Helper()
+				if repo, got, held := linkedPassStateAt(t, r, check, head); !held || !got.same(state) {
+					t.Errorf("%s: the settler publishes %s at %.7s as %s at %s (held %v), want %s", stage, check, head, got, repo, held, state)
+				}
+			}
+			for check, stands := range map[string]bool{"lp": true, "ln": true, "lf": false, "lo": false} {
+				state := routeNoResult
+				if stands {
+					state = routeYes
+				}
+				want("after the move", check, eachHeadH1, state)
+				want("after the move", check, eachHeadH2, routeNoResult)
+			}
+			eachHeadResult(t, r.route, r.issue, "lp", "tester", "pass", eachHeadH2)
+			r.owe(t, r.issue)
+			settleOwed(t, r.checkStatesRig)
+			want("control, lp's own pass at the new head", "lp", eachHeadH2, routeYes)
+			want("lp's pass at the new head", "lp", eachHeadH1, routeYes)
+			want("lp's pass at the new head", "ln", eachHeadH2, routeNoResult)
 		})
 	}
 }
