@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"html"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -167,15 +169,21 @@ func requirePrincipal(t *testing.T, what string, handler http.Handler, b browser
 		}
 	}
 	start := ask(handler, http.MethodPost, "/auth/github/start", b)
-	location, err := url.Parse(start.Header().Get("Location"))
-	if !isRedirect(start.Code) || err != nil || location.Scheme+"://"+location.Host != principalGithubWebOrigin ||
+	location, err := url.Parse(onwardAddress(start))
+	if err != nil || location.Scheme+"://"+location.Host != principalGithubWebOrigin ||
 		location.Path != "/login/oauth/authorize" || location.Query().Get("redirect_uri") != principalCallback {
-		t.Errorf("%s: POST /auth/github/start: %d to %q, want a redirect to %s/login/oauth/authorize naming the one callback %s", what, start.Code, start.Header().Get("Location"), principalGithubWebOrigin, principalCallback)
+		t.Errorf("%s: POST /auth/github/start: %d to %q, want a page that goes on to %s/login/oauth/authorize naming the one callback %s", what, start.Code, onwardAddress(start), principalGithubWebOrigin, principalCallback)
 	}
 }
 
-func isRedirect(code int) bool {
-	return code == http.StatusFound || code == http.StatusSeeOther
+var onwardLink = regexp.MustCompile(`<a href="([^"]+)">`)
+
+func onwardAddress(start *httptest.ResponseRecorder) string {
+	link := onwardLink.FindStringSubmatch(start.Body.String())
+	if start.Code != http.StatusOK || link == nil {
+		return ""
+	}
+	return html.UnescapeString(link[1])
 }
 
 type ordinarySession int
@@ -206,9 +214,8 @@ func requireNoPrincipal(t *testing.T, what string, handler http.Handler, b brows
 		}
 	}
 	start := ask(handler, http.MethodPost, "/auth/github/start", b)
-	location := strings.TrimPrefix(start.Header().Get("Location"), principalOrigin)
-	if isRedirect(start.Code) && !strings.HasPrefix(location, "/auth/start") || !isRedirect(start.Code) && !slices.Contains(allowed, start.Code) {
-		t.Errorf("%s: POST /auth/github/start: %d to %q, want no GitHub authorization: a redirect to a verified sign-in at /auth/start, or one of %v", what, start.Code, start.Header().Get("Location"), allowed)
+	if !strings.HasPrefix(onwardAddress(start), "/auth/start") && !slices.Contains(allowed, start.Code) {
+		t.Errorf("%s: POST /auth/github/start: %d to %q, want no GitHub authorization: a page that goes on to a verified sign-in at /auth/start, or one of %v", what, start.Code, onwardAddress(start), allowed)
 	}
 }
 
