@@ -27,8 +27,10 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 				if !slices.Contains(names, name) {
 					t.Errorf("daemon durable %s absent from its family: %v", name, names)
 				}
-				first := strings.TrimSuffix(name, "%2")
-				for _, fixed := range []string{first, first + "%2"} {
+				if strings.HasSuffix(name, "%2") {
+					continue
+				}
+				for _, fixed := range []string{name, name + "%2"} {
 					deny := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + fixed
 					if !slices.Contains(grant.PublishDeny, deny) {
 						t.Errorf("listener can delete daemon durable %s: missing %s", fixed, deny)

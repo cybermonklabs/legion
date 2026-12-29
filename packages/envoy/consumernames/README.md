@@ -16,7 +16,8 @@ consumer reads.
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | `listener-<machine id>~<random>` |
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
-| A Legion daemon's durables | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| A Legion daemon's durables but the two of its project's wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| The two of its project's wakes | `legion-go-<project>-wake-project`, `legion-go-<project>-wake-project%2` | the logical name | the logical name: the auth service grants them no generation |
 
 - `FreshName(prefix)` is `<prefix>~<random>`, where `<random>` is 22 characters of `[0-9A-Za-z]`,
   each drawn from `crypto/rand` (about 131 bits), so no name says anything of the next. A `~` is
@@ -133,7 +134,7 @@ revision:
   `envoy.logical` and `envoy.session_id` both the session id, keys `CheckKey` passes),
   `DurableNaming()` for a key `DurableKey` made (`<durable>~<random>`, fixed and `envoy.logical` the
   durable's name, keys `DurableKey` made of a listener's durable, `listener-<machine id>`), and
-  `LogicalNaming()` for Dispatch's and a daemon's durables (`<logical>~<random>`, fixed and
+  `LogicalNaming()` for Dispatch's and a daemon's durables (`<logical>~<random>` where the grant takes a generation, fixed and
   `envoy.logical` the logical name). Every creator builds its `Config.Prefix`, `Config.Fixed`,
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only

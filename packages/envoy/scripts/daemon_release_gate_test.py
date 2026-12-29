@@ -563,13 +563,18 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*)
+        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *) . "$0.ack" ;;
 esac
 """, encoding="utf-8")
         nats.chmod(0o755)
-        self.acknowledge("""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.1.1.1.0.0"' >&2; exit 1""")
+        self.refuse_acknowledgements_of("legion-go-EXAMPLE-wake-project")
+
+    def refuse_acknowledgements_of(self, consumer):
+        self.acknowledge(f"""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.{consumer}.1.1.1.0.0"' >&2; exit 1""")
 
     def acknowledge(self, answer):
         (self.scratch / "nats.ack").write_text(answer, encoding="utf-8")
@@ -650,12 +655,14 @@ esac
     def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
         public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
         for code, options in (
-            (1, {"consumer": private, "private": True}),
+            (3, {"consumer": public}),
+            (3, {"consumer": private, "private": True}),
             (2, {"consumer": private}),
             (2, {"consumer": public, "private": True}),
             (2, {"consumer": public + "~0123456789abcdefghijkl"}),
         ):
             with self.subTest(options=options):
+                self.refuse_acknowledgements_of(options["consumer"])
                 result = self.prove(self.daemon(self.inbox), **options)
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
