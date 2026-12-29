@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -242,27 +245,62 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 	return findings, nil
 }
 
-// guard is a set of statements of a covered file that test the database itself and leave nothing
-// in it, which no dump carries: a baseline repeats them right after its dump's pre-data section,
-// copied from the file, so it refuses each database the whole set refuses. statements is the
-// leading text of each, as pgmigrate.Statements splits the file, each matching one statement.
+// guard is a set of statements of a covered file whose work no dump carries: they test the database
+// itself, act on a role of the server, or end a right that a clean server never gave. A baseline
+// repeats them, copied from the file: before its dump where they make role and end its default
+// privileges, else between the objects of the dump's pre-data section and its rights (splitRights).
+// statements is the leading text of each, as pgmigrate.Statements splits the file, each matching
+// one statement.
 type guard struct {
 	file       string
 	statements []string
+	role       string
 }
 
 // guards are the guards of Dispatch's set. 20261130131125's refuses a database that is not UTF8,
 // or whose collation folds an ASCII letter in another way than "C" does: it creates
 // attribution_database_refuse(), selects it, and drops it, while attribution_database_refusal(),
-// which it calls, stays in the schema and so in the dump.
-var guards = []guard{{
-	file: "20261130131125_pull_request_texts.up.sql",
-	statements: []string{
-		"create function attribution_database_refuse()",
-		"select attribution_database_refuse()",
-		"drop function attribution_database_refuse()",
+// which it calls, stays in the schema and so in the dump. 20261224031500's gives the server's role
+// its statement_timeout in the database, and 20261224052013's makes the read role where the server
+// has none, and ends what a deployment gave it before.
+var guards = []guard{
+	{
+		file: "20261130131125_pull_request_texts.up.sql",
+		statements: []string{
+			"create function attribution_database_refuse()",
+			"select attribution_database_refuse()",
+			"drop function attribution_database_refuse()",
+		},
 	},
-}}
+	{file: "20261224031500_role_statement_timeout.up.sql", statements: []string{"do $$"}},
+	{
+		file: "20261224052013_dispatch_reader_columns.up.sql",
+		statements: []string{
+			"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader')",
+			"alter default privileges revoke all on tables",
+			"alter default privileges revoke all on sequences",
+			"alter default privileges revoke all on functions",
+			"alter default privileges revoke all on types",
+			"alter default privileges revoke all on schemas",
+		},
+		role: "dispatch_reader",
+	},
+	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+}
+
+func roleMakers(source []pgmigrate.Migration, cut int, declared []guard) (makers, rest []guard, roles []string) {
+	for _, g := range declared {
+		if g.role == "" {
+			rest = append(rest, g)
+			continue
+		}
+		makers = append(makers, g)
+		if slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Name == g.file && m.Version <= cut }) {
+			roles = append(roles, g.role)
+		}
+	}
+	return makers, rest, roles
+}
 
 func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([]string, error) {
 	var statements []string
@@ -286,4 +324,78 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 		}
 	}
 	return statements, nil
+}
+
+// refuseUnknownKinds refuses each statement of the files through cut whose kind the cut does not
+// know a baseline to carry (carried), unless declared holds it. Neither the replay on a clean server
+// nor the proof notices when a baseline lacks a statement that acts on what a server or a deployment
+// had before. A cut asks before its replay, which would run the statement on roles that the
+// server's other databases share.
+func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []string) error {
+	var refused []string
+	for _, m := range source {
+		if m.Baseline != nil || m.Version > cut {
+			continue
+		}
+		for _, statement := range pgmigrate.Statements(m.SQL) {
+			if slices.Contains(declared, statement) {
+				continue
+			}
+			parsed, err := pgquery.Parse(statement)
+			if err != nil && carriedUnread.MatchString(statement) {
+				continue
+			}
+			if err != nil || !carried(parsed.Stmts[0].Stmt) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && hiddenInBlock.MatchString(statement) {
+				start := strings.Join(strings.Fields(statement), " ")
+				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("no baseline is known to carry a statement of this kind; add the kind to carried where pg_dump writes its work, else declare the statement in guards: %s", strings.Join(refused, "; "))
+	}
+	return nil
+}
+
+// carriedUnread matches the statements that a baseline carries though the parser cannot read them:
+// its grammar is PostgreSQL 17's, and pgmigrate.Statements ends a BEGIN ATOMIC body at its first
+// semicolon.
+var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
+
+// hiddenInBlock matches a DO block that can do what carried refuses, since no parser reads inside
+// one. It leaves out GRANT, by which many blocks give the read role its columns: a grant that a block
+// makes only where some other role exists stays unseen on a server without that role.
+var hiddenInBlock = regexp.MustCompile(`(?i)\b(?:revoke|default\s+privileges|(?:drop|reassign)\s+owned|on\s+database|(?:create|alter|drop)\s+(?:role|user|group|database|system))\b`)
+
+// carried says whether the work of a statement of this kind stands in the database after a replay on
+// a clean server, where the dump writes it or refuseWhatNoBaselineCarries reads it. Neither reads a
+// right on the version table, whose rights the runner gives.
+func carried(statement *pg_query.Node) bool {
+	switch s := statement.Node.(type) {
+	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateTableAsStmt, *pg_query.Node_AlterTableStmt, *pg_query.Node_IndexStmt,
+		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
+		*pg_query.Node_CreateTrigStmt, *pg_query.Node_RuleStmt, *pg_query.Node_CompositeTypeStmt, *pg_query.Node_CreateSchemaStmt,
+		*pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt, *pg_query.Node_UpdateStmt,
+		*pg_query.Node_DeleteStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt, *pg_query.Node_VariableSetStmt,
+		*pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt:
+		return true
+	case *pg_query.Node_RenameStmt:
+		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
+			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)
+	case *pg_query.Node_GrantStmt:
+		if s.GrantStmt.Targtype != pg_query.GrantTargetType_ACL_TARGET_OBJECT || slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool {
+			return object.GetRangeVar().GetRelname() == "schema_migrations"
+		}) {
+			return false
+		}
+		if s.GrantStmt.IsGrant {
+			return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_SEQUENCE,
+				pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_TYPE, pg_query.ObjectType_OBJECT_SCHEMA}, s.GrantStmt.Objtype)
+		}
+		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_TYPE}, s.GrantStmt.Objtype) &&
+			!slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
+				return grantee.GetRoleSpec().GetRoletype() != pg_query.RoleSpecType_ROLESPEC_PUBLIC
+			})
+	}
+	return false
 }

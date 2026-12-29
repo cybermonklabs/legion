@@ -61,6 +61,7 @@ go_test(
         "main_test.go",
         "postdata_test.go",
         "prove_test.go",
+        "rights_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
         "varying_test.go",

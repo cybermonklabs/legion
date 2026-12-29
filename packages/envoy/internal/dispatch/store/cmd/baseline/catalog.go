@@ -17,6 +17,7 @@ type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
 	sequences  map[string]string
+	settings   map[string]string
 	indexes    map[string][]string
 }
 
@@ -33,7 +34,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, indexes: map[string][]string{}}
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, indexes: map[string][]string{}}
 	pairs := func(query string, into map[string]string) error {
 		rows, err := conn.Query(ctx, query)
 		if err != nil {
@@ -51,6 +52,10 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	if err := pairs("select extname, extversion from pg_extension", facts.extensions); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the extensions: %w", err)
+	}
+	if err := pairs(`select case when s.setrole = 0 then 'every role' else pg_get_userbyid(s.setrole)::text end, s.setconfig::text
+		from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = current_database()`, facts.settings); err != nil {
+		return catalogFacts{}, fmt.Errorf("read the settings of the database's roles: %w", err)
 	}
 	rows, err := conn.Query(ctx, "select indexrelid::regclass::text from pg_index where not indisvalid or not indisready order by 1")
 	if err != nil {
@@ -122,6 +127,7 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	}
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
+	differ("settings", "the settings in the database of", fa.settings, fb.settings)
 	indexesOf, what := func(names []string) string { return strings.Join(names, ", ") }, "the indexes, in the order of their OIDs, of"
 	if order == asASet {
 		indexesOf, what = func(names []string) string { return strings.Join(slices.Sorted(slices.Values(names)), ", ") }, "the indexes of"

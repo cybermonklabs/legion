@@ -143,10 +143,17 @@ Every other database never runs the baseline's statements: it applies each file 
 
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
 Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
-The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/baseline` carries what its dump leaves out.
-`20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
-`20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
-The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
+A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
+A baseline carries the rights that its files give.
+`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and end what a deployment gave it before, and the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database.
+The two that take the role's rights on all tables and sequences run after the baseline's tables and before its grants, because a default privilege opens each table to the role as it is made.
+A clean server shows nothing of a statement that acts on what a server or a deployment had before, so neither the replay nor the proof notices when a baseline lacks it.
+The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
+Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
+The proof refuses a baseline that does not repeat a declared statement.
+Inside a `DO` block the cut looks only for the words of such statements, `REVOKE`, `ALTER ROLE` and `DEFAULT PRIVILEGES` among them: it misses one that the block builds from parts, and a `GRANT` that a block makes only where some role other than `dispatch_reader` exists.
+After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
+The proof compares the rights and the roles' settings in the database in both of its halves.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.

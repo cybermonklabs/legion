@@ -63,7 +63,7 @@ func restoreText(ctx context.Context, archive, listFile, list string) (string, e
 	}
 	text, err := dbcompare.Client(ctx, dbcompare.Command{
 		Program: "pg_restore", Shown: "--use-list=" + filepath.Base(listFile) + " of the post-data archive",
-		Args: []string{"--no-owner", "--no-privileges", "--no-comments", "--restrict-key=" + dbcompare.RestrictKey, "--use-list=" + listFile, "--file=-", archive},
+		Args: []string{"--no-owner", "--no-comments", "--restrict-key=" + dbcompare.RestrictKey, "--use-list=" + listFile, "--file=-", archive},
 	})
 	if err != nil {
 		return "", err

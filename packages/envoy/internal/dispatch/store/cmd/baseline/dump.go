@@ -13,11 +13,12 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var dumpFlags = []string{
-	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
+	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
 	"--exclude-table=public.schema_migrations",
 }
 
@@ -111,6 +112,32 @@ func withoutSessionLines(dump string) (string, error) {
 	}
 	kept.WriteString(dump[from:])
 	return kept.String(), nil
+}
+
+var (
+	rightsEntry = regexp.MustCompile(`(?m)^--\n-- Name: .*; Type: ACL; `)
+	dumpedRight = regexp.MustCompile(`^(?:GRANT|REVOKE)\b`)
+)
+
+// splitRights splits the dump's pre-data section where its rights begin. A statement that ends a
+// role's rights on every table has to run between the two: once the tables stand, which a default
+// privilege of the database opens as they are made, and before the rights that the files leave.
+func splitRights(preData string) (objects, rights string, err error) {
+	objects = preData
+	if at := rightsEntry.FindStringIndex(preData); at != nil {
+		objects, rights = preData[:at[0]], preData[at[0]:]
+	}
+	for _, statement := range pgmigrate.Statements(objects) {
+		if dumpedRight.MatchString(statement) {
+			return "", "", fmt.Errorf("pg_dump writes a right before its entries of rights: %s", statement)
+		}
+	}
+	for _, statement := range pgmigrate.Statements(rights) {
+		if !dumpedRight.MatchString(statement) {
+			return "", "", fmt.Errorf("pg_dump writes a statement among its entries of rights: %s", statement)
+		}
+	}
+	return objects, rights, nil
 }
 
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {

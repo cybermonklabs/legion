@@ -388,7 +388,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			}
 		}
 		want := []string{"coverage: ok", "migration: ok", "varying: ok", "kind: ok", "assertion: no answer",
-			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "versions: not run"}
+			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "versions: not run"}
 		if !slices.Equal(got, want) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
