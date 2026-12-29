@@ -8,7 +8,17 @@ import { gapSaved, signIn } from "./follows";
 import type { HostWord } from "./host";
 import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
-import { forget, forgetFrom, giveNext, PUT_OFF_MS, put, putNext, reached, takeWord } from "./row";
+import {
+  type Entry,
+  forget,
+  forgetFrom,
+  giveNext,
+  PUT_OFF_MS,
+  put,
+  putNext,
+  reached,
+  takeWord,
+} from "./row";
 import { remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -109,6 +119,37 @@ export function queueGaps(
   }
 }
 
+function turnAway(
+  turn: Turn,
+  mail: SessionMailCopy,
+  store: string,
+  reason: SessionRefuseReason
+): void {
+  refuse(turn, mail, store, reason);
+  turn.acts.push({
+    kind: "line",
+    what: reason.kind === "agent_input_refused" ? `${reason.kind}:${reason.case}` : reason.kind,
+    messageId: mail.message_id,
+    since: turn.now,
+  });
+}
+export function takeCapabilities(turn: Turn, capabilities: readonly string[]): void {
+  update(turn, { capabilities });
+  const { name, row } = turn.state;
+  const entries: Entry<Queued>[] = [];
+  for (const entry of row.entries) {
+    const { item, place } = entry;
+    const isDue = place.kind === "waiting" || place.kind === "put-off";
+    const reading =
+      isDue && "mail" in item && item.mail.kind !== "project_removed"
+        ? readSessionCopy(name, item.mail, capabilities)
+        : undefined;
+    if (reading?.kind === "refused" && "mail" in item)
+      turnAway(turn, item.mail, item.store, reading.reason);
+    else entries.push(entry);
+  }
+  update(turn, { row: { ...row, entries } });
+}
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
   const items: Queued[] = [];
   for (const mail of copies) {
@@ -127,16 +168,7 @@ export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: st
     }
     const item = readSessionCopy(turn.state.name, mail, turn.state.capabilities);
     if (item.kind === "refused") {
-      refuse(turn, mail, store, item.reason);
-      turn.acts.push({
-        kind: "line",
-        what:
-          item.reason.kind === "agent_input_refused"
-            ? `${item.reason.kind}:${item.reason.case}`
-            : item.reason.kind,
-        messageId: mail.message_id,
-        since: turn.now,
-      });
+      turnAway(turn, mail, store, item.reason);
     } else items.push({ store, mail, item });
   }
   queue(turn, items);

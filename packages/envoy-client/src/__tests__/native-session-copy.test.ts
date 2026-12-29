@@ -185,3 +185,39 @@ for (const source of ["page", "live"] as const) {
     });
   }
 }
+
+const withMode = (seq: number, mode: string) =>
+  copy(seq, {
+    body: JSON.stringify({
+      ...JSON.parse(envelopeText("mode")),
+      payload: JSON.stringify({ delivery: { mode } }),
+    }),
+  });
+
+test("NF6: a delivery mode counts by the capabilities of the last presence that was written", () => {
+  const rig = new Rig().start().answer("mail", page());
+  ack(rig);
+  rig.event({ kind: "capabilities", capabilities: ["btw"] });
+  for (const mail of [withMode(1, "btw"), withMode(2, "steer")])
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+  expect(messages(rig)).toEqual(["m1"]);
+  expect(rig.calls("refuse")).toHaveLength(1);
+});
+
+test("NF6: a copy that waits or was put off is refused once its mode is no longer taken", () => {
+  const rig = new Rig().start();
+  const first = Array.from({ length: 16 }, (_, at) => withMode(at + 1, "steer"));
+  rig.answer("mail", page([...first, withMode(17, "steer"), copy(18)]));
+  rig.word("m16", "not-now");
+  const given = messages(rig).length;
+  rig.event({ kind: "capabilities", capabilities: ["btw"] }).run();
+  const reason = { kind: "host_refused" };
+  expect(rig.calls("refuse")).toMatchObject([
+    { request: { request: { seq: 16n, reason } } },
+    { request: { request: { seq: 17n, reason } } },
+  ]);
+  rig.advance(rig.now + 6_000);
+  expect(messages(rig).slice(given)).toEqual(["m18"]);
+  rig.word("m1", "handled");
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+});
