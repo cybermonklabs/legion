@@ -103,6 +103,10 @@ class Listener(Protocol):
         """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
         number of its inode."""
 
+    def is_from_here(self) -> None:
+        """The path that it is told next was given from the working directory. Only for one that
+        hears all."""
+
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -392,10 +396,11 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     return
                 path = posix.readlink(f"/proc/self/fd/{path}")
             if not _is_import() and (told.hears_all or not _asker().startswith(own)):
+                path = _whole_from(None, path or ".")
                 if not _is_for_packages():
-                    told.list(whole(path or "."))
+                    told.list(path)
                 else:
-                    told.look_for(whole(path or "."), PACKAGES)
+                    told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
             path = _whole_from(given[2], given[0])
             if there(path, follow=False) is None:
@@ -596,6 +601,9 @@ def _whole_from(folder: int | None, path: str | bytes) -> str:
     """The path, where it can be one from an open directory. None is none, and so is a number below
     zero, as Python and the library tell it."""
     if folder is None or folder < 0:
+        told = listener
+        if told is not None and told.hears_all and not os.path.isabs(path):
+            told.is_from_here()
         return whole(path)
     return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
 
