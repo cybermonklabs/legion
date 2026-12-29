@@ -326,7 +326,6 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {look === "foot" ? null : <RequestDocumentList documents={documents} />}
       {look === "foot" && documents.some(({ state }) => state === "pending") ? (
         <HeldApprove />
       ) : awaitsReview(documents) ? (
