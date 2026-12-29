@@ -37,11 +37,14 @@ func TestRegistrationResolvesItsTokenOnceBeforeCheckingTheTranscript(t *testing.
 				read.err = errors.New("the database did not answer")
 			}
 			read.unknown = name == "unknown token"
+			var agentRun func(claim.Token, uint64) bool
+			if name != "legacy without transcript" {
+				agentRun = func(got claim.Token, generation uint64) bool {
+					return got == token && generation == 1
+				}
+			}
 			h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: NewBootTokens(read),
-				Project: testProject, Controller: h.store, ControllerLaunched: true,
-				AgentRun: func(got claim.Token, generation uint64) bool {
-					return name != "legacy without transcript" && got == token && generation == 1
-				}}).Handler
+				Project: testProject, Controller: h.store, ControllerLaunched: true, AgentRun: agentRun}).Handler
 			answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 				BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion(),
 			}, nil)
@@ -61,5 +64,21 @@ func TestRegistrationResolvesItsTokenOnceBeforeCheckingTheTranscript(t *testing.
 				t.Fatalf("the token's outcome was described as a missing transcript: %s", answer.Body)
 			}
 		})
+	}
+}
+
+func TestARegistrationOfAnUnheldGenerationNamesTheRunInsteadOfATranscript(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: NewBootTokens(h.store),
+		Project: testProject, Controller: h.store, ControllerLaunched: true,
+		AgentRun: func(claim.Token, uint64) bool { return false }}).Handler
+	answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion(),
+	}, nil)
+	if answer.Code < 400 || strings.Contains(answer.Body.String(), "ompSessionFile") ||
+		!strings.Contains(answer.Body.String(), "generation") || !strings.Contains(answer.Body.String(), "hold") {
+		t.Fatalf("unheld registration=%d %s, want its missing run generation", answer.Code, answer.Body)
 	}
 }

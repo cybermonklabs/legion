@@ -98,6 +98,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backendFor: cfg.BackendFor, agentRole: cfg.ACPRole, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
+		agentRun:      p.agentRuns.ordered,
 		codexIssues:   p.codexIssues,
 		prepareReview: p.prepareReview, reviewGit: reviewGit,
 		reviewFetchRepo: p.repositories.serving,

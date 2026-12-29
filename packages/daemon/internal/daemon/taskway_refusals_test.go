@@ -99,3 +99,16 @@ func TestAnAgentsSessionIsComparedWithItsRegisteredSession(t *testing.T) {
 		}
 	}
 }
+
+func TestAStateOfTodaysWayIsNotLoggedAsAnotherAgentRun(t *testing.T) {
+	t.Parallel()
+	logged := &syncBuffer{}
+	runs := newTaskwayRuns()
+	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), func(claim.Token, supervise.Event) bool { return true },
+		recordsRuns{}, time.Now, slog.New(slog.NewJSONHandler(logged, nil)))
+	runs.AgentStateTold(token, "legacy-pod", 1, shimwire.LauncherChild{Generation: 1})
+	if strings.Contains(logged.String(), "dropped a state of another run") {
+		t.Fatalf("a legacy process was reported as a broken agent run: %s", logged.String())
+	}
+}

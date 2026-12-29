@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -112,10 +113,10 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-// agentRunsOf holds the runs the launcher speaks to, and nothing while the deployment names no such
-// role. It is made before the runtime, so that no launcher can connect before the daemon can answer it.
+// agentRunsOf holds the runs the launcher speaks to, including living runs whose role left the setting.
+// It is made before the runtime, so that no launcher can connect before the daemon can answer it.
 func agentRunsOf(cfg config.Config, log *slog.Logger) *taskway.Registry {
-	if len(cfg.ACPRoles) == 0 {
+	if len(cfg.ACPRoles) == 0 && cfg.Runtime.Name != "kubernetes" {
 		return nil
 	}
 	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
@@ -219,7 +220,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, err
 	}
 	if agentRuns != nil {
-		conns = taskway.Conns(conns, agentRuns, rt.(taskway.Launcher))
+		if launcher, ok := rt.(taskway.Launcher); ok {
+			conns = taskway.Conns(conns, agentRuns, launcher)
+		} else if len(agentRuns.Runs()) != 0 {
+			cancel()
+			endDrain()
+			return nil, errors.New("the runtime cannot serve a recorded living agent run")
+		}
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
@@ -236,6 +243,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			}
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
+		},
+		TaskByCommand: func(c supervise.Claim) bool {
+			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
+			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
 		},
 		WorkerEvent:          p.workerEvent,
 		WorkerEventsWith:     p.workerEventsWith,

@@ -396,6 +396,7 @@ type Deps struct {
 	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
 	AgentRun                func(claim.Token, uint64) bool
+	TaskByCommand           func(Claim) bool
 	Clock                   Clock
 	Log                     *slog.Logger
 	Limits                  Limits
@@ -653,6 +654,8 @@ type Machine struct {
 	heldNames             map[Hold]bool
 	unheldDelivery        string
 	staleHeldDelivery     string
+	commandMessageTold    string
+	taskBlockedTold       string
 	refusalLogged         string
 	unagedSession         string
 	admitted              atomic.Pointer[admittedSession]
@@ -3113,6 +3116,16 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+		}
+		if spec.AgentProgram == "" && m.deps.TaskByCommand != nil {
+			next := building
+			next.Pending, next.Locator, next.ProcessEnded = nil, nil, EndedProcess{}
+			if p := building.Pending; p != nil && p.TaskLaunch == nil && !p.Relaunch() &&
+				m.deps.TaskByCommand(next) && m.commandMessageTold != p.ID {
+				m.commandMessageTold = p.ID
+				m.log.Warn("supervise: the held message starts a legacy process before the role takes tasks by command",
+					"claim", building.Token, "delivery", p.ID, "sender", p.Reason, "queuedAt", p.QueuedAt, "issue", building.Issue)
+			}
 		}
 	}
 	m.claim.SessionRun.WorkerModel = spec.Model

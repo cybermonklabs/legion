@@ -63,6 +63,7 @@ type specs struct {
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
 	agentRole               func(claim.Role) bool
+	agentRun                func(claim.Token, uint64) bool
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -117,7 +118,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	if s.runsAgentProgram(c.Role, spec.Backend) {
+	if s.runsAgentProgram(c, spec.Backend) {
 		spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	}
 	return spec, nil
@@ -138,13 +139,15 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 	return role, nil
 }
 
-func (s specs) runsAgentProgram(role claim.Role, backend runtime.Backend) bool {
-	return role != claim.RoleController && s.agentRole != nil && s.agentRole(role) && backend == runtime.BackendClaude
+func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
+	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
+	return supervise.TaskByCommand(c, configured, ordered)
 }
 
-func (s specs) roleComposer(role claim.Role, backend runtime.Backend) (*prompts.Composer, error) {
+func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompts.Composer, error) {
 	composer := s.prompts
-	if s.runsAgentProgram(role, backend) {
+	if s.runsAgentProgram(c, backend) {
 		composer = s.commandPrompts
 	}
 	if composer == nil {
@@ -161,7 +164,7 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 	if info.PromptPart == "" {
 		return "", nil
 	}
-	composer, err := s.roleComposer(c.Role, backend)
+	composer, err := s.roleComposer(c, backend)
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +571,7 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	composer, err := s.roleComposer(c.Role, runtime.Backend(resolved.def.Backend))
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return nil, err
 	}

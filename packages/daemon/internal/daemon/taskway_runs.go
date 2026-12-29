@@ -187,7 +187,10 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
+	if !ordered {
+		return
+	}
+	if run.Generation != state.Generation || run.PodUID != podUID {
 		t.diagnostics.droppedState(t.logger(), token, podUID, state.Generation)
 		return
 	}
@@ -401,30 +404,35 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 ) error {
 	for _, c := range claims {
 		loc := c.Locator
-		if !cfg.ACPRole(c.Role) || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) ||
+			loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
 			continue
 		}
 		run, held, err := reader.TaskwayRun(ctx, c.Token)
 		switch {
 		case err != nil:
 			return fmt.Errorf("read the recorded agent run of %s: %w", c.Token, err)
-		case held:
+		case held && run.Generation == c.Generation:
 			runs.Ordered(c.Token, taskway.Run{Generation: run.Generation, PodUID: loc.Sandbox.PodUID})
 		}
 	}
 	return nil
 }
 
-func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
-	if w.agentRuns == nil {
+func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
+	if t == nil {
 		return false
 	}
-	_, registry, _ := w.agentRuns.held()
+	_, registry, _ := t.held()
 	if registry == nil {
 		return false
 	}
 	run, ordered := registry.AgentRun(token)
 	return ordered && run.Generation == generation
+}
+
+func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
+	return w.agentRuns.ordered(token, generation)
 }
 
 func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRuntime, st *store.Store) error {

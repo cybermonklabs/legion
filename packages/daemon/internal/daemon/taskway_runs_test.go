@@ -123,7 +123,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 	}{
 		{name: "the implementer's recorded run", token: implementer, held: true,
 			want: taskway.Run{Generation: 7, PodUID: "pod-uid-" + string(implementer)}},
-		{name: "a role the setting does not name", token: reviewer},
+		{name: "a recorded living run outside the setting", token: reviewer, held: true,
+			want: taskway.Run{Generation: 4, PodUID: "pod-uid-" + string(reviewer)}},
 		{name: "a claim with no record", token: unrecorded},
 		{name: "a claim whose pod is gone", token: podless},
 	} {
@@ -334,12 +335,15 @@ func TestAClaimThatEndsOrLeavesTheNewWayIsForgottenAtItsDurableState(t *testing.
 		kept bool
 	}{
 		{name: "the claim ended", role: claim.RoleImplementer, over: true},
-		{name: "the claim left this way", role: claim.RoleReviewer},
+		{name: "a live process left the setting", role: claim.RoleReviewer, kept: true},
 		{name: "a live claim is kept", role: claim.RoleImplementer, kept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-7"})
-			c := supervise.Claim{Token: token, Role: tc.role, State: supervise.StateQueued, Over: tc.over}
+			c := supervise.Claim{Token: token, Role: tc.role, Generation: 7, Locator: agentPodLocator(token, 7), State: supervise.StateIdle, Over: tc.over}
+			if tc.over {
+				c.State, c.Locator = supervise.StateQueued, nil
+			}
 			w.claimDurableState(c, c.State)
 			if _, held := registry.AgentRun(token); held != tc.kept {
 				t.Fatalf("the registry keeps the claim %t, want %t", held, tc.kept)

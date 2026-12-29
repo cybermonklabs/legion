@@ -37,3 +37,76 @@ func TestAnAgentRunRelaunchLeavesTheInterruptionToItsRunner(t *testing.T) {
 		})
 	}
 }
+
+func TestALegacyProcessInterruptionIsNotToldByANewAgentRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Gone)
+	h.m.deps.AgentRun = func(token claim.Token, generation uint64) bool {
+		return token == testToken && generation == h.m.claim.Generation
+	}
+	h.relaunched()
+	if got := h.claim().EndedWork; got.Told {
+		t.Fatalf("the agent runner never saw the legacy process's work, but it was marked told: %+v", got)
+	}
+}
+
+func TestAnUntoldLegacyInterruptionStaysUntoldWhenAnAgentRunAlsoEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.m.claim.EndedWork = EndedWork{Cause: "legacy work was interrupted", Generation: 1, Turn: true}
+	h.m.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Gone)
+	h.relaunched()
+	if got := h.claim().EndedWork; got.Told {
+		t.Fatalf("the newer agent interruption hid untold legacy work: %+v", got)
+	}
+}
+
+func TestAHeldMessageBlockIsNamedOnceUntilItsClaimStateChanges(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(RequestDeliver{Claim: testToken, ID: "held-message", Task: "private operator words"})
+	h.m.TaskMessageBlocked("the held message names another launch")
+	h.m.TaskMessageBlocked("the held message names another launch")
+	const line = "supervise: a held message prevents binding a task by command"
+	if got := h.records.of(line); len(got) != 1 {
+		t.Fatalf("same-state block logged %d times: %+v", len(got), got)
+	}
+	h.m.mu.Lock()
+	h.m.claim.State = StateLaunching
+	h.m.mu.Unlock()
+	h.m.TaskMessageBlocked("the held message names another launch")
+	if got := h.records.of(line); len(got) != 2 {
+		t.Fatalf("new-state block logged %d times: %+v", len(got), got)
+	}
+	if strings.Contains(h.logs.String(), "private operator words") {
+		t.Fatal("block log exposed the held message")
+	}
+}
+
+func TestAStartThatKeepsAHeldMessageNamesTheLegacyProcessOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.m.deps.TaskByCommand = func(c Claim) bool { return TaskByCommand(c, true, false) }
+	h.must(RequestDeliver{Claim: testToken, ID: "held-message", Task: "private operator words", Reason: "the operator supplied this task"})
+	for range 2 {
+		if _, err := h.m.spawnSpec(h.ctx, "boot", false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const line = "supervise: the held message starts a legacy process before the role takes tasks by command"
+	got := h.records.of(line)
+	if len(got) != 1 {
+		t.Fatalf("legacy start logged %d times: %+v", len(got), got)
+	}
+	for _, key := range []string{"claim", "delivery", "sender", "queuedAt", "issue"} {
+		if _, exists := got[0].attr(key); !exists {
+			t.Errorf("legacy start log omits %s", key)
+		}
+	}
+}

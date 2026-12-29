@@ -335,7 +335,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
-	if len(cfg.ACPRoles) > 0 {
+	if len(cfg.ACPRoles) > 0 || cfg.Runtime.Name == "kubernetes" {
 		p.agentRuns = newTaskwayRuns()
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude

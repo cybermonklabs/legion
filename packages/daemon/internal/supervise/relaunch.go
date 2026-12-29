@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -111,10 +112,21 @@ func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relau
 
 func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
 
+// TaskByCommand serves a living process as ordered and chooses a new process from the setting.
+func TaskByCommand(c Claim, configured, ordered bool) bool {
+	if c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return ordered
+	}
+	if p := c.Pending; p != nil && p.TaskLaunch == nil && !p.Relaunch() {
+		return false
+	}
+	return configured
+}
+
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
 	if m.agentRun() {
-		if ended.Tells() {
+		if ended.Tells() && ended.AgentRun && m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 			m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
 			return m.persist(ctx)
 		}
@@ -133,13 +145,32 @@ func (m *Machine) agentRun() bool {
 }
 
 // DropAgentRelaunch retires the old delivery when the runner owns the interruption.
-func (m *Machine) DropAgentRelaunch(ctx context.Context) error {
+func (m *Machine) DropAgentRelaunch(ctx context.Context, byCommand bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	p := m.claim.Pending
-	if !m.agentRun() || p == nil || !p.Relaunch() || p.TaskLaunch != nil {
+	if !byCommand || p == nil || !p.Relaunch() || p.TaskLaunch != nil {
 		return nil
 	}
-	m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
+	if m.claim.EndedWork.AgentRun && m.agentRun() && m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+		m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
+	}
 	return m.retirePending(ctx)
+}
+
+// TaskMessageBlocked records why a held delivery prevents binding a command task once per state.
+func (m *Machine) TaskMessageBlocked(reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.claim.Pending
+	if p == nil {
+		return
+	}
+	key := fmt.Sprintf("%d/%s/%s/%s", m.claim.Generation, m.claim.State, p.ID, reason)
+	if key == m.taskBlockedTold {
+		return
+	}
+	m.taskBlockedTold = key
+	m.log.Warn("supervise: a held message prevents binding a task by command", "claim", m.claim.Token,
+		"delivery", p.ID, "state", m.claim.State, "reason", reason)
 }

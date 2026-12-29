@@ -65,7 +65,11 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
-		s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+		if s.agentRun != nil {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("register refused: this registration supplies no transcript, and the daemon does not hold agent run generation %d of %s. A legacy process must supply its native transcript.", launch.Generation, launch.Claim))
+		} else {
+			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+		}
 		return
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)

@@ -527,10 +527,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	c := m.View().Claim
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
-	noDelivery := byCommand
-	if c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		noDelivery = processByCommand
-	}
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
@@ -538,8 +534,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
 		cmp.Or(queued.Entry, queued.PhaseAssignmentEntry)
-	if processByCommand && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
-		if err := m.DropAgentRelaunch(ctx); err != nil {
+	serving := c
+	if adoptQueued {
+		serving.Pending = nil
+	}
+	byCommand = supervise.TaskByCommand(serving, byCommand, processByCommand)
+	noDelivery := byCommand
+	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
+		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
 			return err
 		}
 		c = m.View().Claim
@@ -561,6 +563,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else {
 			if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil || launch.Launch <= 1 ||
 				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
+				if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
+					(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+					return m.StartTaskProcess(ctx, "", nil)
+				}
+				if noDelivery {
+					m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
+				}
 				return nil
 			}
 			previous := launch.TaskLaunch
@@ -578,6 +587,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 					current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
 			}
 			if !recoverNotice(c) {
+				if noDelivery {
+					m.TaskMessageBlocked("the recovery notice does not match the recorded predecessor process")
+				}
 				return nil
 			}
 		}
