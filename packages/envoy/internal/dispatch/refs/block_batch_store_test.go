@@ -22,6 +22,7 @@ type batchedVersion struct {
 	document parentDocument
 	number   int
 	parts    []part
+	pointers []Pointer
 	record   versionRecord
 }
 
@@ -67,7 +68,7 @@ func (v batchedVersion) prepare(t *testing.T) VersionBlocks {
 	markdown, blocks := documentOf(v.parts)
 	return VersionBlocks{
 		ArtifactID: artifact, Record: record, Number: v.number, At: v.record.at,
-		Markdown: markdown, Blocks: blocks, Located: text.ExtractAt(markdown, testOrigins), Origins: testOrigins, Ages: &ages,
+		Markdown: markdown, Blocks: blocks, Located: text.ExtractAt(markdown, testOrigins), Pointers: v.pointers, Origins: testOrigins, Ages: &ages,
 	}
 }
 
@@ -245,7 +246,8 @@ type batchedLink struct {
 	position, tuplePosition int64
 	at, tupleAt             time.Time
 	asserted                bool
-	xmin                    string
+	xmin, xmax              string
+	values, toTypes         string
 }
 
 // storedLinks is the document's links by the block that holds each and the id of its target.
@@ -253,6 +255,7 @@ func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(), `
 		select r.block_id || ' -> ' || r.to_id, coalesce(r.source_seq, 0), r.created_at, r.xmin::text,
+		       r.xmax::text, to_jsonb(r)::text, coalesce(to_jsonb(r.to_types)::text, 'null'),
 		       coalesce(newest.legacy_source_seq, 0), coalesce(newest.at, 'epoch'::timestamptz), coalesce(newest.asserted, false)
 		from block_refs r
 		left join lateral (
@@ -271,7 +274,8 @@ func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	for rows.Next() {
 		var key string
 		var link batchedLink
-		if err := rows.Scan(&key, &link.position, &link.at, &link.xmin, &link.tuplePosition, &link.tupleAt, &link.asserted); err != nil {
+		if err := rows.Scan(&key, &link.position, &link.at, &link.xmin, &link.xmax, &link.values, &link.toTypes,
+			&link.tuplePosition, &link.tupleAt, &link.asserted); err != nil {
 			t.Fatalf("scan a stored link: %v", err)
 		}
 		link.at, link.tupleAt = link.at.UTC(), link.tupleAt.UTC()
@@ -670,5 +674,161 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 			t.Errorf("the pass stated %s %s %s/%s (asserted: %t), want no tuple of a block that only moved: %s",
 				stated.FromID, stated.Kind, stated.ToKind, stated.ToID, stated.Asserted, rule)
 		}
+	}
+}
+
+func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := parentDatabase(t)
+	document := newParentDocument(t, database, "UNLOCK", "spec")
+	kept := citingPart("kept", "paragraph", "CORE-2")
+	retyped := citingPart("retyped", "decision", document.refKey+"#b-target")
+	target := batchedParagraph("target", "The pointer reaches this block.")
+	target.nodeType = "requirement"
+	dropped := citingPart("dropped", "paragraph", "CORE-4")
+	one := document.writeBatched(t, 1, kept, retyped, target, dropped)
+	one.pointers = []Pointer{{
+		Block: "retyped", BlockType: "decision", Kind: "shaped",
+		Target:  text.Ref{Kind: "block", IssueKey: document.issue, ID: "spec", Block: "target"},
+		Targets: []string{"check"},
+	}}
+	one.index(t, 100, 0)
+	before := document.storedLinks(t)
+	keptKey, retypedKey := "kept -> CORE-2", "retyped -> "+document.address("target")
+	if link, stored := before[keptKey]; !stored || link.xmin == "" || link.xmax != "0" {
+		t.Fatalf("the kept link is stored: %t, with xmin %q and xmax %q; want a fresh row with xmax 0: this test proves nothing",
+			stored, link.xmin, link.xmax)
+	}
+	if len(before) != 3 || before[retypedKey].toTypes != `["check"]` {
+		t.Fatalf("version 1 stored the links %+v, want the kept, retyped and dropped links, with the pointer targeting check blocks", before)
+	}
+
+	other := newParentDocument(t, database, "OTHER", "spec")
+	other.writeBatched(t, 1, kept).index(t, 100, 0)
+	otherBefore := other.storedLinks(t)
+	otherAt, otherPosition := other.referenceTo(t, "CORE-2")
+	added := citingPart("added", "requirement", "CORE-5")
+	early := citingPart("early", "paragraph", "CORE-3")
+	two := document.writeBatched(t, 2, kept, retyped, early, target, added)
+	two.pointers = slices.Clone(one.pointers)
+	two.pointers[0].Targets = []string{"requirement"}
+	if one.record.at.Equal(two.record.at) || one.record.event == two.record.event {
+		t.Fatalf("versions 1 and 2 have the same date or event: %+v, %+v; this test proves nothing", one.record, two.record)
+	}
+	var eventsBefore int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&eventsBefore); err != nil {
+		t.Fatalf("count the events before the batches: %v", err)
+	}
+	tuple := document.highestTuple(t)
+	if batches := two.earlyBatches(t, 2, func(batch int, event int64) {
+		if event != 0 {
+			t.Errorf("early batch %d appended event %d, though every new target has its version's position", batch, event)
+		}
+		links := document.storedLinks(t)
+		if link, stored := links[keptKey]; !stored || link != before[keptKey] {
+			t.Errorf("early batch %d left the kept link stored: %t, as %+v; want its row untouched, %+v",
+				batch, stored, link, before[keptKey])
+		}
+		if _, stored := links["added -> CORE-5"]; stored {
+			t.Errorf("early batch %d wrote the listed block's link, which belongs to the last batch", batch)
+		}
+	}); batches != 2 {
+		t.Fatalf("version 2 wrote %d early batches, want 2: this test proves nothing", batches)
+	}
+	if event := two.lastBatch(t, two.prepare(t)); event != 0 {
+		t.Errorf("the last batch appended event %d, though the new link has its version's position", event)
+	}
+
+	links := document.storedLinks(t)
+	if link, stored := links[keptKey]; !stored || link != before[keptKey] || link.xmax != "0" {
+		t.Errorf("the kept link is stored: %t, as %+v; want the same values and xmin with xmax still 0, %+v",
+			stored, link, before[keptKey])
+	}
+	if link, stored := links[retypedKey]; !stored || link.toTypes != `["requirement"]` ||
+		!link.at.Equal(before[retypedKey].at) || link.position != before[retypedKey].position {
+		t.Errorf("the retyped link is stored: %t, as %+v; want to_types [requirement] with its original date and position, %+v",
+			stored, link, before[retypedKey])
+	}
+	for _, key := range []string{"early -> CORE-3", "added -> CORE-5"} {
+		link, stored := links[key]
+		if !stored || !link.at.Equal(two.record.at) || link.position != two.record.event ||
+			!link.tupleAt.Equal(two.record.at) || link.tuplePosition != two.record.event || !link.asserted {
+			t.Errorf("%s is stored: %t, as %+v; want the link and its asserted tuple at version 2's date %s and event %d",
+				key, stored, link, two.record.at, two.record.event)
+		}
+	}
+	if _, stored := links["dropped -> CORE-4"]; stored || len(links) != 4 {
+		t.Errorf("version 2 left the links %v; want kept, retyped, early and added, with dropped absent", slices.Sorted(maps.Keys(links)))
+	}
+	retracted := false
+	for _, stated := range document.tuplesAfter(t, database.Pool, tuple) {
+		if stated.FromKind != BlockNodeKind {
+			continue
+		}
+		if stated.FromID == document.address("kept") || stated.FromID == document.address("retyped") {
+			t.Errorf("the pass appended a tuple of a kept link or a pointer whose target types alone changed: %+v", stated)
+		}
+		if stated.FromID == document.address("dropped") && stated.Kind == "mentions" &&
+			stated.ToKind == "issue" && stated.ToID == "CORE-4" && !stated.Asserted &&
+			stated.SourceEvent == two.record.event && stated.At.Equal(two.record.at) {
+			retracted = true
+		}
+	}
+	if !retracted {
+		t.Error("the dropped link has no retraction at version 2's date and event")
+	}
+	if version, body := document.newestText(t, "kept"); version != 1 || body != kept.text {
+		t.Errorf("the kept block's newest text is %q at version %d; want its original %q at version 1", body, version, kept.text)
+	}
+	for _, want := range []struct {
+		target string
+		record versionRecord
+	}{
+		{"CORE-2", one.record}, {"CORE-3", two.record}, {"CORE-5", two.record},
+	} {
+		if at, position := document.referenceTo(t, want.target); !at.Equal(want.record.at) || position != want.record.event {
+			t.Errorf("the document's reference to %s is of %s at %d; want %s at %d",
+				want.target, at, position, want.record.at, want.record.event)
+		}
+	}
+	var droppedReferences, eventsAfter int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from refs where from_kind = 'artifact' and from_id = $1::uuid::text and to_id = 'CORE-4'),
+		       (select count(*) from events)
+	`, document.artifact).Scan(&droppedReferences, &eventsAfter); err != nil {
+		t.Fatalf("read the dropped reference and event count: %v", err)
+	}
+	if droppedReferences != 0 || eventsAfter != eventsBefore {
+		t.Errorf("the pass left %d references to the dropped target and changed the event count from %d to %d; want no reference and no new event",
+			droppedReferences, eventsBefore, eventsAfter)
+	}
+	if after := other.storedLinks(t); !maps.Equal(after, otherBefore) {
+		t.Errorf("the pass changed another document's links from %+v to %+v", otherBefore, after)
+	}
+	if at, position := other.referenceTo(t, "CORE-2"); !at.Equal(otherAt) || position != otherPosition {
+		t.Errorf("the pass changed another document's reference from %s at %d to %s at %d", otherAt, otherPosition, at, position)
+	}
+}
+
+func TestAnEmptyStoredLinkTypeArrayIsWrittenAsNull(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	document := newParentDocument(t, parentDatabase(t), "NULLTYP", "spec")
+	kept := citingPart("kept", "paragraph", "CORE-2")
+	document.writeBatched(t, 1, kept).index(t, 100, 0)
+	if tag, err := document.database.Pool.Exec(ctx, `
+		update block_refs set to_types = '{}'::text[] where artifact_id = $1::uuid and block_id = 'kept'
+	`, document.artifact); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store an empty target-type array on %d links, want 1: %v", tag.RowsAffected(), err)
+	}
+	before := document.storedLinks(t)["kept -> CORE-2"]
+	if before.toTypes != "[]" {
+		t.Fatalf("the stored target types are %s, want an empty array: this test proves nothing", before.toTypes)
+	}
+	document.writeBatched(t, 2, kept).index(t, 100, 0)
+	after := document.storedLinks(t)["kept -> CORE-2"]
+	if after.toTypes != "null" || after.xmin == before.xmin || !after.at.Equal(before.at) || after.position != before.position {
+		t.Errorf("the link is %+v; want SQL NULL target types, a new row version, and the original date and position, %+v", after, before)
 	}
 }

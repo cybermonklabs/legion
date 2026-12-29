@@ -406,6 +406,7 @@ type BlockIndexing struct {
 	candidates                                     []respellCandidate
 	respelledIDs, respelledSums, respelledExcerpts []string
 	pairs                                          []blockPair
+	unchanged                                      []bool
 	// scope, where it is not nil, is the rows of block_refs the reconcile may delete: those of
 	// its kinds held by its blocks, the typed-node pass's own ties (PlanDecisionNodes,
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.
@@ -2387,6 +2388,9 @@ type OwedBlock struct {
 	// Nothing else is read of a document the reader may not see, and every other field is then
 	// empty.
 	Seen bool
+	// Retired is whether the document is retired. No pass indexes a retired document, so the index
+	// that is owed never comes, and what the index lists of it is final.
+	Retired bool
 	// Version is the owed version: the document's newest document version (versions.IsDocument),
 	// the one the block-index reconciliation indexes (owedVersionJoin).
 	Version int
@@ -2435,20 +2439,20 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, false, nil
 	}
 	var document documentParent
-	var seen, known, stated bool
+	var seen, retired, known, stated bool
 	var version int
 	var versionAt time.Time
 	var authors []byte
 	var first blockFirst
 	var stored StoredNode
-	targets := append(document.targets(), &seen, &version, &versionAt, &authors, &known)
+	targets := append(document.targets(), &seen, &retired, &version, &versionAt, &authors, &known)
 	targets = append(append(targets, first.targets()...), &stated, &stored.State, &stored.Visibility)
 	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
 	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`, `+DocumentRetired("a.id")+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2472,7 +2476,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, true, nil
 	}
 	parent := document.parent()
-	block = OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
+	block = OwedBlock{Seen: true, Retired: retired, Version: version, Stated: stated, Node: model.GraphNode{
 		Kind: BlockNodeKind, ID: nodeID, BlockID: blockID, IssueKey: document.issueKey, Project: document.project,
 		Ref: BlockRef(parent.Ref, blockID), Document: parent.Ref, Parent: parent,
 	}}

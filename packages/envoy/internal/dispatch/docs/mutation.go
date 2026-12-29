@@ -607,8 +607,9 @@ func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []
 			}
 			documents[target.Document] = owed
 		}
-		// A document that the caller may not see answers as one that does not exist.
-		if owed.Seen {
+		// A document that the caller may not see answers as one that does not exist. A retired one
+		// gets no index, so a retry would be refused for ever.
+		if owed.Seen && !owed.Retired {
 			target.Unsettled = &BlockIndexOwedError{
 				Document: owed.Node.Document, Block: refs.BlockRef(owed.Node.Document, pointer.Target.Block), Version: owed.Version,
 			}

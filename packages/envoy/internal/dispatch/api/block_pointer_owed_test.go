@@ -54,6 +54,59 @@ func TestAPointerAtABlockTheOwedVersionRetypesAsksForARetry(t *testing.T) {
 	wantStatus(t, "the same upload once indexed", upload(), http.StatusCreated)
 }
 
+func TestAPointerAtARetiredDocumentsOwedBlockIsRefusedForGood(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRigHolding(t, "# Scope\n", "# Scope\n")
+	owner := "/api/v1/issues/" + rig.issue
+	notes := uploadDocument(t, rig.handler, owner, "notes.md",
+		":::check{#r2 surface=\"cli\" run=\"true\"}\nA check before the type changes.\n:::\n")
+	if indexed := blockIndexVersion(t, rig.database, notes.Artifact.ID); indexed == nil || *indexed != 1 {
+		t.Fatalf("the notes' first version is indexed at %v, want version 1", indexed)
+	}
+	uploaded := uploadDocument(t, rig.handler, owner, "notes.md",
+		twoRequirements+"\n"+strings.Repeat("- x\n", itemsOverTheBlockBound))
+	if uploaded.Artifact.ID != notes.Artifact.ID || uploaded.Version.Number != 2 {
+		t.Fatalf("the second notes upload wrote document %s version %d, want document %s version 2",
+			uploaded.Artifact.ID, uploaded.Version.Number, notes.Artifact.ID)
+	}
+	if indexed := blockIndexVersion(t, rig.database, notes.Artifact.ID); indexed != nil {
+		t.Fatalf("version 2 of the notes is indexed at %d, want its block index owed", *indexed)
+	}
+	target := rig
+	target.spec, target.specID, target.refKey, target.owed =
+		"dispatch://"+rig.issue+"/artifact/notes-md", notes.Artifact.ID, notes.Artifact.RefKey, uploaded.Version.Number
+	cases := []struct {
+		name, block string
+		words       []string
+	}{
+		{"an unlisted requirement", "r1", []string{"which no document holds"}},
+		{"a requirement listed as a check", "r2", []string{`"check"`, "points only at", "requirement"}},
+	}
+	for _, c := range cases {
+		target.requireOwed(c.name+" while the notes are live and owed",
+			target.uploadChecks(checkServing("c1", target.address(c.block))))
+	}
+
+	retireTestDocument(t, rig.database, notes.Artifact.ID)
+	rig.reconcile()
+	if indexed := blockIndexVersion(t, rig.database, notes.Artifact.ID); indexed != nil {
+		t.Fatalf("one reconciliation pass indexed the retired notes at %d, want its block index still owed", *indexed)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			target := target
+			target.t = t
+			address := target.address(c.block)
+			words := append([]string{`"serves"`, address}, c.words...)
+			requireNoRetry(t, c.name+" after the notes are retired",
+				target.uploadChecks(checkServing("c1", address)), "INVALID_MARKDOWN", words...)
+		})
+	}
+	if id := rig.checksID(); id != "" {
+		t.Fatalf("a refused upload left checks.md %s, want no document", id)
+	}
+}
+
 func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRigHolding(t, "# Scope\n",

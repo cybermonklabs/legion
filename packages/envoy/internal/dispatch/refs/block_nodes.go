@@ -432,7 +432,8 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	}
 	links := make([]indexedLink, 0, len(kept)+len(b.pairs))
 	links = append(links, kept...)
-	for _, pair := range b.pairs {
+	b.unchanged = make([]bool, len(b.pairs))
+	for position, pair := range b.pairs {
 		link, already := indexed[pair.key()]
 		if already && b.publicationSeq != nil && link.sourceSeq == nil {
 			publication, asserted := publications[link.key()]
@@ -455,6 +456,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			tuples = append(tuples, moved...)
 		}
 		if already && slices.Equal(link.toTypes, pair.toTypes) {
+			b.unchanged[position] = link.toTypes == nil || len(pair.toTypes) > 0
 			links = append(links, link)
 			continue
 		}
@@ -638,7 +640,55 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 			delete from block_refs r using p where `+isNamedLink+`
 		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
 	}
-	pairs := b.pairs
+	if len(b.pairs) == 0 {
+		return
+	}
+	b.queueChangedBlockRefs(batch)
+	b.queueCopied(batch)
+	b.queueRehomed(batch)
+	if !b.namesSurvivingRows {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(b.pairs)
+	nodeKinds := make([]*string, len(b.pairs))
+	nodeAddresses := make([]*string, len(b.pairs))
+	for i, pair := range b.pairs {
+		if pair.nodeKind != "" {
+			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
+		}
+	}
+	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
+		update block_refs r
+		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+		from p
+		where `+isNamedLink+` and r.node_kind is null
+		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
+		  and octet_length(r.to_id) <= $8
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+}
+
+func (b BlockIndexing) queueChangedBlockRefs(batch *store.WriteBatch) {
+	pairs := make([]blockPair, 0, len(b.pairs))
+	createdAts := make([]time.Time, 0, len(b.pairs))
+	sourceSeqs := make([]*int64, 0, len(b.pairs))
+	for position, pair := range b.pairs {
+		if position < len(b.unchanged) && b.unchanged[position] {
+			continue
+		}
+		pairs = append(pairs, pair)
+		var createdAt time.Time
+		var sourceSeq *int64
+		if position < len(b.planned) {
+			link := b.planned[position]
+			createdAt = link.createdAt
+			if link.sourceSeq != nil && *link.sourceSeq > 0 {
+				sourceSeq = link.sourceSeq
+			}
+		}
+		createdAts = append(createdAts, createdAt)
+		sourceSeqs = append(sourceSeqs, sourceSeq)
+	}
 	if len(pairs) == 0 {
 		return
 	}
@@ -646,14 +696,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	toTypes := make([]*string, len(pairs))
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
-	createdAts := make([]time.Time, len(pairs))
-	sourceSeqs := make([]*int64, len(pairs))
-	for i, link := range b.planned {
-		createdAts[i] = link.createdAt
-		if link.sourceSeq != nil && *link.sourceSeq > 0 {
-			sourceSeqs[i] = link.sourceSeq
-		}
-	}
 	for i, pair := range pairs {
 		if len(pair.toTypes) > 0 {
 			joined := strings.Join(pair.toTypes, " ")
@@ -680,20 +722,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
 		nodeKinds, nodeAddresses)
-	b.queueCopied(batch)
-	b.queueRehomed(batch)
-	if !b.namesSurvivingRows {
-		return
-	}
-	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
-		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
-		update block_refs r
-		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
-		from p
-		where `+isNamedLink+` and r.node_kind is null
-		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
-		  and octet_length(r.to_id) <= $8
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
 }
 
 func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
