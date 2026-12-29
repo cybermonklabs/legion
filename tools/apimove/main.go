@@ -83,6 +83,7 @@ func run(args []string, diagnostic io.Writer) error {
 	if err != nil {
 		return err
 	}
+	rewrite.ctx = load.ctx
 	rewrite.upper = upperState
 	output, err := rewrite.prepare(root)
 	if err != nil {

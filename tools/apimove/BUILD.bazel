@@ -12,6 +12,7 @@ go_library(
         "external_fixtures.go",
         "external_source_edits.go",
         "interface_names.go",
+        "issue_key_census.go",
         "literal.go",
         "load.go",
         "main.go",
@@ -35,8 +36,10 @@ go_binary(
 
 go_test(
     name = "apimove_test",
+    size = "small",  # keep
     srcs = [
         "external_source_edits_test.go",
+        "issue_key_census_test.go",
         "move_test.go",
         "refusal_names_test.go",
         "server_state_test.go",

@@ -45,6 +45,9 @@ func (rw *rewriter) rewriteExternal(root string, out fileChanges) error {
 		}
 		return fmt.Errorf("find external importers of %s: expected an internal/dispatch/api directory, got %s", rw.p.path, root)
 	}
+	if err := rw.rewriteIssueKeyCensus(root, moduleDir, out); err != nil {
+		return err
+	}
 	if err := rw.rewriteRuntimeSourceEdits(root, moduleDir, out); err != nil {
 		return err
 	}
@@ -115,7 +118,7 @@ func externalSource(filename string, out fileChanges) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
-func externalPackageNames(dir, pkg string, out fileChanges) (map[string]bool, error) {
+func externalPackageFiles(dir string, out fileChanges) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -131,9 +134,17 @@ func externalPackageNames(dir, pkg string, out fileChanges) (map[string]bool, er
 			files[filename] = true
 		}
 	}
+	return sorted(files), nil
+}
+
+func externalPackageNames(dir, pkg string, out fileChanges) (map[string]bool, error) {
+	files, err := externalPackageFiles(dir, out)
+	if err != nil {
+		return nil, err
+	}
 	names := map[string]bool{}
 	fset := token.NewFileSet()
-	for _, filename := range sorted(files) {
+	for _, filename := range files {
 		src, err := externalSource(filename, out)
 		if err != nil {
 			return nil, err

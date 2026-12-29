@@ -516,6 +516,7 @@ go_library(
 
 go_test(
     name = "core_test",
+    size = "small",  # keep
     srcs = ["refusal_site_test.go"],
     embed = [":core"],
     deps = [

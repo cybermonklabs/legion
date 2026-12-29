@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 type rewriter struct {
 	p      *pkg
 	fset   *token.FileSet
+	ctx    build.Context
 	dest   map[*decl]string
 	names  map[types.Object]string
 	server *decl
@@ -23,7 +25,7 @@ type rewriter struct {
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
 	rw := &rewriter{
-		p: p, fset: fset, dest: placements,
+		p: p, fset: fset, ctx: build.Default, dest: placements,
 		names: map[types.Object]string{},
 	}
 	for _, d := range p.decls {
