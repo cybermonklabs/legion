@@ -68,6 +68,128 @@ func TestAGroupClosesRetryChecksTheCallersAuthorityBeforeItReadsOrSettlesAgain(t
 	}
 }
 
+// A status controller closes a group whose first write is an issue outside any Legion tree, which
+// needs no authority to close, beside a Legion child the parent status rule protects. The first
+// write's confirmation finds its issue changed and the stored answer that its older pass is off
+// main expired, so its read again asks GitHub and stores that branch answer, and the group confirms
+// the child again, which has changed too. In that confirmation the project's status controller is
+// unbound: before the group reads the child again it checks the caller's authority for the child,
+// so the close answers 403 STATUS_WRITE_NOT_PERMITTED, nothing is written, and the child's branch
+// answer, the stored heads and the child's spec are as they were.
+func TestAGroupClosesRetryChecksTheCallersAuthorityForEachIssueItReadsAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		firstMerge = "6a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+		firstOld   = "6a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+		childMerge = "6a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+		childOld   = "6a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+	)
+	rig := childStatusRigOn(t, resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged))
+	setDefaultRepository(t, rig.handler, brokerTestProject, closeCheckRepo)
+	named := rig.issue(t, nil, "", "todo")
+	middle := rig.issue(t, nil, named, "todo")
+	first := rig.issue(t, nil, middle, "todo")
+	child := rig.personIssue(t, map[string]any{"parent": named, "labels": []string{"legion"}, "spec": "Context\n"})
+	retracted := map[string]string{}
+	for _, member := range []struct {
+		key, merge, old string
+		number          int
+	}{{first, firstMerge, firstOld, 81}, {child.Key, childMerge, childOld, 82}} {
+		closeCheckDocument(t, rig.handler, member.key, ciCheckBlock("k1", `when="after_merge"`))
+		writeKnownMergeOnBase(t, rig.database, closeCheckRepo, member.number, member.merge, member.key, "main", member.merge)
+		writeBranchAnswer(t, rig.database, closeCheckRepo, "main", member.merge, true)
+		writeBranchAnswer(t, rig.database, closeCheckRepo, "main", member.old, false)
+		recordPersonResult(t, rig.handler, member.key, "k1", "pass", member.old)
+		retracted[member.key] = recordPersonResult(t, rig.handler, member.key, "k1", "pass", member.merge)
+		recordPersonResult(t, rig.handler, member.key, "k1", "pass", member.merge)
+	}
+	childBranchAnswer := func() string {
+		t.Helper()
+		var row string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(format('%s %s %s %s', repo, branch, on_branch, checked_at), ';'), '') from branch_commits where sha = $1
+		`, childOld).Scan(&row); err != nil {
+			t.Fatalf("read the child's stored branch answer: %v", err)
+		}
+		return row
+	}
+	storedHeads := func() string {
+		t.Helper()
+		var heads string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(format('%s#%s %s %s %s', repo, number, head_sha, state, issue_key), ';' order by repo, number), '') from pull_request_heads
+		`).Scan(&heads); err != nil {
+			t.Fatalf("read the stored heads: %v", err)
+		}
+		return heads
+	}
+	controller := rig.provenSession(t, childStatusController)
+
+	var mu sync.Mutex
+	confirmed := map[string]int{}
+	var before []childStatusSnapshot
+	var branchBefore, headsBefore string
+	versions := 0
+	rig.served.closeConfirming = func(_ context.Context, key string) func() {
+		mu.Lock()
+		confirmed[key]++
+		n := confirmed[key]
+		mu.Unlock()
+		if key != first || n != 2 {
+			return nil
+		}
+		seedExec(t, rig.database, "unbind the project's status controller", `
+			update project_controllers set status_session = null where project_key = $1
+		`, brokerTestProject)
+		seedExec(t, rig.database, "the stored answers that the older passes are off main expire", `
+			update branch_commits set checked_at = now() - interval '1 hour' where repo = $1 and branch = 'main' and sha = any($2)
+		`, closeCheckRepo, []string{firstOld, childOld})
+		seedExec(t, rig.database, "another request retracts a pass of each issue", `
+			insert into check_result_retractions (result_id, reason, actor)
+			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}' from check_results where id::text = any($1)
+		`, []string{retracted[first], retracted[child.Key]})
+		before = childStatusSnapshotOf(t, rig, named, middle, first, child.Key)
+		branchBefore, headsBefore = childBranchAnswer(), storedHeads()
+		versions = uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
+		return nil
+	}
+
+	answer := controller.send(t, http.MethodPost, legionStatusChangePath(named), map[string]any{"status": "done", "include_children": true})
+	if before == nil {
+		t.Fatalf("the group close never reached its first write's confirmation: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	requireRefused(t, answer, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+	mu.Lock()
+	childConfirmed := confirmed[child.Key]
+	mu.Unlock()
+	if childConfirmed < 2 {
+		t.Errorf("the group confirmed the child %d times, want it confirmed again after the first issue's read again", childConfirmed)
+	}
+	requireChildStatusUnchanged(t, rig, before, named, middle, first, child.Key)
+	if after := childBranchAnswer(); after != branchBefore {
+		t.Errorf("the refused close changed the child's stored branch answer from %q to %q: it read the child again before checking the caller", branchBefore, after)
+	}
+	if after := storedHeads(); after != headsBefore {
+		t.Errorf("the refused close changed the stored heads from %q to %q", headsBefore, after)
+	}
+	if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after != versions {
+		t.Errorf("the refused close left the child's spec %d versions, want %d", after, versions)
+	}
+}
+
+func recordPersonResult(t *testing.T, handler http.Handler, issue, check, verdict, commit string) string {
+	t.Helper()
+	body := resultBody(check, verdict, commit, nil)
+	delete(body, "role")
+	recorded := recordResult(t, handler, issue, body)
+	requireTaken(t, "record a person's "+verdict+" of "+check, recorded, http.StatusCreated)
+	return decodeBody[struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}](t, recorded).Result.ID
+}
+
 // A status change closes a grandchild, a child and its parent, in that order. The child's check
 // has a failure at a commit of the linked acme/tools beside its own pass there, and acme/tools'
 // main does not hold that commit, so the check passes. Once the child is confirmed, that branch

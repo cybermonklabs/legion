@@ -742,7 +742,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if read.refusal == nil {
 			continue
 		}
-		if err := run.confirmClosingChecks(ctx, []string{step.key}, newCloseWindowCounts()); err != nil {
+		if err := run.confirmClosingChecks(ctx, []string{step.key}, newCloseWindowCounts(), false); err != nil {
 			return err
 		}
 	}
@@ -769,7 +769,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		run.closing = append(run.closing, step.key)
 	}
 	run.counts = newCloseWindowCounts()
-	return run.confirmClosingChecks(ctx, run.closing, run.counts)
+	return run.confirmClosingChecks(ctx, run.closing, run.counts, false)
 }
 
 func (run *statusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*closeCheckRead, error) {
@@ -790,12 +790,12 @@ func (run *statusChangeRun) confirmAgain(ctx context.Context, keys ...string) er
 			run.counts.confirmed[key] = 0
 		}
 	}
-	return run.confirmClosingChecks(ctx, run.closing, run.counts)
+	return run.confirmClosingChecks(ctx, run.closing, run.counts, true)
 }
 
 const statusChangeCloseConfirmations = 1 + closeCheckAttempts
 
-func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *closeWindowCounts) error {
+func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *closeWindowCounts, authorize bool) error {
 	s := run.server
 	pool, err := s.readyPool()
 	if err != nil {
@@ -803,6 +803,11 @@ func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 	}
 	return s.closeWindows(ctx, keys, run.closeReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *closeCheckRead) error {
 		if read == nil {
+			if authorize {
+				if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, issueWriteCall{writer: run.writer, key: key}, false, nil, nil, nil); err != nil {
+					return err
+				}
+			}
 			reread, err := s.readCloseChecks(ctx, key, run.closeEdit(key), false)
 			run.closeReads[key] = reread
 			if err != nil || reread == nil {
