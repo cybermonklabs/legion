@@ -109,9 +109,9 @@ func (m *Machine) unprovenLaunch(ctx context.Context) string {
 		return ""
 	}
 	m.startMu.Lock()
-	cut, held := m.cutStartNoProcess, m.cutStartAttempt == m.startAttempt
+	cut := m.cutStartNoProcess
 	m.startMu.Unlock()
-	if cut != 0 && cut == c.Generation && held {
+	if cut != 0 && cut == c.Generation {
 		return ""
 	}
 	finder, ok := m.deps.Runtime.(runtime.TaskProcessFinder)
