@@ -30,6 +30,12 @@ func (r *LargeArguments) Begin(write string) {
 	r.write = write
 }
 
+func (r *LargeArguments) Largest(write string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.largest[write]
+}
+
 func (r *LargeArguments) RequireLarge(t testing.TB, writes ...string) {
 	t.Helper()
 	r.mu.Lock()

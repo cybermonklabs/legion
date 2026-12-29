@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -138,6 +139,10 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	return errors.Join(err, keyErr)
 }
 
+func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
+	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
+}
+
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
 	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
@@ -155,7 +160,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	ranking, err := s.searchRanking(ctx, conn)
+	ranking, err := s.SearchRanking(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +322,7 @@ func (set SearchIndexSet) Has(name string) bool {
 }
 
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	ranking, err := s.searchRanking(ctx, s.Pool)
+	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
 		return 0, err
 	}

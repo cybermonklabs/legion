@@ -24,6 +24,17 @@ const StepDownUser = "stepdown"
 // separately from the default entry.
 const CaptureReadUser = "capture-read"
 
+// RoleServiceUser is the CONNECT user of the role service, whose one connection holds the
+// natsgrant.RoleService grant.
+const RoleServiceUser = "role-service"
+
+// AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
+// entries, so one account can hold both beside its default entry.
+const (
+	AuditDrillUser        = "audit-drill"
+	AuditDrillControlUser = "audit-drill-control"
+)
+
 const ClickHouseUser = "clickhouse"
 
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
@@ -36,14 +47,14 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
-// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
-// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
-// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
-// for, and whether a step declares the store account an operator user names, is the auth service's
-// to decide.
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
+// AuditDrillUser, AuditDrillControlUser, HoldCensusUser, or OperatorUserPrefix and one account word
+// of lower-case letters, digits and '_'. Every other user is no service's, so the auth service reads
+// no platform token beside it. Which entry a user asks for, and whether a step declares the store
+// account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -68,6 +79,11 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+// RoleService is the connection credential of the role service.
+func RoleService(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleServiceUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
@@ -104,6 +120,9 @@ func (c *serviceCredential) token() string {
 func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
+
+// Failed does nothing: each login reads the token again.
+func (c *serviceCredential) Failed(error) {}
 
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
@@ -217,10 +236,16 @@ type serviceGoogle struct {
 }
 
 func (g serviceGoogle) Read() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), googleReadTimeout)
+	return ReadServiceGoogle(context.Background(), g.audience, g.setting)
+}
+
+// ReadServiceGoogle reads this machine's Google service identity token within ctx.
+func ReadServiceGoogle(ctx context.Context, audience, setting string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, googleReadTimeout)
 	defer cancel()
-	token, err := googleidentity.Token(ctx, g.audience)
+	token, err := googleidentity.Token(ctx, audience)
 	if err != nil {
+		g := serviceGoogle{audience: audience, setting: setting}
 		return "", fmt.Errorf("natscred: read %s: %w", g.describe(), err)
 	}
 	return token, nil

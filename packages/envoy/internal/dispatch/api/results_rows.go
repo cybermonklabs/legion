@@ -6,21 +6,29 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+const checkResultSelect = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
-	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo,
-	carried_from, ci_absent, ci_superseded, ci_superseding_run_id`
+	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
+	check_results.recorded_at, run_branch, check_subject, check_program,
+	carried_from, ci_absent, ci_superseded, ci_superseding_run_id,
+	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
+	coalesce(earlier_context, '{}'::jsonb), coalesce(later_context, '{}'::jsonb),
+	coalesce(legacy_branches_attested, false),
+	coalesce(check_result_supersessions.created_at, check_results.created_at)
+	from check_results left join check_result_supersessions on later_result_id = id`
 
 func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.CheckResult) error {
 	actorJSON, err := encodeJSON(result.Actor)
@@ -32,25 +40,23 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 			id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 			check_sha256, role, surface, run, observed, commit_sha, negative_control,
 			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo, check_subject, check_program,
-			carried_from, ci_absent
+			carried_from, ci_absent, created_at, run_branch
 		)
-		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
-		returning created_at
+		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		returning recorded_at
 	`,
 		result.ID, result.IssueKey, result.CheckIssueKey, result.CheckArtifactID, result.CheckBlockID,
 		result.CheckVersion, result.CheckSHA256, result.Role, result.Surface, result.Run, result.Observed,
 		result.CommitSHA, result.NegativeControl, result.Failed, result.Skipped, result.Excluded,
 		result.Verdict, result.Screenshots, result.Session, actorJSON, result.EventSeq, result.CommitRepo, result.CheckSubject, result.CheckProgram,
-		result.CarriedFrom, result.CIAbsent,
-	).Scan(&result.CreatedAt)
+		result.CarriedFrom, result.CIAbsent, result.CreatedAt, result.RunBranch,
+	).Scan(&result.RecordedAt)
 }
 
 func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
+	rows, err := q.Query(ctx, checkResultSelect+`
 		where check_artifact_id = $1::uuid
-		order by check_block_id, created_at desc, id desc
+		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
@@ -75,19 +81,37 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 
 func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 	var result displaymodel.CheckResult
-	var actorJSON []byte
+	var supersession displaymodel.CheckResultSupersession
+	var recordedAt *time.Time
+	var actorJSON, supersessionActor []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
-		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CarriedFrom,
-		&result.CIAbsent, &result.CISuperseded, &result.CISupersedingRunID,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&recordedAt, &result.RunBranch, &result.CheckSubject, &result.CheckProgram,
+		&result.CarriedFrom, &result.CIAbsent, &result.CISuperseded, &result.CISupersedingRunID,
+		&supersession.Supersedes, &supersession.Reason, &supersessionActor,
+		&supersession.EarlierContext, &supersession.LaterContext,
+		&supersession.LegacyBranchesAttested, &supersession.CreatedAt,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
 	}
+	if recordedAt != nil {
+		result.RecordedAt = *recordedAt
+	}
+	if result.RunBranch == "" {
+		result.RunBranch = switchedRunBranch(result.Run)
+	}
 	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
+	}
+	if supersession.Supersedes != "" {
+		if err := json.Unmarshal(supersessionActor, &supersession.Actor); err != nil {
+			return displaymodel.CheckResult{}, fmt.Errorf("decode a supersession's actor: %w", err)
+		}
+		result.Supersession = &supersession
 	}
 	return result, nil
 }
@@ -215,12 +239,12 @@ var fallbackMarkedVersionsSQL = `
 	)
 	select marked.ordinality, marked.check_version, marked.check_sha256,
 	       historical_text.text, current_text.text,
-	       case when historical_version.id is not null and coalesce(historical_text.text, '') = '' and not exists (
+	       case when historical_version.id is not null and coalesce(historical_text.opening, '') = '' and not exists (
 	           select 1 from document_indexed_versions indexed
 	           where indexed.artifact_id = marked.artifact and indexed.version = marked.check_version
 	       ) then ` + versions.TextOf("historical_version") + ` end,
 	       coalesce(` + versions.SchemaVersionOf("historical_version") + `, 0),
-	       case when current_version.id is not null and coalesce(current_text.text, '') = '' and not exists (
+	       case when current_version.id is not null and coalesce(current_text.opening, '') = '' and not exists (
 	           select 1 from document_indexed_versions indexed
 	           where indexed.artifact_id = marked.artifact and indexed.version = marked.version
 	       ) then ` + versions.TextOf("current_version") + ` end,
@@ -228,12 +252,12 @@ var fallbackMarkedVersionsSQL = `
 	from marked
 	left join artifact_versions historical_version
 		on historical_version.artifact_id = marked.artifact and historical_version.number = marked.check_version
-	left join document_block_texts historical_text
+	left join document_block_history historical_text
 		on historical_version.id is not null and historical_text.artifact_id = marked.artifact
 			and historical_text.block_id = marked.block and historical_text.version = marked.check_version
 	left join artifact_versions current_version
 		on current_version.artifact_id = marked.artifact and current_version.number = marked.version
-	left join document_block_texts current_text
+	left join document_block_history current_text
 		on current_version.id is not null and current_text.artifact_id = marked.artifact
 			and current_text.block_id = marked.block and current_text.version = marked.version`
 
@@ -309,7 +333,7 @@ func (t fallbackCheckText) block(id string, version int, digest string) string {
 }
 
 func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin CI supersession for check %s: %w", check.BlockID, err)
 	}

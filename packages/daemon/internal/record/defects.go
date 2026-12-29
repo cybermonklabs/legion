@@ -26,7 +26,10 @@ const (
 
 const RequesterPerson claim.Role = "person"
 
-const DefectClosedByPerson = "closed_by_person"
+const (
+	DefectClosedByPerson      = "closed_by_person"
+	DefectClosedOutOfWorkflow = "closed_out_of_workflow"
+)
 
 type Defect struct {
 	ID             int64
@@ -242,6 +245,21 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// RetractCheckResultDefect withdraws the check defect with the same result identity.
+func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
+	if issue == "" || check == "" || result == "" || at.IsZero() {
+		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
+	}
+	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
+		where issue = $1 and check_block = $2 and result_id = $3 and head = $4 and kind = 'check' and `+openDefect,
+		issue, check, result, head, at)
+	if err != nil {
+		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error {
 	if generation == 0 || generation > maxInt64 {
 		return fmt.Errorf("carry the defects %v of %s: generation %d is no generation of a change", ids, issue, generation)
@@ -278,18 +296,18 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
+func (s *Postgres) CloseDefectsAtClose(ctx context.Context, tx pgx.Tx, issue, person, reason string, at time.Time) ([]int64, []Defect, error) {
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
 		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
 		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
 		returning id`,
-		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
+		issue, person, at, reason, string(DefectKindRequest), string(RequesterPerson))
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	ended, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	slices.Sort(ended)
 	left, err := s.OpenDefects(ctx, tx, issue)

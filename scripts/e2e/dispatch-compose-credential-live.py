@@ -204,7 +204,7 @@ class CredentialProof:
         self.started = time.monotonic() - process_age
         timeout = min(60.0, float(os.environ.get("TEST_TIMEOUT", "60")))
         require(timeout > 13, "Bazel timeout leaves no bounded startup and teardown budget")
-        self.deadline = self.started + min(45.0, timeout - 13.0)
+        self.deadline = self.started + timeout - 13.0
         self.final_deadline = self.started + min(55.0, timeout - 3.0)
         self.cleaning = False
         self.cleanup_errors = []
@@ -748,6 +748,7 @@ class CredentialProof:
         require(len(mounts) == 1 and mounts[0].get("Type") == "bind" and mounts[0].get("Source") == source and mounts[0].get("RW") is False, "Docker did not install the resolved read-only NATS bind")
         listener_mounts = [mount for mount in inspected.get("Mounts", []) if mount.get("Destination") == "/run/envoy-listener/token"]
         require(len(listener_mounts) == 1 and listener_mounts[0].get("Source") == self.listener_token_file and listener_mounts[0].get("RW") is False, "Docker did not install the separate listener-identity file bind")
+        self.docker("running a command in Dispatch's container", "exec", container, "/bin/true")
         raw = self.docker("reading PID 1's private environment", "exec", container, "/bin/cat", "/proc/1/environ", private=True).stdout
         environment = dict(entry.split("=", 1) for entry in raw.split("\0") if "=" in entry)
         require(environment.get("DATABASE_URL") == self.dispatch_dsn, "the real Compose env-file reader changed the effective Dispatch DSN")

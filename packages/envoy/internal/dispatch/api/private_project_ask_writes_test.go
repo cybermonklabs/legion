@@ -90,6 +90,8 @@ func askWrites() []askWrite {
 		{route: "POST /api/v1/issues/{key}/comments", path: "/api/v1/issues/{key}/comments", body: comment},
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: reply},
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: comment},
+		{route: "POST /api/v2/issues/{key}/notice-comments", path: "/api/v2/issues/{key}/notice-comments",
+			body: `{"body":"A notice on the ask's issue.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
@@ -111,7 +113,10 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 		return func(r *http.Request) { r.Header.Set("X-Dispatch-User", login) }
 	}
 	return []askCaller{
-		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson)},
+		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson),
+			refuses: map[string]apicode.Code{
+				"POST /api/v2/issues/{key}/notice-comments": apicode.NoticeDaemonRequired,
+			}},
 		{name: "by a broker token naming the private project", hidden: rig.presenting(t, rig.namingTokenOf(unlistedPerson)),
 			control: rig.presenting(t, rig.namingTokenOf(listedPerson)), refuses: map[string]apicode.Code{
 				"PATCH /api/v1/asks/{id}":                         apicode.NotAuthor,
@@ -120,6 +125,7 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 				"DELETE /api/v1/asks/{id}/followers/{session_id}": apicode.FollowerForbidden,
 				"PUT /api/v2/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,
 				"DELETE /api/v2/asks/{id}/followers/{session_id}": apicode.FollowerForbidden,
+				"POST /api/v2/issues/{key}/notice-comments":       apicode.NoticeDaemonRequired,
 			}},
 	}
 }
@@ -255,18 +261,18 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
+func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
 		return false
 	}
 	got, _ := refusalOf(t, answer)
-	return got == code.Name() || got == code.V1Name()
+	return answersCode(got, code)
 }
 
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
+	return len(callerRuleScopes(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
@@ -348,11 +354,11 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
-		case c.write.twin && answersCode(t, taken, apicode.IDAmbiguous):
+		case c.write.twin && answerRefusesWith(t, taken, apicode.IDAmbiguous):
 			t.Logf("CONTROL %s: the conversation's own session, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case refusedForScope(t, routes[c.write.route], taken) && refusedForScope(t, routes[c.write.route], hidden):
 			t.Logf("CONTROL %s: refused the scope its route needs, %d %s, as the unlisted person's request was", name, taken.Code, strings.TrimSpace(taken.Body.String()))
-		case listed && answersCode(t, taken, refused):
+		case listed && answerRefusesWith(t, taken, refused):
 			t.Logf("CONTROL %s: refused its credential, %d %s, as the route refuses it for any ask", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))

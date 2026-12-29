@@ -29,6 +29,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
   listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
+  listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
   markdownRoundTrip: (client) => client.markdownRoundTrip("# Notes\n", false),
   fileRoundTrip: (client) => client.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
@@ -100,6 +101,45 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
+  mergedWorkflowPull: (client) =>
+    client.mergedWorkflowPull("DSP-1", {
+      claim: "legion-dsp-1-implementer",
+      launch: 1,
+      repository: "acme/widgets",
+      branch: "legion/DSP-1",
+      head: "1".repeat(40),
+    }),
+  writePersonWait: (client) => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    return Promise.allSettled([
+      client.writePersonWait("DSP-1", id, {
+        ask_id: "00000000-0000-4000-8000-000000000002",
+        ask_revision: 8,
+        deadline: AT.asOf,
+      }),
+      client.writePersonWait("DSP-1", id, { answer_event_id: 12, disposition: "received" }),
+    ]);
+  },
+  reportWorkflowRun: (client) =>
+    client.reportWorkflowRun(
+      "DSP-1",
+      "00000000-0000-4000-8000-000000000001",
+      {
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        summary: "Tests pass.",
+        verdict: "pass",
+        body: "{}",
+      },
+      undefined,
+      "bound-report-attempt"
+    ),
+  readWorkflowRunReportReceipt: (client) =>
+    client.readWorkflowRunReportReceipt("DSP-1", "00000000-0000-4000-8000-000000000001", {
+      launch: 1,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      receiptId: "00000000-0000-4000-8000-000000000003",
+    }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),
@@ -122,6 +162,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
   agentMessage: (client) =>
     client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
+  directReply: (client) =>
+    client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
   deliveryReply: (client) => client.deliveryReply("message", "message-1", { body: "Done." }),
   getMessage: (client) => client.getMessage("DSP-1", "message-1", AT),
@@ -132,6 +174,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),

@@ -28,14 +28,14 @@ const (
 	Unknown Liveness = "unknown"
 )
 
+// ProberOptions says whom a Prober asks. RoleHolder is set on a stack whose roles the listener does not serve, and the
+// probe then sends the listener nothing.
 type ProberOptions struct {
 	EnvoyURL, EnvoyToken string
 	Transport            http.RoundTripper
-	// RoleHolder asks who holds a role on a stack whose roles the listener does not serve. Where it is set, the
-	// probe sends the listener nothing.
-	RoleHolder func(ctx context.Context, role string) (notify.Holder, error)
-	Project    string
-	Log        *slog.Logger
+	RoleHolder           func(ctx context.Context, role string) (notify.Holder, error)
+	Project              string
+	Log                  *slog.Logger
 }
 
 type Prober struct {

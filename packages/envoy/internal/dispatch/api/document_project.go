@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func documentRowOf(route apiRoute) projectPath {
@@ -164,61 +163,16 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 	return s.callerReads(ctx, caller, project)
 }
 
-func (s *server) unreadAsMissing(ctx context.Context, caller model.Actor, project string, err error) error {
-	if err != nil || project == "" {
-		return err
-	}
-	reads, err := s.callerReads(ctx, caller, project)
-	if err == nil && !reads {
-		return pgx.ErrNoRows
-	}
-	return err
-}
+const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 
-func documentAddressOf(ref text.Ref) (string, bool) {
-	switch {
-	case ref.Kind == "artifact":
-		return text.TargetID(ref), true
-	case ref.Kind == "block" && ref.Item == "":
-		document := ref
-		document.Kind, document.Block, document.Pin = "artifact", "", 0
-		return text.TargetID(document), true
-	}
-	return "", false
-}
-
-const (
-	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
-	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
-)
-
-func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
-	addresses := make([]string, 0, len(references))
-	for _, ref := range references {
-		if address, named := documentAddressOf(ref); named {
-			addresses = append(addresses, address)
-		}
-	}
-	hiddenAt, err := s.hiddenFromCaller(ctx, documentProjectsByAddress, addresses)
-	if err != nil || len(hiddenAt) == 0 {
-		return nil, err
-	}
-	hidden := make([]bool, len(references))
-	for index, ref := range references {
-		address, named := documentAddressOf(ref)
-		hidden[index] = named && hiddenAt[address]
-	}
-	return hidden, nil
-}
-
-func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
-	if len(keys) == 0 {
+func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[string]bool, error) {
+	if len(documents) == 0 {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
+	rows, err := s.deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {
-		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
+		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
 	}
 	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
 	if err != nil || len(projects) == 0 {

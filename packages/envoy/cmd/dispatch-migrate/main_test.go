@@ -327,6 +327,7 @@ func TestRunRefusesDatabaseURLsWithoutPrintingTheirValues(t *testing.T) {
 		args []string
 		want string
 	}{
+		{"no database flag", nil, "--database-url or --database-url-env is required"},
 		{"unescaped at sign", []string{"--database-url", spilling}, `--database-url cannot be read: it holds an "@" after its user name and password`},
 		{"unreadable pool size", []string{"--database-url", dsn + "?pool_max_conns=abc"}, "connect to Postgres: --database-url cannot be parsed as a Postgres DSN"},
 		{"missing versions file argument", []string{"--versions-file"}, `"-versions-file" needs a value, and none follows it`},
@@ -349,6 +350,238 @@ func TestRunRefusesDatabaseURLsWithoutPrintingTheirValues(t *testing.T) {
 					t.Errorf("stderr quotes part of the database URL: %q", stderr.String())
 				}
 			}
+		})
+	}
+}
+
+func TestDatabaseInputsApplyOnlyTheSelectedDatabaseAndVersions(t *testing.T) {
+	// Not parallel: t.Setenv.
+	const environmentName = "DISPATCH_MIGRATE_TEST_DATABASE_URL"
+	const applicationName = "opaque input value "
+	ambientDSN := storetest.Empty(t)
+	ambientDatabase := openTestStore(t, ambientDSN)
+	t.Setenv("DATABASE_URL", ambientDSN)
+	dir := t.TempDir()
+	for name, statement := range map[string]string{
+		"0001_selected.up.sql": "create table selected_input_probe as select current_database() as database_name, current_setting('application_name') as application_name;",
+		"0002_unlisted.up.sql": "create table unlisted_input_probe (id integer);",
+		"0003_selected.up.sql": "alter table selected_input_probe add column selected_version integer not null default 3;",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(statement), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	versions := writeVersionsFile(t, "1\n3\n")
+	for _, tc := range []struct {
+		name        string
+		environment bool
+	}{
+		{"named_environment", true},
+		{"legacy_flag_with_environment_set", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := storetest.Empty(t)
+			database := openTestStore(t, dsn)
+			separator := "?"
+			if strings.Contains(dsn, "?") {
+				separator = "&"
+			}
+			dsn += separator + "application_name=opaque%20input%20value%20"
+			t.Setenv(environmentName, ambientDSN)
+			args := []string{"--database-url", dsn, "--migrations-dir", dir, "--versions-file", versions}
+			if tc.environment {
+				args = []string{"--database-url-env", environmentName, "--migrations-dir", dir, "--versions-file", versions}
+			}
+			for _, wantPrinted := range [][]int{{1, 3}, nil} {
+				if tc.environment {
+					t.Setenv(environmentName, dsn)
+				}
+				checkMigrationRun(t, database, args, []int{1, 3}, wantPrinted)
+			}
+			var selectedDatabase bool
+			var application string
+			var version int
+			if err := database.Pool.QueryRow(t.Context(), "select database_name = current_database(), application_name, selected_version from selected_input_probe").Scan(&selectedDatabase, &application, &version); err != nil {
+				t.Fatalf("read selected migration effects: %v", err)
+			}
+			if !selectedDatabase || application != applicationName || version != 3 {
+				t.Errorf("migration used selected database = %t, application = %q, version = %d; want true, %q, 3", selectedDatabase, application, version, applicationName)
+			}
+			var unlisted bool
+			if err := database.Pool.QueryRow(t.Context(), "select to_regclass('unlisted_input_probe') is not null").Scan(&unlisted); err != nil {
+				t.Fatalf("look for the unlisted migration's table: %v", err)
+			}
+			if unlisted {
+				t.Error("the run applied an unlisted migration")
+			}
+			requireNoVersionTable(t, ambientDatabase)
+		})
+	}
+}
+
+//nolint:paralleltest // t.Setenv
+func TestDatabaseInputsRefuseMissingOrConflictingFlagsBeforeApplying(t *testing.T) {
+	const environmentName = "DISPATCH_MIGRATE_TEST_NAME_CREDENTIAL_MARKER"
+	versions := writeVersionsFile(t, "1\n")
+	for _, tc := range []struct {
+		name string
+		args func(string) []string
+	}{
+		{"neither_flag", func(string) []string { return nil }},
+		{"both_flags", func(dsn string) []string {
+			return []string{"--database-url", dsn, "--database-url-env", environmentName}
+		}},
+		{"both_flags_reversed", func(dsn string) []string {
+			return []string{"--database-url-env", environmentName, "--database-url", dsn}
+		}},
+		{"empty_database_url_flag", func(string) []string {
+			return []string{"--database-url=", "--database-url-env", environmentName}
+		}},
+		{"empty_environment_flag", func(dsn string) []string {
+			return []string{"--database-url", dsn, "--database-url-env="}
+		}},
+		{"both_flags_empty", func(string) []string {
+			return []string{"--database-url=", "--database-url-env="}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := storetest.Empty(t)
+			database := openTestStore(t, dsn)
+			t.Setenv("DATABASE_URL", dsn)
+			t.Setenv(environmentName, dsn)
+			args := append(tc.args(dsn), "--versions-file", versions)
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Errorf("run = %d, stdout bytes = %d, stderr bytes = %d; want 2 with no stdout and a refusal", code, stdout.Len(), stderr.Len())
+			}
+			for _, output := range []string{stdout.String(), stderr.String()} {
+				if strings.Contains(output, dsn) || strings.Contains(output, environmentName) {
+					t.Error("the refusal printed the database value or environment-name input")
+				}
+			}
+			requireNoVersionTable(t, database)
+		})
+	}
+}
+
+//nolint:paralleltest // t.Setenv
+func TestDatabaseURLEnvRefusesInvalidInputsBeforeApplying(t *testing.T) {
+	const environmentName = "DISPATCH_MIGRATE_TEST_DATABASE_URL"
+	at := "@"
+	dsn := "postgres://dispatch:madeuphead" + at + "db.example.invalid/dispatch"
+	spilling := "postgres://dispatch:madeuphead" + at + "madeuptail" + at + "db.example.invalid/dispatch"
+	versions := writeVersionsFile(t, "1\n")
+	for _, tc := range []struct {
+		name     string
+		variable string
+		value    string
+		unset    bool
+	}{
+		{"empty_name", "", "", false},
+		{"unset_variable", environmentName, "", true},
+		{"empty_value", environmentName, "", false},
+		{"whitespace_value", environmentName, " \t\r\n", false},
+		{"unescaped_password", environmentName, spilling, false},
+		{"unreadable_pool_size", environmentName, dsn + "?pool_max_conns=abc", false},
+		{"credential_as_name", spilling, "", true},
+		{"invalid_name_with_credentials", "madeuphead=madeuptail", "", false},
+		{"nul_name_with_credentials", "madeuphead\x00madeuptail", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ambientDSN := storetest.Empty(t)
+			database := openTestStore(t, ambientDSN)
+			t.Setenv("DATABASE_URL", ambientDSN)
+			if tc.variable != "" && !strings.ContainsAny(tc.variable, "=\x00") {
+				t.Setenv(tc.variable, tc.value)
+				if tc.unset {
+					if err := os.Unsetenv(tc.variable); err != nil {
+						t.Fatalf("unset the test environment variable: %v", err)
+					}
+				}
+			}
+			args := []string{"--database-url-env", tc.variable, "--versions-file", versions}
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Errorf("run = %d, stdout bytes = %d, stderr bytes = %d; want 2 with no stdout and a refusal", code, stdout.Len(), stderr.Len())
+			}
+			for _, output := range []string{stdout.String(), stderr.String()} {
+				for _, marker := range []string{"madeuphead", "madeuptail", "db.example.invalid"} {
+					if strings.Contains(output, marker) {
+						t.Error("the refusal printed a synthetic credential marker")
+					}
+				}
+			}
+			requireNoVersionTable(t, database)
+		})
+	}
+}
+
+func TestADatabaseURLInAVariableTheDriverReadsIsNotPrinted(t *testing.T) {
+	// Not parallel: t.Setenv.
+	const password = "madeuppassword"
+	t.Setenv("PGHOST", "postgres:///dispatch?port=1&sslmode=disable&connect_timeout=1&password="+password)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--database-url-env", "PGHOST"}, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+		t.Errorf("run = %d, stdout bytes = %d; want 1 with no stdout", code, stdout.Len())
+	}
+	if !strings.Contains(stderr.String(), "connect to Postgres at ") {
+		t.Error("the run did not reach the connection, whose error is the one under test")
+	}
+	if strings.Contains(stderr.String(), password) {
+		t.Error("the connection error printed the password of the DSN in PGHOST")
+	}
+}
+
+func TestDatabaseURLEnvHelpAndErrorsDoNotDiscloseInputs(t *testing.T) {
+	// Not parallel: t.Setenv.
+	const environmentName = "DISPATCH_MIGRATE_TEST_NAME_CREDENTIAL_MARKER"
+	const unsetName = "DISPATCH_MIGRATE_TEST_UNSET_NAME_CREDENTIAL_MARKER"
+	at := "@"
+	dsn := "postgres://dispatch:madeuphead" + at + "db.example.invalid/dispatch"
+	ambientDSN := storetest.Empty(t)
+	database := openTestStore(t, ambientDSN)
+	t.Setenv("DATABASE_URL", ambientDSN)
+	t.Setenv(environmentName, dsn)
+	t.Setenv(unsetName, "")
+	if err := os.Unsetenv(unsetName); err != nil {
+		t.Fatalf("unset the test environment variable: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		help bool
+	}{
+		{"help", []string{"--help"}, true},
+		{"help_after_environment_input", []string{"--database-url-env", environmentName, "--help"}, true},
+		{"help_before_environment_input", []string{"--help", "--database-url-env", environmentName}, true},
+		{"help_after_legacy_input", []string{"--database-url", dsn, "--help"}, true},
+		{"help_after_unset_name", []string{"--database-url-env", unsetName, "--help"}, true},
+		{"help_after_credential_name", []string{"--database-url-env", dsn, "--help"}, true},
+		{"missing_environment_argument", []string{"--database-url-env"}, false},
+		{"unknown_flag_with_credentials", []string{"--database-url-env", environmentName, "--unknown=" + dsn}, false},
+		{"positional_credentials", []string{"--database-url-env", environmentName, dsn}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), tc.args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Errorf("run = %d, stdout bytes = %d, stderr bytes = %d; want 2 with no stdout and help or a refusal", code, stdout.Len(), stderr.Len())
+			}
+			if tc.help {
+				if !strings.Contains(stderr.String(), "-database-url-env") {
+					t.Error("help does not list the named environment input")
+				}
+				if strings.HasPrefix(stderr.String(), "dispatch-migrate:") {
+					t.Error("help refused a database input before flag parsing completed")
+				}
+			}
+			for _, output := range []string{stdout.String(), stderr.String()} {
+				for _, marker := range []string{environmentName, unsetName, "madeuphead", "db.example.invalid"} {
+					if strings.Contains(output, marker) {
+						t.Error("the command printed a synthetic credential marker")
+					}
+				}
+			}
+			requireNoVersionTable(t, database)
 		})
 	}
 }

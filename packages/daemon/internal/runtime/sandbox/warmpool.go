@@ -451,7 +451,7 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 // built with it), and whose issue has adopted no warm pod yet (launch.name is its own Sandbox's).
 func (r *Runtime) adopts(l launch) bool {
 	_, issue := l.kind.(issuePod)
-	return issue && l.virtual != nil && l.microVM != nil && !l.keepsVolume() && r.warmPoolSize(l.spec.Repository) > 0 &&
+	return issue && l.virtual != nil && l.microVM != nil && !l.spec.KeepIssueVolume && r.warmPoolSize(l.spec.Repository) > 0 &&
 		len(l.spec.Issue) <= maxNameLength && l.name == SandboxName(l.spec.Claim) &&
 		slices.Equal(l.roles, issuePod{}.roles(r.issueRoles))
 }

@@ -12,6 +12,7 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
+It loads its images inside its own time, so Dispatch runs from `//packages/envoy:dispatch_proof_image`: the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
@@ -24,7 +25,8 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
+Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
@@ -42,6 +44,9 @@ Remove them only while no other proof runs on that Docker host.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
 A Legion issue pod has no Docker and cannot run this live case.
+The Docker daemon must be able to run a command in a container whose main process is not root: Dispatch runs as `envoy`, and the test reads the environment of its process with `docker exec`.
+The test first runs `/bin/true` in that container.
+Where Docker cannot run it, the test fails at "running a command in Dispatch's container", for example with status 128, and `dispatch-compose-credential-live/command-failure.log` in the test outputs holds Docker's message, such as "OCI runtime exec failed".
 Read the label's result at the exact tested commit; guard or render tests do not prove live admission.
 
 ## Manual VM route
@@ -49,6 +54,7 @@ Read the label's result at the exact tested commit; guard or render tests do not
 The manual proof uses the full `dev-stack.sh --callout` stack and builds the checkout's Envoy image.
 It needs a Linux host with Docker Compose, Go, Bun with the checkout's dependencies installed, psql, curl, jq and Python 3.
 Its directory binds require the Docker daemon to see that host's paths.
+The Docker daemon must also be able to run a command in a container whose main process is not root: Dispatch runs as `envoy`, and the proof reads its environment with `docker exec`.
 Run it from a checkout of the head it proves:
 
 ```sh
@@ -90,7 +96,9 @@ The manual run makes four credential checks:
 | `admitted` | Dispatch serves HTTP, reports `"nats": true`, has the token-file path in its process environment, and adds an authenticated `dispatch/` connection. |
 | `refused` | Dispatch remains running and HTTP-serving, reports `"nats": false`, has no token-file setting, and causes a new broker `no_credential` refusal. |
 
-A start adds a failed check, `runtime-admitted` or `runtime-refused`, when Docker did not apply the proof's limits or Dispatch did not receive its database URL unchanged.
+A start adds a failed check, `runtime-admitted` or `runtime-refused`, when Docker did not apply the proof's limits, Dispatch did not receive its database URL unchanged, or Docker cannot run a command in Dispatch's container.
+It adds `admitted-process` or `refused-process` when the token-file setting of Dispatch's process is not the expected one or could not be read.
+Where Docker cannot run a command, both failed checks give Docker's message, the NATS checks of both starts still run, and the proof prints its summary.
 A failed check exits 1.
 A missing prerequisite, failed image build, stack readiness failure or Dispatch startup failure exits 2.
 The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, each start's health and process-setting records, and the connection and refusal evidence.
@@ -112,6 +120,6 @@ The no-daemon render label uses the shared writer and both pinned Compose versio
 It also executes the manual entry through URI construction to check that unrelated libpq settings survive: every case on Compose 2.40.3, and the encoded-space and encoded-byte cases again on 2.12.2, since URI construction does not depend on the Compose version.
 `compose_nats_token_test` checks the production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
 The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
-It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement, the `psql` call that creates the databases, and the refusal of a remote database host.
+It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement, the `psql` call that creates the databases, the refusal of a remote database host, and the message kept when Docker cannot run a command in Dispatch's container.
 It does not prove live credential admission or real Docker collision behavior.
 None of these smaller labels substitutes for the live admitted/unset pair.

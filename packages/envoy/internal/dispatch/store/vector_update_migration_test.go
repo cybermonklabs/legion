@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const vectorUpdateTarget = "0.8.7"
@@ -172,6 +174,39 @@ func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 	}
 }
 
+func TestABaselineMovesAnOlderVectorItsLoginOwns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	migrations, err := EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest pgmigrate.Migration
+	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			newest = migration
+		}
+	}
+	s := openEmptyTestStore(t)
+	requireSuperuser(t, s)
+	requireVectorTarget(t, s)
+	if _, err := s.Pool.Exec(ctx, `create extension vector`); err != nil {
+		t.Fatalf("create vector: %v", err)
+	}
+	created := readVectorState(t, s)
+	if created.Version != vectorUpdateTarget || created.Commented == 0 {
+		t.Fatalf("the server created vector %+v; want %s, its objects commented", created, vectorUpdateTarget)
+	}
+	recordVectorAt(t, s, "0.8.5")
+	if err := s.MigrateThrough(ctx, newest.Version); err != nil {
+		t.Fatalf("migrate through %s: %v", newest.Name, err)
+	}
+	requireVectorRecorded(t, s)
+	if after := readVectorState(t, s); after != created {
+		t.Fatalf("an empty database that held vector 0.8.5 holds %+v after %s; want %+v, as the whole set leaves it", after, newest.Name, created)
+	}
+}
+
 func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -279,6 +314,67 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 		t.Fatalf("vector was %+v before %d, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, after)
 	}
 	t.Logf("on a server whose pgvector stops at 0.8.6, %d left vector %+v", vectorUpdateVersion, staged)
+}
+
+func TestDroppingATestDatabaseRemovesItsRoleDespiteDependentObjects(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	checkDatabase := testdb.DatabaseOn(t, admin.String(), "", "dispatch_role_check")
+	var role, database string
+	t.Cleanup(func() {
+		if role == "" {
+			return
+		}
+		config, err := ConnConfig(checkDatabase)
+		if err != nil {
+			t.Error("configure the surviving database connection")
+			return
+		}
+		connection, err := pgx.ConnectConfig(context.Background(), config)
+		if err != nil {
+			t.Errorf("connect to the surviving database: %v", err)
+			return
+		}
+		defer connection.Close(context.Background())
+		var left bool
+		if err := connection.QueryRow(context.Background(),
+			`select exists (select from pg_roles where rolname = $1)`, role).Scan(&left); err != nil {
+			t.Errorf("look for the test role after database teardown: %v", err)
+		} else if left {
+			t.Errorf("role %s outlived its test database and dependent objects", role)
+		}
+		if database != "" {
+			if _, err := connection.Exec(context.Background(), "drop database if exists "+database+" with (force)"); err != nil {
+				t.Errorf("remove the test database after a cleanup failure: %v", err)
+			}
+		}
+		if _, err := connection.Exec(context.Background(), "drop role if exists "+role); err != nil {
+			t.Errorf("remove the test role after checking its absence: %v", err)
+		}
+	})
+	s := openEmptyTestStore(t)
+	requireSuperuser(t, s)
+	database = s.Pool.Config().ConnConfig.Database
+	name := "dependent_role_" + randomDatabaseSuffix(t)
+	if _, err := s.Pool.Exec(ctx, "create role "+name); err != nil {
+		t.Fatalf("create the test role: %v", err)
+	}
+	role = name
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, s, role) })
+	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+		grant create on schema public to %[1]s;
+		set role %[1]s;
+		create table public.role_owned (id int);
+		reset role;
+		create view public.login_owned as select id from public.role_owned`, role)); err != nil {
+		t.Fatalf("give the test role an object with a login-owned dependent: %v", err)
+	}
+	for _, statement := range []string{"drop owned by " + role, "drop role " + role} {
+		if _, err := s.Pool.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
+			t.Fatalf("%s returned %v, want dependent objects to prevent early cleanup", statement, err)
+		}
+	}
 }
 
 func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {

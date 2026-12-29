@@ -92,7 +92,7 @@ func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) 
 
 func (l *keptLaneUnderClaim) deliver(t *testing.T, item contracts.Envelope) {
 	t.Helper()
-	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 }
 
 func (l *keptLaneUnderClaim) register(t *testing.T, sessionID string) {
@@ -391,10 +391,15 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		copies = 2
 	)
 	ctx := testwait.Context(t)
+	var first uint64
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-released-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+		kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+		if err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
+		}
+		if i == 0 {
+			first = kept.sequence
 		}
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -432,9 +437,9 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	if stored.Sequence == 0 || stored.Cursor != (bus.KeptRoleCursor{}) {
-		t.Fatalf("role %s's drain cursor is %+v at %d; want its first walk's claim released with no copy passed, so its first walk no longer ends on a forward that failed",
-			role, stored.Cursor, stored.Sequence)
+	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: first}); stored.Sequence == 0 || stored.Cursor != want {
+		t.Fatalf("role %s's drain cursor is %+v at %d; want %+v: its first walk's claim released with no copy passed, and the first copy named as one whose forward may have reached the holder, since the forward's error does not say that nothing was stored",
+			role, stored.Cursor, stored.Sequence, want)
 	}
 }
 

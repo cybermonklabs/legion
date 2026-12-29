@@ -26,6 +26,10 @@ func StatementTimeout(d time.Duration) time.Duration {
 	return time.Duration(max(d.Milliseconds(), 1)) * time.Millisecond
 }
 
+func AtLeastMilliseconds(d time.Duration) int64 {
+	return int64((d + time.Millisecond - 1) / time.Millisecond)
+}
+
 func StatementTimeoutSetting(d time.Duration) string {
 	return "set local statement_timeout = " + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10)
 }
@@ -84,6 +88,9 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 // setting with its reset_val, both in the catalog's milliseconds. Postgres plans that read as an
 // InitPlan, which runs only when the fallback reads it, so a lock wait on a connection that
 // recorded its default reads no pg_settings.
+//
+// Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
+// transaction the lift can last until the transaction ends.
 const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
 	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
 	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +

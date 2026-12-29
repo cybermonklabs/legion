@@ -7,9 +7,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
-  isSubscriberNotFound,
   issuePatchRequest,
-  removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -38,6 +36,7 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
+  pageWaitingChip,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
@@ -62,7 +61,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
+import { referencesQuery } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -87,8 +87,10 @@ import {
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { subscribedIssue, useUnsubscribe } from "./useUnsubscribe";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -138,19 +140,7 @@ export function IssueHeader({
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  const unsubscribe = useKeyedWrite({
-    method: "DELETE",
-    write: (sessionId: string, bounds) =>
-      removedEvenIfGone(
-        api.unsubscribeIssueSession(issue.key, sessionId, bounds),
-        isSubscriberNotFound
-      ),
-    inline: true,
-    label: (sessionId) =>
-      `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    reread: () =>
-      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
-  });
+  const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
@@ -339,6 +329,8 @@ export function IssueHeader({
       : null;
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
+  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
+  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -400,21 +392,18 @@ export function IssueHeader({
     {
       id: "referenced-by",
       label: "Referenced by",
-      value:
-        issue.referenced_by_count === 0 ? (
-          <span className={textMutedOnSurface}>0</span>
-        ) : (
-          <button
-            aria-controls={referencesPanelId}
-            aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-            onClick={() => setReferencesOpen((open) => !open)}
-            type="button"
-          >
-            {issue.referenced_by_count}
-          </button>
-        ),
+      value: (
+        // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
+        <button
+          aria-controls={referencesPanelId}
+          aria-expanded={referencesOpen}
+          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+          onClick={() => setReferencesOpen((open) => !open)}
+          type="button"
+        >
+          {referencesListed === undefined ? "Referenced by" : `Referenced by (${referencesListed})`}
+        </button>
+      ),
     },
     {
       id: "parent",
@@ -647,7 +636,7 @@ export function IssueHeader({
           >
             {whoseTurn === null ? null : (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}
@@ -694,7 +683,7 @@ export function IssueHeader({
           <>
             {subscribersOpen ? (
               <SubscribedAgents
-                onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+                onUnsubscribe={unsubscribe.mutate}
                 ownerLabel={issue.key}
                 subscribers={subscriberList}
                 unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
@@ -782,10 +771,7 @@ export function IssueHeader({
       ) : null}
       {unsubscribe.isError ? (
         <QueryError
-          message={
-            stoppedNote(unsubscribe, "this agent's unsubscribe", "made") ??
-            "Could not unsubscribe this agent."
-          }
+          message={unsubscribeFailure(unsubscribe.error)}
           onRetry={unsubscribe.retry}
           retrying={unsubscribe.isPending}
         />

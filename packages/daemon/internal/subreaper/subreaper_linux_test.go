@@ -69,6 +69,10 @@ func runHelper(helper string) int {
 		err = h.noSpin()
 	case "retry":
 		err = h.retry()
+	case "scope-control", "scope-end":
+		err = h.taskScope(helper == "scope-end")
+	case "retry-shipped-timer":
+		err = h.retryOnTheShippedTimer()
 	case "drain-reparented":
 		err = h.drainReparented()
 	case "drain-past-a-stuck-entry":
@@ -239,6 +243,47 @@ func (h *helperRun) orphan() error {
 	return nil
 }
 
+func (h *helperRun) taskScope(prove bool) error {
+	stop, err := h.guard.Serve(func(string, ...any) {})
+	if err != nil {
+		return err
+	}
+	defer stop()
+	line, _, err := h.guarded(`/usr/bin/setsid /bin/sh -c 'echo "$$"; exec /usr/bin/env -i /bin/sleep 600 >/dev/null' </dev/null &`)
+	if err != nil {
+		return err
+	}
+	pid, err := strconv.Atoi(line)
+	if err != nil || pid <= 1 {
+		return fmt.Errorf("the writer did not report its pid: %q", line)
+	}
+	writer, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer writer.Release()
+	defer writer.Kill()
+	parent, group, _, err := statOf(pid)
+	if err != nil || parent != os.Getpid() || group != pid {
+		return fmt.Errorf("process %d did not join the guarded scope in its own group: parent=%d, group=%d, %v", pid, parent, group, err)
+	}
+	fmt.Println("writer-was-detached=true")
+	if prove {
+		stop()
+		ctx, cancel := context.WithDeadline(context.Background(), h.deadline)
+		defer cancel()
+		if err := h.guard.EndScope(ctx); err != nil {
+			return err
+		}
+	}
+	_, _, _, err = statOf(pid)
+	fmt.Printf("writer-ended=%t\n", errors.Is(err, os.ErrNotExist))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (h *helperRun) together() error {
 	if err := h.serve(); err != nil {
 		return err
@@ -350,6 +395,66 @@ func (h *helperRun) retry() error {
 	woke := h.reapWake[orphan]
 	h.mu.Unlock()
 	fmt.Printf("orphan=%s\norphan-wake=%s\n", gone, woke)
+	return nil
+}
+
+func (h *helperRun) retryOnTheShippedTimer() error {
+	const missing = "/proc/no-such-directory"
+	var failedAt, reapedAt time.Time
+	failed := 0
+	record := h.guard.passed
+	h.guard.passed = func(reaped []int, woke string) {
+		h.guard.mu.Lock()
+		read := h.guard.proc
+		h.guard.proc = "/proc"
+		h.guard.mu.Unlock()
+		h.mu.Lock()
+		if read == missing {
+			failed++
+			failedAt = time.Now()
+		}
+		if len(reaped) > 0 {
+			reapedAt = time.Now()
+		}
+		h.mu.Unlock()
+		record(reaped, woke)
+	}
+	h.guard.exits = make(chan os.Signal, 1)
+	if err := h.serve(); err != nil {
+		return err
+	}
+	release := h.dir + "/release"
+	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
+	first, _, waited := h.guarded(fmt.Sprintf(`/bin/sh -c 'while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done' orphan %s %d </dev/null >/dev/null 2>&1 & echo $!`,
+		shellprefix.Literal(release), os.Getpid()))
+	if waited != nil {
+		return fmt.Errorf("the shell's own wait: %w", waited)
+	}
+	orphan, err := strconv.Atoi(first)
+	if err != nil {
+		return fmt.Errorf("the shell printed %q, not the orphan's pid", first)
+	}
+	if !h.awaitPasses(2) {
+		return fmt.Errorf("the start's and the shell's Done passes did not both run within their share of the wait-allocation deadline %s", h.deadline.Format(time.RFC3339Nano))
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		return fmt.Errorf("release the orphan: %w", err)
+	}
+	if state := awaitZombie(orphan, h.share()); state != "zombie" {
+		return fmt.Errorf("the orphan did not become a zombie within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), state)
+	}
+	h.guard.mu.Lock()
+	h.guard.proc = missing
+	h.guard.mu.Unlock()
+	h.guard.again <- struct{}{}
+	gone := awaitGone(orphan, h.share())
+	if gone == "reaped" {
+		h.awaitReaps(orphan, 1)
+	}
+	h.mu.Lock()
+	woke, failures, wait := h.reapWake[orphan], failed, reapedAt.Sub(failedAt)
+	h.mu.Unlock()
+	fmt.Printf("failed-passes=%d\norphan=%s\norphan-wake=%s\nretry-wait=%s\n", failures, gone, woke, wait)
 	return nil
 }
 
@@ -616,6 +721,31 @@ func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
 	}
 }
 
+func TestTaskScopeEndsDetachedChildAndLeavesUnrelatedProcess(t *testing.T) {
+	helper := exec.CommandContext(testwait.Context(t), "/bin/sleep", "600")
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	for _, tc := range []struct {
+		name, ended string
+	}{
+		{"scope-control", "false"},
+		{"scope-end", "true"},
+	} {
+		report, out := runCase(t, tc.name)
+		if report["writer-was-detached"] != "true" || report["writer-ended"] != tc.ended {
+			t.Fatalf("%s did not observe the expected detached writer state:\n%s", tc.name, out)
+		}
+		if err := helper.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("%s stopped an unrelated process: %v", tc.name, err)
+		}
+	}
+}
+
 func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 	report, out := runCase(t, "together")
 	if report["together-rounds"] != "20" || report["together-failures"] != "0" {
@@ -652,6 +782,17 @@ func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	if !strings.Contains(out, "trying again in") {
 		t.Errorf("no pass failed, so the case shows nothing of the retry\n%s", out)
 	}
+}
+
+func TestAFailedPassIsTriedAgainByTheShippedTimerAlone(t *testing.T) {
+	report, out := runCase(t, "retry-shipped-timer")
+	if report["failed-passes"] != "1" {
+		t.Errorf("%q passes failed, want exactly the one that would have reaped the orphan\n%s", report["failed-passes"], out)
+	}
+	if report["orphan"] != "reaped" || report["orphan-wake"] != "retry" {
+		t.Errorf("the orphan is %q, reaped by wake %q, want reaped by the pass the shipped retry timer woke\n%s", report["orphan"], report["orphan-wake"], out)
+	}
+	t.Logf("the retried pass came %s after the failed one\n%s", report["retry-wait"], out)
 }
 
 func TestTheDrainKillsADetachedGrandchildThatComesToTheGuard(t *testing.T) {
@@ -720,6 +861,28 @@ func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
 	if got := testwait.Receive(t, "the non-child's answer after the drain", answer); asked != nil || got != "after-the-drain\n" {
 		t.Errorf("the test's own shell, listed in the fake /proc but not the helper's child, answered %q after the drain (asking it: %v), want %q: the drain killed it\n%s",
 			got, asked, "after-the-drain\n", out)
+	}
+}
+
+func TestTheFallbackVisitsEachProcessOnce(t *testing.T) {
+	proc := t.TempDir()
+	for _, name := range []string{"41", "42", "self"} {
+		if err := os.Mkdir(proc+"/"+name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := []os.DirEntry{entries[0], entries[0], entries[1], entries[2]}
+	var visited []int
+	killEachProcessThatIsAChild(listing, func(pid int) error {
+		visited = append(visited, pid)
+		return nil
+	}, func(err error) { t.Fatal(err) })
+	if want := []int{41, 42}; !slices.Equal(visited, want) {
+		t.Fatalf("processes handed to the child killer = %v, want %v", visited, want)
 	}
 }
 

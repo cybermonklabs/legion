@@ -527,7 +527,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test -tags testhooks "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }
@@ -685,9 +685,12 @@ step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
+# $dispatch_tree is the serving commit, which may be from before store/integration.
+store_tests=(./internal/dispatch/store/)
+[ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
-  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
+  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub ./internal/dispatch/api/

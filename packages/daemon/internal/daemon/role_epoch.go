@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,6 +14,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type epochKeeper struct {
+	notify.Roles
+	pool *store.Pool
+	log  *slog.Logger
+}
+
+func (k epochKeeper) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
+	published, err := k.Roles.Publish(ctx, topic, message, payload, dedupeKey)
+	k.keepOf(ctx, topic, published)
+	return published, err
+}
+
+func (k epochKeeper) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
+	published, err := k.Roles.PublishKept(ctx, topic, message, payload, dedupeKey)
+	k.keepOf(ctx, topic, published)
+	return published, err
+}
+
+func (k epochKeeper) keepOf(ctx context.Context, topic string, published notify.Published) {
+	if role, ok := strings.CutPrefix(topic, notify.RoleTopicPrefix); ok {
+		k.keep(ctx, role, published.Epoch)
+	}
+}
+
+func (k epochKeeper) RoleHolder(ctx context.Context, role string) (notify.Holder, error) {
+	holder, err := k.Roles.RoleHolder(ctx, role)
+	k.keep(ctx, role, holder.Epoch)
+	return holder, err
+}
+
+const epochNotKeptLine = "role epochs: the epoch of an answer is not kept, so until a later answer names it an answer about an earlier holder of the role can pass"
+
+func (k epochKeeper) keep(ctx context.Context, role string, epoch uint64) {
+	if epoch == 0 {
+		return
+	}
+	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+	defer cancel()
+	if err := store.KeepRoleEpoch(keeping, k.pool, role, epoch); err != nil {
+		k.log.Warn(epochNotKeptLine, "role", role, "epoch", epoch, "error", err)
+	}
+}
 
 const (
 	supersededRecordLine = "outbox: superseded: the answer to the send names an earlier holder of the role than one the daemon has seen, so whom the message reached is not recorded"

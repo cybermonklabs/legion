@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
 // R2) that builds and runs on both sides of its release. It reads and writes only what the release
 // before has too: the edge tables, the forms queues that release drains, the texts' own tables,
@@ -333,7 +335,7 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 		{"rebuild-refs", rebuildRefs},
 		{"the forms duty alone", func(t *testing.T, database *store.Store, service *Service) {
 			leases := storetest.Leases(t, database.Pool)
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases) })
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases, 0) })
 			awaitFormsDutyCaughtUp(t, database)
 		}},
 	} {
