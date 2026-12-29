@@ -174,15 +174,18 @@ func (l *Layout) WithStampedStoredIDs(markdown string, sparse *SparseDocument, i
 
 // StoredVerdictFromBlocks returns the stored verdict or a cause requiring the exact whole check.
 func (l *Layout) StoredVerdictFromBlocks(from *Layout, beforeDoc, afterDoc *SparseDocument) (StoredVerdict, string) {
+	before, after := beforeDoc.node(), afterDoc.node()
+	if before != nil && len(writtenAttrs(before)) != 0 || after != nil && len(writtenAttrs(after)) != 0 {
+		return StoredVerdict{}, "doc attributes"
+	}
 	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() {
-		return l.storedVerdictFromTotals(from, beforeDoc.node(), afterDoc.node())
+		return l.storedVerdictFromTotals(from, before, after)
 	}
 	for _, layout := range []*Layout{l, from} {
 		if cause := layout.storedGuard(); cause != "" {
 			return StoredVerdict{}, cause
 		}
 	}
-	before, after := beforeDoc.node(), afterDoc.node()
 	var known *storedMisreads
 	var carried map[*misread]bool
 	var verdict StoredVerdict
