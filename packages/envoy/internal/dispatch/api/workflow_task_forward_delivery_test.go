@@ -290,13 +290,19 @@ func TestLateFailedTaskReportAfterCloseKeepsOnlyTheReceipt(t *testing.T) {
 
 func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 	t.Helper()
-	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	f := newTaskSettlementFixture(t)
 	h := mergewindowtest.NewHarness(t, f.database)
 	const repo = mergewindowtest.Repo
+	head := h.Origin.SHA("p11")
+	f.serveTaskPullIdentity(repo, settlementPull)
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+	f.setPlan(t, joinedTask(), reviewOfJoin("review"))
+	writeHead(t, f.database, repo, settlementPull, head, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, repo, settlementPull)
 	joined := f.take(t, "join", f.team)
 	worker := f.worker(t, "session-joiner")
 	original := f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,
-		report.Facts{Summary: "Joined work", Commit: taskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull}})
+		report.Facts{Summary: "Joined work", Commit: head, PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull}})
 	readReceipt := func(receipt report.Receipt, caller tourCaller) report.Receipt {
 		return decodeBody[report.Receipt](t, wantStatus(t, "read the exact receipt by ID",
 			f.call(t, http.MethodGet, "/runs/"+receipt.Run+"/reports/"+receipt.ID, caller, nil), http.StatusOK))
@@ -311,11 +317,41 @@ func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 	if closeFirst {
 		closeReportedTask(t, f, "review", review)
 	}
-	writeTaskCarryHead(t, f, repo, taskWorkflowHead, h.Origin.SHA("main"))
-	if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
-		t.Fatalf("test did not seed delivered work: %+v", got)
+	unmerged := f.workflow(t)
+	repositoryID, pullID := testPullIDs(repo, settlementPull)
+	if !slices.ContainsFunc(unmerged.PullRequests, func(p workflowstore.TaskPull) bool {
+		return p.Repository == repo && p.Number == settlementPull && p.Head == head &&
+			p.State == "open" && p.Merge == "" && !p.Protected
+	}) {
+		t.Fatalf("workflow did not read the exact open pull before delivery: %+v", unmerged.PullRequests)
 	}
-	facts := report.Facts{Summary: "Found a defect in delivered work", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}
+	if got := taskAttemptIn(t, unmerged, joined); got.Delivered {
+		t.Fatalf("the open pull already delivered the joined attempt %s: %+v", joined, got)
+	}
+	work := h.Origin.Clone(t)
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", h.Origin.SHA("main"))
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", head)
+	merge := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, merge)
+	when := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: settlementPull, HeadSHA: head, HeadRef: "legion/" + f.issue.Key, BaseRef: "main",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
+		IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
+		MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	merged := f.workflow(t)
+	if !slices.ContainsFunc(merged.PullRequests, func(p workflowstore.TaskPull) bool {
+		return p.Repository == repo && p.Number == settlementPull && p.Head == head && p.Merge == merge && p.State == "merged" && p.Protected
+	}) {
+		t.Fatalf("workflow did not read the exact protected merge %s of %s: %+v", merge, head, merged.PullRequests)
+	}
+	if got := taskAttemptIn(t, merged, joined); !got.Delivered {
+		t.Fatalf("workflow did not attribute the protected merge %s to the joined attempt %s: %+v", merge, joined, got)
+	}
+	facts := report.Facts{Summary: "Found a defect in delivered work", Commit: head, Verdict: "fail", Body: "{}"}
 	submit := func() report.Receipt {
 		return decodeBody[report.Receipt](t, wantStatus(t, "record or replay the review's original failure",
 			f.submit(t, review, binding, reviewer, facts), http.StatusOK))
