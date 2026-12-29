@@ -223,7 +223,7 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 }
 
 func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool {
-	return c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
+	return false && c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
 		launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
