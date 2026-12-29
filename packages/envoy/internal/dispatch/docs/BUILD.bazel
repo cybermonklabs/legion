@@ -217,6 +217,15 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
+# keep
+_FIFTY_REWRITES_BY_WORDS = ["TestFiftyRewritesByWordsKeepTheHistorySmall"]
+
+# keep
+_FIFTY_REWRITES_BY_PARAGRAPHS = ["TestFiftyRewritesByParagraphsKeepTheHistorySmall"]
+
+# keep
+_FIFTY_REWRITES_WITH_PAGES = ["TestPagesKeepTheirTextAfterFiftyRewrites"]
+
 go_test(
     name = "docs_test",
     size = "medium",  # keep
@@ -390,6 +399,10 @@ go_test(
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
         "history_fold_test.go",
+        "history_growth_test.go",
+        "history_merge_hooks_test.go",
+        "history_merge_test.go",
+        "history_pages_test.go",
         "hold_timings_test.go",
         "indexed_document_write_test.go",
         "insert_into_test.go",
@@ -643,7 +656,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -825,6 +838,51 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_history_words_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FIFTY_REWRITES_BY_WORDS),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_history_paragraphs_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FIFTY_REWRITES_BY_PARAGRAPHS),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_history_pages_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FIFTY_REWRITES_WITH_PAGES),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

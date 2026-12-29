@@ -38,6 +38,7 @@ type PgVersioned struct {
 	unfoldableMu            sync.Mutex
 	unfoldable              map[string]rowVersion
 	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
 	beforeFold              func(room string)
 	foldBufferLimit         int64
 	foldSlots               chan struct{}
