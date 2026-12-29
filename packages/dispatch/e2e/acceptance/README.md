@@ -753,7 +753,7 @@ port and the ports differ. It parses neither string itself, so the database it j
 libpq connects to, however the string spells it; it reads `DATABASE_URL` with no `PG*` variable
 set, as the instance reads it.
 The connection string the run is given must carry everything libpq needs to connect — host, port,
-user, password and `sslmode` among them — since the run unsets every `PG*` variable before it
+user, password and TLS settings among them — since the run unsets every `PG*` variable before it
 starts the instance, so none survives into it.
 
 ```bash

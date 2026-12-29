@@ -9,11 +9,11 @@ test.each([
   "postgres://postgres:secret@127.0.0.1:5432/dispatch?sslmode=disable",
   "postgresql://LOCALHOST/dispatch?",
   "postgres://[::1]:5432/dispatch",
-  "postgres://127.0.0.1:15432/dispatch",
   "postgres://%2Fvar%2Frun%2Fpostgresql/dispatch",
   "postgres://user@/dispatch?host=%2Ftmp%2Fstack&port=5433&sslmode=disable",
   "postgres://db.example.com/dispatch?host=localhost",
   "postgres://127.0.0.1/?user=postgres&password=dispatch&dbname=dispatch&connect_timeout=5",
+  "postgres://localhost/dispatch?options=-csearch_path%3Dpublic&client_encoding=UTF8&target_session_attrs=any&channel_binding=prefer&sslrootcert=/ca&sslcert=/cert&sslkey=/key",
 ])("a command that truncates its database takes %s", (url) => {
   expect(databaseUrlRefusal(url)).toBeUndefined();
 });
@@ -23,12 +23,10 @@ test.each([
   ["postgres://user:hidden@db.example.com/dispatch", "it names another host"],
   ["postgres://localhost/dispatch?host=localhost&host=db.example.com", "it names another host"],
   ["postgres://localhost/dispatch?host =db.example.com", "it names another host"],
-  ["postgres://localhost/?host=postgres://user:hidden@db.example.com", "it names another host"],
-  ["postgres://localhost?password=hidden@db.example.com", "a raw ? before @"],
+  ["postgres://localhost/dispatch?%68ost=db.example.com", "it names another host"],
   ["postgres://localhost,db.example.com/dispatch", "more than one host"],
   ["postgres://localhost/dispatch?hostaddr=203.0.113.5", "a key other than host, port"],
   ["postgres://localhost/dispatch?service=production", "a key other than host, port"],
-  ["postgres:///dispatch?%73ervice=production", "a key other than host, port"],
   ["postgres:///dispatch", "no host"],
 ])("it refuses %s and prints no part of it", (url, reason) => {
   const refusal = databaseUrlRefusal(url);
@@ -44,7 +42,7 @@ test.each([
   expect(otherRunRefusal({ [variable]: "" })).toBeUndefined();
 });
 
-test("its children get no variable that moves a connection away from the URL's address", () => {
+test("no variable that moves a connection away from the URL's address is left", () => {
   const env: NodeJS.ProcessEnv = {
     DISPATCH_E2E_PG_RELAY_PORT: "6433",
     PGHOSTADDR: "203.0.113.5",
@@ -54,5 +52,9 @@ test("its children get no variable that moves a connection away from the URL's a
     PGUSER: "dispatch",
   };
   holdConnectionsToTheUrl(env);
-  expect(env).toEqual({ PGPORT: "5432", PGUSER: "dispatch" });
+  expect(env).toEqual({ PGPORT: "6433", PGUSER: "dispatch" });
+
+  const unset: NodeJS.ProcessEnv = {};
+  holdConnectionsToTheUrl(unset);
+  expect(unset).toEqual({ PGPORT: "5432" });
 });

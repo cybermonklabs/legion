@@ -108,10 +108,17 @@ export type DatabaseAddress =
 const addressParams = ["host", "port"];
 const otherParams = [
   "application_name",
+  "channel_binding",
+  "client_encoding",
   "connect_timeout",
   "dbname",
+  "options",
   "password",
+  "sslcert",
+  "sslkey",
   "sslmode",
+  "sslrootcert",
+  "target_session_attrs",
   "user",
 ];
 const knownParams = [...addressParams, ...otherParams];

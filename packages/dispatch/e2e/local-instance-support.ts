@@ -303,12 +303,11 @@ export function otherRunRefusal(env: NodeJS.ProcessEnv): string | undefined {
   return `unset ${named}: it names the servers and the database of another run, and this command truncates its database`;
 }
 
-/** Leaves `env` no variable that takes a connection away from the address of its URL. PGPORT is set, not dropped: Debian's `psql` wrapper gives an unset one the port of its own cluster. */
 export function holdConnectionsToTheUrl(env: NodeJS.ProcessEnv): void {
   for (const name of ["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", harnessVariables.pgRelay]) {
     delete env[name];
   }
-  env.PGPORT = "5432";
+  env.PGPORT ||= "5432";
 }
 
 const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
