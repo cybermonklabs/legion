@@ -40,6 +40,15 @@ COUNTED = [
     "TestUpdateIsLinearInTheBlockCount",
 ]
 
+# keep
+# pmdoc_test's cases whose subtests fill its -test.parallel queue. A case in that binary reads
+# until its subtests get slots behind every other case's, so these three run in a part of their own.
+PARALLEL_HEAVY = [
+    "TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument",
+    "TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures",
+    "TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes",
+]
+
 go_library(
     name = "pmdoc",
     srcs = [
@@ -327,7 +336,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + PARALLEL_HEAVY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -407,6 +416,26 @@ go_test_part(
         anchored(CACHE_HEAP),
     ],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_parallel_heavy_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(PARALLEL_HEAVY),
+        "-test.parallel",
+        "4",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:1600",
+    ],
 )
 
 # keep
