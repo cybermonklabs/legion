@@ -332,10 +332,9 @@ func passes(callers ...string) map[string]bool {
 	return answers
 }
 
-func TestTheClausesOverTheSeededCallers(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `
+func seedSessions(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
@@ -357,6 +356,85 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sessions and roles: %v", err)
 	}
+}
+
+func TestAnOwnedRowPassesByItsProjectOrAsPartyClauseOverItsSessionDoes(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	seedSessions(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select key || '-1', key, 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U' from projects;
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, 'spec', 'spec.md', 'doc', created_by from issues;
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select project_key, slug, slug || '.md', 'doc', created_by from issues, unnest(array['notes', 'deleted']) slug;
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		select session, slug, slug || '.md', 'doc', jsonb_build_object('kind', 'session', 'id', session)
+		from unnest(array['ses_priv', 'ses_pub', 'ses_both', 'ses_priv_other', 'ses_pub_carol', 'ses_new_priv', 'ses_new_pub',
+			'ses_new_mixed', 'ses_new_empty', 'ses_new_none', 'ses_neither', 'ses_newbie']) session, unnest(array['plan', 'deleted']) slug;
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) select id, now(), created_by from artifacts where slug = 'deleted';
+	`); err != nil {
+		t.Fatalf("seed the owned rows: %v", err)
+	}
+	query := `select name, session is not null, ` + OwnedRowClause("project", "session", "$1") + `,
+			coalesce(case when project is not null then ` + ProjectClause("project", "$1") + `
+				else ` + PartyClause(`(case when session is not null then array['session:' || session] end)::text[]`, "$1") + ` end, false)
+		from (select 'issue ' || key, project_key, null from issues
+			union all select 'document ' || slug || ' of ' || coalesce(issue_key, project_key, session_id), project_key, session_id from artifacts
+			union all select 'a row whose owner is gone', null, null) as owned(name, project, session)`
+	compare := func(who string, viewer model.Viewer) (files map[bool]int) {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, query, viewerArg(t, viewer))
+		if err != nil {
+			t.Fatalf("read the owned rows as %s: %v", who, err)
+		}
+		files = map[bool]int{}
+		var name string
+		var file, passed, want bool
+		if _, err := pgx.ForEachRow(rows, []any{&name, &file, &passed, &want}, func() error {
+			if passed != want {
+				t.Errorf("OwnedRowClause passes %s for %s: %t, want %t", name, who, passed, want)
+			}
+			if file {
+				files[passed]++
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the owned rows as %s: %v", who, err)
+		}
+		return files
+	}
+	for _, visibility := range []string{"private", "public"} {
+		if _, err := database.Pool.Exec(ctx, `update projects set visibility = $1 where key <> 'PUB'`, visibility); err != nil {
+			t.Fatalf("make the other projects %s: %v", visibility, err)
+		}
+		viewers := map[string]model.Viewer{
+			"the server": *model.ServerViewer, "nobody": {}, "a session alone": {Session: "ses_new_none", AnyPrivate: visibility == "private"},
+		}
+		for _, caller := range seededCallers() {
+			viewer, err := Resolve(ctx, database.Pool, caller.actor)
+			if err != nil {
+				t.Fatalf("resolve %s: %v", caller.name, err)
+			}
+			viewers[caller.name] = viewer
+		}
+		files := map[bool]int{}
+		for who, viewer := range viewers {
+			for passed, count := range compare(who+", the other projects "+visibility, viewer) {
+				files[passed] += count
+			}
+		}
+		if files[true] == 0 || files[false] == 0 {
+			t.Errorf("with the other projects %s, %d files of sessions pass and %d do not, want some of each", visibility, files[true], files[false])
+		}
+	}
+}
+
+func TestTheClausesOverTheSeededCallers(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	seedSessions(t, database)
 	callers := map[string]model.Actor{}
 	for _, caller := range seededCallers() {
 		switch caller.name {

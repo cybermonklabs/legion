@@ -24,10 +24,13 @@ func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
 }
 
+// OwnedRowClause passes a row by its project, or by the session whose conversation holds its file
+// where it has no project. A file has that one session as its only party, so the clause is
+// PartyClause over it in fewer words, which every list that binds it plans.
 func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
-	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
-		else `+PartyClause(file, viewerParam)+` end)`)
+		when (`+sessionExpr+`) is not null then `+SessionClause(sessionExpr, viewerParam)+` and `+SessionContentClause(sessionExpr, viewerParam)+`
+		else `+ViewerFlag(viewerParam, "all")+` or (`+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`) end)`)
 }
 
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
