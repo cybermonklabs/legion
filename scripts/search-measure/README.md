@@ -601,7 +601,6 @@ It needs a seed binary that has `--plan`, which the tool commit has.
 The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump each of the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
-A round trip's `seed_commit` must be `legion-envoy-v42.0.0` or later: an older seed creates no `artifact_version_forms`, so the `pg_dump` of that table fails.
 The following options apply only inside a seeded source's `round_trip` object:
 
 - `"prepare_vectors": true` serves the first build on the seed until coverage is current, then stops it before dumping.

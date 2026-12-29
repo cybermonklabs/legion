@@ -131,10 +131,7 @@ def main():
 
 
 def resolve(cases, dsn):
-    """Every case's query, read from the fixture and checked against its hash.
-
-    It reads only the versions the cases name: one version whose text cannot be rebuilt fails
-    the whole statement."""
+    """Every case's query, read from the fixture and checked against its hash."""
     documents = {}
     wanted_documents = sorted({
         (case["source"]["artifact_id"], int(case["source"]["version"]))

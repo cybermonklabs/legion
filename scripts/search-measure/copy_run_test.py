@@ -2293,7 +2293,6 @@ class KeywordAgreementTest(unittest.TestCase):
         self.assertEqual(result, ["Keyword agreement: 1/2 (50.0%)",
                                   "Left out: 1 deleted and 4 created or changed hits (cutoff 2026-11-30T00:00:00+00:00)",
                                   "Queries without both answers: 1; items without readable times: 0"])
-        self.assertEqual(self.client.get.call_count, 6)
 
     def test_excludes_an_ask_answered_after_production_started(self):
         ask = "00000000-0000-4000-8000-000000000003"

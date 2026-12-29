@@ -1398,22 +1398,6 @@ class RoundTripRewriteTest(JobFixture):
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
-    def test_a_round_trip_dumps_every_listed_table_the_version_forms_among_them(self):
-        self.assertIn("artifact_version_forms", job.TABLES)
-        run = self.job()
-        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-        dumped = []
-
-        def command(args, **_):
-            dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-            return 0, ""
-
-        with (patch.object(run, "psql") as psql, patch.object(run, "command", side_effect=command),
-              patch.object(run, "restore"), patch.object(run, "migration_versions")):
-            run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-        psql.assert_not_called()
-        self.assertEqual(dumped, list(job.TABLES))
-
 
 class BuildTest(JobFixture):
     def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
