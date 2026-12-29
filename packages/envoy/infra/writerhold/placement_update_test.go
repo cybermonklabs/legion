@@ -71,11 +71,13 @@ func (h *heldStack) updateHold(deleted ...string) (string, nats.JetStreamContext
 // JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `streams
 // update` send its run again (RetryPlacement), and the update in its hold is done once placement is
 // possible again: for ENVOY_NOTIFICATIONS, which update makes by a start's rules (streamset.Ensure),
-// and for the topology table's first stream, which update makes by the topology service's rules
-// (internal/topology.Apply), whose refusal is that package's own API error. Each row's stream,
-// which the seed made, is deleted inside the hold, as a lost stream would be. The refusal is the
-// real server's, planted on one member by a config reload with the server tag "!jetstream"
-// (jsExcludePlacement), which takes the member out of placement; a three-copy create of the row's
+// and for the topology table's first stream the hold's step 1 reads too (streamset.HoldStreams),
+// which update makes by the topology service's rules (internal/topology.Apply), whose refusal is
+// that package's own API error, and which the postcheck passes only as a stream update says it
+// made. Each row's stream, which the seed made, is deleted inside the hold, as a lost stream would
+// be. The refusal is the real server's, planted on one member by a config reload with the server
+// tag "!jetstream" (jsExcludePlacement), which takes the member out of placement; a three-copy
+// create of the row's
 // stream as the operator, refused with that code, shows the plant took before the command runs,
 // and one placed before the plant took is deleted again. When the command prints its first retry,
 // the tag is lifted by another reload, and the update must then make the stream and be done. The
@@ -90,15 +92,18 @@ func (h *heldStack) updateHold(deleted ...string) (string, nats.JetStreamContext
 func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
 	declared := streamset.Declared(streamset.Settings{Replicas: 3})
 	require.Equal(t, bus.Stream, declared[0].Name)
-	firstRow := slices.IndexFunc(declared, func(stream streamset.Stream) bool { return stream.Row != nil })
-	require.NotEqual(t, -1, firstRow, "the declared set holds no stream of the topology table")
+	held := streamset.HoldStreams()
+	heldRow := slices.IndexFunc(declared, func(stream streamset.Stream) bool {
+		return stream.Row != nil && slices.Contains(held, stream.Name)
+	})
+	require.NotEqual(t, -1, heldRow, "the hold reads no stream of the topology table")
 	for _, row := range []struct {
 		name    string
 		stream  streamset.Stream
 		deleted []string
 	}{
 		{"the notification stream", declared[0], []string{bus.Stream}},
-		{"a stream of the topology table", declared[firstRow], []string{declared[firstRow].Name}},
+		{"a stream of the topology table", declared[heldRow], []string{declared[heldRow].Name}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := newHeldStack(t)

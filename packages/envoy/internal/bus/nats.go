@@ -739,6 +739,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	if err != nil {
 		return err
 	}
+	c.keepOperatorMade(nc)
 	if ensure {
 		c.mu.Lock()
 		c.installing = nc
@@ -780,13 +781,13 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	ctx = c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
+	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
 	var subjects []string
 	var err error
 	if c.operatorMade {
-		subjects, err = readOperatorMadeStream(ctx, c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+		subjects, err = readOperatorMadeStream(ensureCtx, c.log(), js, at)
 	} else {
-		subjects, err = ensureStreamWithConfig(ctx, c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+		subjects, err = ensureStreamWithConfig(ensureCtx, c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
 	}
 	if err != nil {
 		return err
@@ -1218,7 +1219,13 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 
 func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription, error) {
 	if !c.awaitingFirstConnection() {
-		if err := c.ensureConn(); err != nil {
+		ctx, cancel := c.untilStopped()
+		err := c.ensureConnWithContext(ctx)
+		cancel()
+		if c.stopped() {
+			return nil, errStopped
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1747,10 +1754,6 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 	return delivering
 }
 
-func (c *Client) ensureConn() error {
-	return c.ensureConnWithContext(context.Background())
-}
-
 const reconnectRecheck = time.Second
 
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
@@ -1806,6 +1809,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
+		c.keepOperatorMade(nc)
 		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
 
 		c.mu.Lock()

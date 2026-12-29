@@ -14,6 +14,7 @@ go_library(
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
+        "consumed.go",
         "consumer_creates.go",
         "consumer_saves.go",
         "consumerstate.go",
@@ -190,6 +191,7 @@ go_test(
     size = "small",
     srcs = [
         "callout_image_test.go",
+        "consumed_test.go",
         "duplicate_window_test.go",
         "header_block_test.go",
         "images_announce_test.go",

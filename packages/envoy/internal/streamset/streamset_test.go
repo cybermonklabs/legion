@@ -82,17 +82,24 @@ func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {
 	}
 }
 
-// Every row of the topology table is declared under its own name, the intake's body store among
-// them: an object store, declared as its OBJ_ stream with the configuration the table gives it
+// Every row of the topology table is declared under its own name, once and as its row, a listener's
+// bucket the table declares too among them, and so is the intake's body store: an object store,
+// declared as its OBJ_ stream with the configuration the table gives it
 // (topology.Store.Config) at the deployment's copies, protected, with no bucket. It fails when
-// Declared drops a row, or reads an object store's row as a bucket's, which panics.
+// Declared drops a row, declares a bucket of the table a second time without its row, or reads an
+// object store's row as a bucket's, which panics.
 func TestDeclaredHoldsEveryTopologyRowTheObjectStoreAmongThem(t *testing.T) {
 	t.Parallel()
 	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	named := map[string]int{}
+	for _, stream := range declared {
+		named[stream.Name]++
+	}
 	for _, row := range topology.Declared() {
 		stream, ok := streamset.Find(declared, row.Name())
 		require.True(t, ok, "the topology row %s is not declared", row.Name())
 		require.NotNil(t, stream.Row, "%s is declared without its topology row", row.Name())
+		require.Equal(t, 1, named[row.Name()], "%s is declared more than once", row.Name())
 	}
 	bodies, ok := streamset.Find(declared, "OBJ_"+topology.IntakeBodiesBucket)
 	require.True(t, ok, "the intake's body store is not declared")

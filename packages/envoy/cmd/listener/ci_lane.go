@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,7 +24,7 @@ const ciLaneStartPause = time.Second
 
 func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, guard time.Duration, logger *logging.Logger) error {
 	if operatorMade {
-		conn = operatorMadeStreams{conn}
+		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}
 	}
 	var row topology.Store
 	for _, store := range topology.Declared() {
@@ -60,6 +61,10 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 			for _, difference := range differences {
 				logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
 			}
+			var notMade *bus.StoreNotMadeError
+			if errors.As(err, &notMade) {
+				return notMade
+			}
 			return err
 		}
 		var lost *reconcile.UnansweredCreate
@@ -76,21 +81,30 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 	}
 }
 
-// streamCreatePrefix is the subject prefix of a JetStream stream create.
-const streamCreatePrefix = "$JS.API.STREAM.CREATE."
+const (
+	streamCreatePrefix = "$JS.API.STREAM.CREATE."
+	streamInfoPrefix   = "$JS.API.STREAM.INFO."
+)
 
-// operatorMadeStreams is the requester of a start whose streams the operator makes
-// (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
-// before sending it with an error wrapping bus.ErrStreamNotMade. The auth service answers such a
-// listener with no stream create (natsgrant.ForCallout), so a create sent would be denied; this
-// names the stream and the operator's command instead.
-type operatorMadeStreams struct{ reconcile.Requester }
+type operatorMadeStreams struct {
+	reconcile.Requester
+	readAnswers map[string]error
+}
 
-func (o operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+func (o *operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
-		return nil, fmt.Errorf("%s is missing, and %s=1 makes no stream: %w", stream, bus.StreamsOperatorMadeEnvVar, bus.ErrStreamNotMade)
+		return nil, bus.MissingStore(stream, true, true, o.readAnswers[stream])
 	}
-	return o.Requester.RequestWithContext(ctx, subject, data)
+	msg, err := o.Requester.RequestWithContext(ctx, subject, data)
+	if stream, ok := strings.CutPrefix(subject, streamInfoPrefix); ok && err == nil {
+		var answer struct {
+			Error *reconcile.APIError `json:"error"`
+		}
+		if json.Unmarshal(msg.Data, &answer) == nil && answer.Error != nil {
+			o.readAnswers[stream] = answer.Error
+		}
+	}
+	return msg, err
 }
 
 func ciLaneStartRefused(err error) bool {

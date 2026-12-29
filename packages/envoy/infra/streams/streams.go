@@ -287,14 +287,18 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 }
 
 // applyRow applies row, a store of the topology table, on conn by the topology service's own rules
-// (reconcile.Apply), with no consumer, and adds to report each change Apply made, then each error
-// Apply joined (reconcile.Errors) as Report.stop reads it. It reports whether update goes on past
-// the row.
+// (reconcile.Apply), with no consumer, and adds to report each change Apply made, a stream it made
+// as Made, then each error Apply joined (reconcile.Errors) as Report.stop reads it. It reports
+// whether update goes on past the row.
 func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) bool {
 	row.Consumers = nil
 	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row})
 	for _, change := range changes {
-		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: change.String()})
+		what := change.String()
+		if change == (reconcile.Change{Stream: row.Name()}) {
+			what = Made
+		}
+		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: what})
 	}
 	for _, failure := range reconcile.Errors(err) {
 		report.stop(row.Name(), failure, nil)

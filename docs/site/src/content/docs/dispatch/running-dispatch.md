@@ -58,29 +58,29 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 handed each server's host name unresolved.
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
-Before starting Dispatch on a new bus without operator-made mode, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
 Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
 If the stream exists, Dispatch starts.
-If NATS confirms it is missing, Dispatch exits with an error before binding a port.
+If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
-These startup and read rules apply in operator-made mode too.
+These startup and read rules hold whatever `ENVOY_STREAMS_OPERATOR_MADE` says.
 
 Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), it creates the bucket or raises its replica count when the first connected sweep opens it, not during boot.
 Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
 
-With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch opens the existing redelivery bucket without creating it or raising its replicas.
-Provision the notification stream and the redelivery bucket first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
-Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
-Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
-The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.
-The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams`.
-
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch makes no stream or bucket: it opens the existing redelivery bucket without creating it or raising its replicas.
+The topology Job (`envoy-infra topology apply`) makes that bucket from its table, and the hub's session listener makes the notification stream at its start.
 A missing redelivery bucket does not end Dispatch's boot.
 It fails the sweep's open, and the next sweep tries again.
-The error names the bucket's stream and `envoy-infra streams update`; Dispatch creates nothing while it waits.
+The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
+
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant, the topology Job's and the session listener's among them.
+From then on the held operator's `envoy-infra streams update` makes both stores, whichever step an error names.
+The operator procedures and deployment order are in `packages/envoy/infra/docs/writer-hold.md`, under `envoy-infra streams`.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -133,10 +133,16 @@ that admits a person is Dispatch's own.
 Either way, Dispatch keeps the issuer's refresh token, sealed, and confirms the person with it at
 least hourly: the first request after the hour refreshes the sign-in and applies the same rule to
 the refreshed ID token. A person the rule no longer admits loses every browser session, and so
-does anyone whose refresh token the issuer refuses as expired or revoked. A refresh the issuer
+does anyone whose refresh token the issuer refuses as expired or revoked, unless they have signed
+in again since. A refresh the issuer
 does not answer, as in an outage at the issuer, signs nobody out: that request is refused with
 `503 SIGNIN_UNAVAILABLE`, and the person's first request after the issuer answers again refreshes
 and goes through. Logout ends Dispatch's session only, not the issuer's.
+
+If the pool's app client rotates refresh tokens, give the rotation a grace period
+(`RetryGracePeriodSeconds`). Two Dispatch processes can refresh one sign-in at the same moment,
+and without a grace period the issuer refuses the token of the second one, which can sign the
+person out.
 
 Dispatch does not need the issuer to start. It reads the issuer's settings in the background,
 retrying until the issuer answers, and until then a sign-in answers `503 SIGNIN_UNAVAILABLE` while

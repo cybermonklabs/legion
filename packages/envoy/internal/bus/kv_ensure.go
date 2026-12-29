@@ -50,25 +50,21 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"
 	create := stream + " create"
-	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads.createsMissing = mode != openOnly
+	js = reads
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
 		return kv, namedRequest(lookup, err)
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
-	// A start beside the auth service makes and raises no bucket: the operator made it, at the
-	// deployment's copies (StreamsOperatorMadeEnvVar). A missing copied bucket is ErrBucketMissing
-	// there as everywhere, read first: `envoy-infra buckets` makes it, never `envoy-infra streams
-	// update`, and a listener's start waits for it again on that error alone (cmd/listener's
-	// openExisting), holding at its gates.
-	operatorMade := owner != nil && owner.operatorMade
+	_, operatorMade := operatorMadeOn(conn)
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		err = streamNotMade(stream, err)
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
@@ -139,7 +135,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	if err != nil {
 		return KeyValue{}, err
 	}
-	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain)
+	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain, mode)
 	if err == nil && created && (config.Replicas > 1 || createdElsewhere) {
 		err = awaitStreamLeader(ctx, logger, js, afterCreate, stream)
 	}
@@ -226,8 +222,23 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if maxAge <= 0 {
 		return 0, nil
 	}
+	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge)
+}
+
+// ClearKeyValueMaxAge sets the existing bucket's stream to no maximum age when it carries one, on
+// SetKeyValueMaxAge's path: the update writes back the stream's deployed configuration with only
+// its MaxAge changed, its read and its update wait and end as SetKeyValueMaxAge's do, and its error
+// names the bucket's stream the same way, `set KV_envoy_merge_state max age: ...`. On the
+// connection of a client with StreamsOperatorMadeEnvVar set it writes nothing, and the bucket keeps
+// the age its maker gave it.
+func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) error {
+	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0)
+	return err
+}
+
+func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
-	operatorMade := owner != nil && owner.operatorMade
+	_, operatorMade := operatorMadeOn(conn)
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -240,8 +251,6 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
 	if info.Config.MaxAge == maxAge || operatorMade {
-		// Beside the auth service the bucket's age is the operator's, set at deploy time from the
-		// same setting (envoy-infra streams update), and this answers the age it carries.
 		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

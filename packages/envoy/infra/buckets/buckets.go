@@ -101,10 +101,13 @@ var backupWorkflows = map[string]holdrecord.Workflow{
 	"restore":  holdrecord.WorkflowBucketsRestore,
 }
 
-func remoteAllowed(env func(string) (string, bool)) func(string) (string, bool) {
+func operatorEnvironment(env func(string) (string, bool)) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == bus.AllowRemoteEnvVar {
+		switch name {
+		case bus.AllowRemoteEnvVar:
 			return "1", true
+		case bus.StreamsOperatorMadeEnvVar:
+			return "", false
 		}
 		return env(name)
 	}
@@ -201,7 +204,7 @@ func command(ctx context.Context, w waits, env func(string) (string, bool), args
 		return 1
 	}
 	if o.action == "create" {
-		return createCommand(ctx, w.clock, remoteAllowed(env), stdout, stderr, o, createOptions)
+		return createCommand(ctx, w.clock, operatorEnvironment(env), stdout, stderr, o, createOptions)
 	}
 	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, w, o, stdout, deps))
 }

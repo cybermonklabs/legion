@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -123,9 +124,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
 		}
-		// The publisher's start check still refuses a confirmed missing notification stream.
-		// The sweep opens the redelivery bucket read-only and names the operator's command
-		// when it is missing. Neither path creates a stream.
 		_, url := testnats.Start(t)
 		writes := testnats.WatchStreamWrites(t, url)
 		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
@@ -135,12 +133,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatal(err)
 		}
 		t.Cleanup(client.Close)
-		if got := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
+		if got, _ := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
 		}
 		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
-		if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), "KV_"+bus.WebhookRedeliveryBucket) || !strings.Contains(err.Error(), "envoy-infra streams update") {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want it to name the bucket and envoy-infra streams update", err)
+		var notMade *bus.StoreNotMadeError
+		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+bus.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == bus.RepairBucketsCreate {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *bus.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
 		}
 		for _, stream := range []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket} {
 			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
@@ -152,10 +151,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		fixture := connectSettingsBus(t, url)
 		bustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
-			Bucket: bus.WebhookRedeliveryBucket, TTL: bus.WebhookRedeliveryRetention,
+			Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
 			Storage: natsgo.FileStorage, Replicas: 1,
 		})
-		writes.Take(t) // The fixture, not Dispatch, provisioned these streams.
+		writes.Take(t)
 		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
 		}

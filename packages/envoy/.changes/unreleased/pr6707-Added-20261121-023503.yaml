@@ -6,15 +6,10 @@ body: |-
   session and every service but the operator without a stream create, update, delete or restore
   (`natsgrant.ForCallout`), and, once a hub's `streamsOperatorMade` input is true,
   `core.Authorization` renders every static user beside its callout the same way. A
-  wider entry such as `$JS.API.>` stays, with a `deny` of each of those calls. A program started
-  with `ENVOY_STREAMS_OPERATOR_MADE=1` reads its streams
-  and buckets and makes, raises or reconciles none. It runs no keeper and leaves the session bucket's
-  age as it is. A missing stream is named, with `envoy-infra streams update`: a listener's start
-  stops there; Dispatch's bounded start check refuses a confirmed missing `ENVOY_NOTIFICATIONS`
-  before Dispatch binds a port; each webhook sweep fails its open when the redelivery bucket is
-  missing, and the next sweep tries again. The CI backfill's Job (`ci-backfill-job.jq`) takes the
-  variable from the app's Deployment. `0` or unset keeps today's
-  behaviour, and any other value refuses startup. The new `envoy-infra streams check` reads every
+  wider entry such as `$JS.API.>` stays, with a `deny` of each of those calls. Every program of the
+  hub, its session listener among them, then starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and
+  `envoy-infra streams update` makes each missing store but a copied bucket, whichever step a
+  program's error names. The new `envoy-infra streams check` reads every
   declared stream and writes nothing. Its package also holds `Update`, which makes each missing
   protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by
   a start's own rules; a missing copied bucket it reports, naming `envoy-infra buckets create`,

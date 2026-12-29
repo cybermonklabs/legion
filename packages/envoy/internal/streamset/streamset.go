@@ -1,6 +1,6 @@
 // Package streamset is the set of JetStream streams Envoy declares, each with the build's fixed
 // configuration: the names come from the code's own name functions (bus.Stream,
-// bus.ListenerBuckets, bus.WebhookRedeliveryBucket, natsgrant.HoldBarrierStream) and the public
+// bus.ListenerBuckets, natsgrant.HoldBarrierStream) and the public
 // topology table (topology.Declared), never from a list of this package's own, and each
 // configuration is the one the program or table that owns the stream gives it outside the auth
 // service. Beside the auth service no program but the operator makes or changes a stream
@@ -57,7 +57,7 @@ type Stream struct {
 	Name string
 	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
 	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
-	// leaves out the topology table's stores and the hold's barrier.
+	// leaves out the hold's barrier and most of the topology table's stores.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
@@ -80,23 +80,27 @@ type Stream struct {
 	Row *topology.Store
 }
 
-// Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order, the webhook redelivery bucket, each row of the topology table
-// (topology.Declared), in the table's order, and the hold's barrier. A table row is a stream, a
-// bucket's KV_ stream or an object store's OBJ_ stream (the intake's body store), named and
-// configured as the table gives it (topology.Store.Name and Config); it keeps the table's settings
-// at the deployment's copies, as every other stream does, so the held operator's streams update
-// makes it once the topology service can make no stream. The private-projects bucket is such a row
-// (topology.PrivateProjectsBucket): Dispatch writes its keys and makes no bucket.
+// Declared is the declared set under s, each stream once, in a fixed order: ENVOY_NOTIFICATIONS,
+// each bucket of bus.ListenerBuckets the topology table does not declare, in its order, each row of
+// the topology table (topology.Declared), in the table's order, and the hold's barrier. A table row
+// is a stream, a bucket's KV_ stream or an object store's OBJ_ stream (the intake's body store),
+// named and configured as the table gives it (topology.Store.Name and Config); it keeps the table's
+// settings at the deployment's copies, as every other stream does, so the held operator's streams
+// update makes it once the topology service can make no stream. The private-projects bucket is such
+// a row (topology.PrivateProjectsBucket): Dispatch writes its keys and makes no bucket.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes, s.NotificationsAllowMsgTTL)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
 	copied := bus.CopiedBuckets()
-	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket}) {
+	rows := topology.Declared()
+	for _, name := range bus.ListenerBuckets() {
+		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == "KV_"+name }) {
+			continue
+		}
 		bucket := BucketConfig(name, s)
 		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
-	for _, row := range topology.Declared() {
+	for _, row := range rows {
 		switch {
 		case row.Stream != nil:
 			row.Stream.Replicas = s.replicas()
@@ -141,11 +145,9 @@ func HoldStreams() []string {
 // the operator makes it with: a copied bucket's is the one it is created with
 // (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
 // deployment's age, the known-session store and the CI state), and then the Legion agent registry
-// with one entry of history (internal/legionagents), the merge-state records with no age
-// (internal/mergestate), the spent proofs (cmd/listener/brokerauth.go) and Dispatch's webhook
-// redelivery state (internal/dispatch/redeliver, at bus.WebhookRedeliveryRetention). Every one is
-// on file at the deployment's copies. A bucket it does not know, a bucket of the topology table
-// among them, is nil.
+// with one entry of history (internal/legionagents) and the spent proofs
+// (cmd/listener/brokerauth.go). Every one is on file at the deployment's copies. A bucket it does
+// not know, a bucket of the topology table among them, is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
 		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
@@ -157,11 +159,8 @@ func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	switch bucket {
 	case bus.LegionAgentBucket:
 		cfg.History = 1
-	case bus.MergeStateBucket:
 	case bus.DPoPProofBucket:
 		cfg.TTL = ciphertoken.SpentProofRetention
-	case bus.WebhookRedeliveryBucket:
-		cfg.TTL = bus.WebhookRedeliveryRetention
 	default:
 		return nil
 	}

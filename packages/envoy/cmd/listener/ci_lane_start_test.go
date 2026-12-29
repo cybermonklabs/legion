@@ -139,7 +139,6 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	}
 }
 
-// creates counts the stream creates that reach the hub through it.
 type creates struct {
 	reconcile.Requester
 	sent atomic.Int32
@@ -153,17 +152,23 @@ func (c *creates) RequestWithContext(ctx context.Context, subject string, data [
 }
 
 // A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
-// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with bus.ErrStreamNotMade,
-// naming the stream and envoy-infra streams update, and once the operator has made the stream it
-// starts on it.
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with the
+// *bus.StoreNotMadeError of the stream itself, which names its maker's repair, the topology Job
+// that applies its row, followed by the hub's "not found" answer to the start's read of the
+// stream; once the stream exists it starts on it.
 func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	sent := &creates{Requester: hub.conn}
 	began := time.Now()
 	err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test"))
-	if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), ciLaneStreamName) || !strings.Contains(err.Error(), "envoy-infra streams update") {
-		t.Fatalf("the operator-made start on a hub with no %s = %v, want bus.ErrStreamNotMade naming the stream and envoy-infra streams update", ciLaneStreamName, err)
+	var notMade *bus.StoreNotMadeError
+	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
+	}
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	if err.Error() != want {
+		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
 	}
 	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {
 		t.Fatalf("the operator-made start sent %d stream creates over %s, want none and an end at once", got, time.Since(began))
@@ -174,7 +179,7 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	testnats.CreateStreamOn(t, hub.conn, ciEventsRow(t).Config())
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
 	if err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test")); err != nil {
-		t.Fatalf("the operator-made start on the stream the operator made = %v, want it to start", err)
+		t.Fatalf("the operator-made start on the stream the hub holds = %v, want it to start", err)
 	}
 	if got := sent.sent.Load(); got != 0 {
 		t.Fatalf("the operator-made start sent %d stream creates, want none", got)

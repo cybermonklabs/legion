@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func TestMain(m *testing.M) { testnats.Main(m) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 // hubConfig is the authorization of a test hub: an admin, every connection with no credential,
 // and one user, subject, held to grant.

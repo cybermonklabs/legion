@@ -903,9 +903,9 @@ func streamsRefusal(r streams.Report, err error) error {
 // made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
 // streamset.HoldStreams that update makes or changes, or that the census updates back, is not the
 // postcheck's, since step 1 reads only those: ENVOY_MEASURE (streamset.MeasureStream), which the
-// hold does not protect, and each other stream of the topology table. Under a hold only the
-// operator writes, and those changes alter a stream's configuration and store no message, so none
-// of them holds an application write the hold must account for.
+// hold does not protect, and each other stream of the topology table outside that list. Under a
+// hold only the operator writes, and those changes alter a stream's configuration and store no
+// message, so none of them holds an application write the hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
 	protected := streamset.HoldStreams()
 	changes := map[string]Change{}
