@@ -54,6 +54,15 @@ func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *
 	return d
 }
 
+// senders is the sessions that send e. Those of a write are registered: Dispatch's answer to one names
+// the session to the listener, which refuses one that it does not know.
+func (d *mixDrawer) senders(e *mixEntry) []string {
+	if e.Kind == kindWrite {
+		return d.s.registeredIDs(d.ids)
+	}
+	return d.ids
+}
+
 func (s *mixSetup) drawn(e *mixEntry) bool {
 	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
 }
@@ -116,8 +125,8 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			req.credential = e.sessionCredential(r.Float64())
 		}
 		req.reader = "agent"
-		if len(d.ids) > 0 {
-			req.reader = d.ids[r.IntN(len(d.ids))]
+		if ids := d.senders(e); len(ids) > 0 {
+			req.reader = ids[r.IntN(len(ids))]
 		}
 	}
 	var b strings.Builder
@@ -194,8 +203,8 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		case resolveNumber:
 			value = cmp.Or(src, "1")
 		case resolveSession:
-			if len(d.ids) > 0 {
-				value = d.ids[r.IntN(len(d.ids))]
+			if ids := d.s.registeredIDs(d.ids); len(ids) > 0 {
+				value = ids[r.IntN(len(ids))]
 			}
 		}
 		b.WriteString(url.PathEscape(value))

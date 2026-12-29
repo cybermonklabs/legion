@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -372,5 +373,72 @@ func TestKeptLinesReadsEachLogOnceHoldingNoneOfItsLines(t *testing.T) {
 	}
 	if len(reads.heapsEnd) != 1 {
 		t.Errorf("the log was read to its end %d times, want once", len(reads.heapsEnd))
+	}
+}
+
+// The log's last 15 minutes hold requests alone, so a reader without their counts would find that it ends early.
+func TestTheSwapsReadersFindInItsLogWhatTheWholeLogHolds(t *testing.T) {
+	t.Parallel()
+	from, kill, to := keptT0.Add(3*time.Hour), keptT0.Add(3*time.Hour+20*time.Minute), keptT0.Add(5*time.Hour)
+	lines := []string{"time=" + from.Add(time.Second).Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: starting the index upkeep"`}
+	requests, near := 0, 0
+	for d := time.Minute; d < 20*time.Minute; d += 3 * time.Second {
+		line := requestLineAt(from.Add(d), "POST", "/api/v1/issues", 201, 84)
+		if requests%50 < 2 {
+			line += " near_copy_step=checked near_copy_ms=12"
+			near++
+		}
+		if requests%2 == 1 {
+			line = jsonForm(t, line)
+		}
+		lines = append(lines, line)
+		requests++
+		if d == 5*time.Minute {
+			lines = append(lines, "time="+from.Add(d).Format(time.RFC3339Nano)+` level=INFO msg="dispatch: index upkeep started" table=public.meaning_vectors_p_a statement=rebuild index=public.a_hnsw`)
+		}
+	}
+	whole, swap := t.TempDir(), t.TempDir()
+	writeKeptLog(t, whole, "swap-dispatch-a1.log", lines...)
+	cmd := exec.Command("bash", "-c", `source cluster/cluster.sh && awk "$SWAP_LOG_LINES"`)
+	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+	log, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("cluster.sh's swap log: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(swap, "swap-dispatch-a1.log"), log, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(log), "/api/v1/issues"); got != near || near == 0 {
+		t.Fatalf("the swap's log holds %d of the %d requests, want the %d near-copy ones alone", got, requests, near)
+	}
+
+	periods := []keptPeriod{{Name: keptSwapPeriod, From: from, To: to, Logs: swapLogPrefix, Ends: keptPlannedStop, Pods: []keptPod{{Pod: "dispatch-a1", StartedAt: &from, StoppedAt: &kill}}}}
+	want, wantKept := runKeptLines(t, whole, periods)
+	if len(want.Pods) != 1 || !want.Pods[0].Covers || want.Pods[0].RequestLines != requests || want.Lines != near {
+		t.Fatalf("the whole log gives %+v, want the pod covered to its kill with its %d requests", want, requests)
+	}
+	got, gotKept := runKeptLines(t, swap, periods)
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotKept, wantKept) {
+		t.Errorf("kept-lines reads from the swap's log\n%+v\nand from the whole one\n%+v", got, want)
+	}
+	upkeep, err := summarizeUpkeep([]string{filepath.Join(swap, "swap-dispatch-a1.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(upkeep.LoopStartedPods) != 1 || len(upkeep.Started) != 1 {
+		t.Errorf("upkeep-lines reads from the swap's log %+v, want the loop's start and the statement started", upkeep)
+	}
+}
+
+func TestKeptLinesReadsASwapsLogWhoseLastCountIsCutShort(t *testing.T) {
+	t.Parallel()
+	dir, from, to := t.TempDir(), keptT0, keptT0.Add(time.Minute)
+	count := func(d time.Duration, n string) string {
+		return "time=" + keptAt(d) + ` level=INFO msg="loadtest: request lines left out" count=` + n
+	}
+	writeKeptLog(t, dir, "swap-dispatch-a1.log", count(10*time.Second, "7"), count(20*time.Second, "5"), count(30*time.Second, ""))
+	got, _ := runKeptLines(t, dir, []keptPeriod{{Name: keptSwapPeriod, From: from, To: to, Logs: swapLogPrefix, Pods: []keptPod{{Pod: "dispatch-a1", StartedAt: &from}}}})
+	if len(got.Pods) != 1 || got.Pods[0].RequestLines != 12 {
+		t.Errorf("the swap's log gives %+v, want the 12 requests of its whole counts", got.Pods)
 	}
 }
