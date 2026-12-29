@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
 import {
+  afterAddress,
   createRequest,
   drawnItems,
   kindsTyped,
@@ -64,6 +65,51 @@ test("each kind goes to its own create route, under the node it was written unde
   expect(createRequest(KEY, line({ key: "line:e", kind: "check", text: "A check." }), under)).toBe(
     undefined
   );
+});
+
+test("a create names the node right above its place, or its parent for the first place, and stays there after a reload", () => {
+  const tree = smallTree();
+  const under = `dispatch://${KEY}/comment/${IDS.post}`;
+  const question = `dispatch://${KEY}/ask/${IDS.q1}`;
+  const first = line({ key: "line:first", parent: POST });
+  expect(afterAddress(KEY, first, under, tree, [first])).toBe(under);
+  const afterRow = line({ after: Q1, key: "line:after-row", parent: POST });
+  expect(afterAddress(KEY, afterRow, under, tree, [afterRow])).toBe(question);
+  const afterAnswer = line({ after: answerRowId(Q1), key: "line:after-answer", parent: Q1 });
+  expect(afterAddress(KEY, afterAnswer, question, tree, [afterAnswer])).toBe(question);
+  const saved = line({
+    after: Q1,
+    key: "line:saved",
+    parent: POST,
+    stored: { id: "c-new", kind: "comment" },
+  });
+  const unsaved = line({ after: "line:saved", key: "line:unsaved", parent: POST });
+  const third = line({ after: "line:unsaved", key: "line:third", parent: POST });
+  const all = [saved, unsaved, third];
+  expect(afterAddress(KEY, third, under, tree, all)).toBe(`dispatch://${KEY}/comment/c-new`);
+  const waiting = line({ after: Q1, key: "line:saved", parent: POST });
+  expect(afterAddress(KEY, third, under, tree, [waiting, unsaved, third])).toBe(question);
+  expect(afterAddress(KEY, third, under, tree, [third])).toBe(undefined);
+  expect(afterAddress(KEY, afterRow, under, assembleTree([]), [afterRow])).toBe(undefined);
+  const placed = createRequest(KEY, line({ key: "line:p", text: "A post." }), under, question);
+  expect(placed?.body).toEqual({ after: question, body: "A post.", under });
+  const rule = createRequest(
+    KEY,
+    line({ key: "line:r", kind: "requirement", text: "A rule." }),
+    question,
+    `dispatch://requirement/${IDS.r1}`
+  );
+  expect(rule?.body).toEqual({
+    ops: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        kind: "requirement",
+        op: "create",
+        text: "A rule.",
+        under: question,
+      },
+    ],
+  });
 });
 
 test("the under address of a row names its node: the issue at the top, an item by its issue, a node by itself", () => {

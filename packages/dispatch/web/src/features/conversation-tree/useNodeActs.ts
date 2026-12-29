@@ -4,14 +4,9 @@ import { type RefObject, useCallback, useState } from "react";
 import { ApiError, apiErrorMessage } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
 import {
-  type AssembledTree,
-  checksServingOnly,
-  type KeptRow,
-  keptRowOf,
-  type TreeRow,
-} from "./assemble";
-import {
+  type ConversationNode,
   type ConversationPage,
   conversationTreeKey,
   NODE_CHANGED,
@@ -53,7 +48,6 @@ interface Press {
 }
 
 export interface NodeActs {
-  readonly kept: ReadonlyMap<string, KeptRow>;
   readonly notes: ReadonlyMap<string, string>;
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
@@ -61,16 +55,15 @@ export interface NodeActs {
   reject(row: TreeRow): void;
   save(session: EditSession, text: string): void;
   undo(): void;
-  forgetKept(ids: readonly string[]): void;
 }
 
-function applyAnswer(
+type NodePatch = (node: ConversationNode) => ConversationNode;
+
+function patchRead(
   client: QueryClient,
   issueKey: string,
-  results: readonly NodeOperationResult[],
-  texts: ReadonlyMap<string, string>
+  patches: ReadonlyMap<string, NodePatch>
 ): void {
-  const byAddress = new Map(results.map((result) => [result.address, result]));
   client.setQueryData<InfiniteData<ConversationPage, string | null>>(
     conversationTreeKey(issueKey),
     (data) =>
@@ -80,20 +73,38 @@ function applyAnswer(
             ...data,
             pages: data.pages.map((page) => ({
               ...page,
-              nodes: page.nodes.map((node) => {
-                const address = nodeAddress(node);
-                const result = byAddress.get(address);
-                if (result === undefined) return node;
-                const text = texts.get(address);
-                return {
-                  ...node,
-                  revision: result.revision,
-                  state: result.state,
-                  ...(text === undefined ? {} : { text, text_tree: undefined }),
-                };
-              }),
+              nodes: page.nodes.map((node) => patches.get(nodeAddress(node))?.(node) ?? node),
             })),
           }
+  );
+}
+
+function applyAnswer(
+  client: QueryClient,
+  issueKey: string,
+  results: readonly NodeOperationResult[],
+  texts: ReadonlyMap<string, string>
+): void {
+  patchRead(
+    client,
+    issueKey,
+    new Map(
+      results.map((result) => {
+        const text = texts.get(result.address);
+        const patch: NodePatch = (node) => ({
+          ...node,
+          revision: result.revision,
+          state:
+            result.state === "gone"
+              ? isRemoved(node.state)
+                ? node.state
+                : "rejected"
+              : result.state,
+          ...(text === undefined ? {} : { text, text_tree: undefined }),
+        });
+        return [result.address, patch];
+      })
+    )
   );
 }
 
@@ -115,7 +126,6 @@ export function useNodeActs({
   readonly treeNow: RefObject<AssembledTree>;
 }): NodeActs {
   const client = useQueryClient();
-  const [kept, setKept] = useState<ReadonlyMap<string, KeptRow>>(() => new Map());
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [undoSteps, setUndoSteps] = useState<readonly UndoStep[]>([]);
@@ -156,33 +166,11 @@ export function useNodeActs({
       if (answer !== null) {
         applyAnswer(client, issueKey, answer.nodes, textsOf(press.ops));
         const byAddress = new Map(answer.nodes.map((result) => [result.address, result]));
-        setKept((before) => {
-          let after: Map<string, KeptRow> | undefined;
-          for (const [id, row] of before) {
-            const result = byAddress.get(nodeAddress(row.node));
-            if (result === undefined) continue;
-            after ??= new Map(before);
-            after.set(id, {
-              ...row,
-              node: { ...row.node, revision: result.revision, state: result.state },
-            });
-          }
-          return after ?? before;
-        });
         if (press.session !== undefined) {
           const result = byAddress.get(press.session.address);
           if (result !== undefined) press.session.revision = result.revision;
           press.session.refused = undefined;
         }
-      } else if (press.act === "reject") {
-        setKept((before) => {
-          const after = new Map(before);
-          for (const id of press.rows) {
-            const row = after.get(id);
-            if (row !== undefined) after.set(id, { ...row, node: { ...row.node, state: "gone" } });
-          }
-          return after;
-        });
       }
       note(press.rows, undefined);
       const step = press.step;
@@ -194,13 +182,6 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
-      if (press.act === "reject") {
-        setKept((before) => {
-          const after = new Map(before);
-          for (const row of press.rows) after.delete(row);
-          return after;
-        });
-      }
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (code === NODE_CHANGED) {
@@ -276,16 +257,12 @@ export function useNodeActs({
         row.id,
         ...(row.kind === "requirement" ? checksServingOnly(current, row.id) : []),
       ];
-      const addresses: string[] = [];
-      const copies = new Map<string, KeptRow>();
-      for (const id of rows) {
+      const addresses = rows.flatMap((id) => {
         const address = current.rows.get(id)?.address;
-        const copy = keptRowOf(current, id);
-        if (address === undefined || copy === undefined) continue;
-        addresses.push(address);
-        copies.set(id, { ...copy, node: { ...copy.node, state: "gone" } });
-      }
-      setKept((before) => new Map([...before, ...copies]));
+        return address === undefined ? [] : [address];
+      });
+      const rejected: NodePatch = (node) => ({ ...node, state: "rejected" });
+      patchRead(client, issueKey, new Map(addresses.map((address) => [address, rejected])));
       send({
         act: "reject",
         ops: addresses.map((address) => withRevision({ node: address, op: "delete" })),
@@ -293,7 +270,7 @@ export function useNodeActs({
         step: { addresses, kind: "reject", rows },
       });
     },
-    [send, treeNow, withRevision]
+    [client, issueKey, send, treeNow, withRevision]
   );
 
   const save = useCallback(
@@ -333,14 +310,5 @@ export function useNodeActs({
     send({ act: "undo", ops, rows: step.rows });
   }, [send, undoSteps, withRevision]);
 
-  const forgetKept = useCallback((ids: readonly string[]) => {
-    if (ids.length === 0) return;
-    setKept((before) => {
-      const after = new Map(before);
-      for (const id of ids) after.delete(id);
-      return after;
-    });
-  }, []);
-
-  return { accept, forgetKept, kept, notes, pending, reject, save, undo, undoSteps };
+  return { accept, notes, pending, reject, save, undo, undoSteps };
 }

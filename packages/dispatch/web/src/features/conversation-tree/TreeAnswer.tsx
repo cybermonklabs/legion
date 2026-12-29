@@ -1,11 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
 import type { IssueAskRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { getAskThread } from "../ask-body/ask-writes";
@@ -42,52 +42,70 @@ function AnswerForm({
   const form = useAskAnswerForm({ ask, getAskThread, readThread: false });
   const text = useAnswerWords(form.words);
   const { answerFieldRef } = form;
+  const [tried, setTried] = useState(false);
   useLayoutEffect(() => {
-    answerFieldRef.current?.textarea()?.focus({ preventScroll: true });
+    const field = answerFieldRef.current?.textarea();
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "nearest" });
   }, [answerFieldRef]);
   const type = (body: string) => {
+    setTried(false);
     form.words.set(body);
     if (body.trim() !== "" && form.selected.length === 0 && !form.otherSelected) {
       form.toggleOther();
     }
   };
+  const refusal = form.answerRefusal;
   return (
     <form
-      className="mt-2 space-y-2"
+      className="mt-2"
       data-ask-answer-form={ask.id}
       data-tree-answering={ask.id}
-      onSubmit={(event) => form.submit(event)}
+      onSubmit={(event) => {
+        setTried(refusal !== null);
+        form.submit(event);
+      }}
     >
-      <MentionField
-        askAnswer
-        body={text}
-        fieldRef={answerFieldRef}
-        issueKey={ask.issue_key ?? undefined}
-        label={ASK_FORM_WORDS.your_answer}
-        labelHidden
-        look={ANSWER_LOOK}
-        onChange={(change) => type(change.body)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-            return;
-          }
-          submitOnModifiedEnter(event);
-        }}
-        placeholder={form.answerPlaceholder}
-        writing={ANSWER_BOX}
-      />
-      <RefusableButton
-        busy={form.answerOut ? ASK_FORM_WORDS.answering : undefined}
-        look="secondary-compact"
-        refusal={form.answerRefusal}
-        type="submit"
-        wordsMark={{ "data-ask-action": "" }}
-      >
-        {ASK_FORM_WORDS.answer}
-      </RefusableButton>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-48 flex-1">
+          <MentionField
+            askAnswer
+            body={text}
+            fieldRef={answerFieldRef}
+            issueKey={ask.issue_key ?? undefined}
+            label={ASK_FORM_WORDS.your_answer}
+            labelHidden
+            look={ANSWER_LOOK}
+            onChange={(change) => type(change.body)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+                return;
+              }
+              submitOnModifiedEnter(event);
+            }}
+            placeholder={form.answerPlaceholder}
+            writing={ANSWER_BOX}
+          />
+        </div>
+        <Button
+          data-ask-action=""
+          onClickCapture={() => setTried(refusal !== null)}
+          pending={form.answerOut}
+          refused={refusal ?? undefined}
+          type="submit"
+          variant="secondary"
+        >
+          {form.answerOut ? ASK_FORM_WORDS.answering : ASK_FORM_WORDS.answer}
+        </Button>
+      </div>
+      {tried && refusal !== null ? (
+        <p className="pt-1 text-xs text-page-failed" data-tree-answer-refused="" role="status">
+          {refusal}
+        </p>
+      ) : null}
       {form.answerFailure === null ? null : <QueryError message={form.answerFailure.message} />}
     </form>
   );

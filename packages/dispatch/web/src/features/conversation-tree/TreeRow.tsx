@@ -1,5 +1,12 @@
 import { Button, InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
-import { type CSSProperties, memo, type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  type CSSProperties,
+  memo,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -10,7 +17,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
+import { isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { QuestionOptions } from "./QuestionOptions";
@@ -100,7 +107,7 @@ export const BULLET: Record<RowKind, string> = {
 };
 
 function bulletColour(row: Row): { fill: string; ring: string } {
-  if (row.state === "gone") return { fill: "bg-page-bullet", ring: "border-page-bullet" };
+  if (isRemoved(row.state)) return { fill: "bg-page-bullet", ring: "border-page-bullet" };
   switch (row.kind) {
     case "question":
       return { fill: "bg-page-question", ring: "border-page-question" };
@@ -128,7 +135,7 @@ export const MARGIN_COLOUR: Record<RowKind, string> = {
 
 function rowTint(row: Row, selected: boolean): string {
   if (selected) return "bg-page-mark";
-  if (row.state === "gone") return "";
+  if (isRemoved(row.state)) return "";
   if (row.kind === "requirement") return "bg-page-statement-tint";
   if (row.kind === "check") return "bg-page-check-tint";
   return "";
@@ -144,22 +151,59 @@ function Field({
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="contents" data-tree-field={name}>
+    <div className="group/fit contents" data-tree-field={name}>
       <span
-        className={`gap-2 text-xs text-page-quiet @min-[400px]/fields:whitespace-nowrap ${status ? "hidden h-9 items-center md:h-7 @min-[400px]/fields:flex" : "flex items-start py-1"}`}
+        className={`gap-2 text-xs text-page-quiet @min-[341px]/fields:whitespace-nowrap ${status ? "hidden h-9 items-center md:h-7 @min-[341px]/fields:flex group-data-[fit-label]/fit:hidden!" : "flex items-start py-1"}`}
       >
-        <span aria-hidden className="flex h-4 shrink-0 items-center">
+        <span aria-hidden className="hidden h-4 shrink-0 items-center @min-[341px]/fields:flex">
           <span className="size-1 bg-page-bullet" />
         </span>
         {name}
       </span>
       <span
-        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full @min-[400px]/fields:col-span-1" : "py-1"}`}
+        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full @min-[341px]/fields:col-span-1 group-data-[fit-label]/fit:col-span-full!" : "py-1"}`}
       >
         {children}
       </span>
     </div>
   );
+}
+
+const FIT_STEPS = ["label", "dot", "tight", "kind"] as const;
+
+function overflows(line: HTMLElement): boolean {
+  const right = line.getBoundingClientRect().right;
+  for (const child of line.children) {
+    if (getComputedStyle(child).display === "none") continue;
+    if (child.getBoundingClientRect().right > right + 0.5) return true;
+  }
+  return false;
+}
+
+function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
+  useLayoutEffect(() => {
+    const element = line.current;
+    const holder = element?.closest<HTMLElement>("[data-tree-field]");
+    const fields = element?.closest<HTMLElement>("[data-tree-fields]");
+    if (element == null || holder == null || fields == null) return;
+    const fit = () => {
+      for (const step of FIT_STEPS) holder.removeAttribute(`data-fit-${step}`);
+      for (const step of FIT_STEPS) {
+        if (!overflows(element)) break;
+        holder.setAttribute(`data-fit-${step}`, "");
+      }
+    };
+    fit();
+    let width = fields.getBoundingClientRect().width;
+    const watch = new ResizeObserver(() => {
+      const now = fields.getBoundingClientRect().width;
+      if (Math.abs(now - width) < 0.5) return;
+      width = now;
+      fit();
+    });
+    watch.observe(fields);
+    return () => watch.disconnect();
+  }, [drawn, line]);
 }
 
 function Who({ actor }: { readonly actor: Actor }): ReactNode {
@@ -172,16 +216,16 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
 
 function NarrowKind({
   row,
-  crowded = false,
+  fits = false,
 }: {
   readonly row: Row;
-  readonly crowded?: boolean;
+  readonly fits?: boolean;
 }): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
   return (
     <span
       aria-hidden
-      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${crowded ? "@max-[339px]/status:hidden" : ""} ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
       {decided ? TREE_WORDS.decided : TREE_WORDS.kinds[row.kind]}
@@ -231,12 +275,12 @@ function RefusalNote({
       >
         {place === "slot" ? (
           <>
-            <span aria-hidden className="truncate @max-[359px]/status:hidden">
+            <span aria-hidden className="truncate group-data-[fit-dot]/fit:hidden">
               {words}
             </span>
             <span
               aria-hidden
-              className="hidden size-2 rounded-full bg-page-failed @max-[359px]/status:block"
+              className="hidden size-2 rounded-full bg-page-failed group-data-[fit-dot]/fit:block"
             />
           </>
         ) : (
@@ -245,6 +289,40 @@ function RefusalNote({
       </PopoverTrigger>
       <PopoverPopup className="max-w-80 p-3 text-xs text-page-failed">{words}</PopoverPopup>
     </Popover>
+  );
+}
+
+function RemovedLine({ row }: { readonly row: Row }): ReactNode {
+  const { state } = row;
+  const by =
+    state === "rejected"
+      ? row.node.rejected_by
+      : state === "withdrawn"
+        ? row.node.withdrawn_by
+        : undefined;
+  const at =
+    state === "rejected"
+      ? row.node.rejected_at
+      : state === "withdrawn"
+        ? row.node.withdrawn_at
+        : undefined;
+  return (
+    <span className="min-w-0 truncate text-xs text-page-quiet" data-tree-state={state}>
+      {by === undefined || (state !== "rejected" && state !== "withdrawn") ? (
+        TREE_WORDS.states[state]
+      ) : (
+        <>
+          {`${TREE_WORDS.removedBy[state]} `}
+          <Who actor={by} />
+          {at === undefined ? null : (
+            <>
+              {" · "}
+              <Timestamp at={at} />
+            </>
+          )}
+        </>
+      )}
+    </span>
   );
 }
 
@@ -264,19 +342,26 @@ function StatusLine({
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
+  const line = useRef<HTMLSpanElement | null>(null);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
-      <span className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7">
+      <span
+        className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7 group-data-[fit-tight]/fit:gap-1"
+        ref={line}
+      >
         {waits ? (
           <span className="relative flex shrink-0 items-center">
             <span
-              className={`rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[359px]/status:size-2 @max-[359px]/status:rounded-full @max-[359px]/status:bg-page-waiting @max-[359px]/status:p-0 ${note === undefined ? "" : "@max-[479px]/status:invisible"}`}
+              className={`rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text group-data-[fit-dot]/fit:size-2 group-data-[fit-dot]/fit:rounded-full group-data-[fit-dot]/fit:bg-page-waiting group-data-[fit-dot]/fit:p-0 ${note === undefined ? "" : "@max-[479px]/status:invisible"}`}
               data-tree-state="proposed"
             >
-              <span className="@max-[359px]/status:sr-only">{TREE_WORDS.waits}</span>
+              <span className="group-data-[fit-dot]/fit:sr-only">{TREE_WORDS.waits}</span>
             </span>
             {note === undefined ? null : <RefusalNote place="slot" words={note} />}
           </span>
+        ) : isRemoved(row.state) ? (
+          <RemovedLine row={row} />
         ) : (
           <span
             className={`shrink-0 text-xs ${row.state === "proposed" ? "font-semibold text-page-waiting-text" : "text-page-quiet"}`}
@@ -286,7 +371,7 @@ function StatusLine({
           </span>
         )}
         {waits ? (
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
             <Button
               onClick={() => hands.act(row.id, "accept")}
               pending={pending}
@@ -319,7 +404,7 @@ function StatusLine({
         <span className="sr-only" data-tree-note={row.id} role="status">
           {note}
         </span>
-        <NarrowKind crowded={waits} row={row} />
+        <NarrowKind fits row={row} />
       </span>
     </Field>
   );
@@ -399,7 +484,7 @@ function Words({
   readonly issueKey: string;
   readonly near: boolean;
 }): ReactNode {
-  const quiet = row.state === "gone";
+  const quiet = isRemoved(row.state);
   const tone = quiet
     ? "text-page-quiet line-through decoration-page-quiet"
     : row.person
@@ -460,7 +545,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
@@ -502,7 +587,7 @@ function TreeRowView({
             answering={answering}
             askId={row.node.id}
             issueKey={issueKey}
-            pickable={!decided && row.state !== "gone" && mayWrite}
+            pickable={!decided && !isRemoved(row.state) && mayWrite}
           />
         ) : null}
         {answering ? (
@@ -514,7 +599,7 @@ function TreeRowView({
         ) : null}
       </div>
       <span
-        className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+        className={`col-start-3 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
         data-tree-margin=""
       >
         {decided ? (
@@ -525,8 +610,9 @@ function TreeRowView({
       </span>
       <div
         className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-2 ${personLine ? "pl-3" : ""}`}
+        data-tree-fields=""
       >
-        <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-x-3 @min-[400px]/fields:grid-cols-[8rem_minmax(0,1fr)]">
+        <div className="grid grid-cols-[50px_minmax(0,1fr)] items-start gap-x-2 @min-[341px]/fields:grid-cols-[76px_minmax(0,1fr)]">
           {isProposalKind(row.kind) ? (
             <StatusLine
               hands={hands}

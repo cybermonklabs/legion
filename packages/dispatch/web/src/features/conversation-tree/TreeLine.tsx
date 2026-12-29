@@ -74,7 +74,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${live || selected ? "bg-page-mark" : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[20px_minmax(0,1fr)_9rem] ${live || selected ? "bg-page-mark" : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -145,7 +145,7 @@ function TreeLineView({
       </div>
       <span
         aria-hidden
-        className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
+        className={`col-start-3 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
         data-tree-margin=""
       >
         {TREE_WORDS.kinds[line.kind]}

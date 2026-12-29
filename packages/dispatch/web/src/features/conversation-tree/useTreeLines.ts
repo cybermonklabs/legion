@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ApiError, api, apiErrorMessage, type WriteRequest } from "../../api/client";
 import type { AssembledTree } from "./assemble";
 import {
+  afterAddress,
   createRequest,
   editRequest,
   isLineKey,
@@ -135,7 +136,15 @@ export function useTreeLines({
           const parent = parentRowOf(line);
           if (parent === undefined) return;
           const under = underAddress(issueKey, parent.row, treeNow.current);
-          const built = under === undefined ? undefined : createRequest(issueKey, line, under);
+          const built =
+            under === undefined
+              ? undefined
+              : createRequest(
+                  issueKey,
+                  line,
+                  under,
+                  afterAddress(issueKey, line, under, treeNow.current, linesNow.current)
+                );
           if (built === undefined) {
             patch(key, { failed: TREE_WORDS.notes.nowhere });
             return;

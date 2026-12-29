@@ -1,5 +1,5 @@
 import type { WriteRequest } from "../../api/client";
-import { type AssembledTree, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
@@ -55,7 +55,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
     return ["post", "question", "requirement"];
   }
   if (parent === undefined) return ["post", "question"];
-  if (parent.state === "gone") return ["post"];
+  if (isRemoved(parent.state)) return ["post"];
   switch (parent.kind) {
     case "question":
       return parent.node.answer === undefined ? [] : ["post", "question", "requirement"];
@@ -118,32 +118,64 @@ export function underAddress(
   }
 }
 
+export function storedAddress(issueKey: string, stored: StoredNode): string {
+  return stored.kind === "comment" || stored.kind === "ask"
+    ? `dispatch://${issueKey}/${stored.kind}/${stored.id}`
+    : nodeAddress(stored);
+}
+
+export function afterAddress(
+  issueKey: string,
+  line: Line,
+  under: string,
+  tree: AssembledTree,
+  lines: readonly Line[]
+): string | undefined {
+  let after = line.after;
+  const seen = new Set<string>([line.key]);
+  while (after !== null && isLineKey(after)) {
+    if (seen.has(after)) return undefined;
+    seen.add(after);
+    const key = after;
+    const above = lines.find((each) => each.key === key);
+    if (above === undefined) return undefined;
+    if (above.stored !== undefined) return storedAddress(issueKey, above.stored);
+    after = above.after;
+  }
+  if (after === null || nodeRowOf(after) !== after) return under;
+  return underAddress(issueKey, after, tree);
+}
+
 export function createRequest(
   issueKey: string,
   line: Line,
-  under: string
+  under: string,
+  after?: string
 ): WriteRequest | undefined {
   const text = line.text.trim();
   const issue = encodeURIComponent(issueKey);
+  const place = after === undefined ? { under } : { after, under };
   switch (line.kind) {
     case "post":
       return {
-        body: { body: text, under },
+        body: { body: text, ...place },
         method: "POST",
         path: `/api/v2/issues/${issue}/comments`,
       };
     case "question":
       return {
-        body: { question: text, under },
+        body: { question: text, ...place },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };
     case "requirement":
-      return nodeOperationsRequest(issueKey, [{ kind: "requirement", op: "create", text, under }]);
+      return nodeOperationsRequest(issueKey, [
+        { kind: "requirement", op: "create", text, ...place },
+      ]);
     case "check":
       if (!under.startsWith("dispatch://requirement/")) return undefined;
       return nodeOperationsRequest(issueKey, [
-        { kind: "check", op: "create", serves: [under], text, under },
+        { kind: "check", op: "create", serves: [under], text, ...place },
       ]);
   }
 }

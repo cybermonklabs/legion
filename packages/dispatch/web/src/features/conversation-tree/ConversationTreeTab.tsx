@@ -23,19 +23,18 @@ import {
   answerRowId,
   assembleTree,
   firstLine,
-  type HeldPlace,
   hereOf,
   isProposalKind,
+  isRemoved,
   rootOf,
   type TreeRow,
   treeMap,
 } from "./assemble";
-import { conversationTreeKey } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { OPTION_PICK } from "./QuestionOptions";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
-import { useHeldPlaces } from "./tree-holds";
 import {
   drawnItems,
   isLineKey,
@@ -46,9 +45,9 @@ import {
   readKindTag,
   storedRowId,
 } from "./tree-lines";
-import { useTreePlaces } from "./tree-places";
+import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
-import { TREE_REFRESH_MS, useConversationTree } from "./useConversationTree";
+import { useConversationTree } from "./useConversationTree";
 import { type EditSession, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -84,18 +83,24 @@ export default function ConversationTreeTab({
   const readAgain = useCallback(() => {
     void client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
   }, [client, issueKey]);
-  const placed = useTreePlaces(issueKey, visible ? TREE_REFRESH_MS : false);
   const reader = useQuery(whoAmIQuery()).data?.login;
   const treeNow = useRef(assembleTree([]));
   const acts = useNodeActs({ issueKey, treeNow });
-  const { forgetKept, kept } = acts;
-  const [holds, hold] = useHeldPlaces(issueKey);
-  const tree = useMemo(
-    () => assembleTree(read.nodes, kept, placed, holds),
-    [holds, kept, placed, read.nodes]
-  );
-  treeNow.current = tree;
   const lines = useTreeLines({ issueKey, readAgain, treeNow });
+  const standing = useRef<readonly ConversationNode[]>([]);
+  const nodes = useMemo(() => {
+    const needed = new Set(
+      lines.lines.flatMap((line) =>
+        [line.parent, line.after].flatMap((id) =>
+          id === null || isLineKey(id) ? [] : [nodeRowOf(id)]
+        )
+      )
+    );
+    return keepStanding(read.nodes, standing.current, needed);
+  }, [lines.lines, read.nodes]);
+  standing.current = nodes;
+  const tree = useMemo(() => assembleTree(nodes), [nodes]);
+  treeNow.current = tree;
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -106,17 +111,6 @@ export default function ConversationTreeTab({
   editingNow.current = editing;
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
-
-  useEffect(() => {
-    const back = read.nodes
-      .filter((node) => node.state !== "gone")
-      .map((node) => `${node.kind}/${node.id}`)
-      .filter((id) => {
-        const copy = kept.get(id);
-        return copy !== undefined && copy.node.state !== "gone";
-      });
-    forgetKept(back);
-  }, [forgetKept, kept, read.nodes]);
 
   const items = useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree]);
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
@@ -153,32 +147,17 @@ export default function ConversationTreeTab({
         tree.rows.has(storedRowId(line.stored))
     );
     if (arrived.length === 0) return;
-    const rowOfItem = (id: string): string | undefined => {
-      if (!isLineKey(id)) return id;
-      const held = lineOf.get(id)?.stored;
-      return held === undefined ? undefined : storedRowId(held);
-    };
-    const places = new Map<string, HeldPlace>();
-    for (const line of arrived) {
-      const item = itemOf.get(line.key);
-      if (item === undefined || line.stored === undefined) continue;
-      const siblings = items.filter((each) => each.parent === item.parent).map((each) => each.id);
-      const before = siblings.slice(0, siblings.indexOf(line.key)).reverse();
-      const after = before.map(rowOfItem).find((id) => id !== undefined) ?? null;
-      places.set(storedRowId(line.stored), { after });
-    }
     const chosen = arrived.find((line) => line.key === selected);
     const hadFocus =
       chosen !== undefined &&
       document.activeElement === document.getElementById(rowDomId(chosen.key));
-    hold(places);
     lines.drop(arrived.map((line) => line.key));
     if (chosen?.stored !== undefined) {
       const id = storedRowId(chosen.stored);
       setSelected(id);
       if (hadFocus) requestAnimationFrame(() => focusRow(id, false));
     }
-  }, [focusRow, hold, itemOf, items, lineOf, lines, selected, tree.rows]);
+  }, [focusRow, lines, selected, tree.rows]);
 
   const opened = useRef(false);
   useEffect(() => {
@@ -239,7 +218,7 @@ export default function ConversationTreeTab({
   const startEdit = useCallback(
     (row: TreeRow) => {
       if (!mayWrite || !isProposalKind(row.kind) || row.address === undefined) return;
-      if (row.state === "gone") return;
+      if (isRemoved(row.state)) return;
       sessions.current.set(row.id, {
         address: row.address,
         original: row.text,
@@ -304,7 +283,7 @@ export default function ConversationTreeTab({
     }
     const row = tree.rows.get(selected);
     if (row === undefined) return;
-    if (row.kind === "question" && row.node.answer === undefined && row.state !== "gone") {
+    if (row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state)) {
       setAnswering(row.id);
       return;
     }

@@ -10,8 +10,6 @@ import {
   readConversationPage,
 } from "./conversation-wire";
 
-export const TREE_REFRESH_MS = 2_000;
-
 export const CURSOR_RESTARTS = 3;
 
 export type ConversationPages = InfiniteData<ConversationPage, string | null>;
@@ -66,8 +64,6 @@ export function conversationTreeQuery(issueKey: string) {
 export function useConversationTree(issueKey: string, visible: boolean): ConversationTreeRead {
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
-    refetchInterval: visible ? TREE_REFRESH_MS : false,
-    refetchIntervalInBackground: false,
     refetchOnWindowFocus: visible ? "always" : false,
   });
   const { data, refetch } = read;

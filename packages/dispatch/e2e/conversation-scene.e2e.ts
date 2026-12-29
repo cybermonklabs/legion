@@ -224,8 +224,10 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await question.getByRole("radio", { name: "Clock order" }).click();
     expect(await optionBoxes(question), "a second pick moves nothing").toEqual(before);
     await question.getByRole("radio", { name: "Write order" }).click();
+    await expect(field, "a press on an option does not send the answer").toBeFocused();
+    await expect(question.locator("[data-tree-decision]")).toHaveCount(0);
     await field.fill(WORDS.answer);
-    await question.locator("[data-ask-action]").click();
+    await field.press("Control+Enter");
     const answered = await storedNode(
       key,
       (node) => node.kind === "ask" && node.id === firstAsk && node.answer != null,
@@ -303,8 +305,10 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     const row = rowOf(page, nodeId(rejected.address));
     await expect(row).toContainText(WORDS.rejected);
     await act(row, "Reject").click();
-    await expect(row).toHaveAttribute("data-tree-state", "gone");
+    await expect(row).toHaveAttribute("data-tree-state", "rejected");
     await expect(row).toBeVisible();
+    await expect(row.locator('[data-tree-field="Status"]')).toContainText("rejected by");
+    await expect(row.getByRole("button", { name: /^(Accept|Edit|Reject)$/ })).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(liveField(page)).toBeFocused();
     await page.keyboard.type(WORDS.reason);

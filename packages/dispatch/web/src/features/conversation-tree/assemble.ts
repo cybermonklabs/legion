@@ -18,15 +18,10 @@ export interface TreeRow {
   readonly chosen: readonly string[];
   readonly state: NodeState;
   readonly address: string | undefined;
-  readonly kept: boolean;
 }
 
-export interface KeptRow {
-  readonly node: ConversationNode;
-  readonly parent: string | null;
-  readonly index: number;
-  readonly depth: number;
-  readonly children: readonly string[];
+export function isRemoved(state: NodeState): boolean {
+  return state === "gone" || state === "rejected" || state === "withdrawn";
 }
 
 export interface MapEntry {
@@ -77,17 +72,15 @@ interface Draft {
   node: ConversationNode;
   parent: string | null;
   children: string[];
-  kept: boolean;
   answer: boolean;
 }
 
-function draftOf(node: ConversationNode, kept: boolean): Draft {
+function draftOf(node: ConversationNode): Draft {
   return {
     answer: false,
     children: [],
     id: rowIdOf(node.kind, node.id),
     kind: rowKindOf(node.kind),
-    kept,
     node,
     parent: null,
   };
@@ -105,7 +98,6 @@ function finish(draft: Draft, depth: number): TreeRow {
       chosen: answer?.selected ?? [],
       depth,
       id: draft.id,
-      kept: draft.kept,
       kind: "answer",
       node,
       parent: draft.parent,
@@ -124,7 +116,6 @@ function finish(draft: Draft, depth: number): TreeRow {
     chosen: [],
     depth,
     id: draft.id,
-    kept: draft.kept,
     kind: draft.kind,
     node,
     parent: draft.parent,
@@ -135,29 +126,20 @@ function finish(draft: Draft, depth: number): TreeRow {
   };
 }
 
-export interface HeldPlace {
-  readonly after: string | null;
-}
-
-export function assembleTree(
-  nodes: readonly ConversationNode[],
-  kept: ReadonlyMap<string, KeptRow> = new Map(),
-  placed: ReadonlyMap<string, string | null> = new Map(),
-  held: ReadonlyMap<string, HeldPlace> = new Map()
-): AssembledTree {
+export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
   const childrenOf = (parent: string | null): string[] =>
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
   const read: Draft[] = [];
   for (const node of nodes) {
-    const draft = draftOf(node, false);
+    const draft = draftOf(node);
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);
     read.push(draft);
     if (draft.kind === "question" && node.answer !== undefined) {
       const answer: Draft = {
-        ...draftOf(node, false),
+        ...draftOf(node),
         answer: true,
         children: [],
         id: answerRowId(draft.id),
@@ -167,71 +149,19 @@ export function assembleTree(
       draft.children.push(answer.id);
     }
   }
-  const underKept: { readonly draft: Draft; readonly parent: string }[] = [];
   for (const draft of read) {
     const { node } = draft;
-    const readParent =
+    const above =
       node.parent === null || node.parent.kind === "issue"
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
-    const parentId =
-      readParent === null && placed.has(draft.id) ? (placed.get(draft.id) ?? null) : readParent;
-    if (parentId !== null && !drafts.has(parentId) && kept.has(parentId)) {
-      underKept.push({ draft, parent: parentId });
-      continue;
-    }
-    let parent =
-      parentId !== null && drafts.has(parentId) && parentId !== draft.id ? parentId : null;
+    let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
     if (parent !== null && draft.kind !== "post") {
       const answer = answerRowId(parent);
       if (drafts.has(answer)) parent = answer;
     }
     draft.parent = parent;
     childrenOf(parent).push(draft.id);
-  }
-  const drawnKept = [...kept.entries()]
-    .filter(([id]) => !drafts.has(id))
-    .sort(([, a], [, b]) => a.depth - b.depth);
-  const keptIds = new Set(drawnKept.map(([id]) => id));
-  for (const [, row] of drawnKept) {
-    for (const child of row.children) {
-      const moved = drafts.get(child);
-      if (moved === undefined || keptIds.has(child)) continue;
-      const siblings = childrenOf(moved.parent);
-      const at = siblings.indexOf(child);
-      if (at !== -1) siblings.splice(at, 1);
-    }
-  }
-  for (const [id, row] of drawnKept) {
-    const draft: Draft = { ...draftOf(row.node, true), id };
-    const parent = row.parent !== null && drafts.has(row.parent) ? row.parent : null;
-    draft.parent = parent;
-    for (const child of row.children) {
-      const moved = drafts.get(child);
-      if (moved === undefined || keptIds.has(child)) continue;
-      moved.parent = id;
-      draft.children.push(child);
-    }
-    drafts.set(id, draft);
-    const siblings = childrenOf(parent);
-    siblings.splice(Math.min(row.index, siblings.length), 0, id);
-  }
-  for (const { draft, parent } of underKept) {
-    const holder = drafts.get(parent);
-    draft.parent = holder === undefined ? null : parent;
-    const siblings = holder === undefined ? roots : holder.children;
-    if (!siblings.includes(draft.id)) siblings.push(draft.id);
-  }
-  for (const [id, place] of held) {
-    const draft = drafts.get(id);
-    if (draft === undefined) continue;
-    const siblings = childrenOf(draft.parent);
-    const at = siblings.indexOf(id);
-    if (at === -1) continue;
-    const before = place.after === null ? -1 : siblings.indexOf(place.after);
-    if (place.after !== null && before === -1) continue;
-    siblings.splice(at, 1);
-    siblings.splice(place.after === null ? 0 : siblings.indexOf(place.after) + 1, 0, id);
   }
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];
@@ -265,31 +195,18 @@ export function visibleRows(tree: AssembledTree, folded: ReadonlySet<string>): r
   return shown;
 }
 
-export function keptRowOf(tree: AssembledTree, id: string): KeptRow | undefined {
-  const row = tree.rows.get(id);
-  if (row === undefined) return undefined;
-  const siblings = row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
-  return {
-    children: row.children,
-    depth: row.depth,
-    index: Math.max(0, siblings.indexOf(id)),
-    node: row.node,
-    parent: row.parent,
-  };
-}
-
 export function checksServingOnly(tree: AssembledTree, requirement: string): readonly string[] {
   const address = tree.rows.get(requirement)?.address;
   if (address === undefined) return [];
   const live = (each: string): boolean => {
     const id = tree.byAddress.get(each);
     const row = id === undefined ? undefined : tree.rows.get(id);
-    return row !== undefined && row.state !== "gone";
+    return row !== undefined && !isRemoved(row.state);
   };
   const only: string[] = [];
   for (const id of tree.order) {
     const row = tree.rows.get(id);
-    if (row?.kind !== "check" || row.state === "gone") continue;
+    if (row?.kind !== "check" || isRemoved(row.state)) continue;
     const serves = row.node.serves ?? [];
     if (!serves.includes(address)) continue;
     if (serves.every((each) => each === address || !live(each))) only.push(id);
@@ -337,7 +254,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
       id: root,
       kind: top.kind,
       person: top.person,
-      requirements: all.filter((row) => row.kind === "requirement" && row.state !== "gone").length,
+      requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
       waiting: all.some((row) => rowWaits(row, maySettle)),
       words: firstLine(top.text || top.chosen.join(", ")),
@@ -346,7 +263,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
       if (row === top) continue;
       const requirements = row.children.filter((child) => {
         const each = tree.rows.get(child);
-        return each?.kind === "requirement" && each.state !== "gone";
+        return each?.kind === "requirement" && !isRemoved(each.state);
       }).length;
       if (requirements === 0) continue;
       entries.push({
@@ -370,7 +287,7 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
 }
 
 export function waitsOnReader(row: TreeRow, maySettle: boolean): boolean {
-  if (row.kind === "question") return row.node.answer === undefined && row.state !== "gone";
+  if (row.kind === "question") return row.node.answer === undefined && !isRemoved(row.state);
   return rowWaits(row, maySettle);
 }
 

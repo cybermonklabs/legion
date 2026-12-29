@@ -57,6 +57,7 @@ export interface CreateOperation {
   readonly kind: "requirement" | "check";
   readonly text: string;
   readonly under: string;
+  readonly after?: string;
   readonly serves?: readonly string[];
 }
 export interface NodeOperationResult {
