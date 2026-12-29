@@ -126,12 +126,12 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	}
 }
 
-// The root's record holds Dispatch revision 1, and the queue reads its Dispatch history from there,
-// so the root's stop and resume are its revisions 2 and 3.
+// The root's record holds Dispatch revision 1, and Dispatch wrote the child's release on the root's
+// log as a child.status event, revision 2, so the root's stop and resume are its revisions 3 and 4.
 func stopTheRootForOldStart(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-stopped", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 2})
+	rig.apply("root-stopped", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "backlog", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 3})
 	for _, key := range []string{doorRoot, doorChild} {
 		if got := readIssue(rig.t, rig.pool, key); got.StoppedBy != doorRoot || got.Phase != phase.Done {
 			rig.t.Fatalf("a person's root backlog left %s at %s, stopped by %q; want done, stopped by %s", key, got.Phase, got.StoppedBy, doorRoot)
@@ -156,8 +156,8 @@ func wantTheChildsHoldAtTheNotice(rig *childArchitectRig, seq int64) {
 
 func resumeTheRootForOldStart(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 3})
+	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 4})
 	if got := readIssue(rig.t, rig.pool, doorRoot); got.StoppedBy != "" {
 		rig.t.Fatalf("the root after its person's todo is stopped by %q, want the stop cleared", got.StoppedBy)
 	}
@@ -172,14 +172,14 @@ func setTheChildToTodo(rig *childArchitectRig) {
 	child := readIssue(rig.t, rig.pool, doorChild)
 	// The child's last revision in Dispatch counts the notice of the root's stop that Dispatch wrote
 	// on the child's own log, which moves no recorded revision of the child.
-	seq := max(child.LastDispatchSeq, rig.board.lastSeq(doorChild))
+	seq := rig.board.revision(doorChild)
 	if child.DispatchStatus == "todo" {
 		seq++
 		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq})
+			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq})
 	}
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq + 1, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq + 1})
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: person.ID, StatusChanged: true, StatusMoveSeq: seq + 1})
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot ||
 		got.Generation != child.Generation+1 || got.StoppedBy != "" {
 		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, stopped by %q; want it re-entered and not stopped in the tree of %s",
