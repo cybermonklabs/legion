@@ -78,6 +78,16 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const pageBackground = getComputedStyle(issuePage).backgroundColor;
       const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
       if (pixel === null) throw new Error("the browser cannot sample the choice outline");
+      const app = coloursOf(part(document.body, "div"));
+      const appOutline = app[choiceRole];
+      if (appOutline === undefined)
+        throw new Error(`stylesheet is missing required palette role ${choiceRole}`);
+      pixel.fillStyle = "transparent";
+      pixel.fillStyle = appOutline;
+      pixel.fillRect(0, 0, 1, 1);
+      const [, , , appAlpha = 0] = pixel.getImageData(0, 0, 1, 1).data;
+      if (appAlpha === 0)
+        throw new Error("application choice outline does not resolve to a visible color");
       const luminance = (context: CanvasRenderingContext2D) => {
         const [red = 0, green = 0, blue = 0, alpha = 0] = context.getImageData(0, 0, 1, 1).data;
         if (alpha !== 255) throw new Error("the issue paper must be opaque to measure contrast");
@@ -126,7 +136,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
       return {
-        app: coloursOf(part(document.body, "div")),
+        app,
         beside: placeIn(document.body),
         inside: placeIn(issuePage),
         issue: {
