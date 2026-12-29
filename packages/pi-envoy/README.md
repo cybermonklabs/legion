@@ -384,7 +384,8 @@ Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-tol
 
 - before it goes on with an attempt that its records say was begun here and that has no completion;
 - after Dispatch refuses an accept because the attempt failed, because a later attempt took its
-  place, or because an attempt of the message was accepted before.
+  place, or because an attempt of the message was accepted before, and after an accept without an
+  answer, where the message came again or the session was stopped after Dispatch made it.
 
 If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records
 then hold what the person was told. While Dispatch does not answer that read, the message goes back
