@@ -14,8 +14,9 @@ import (
 
 const (
 	wholeTreeGazelle  = "//:gazelle_test"
-	wholeTreeMarkdown = "docs/solutions/github/join-a-job-to-the-ci-router.md"
+	wholeTreeMarkdown = "README.md"
 	wholeTreeDesign   = "packages/design/BUILD.bazel"
+	wholeTreeBiome    = "//.github/scripts:check_biome_tree"
 )
 
 const markdownWholeTreeFile = `{
@@ -28,7 +29,7 @@ const markdownWholeTreeFile = `{
   "packages": ["", "packages/design"],
   "targets": [{
     "label": "//:gazelle_test", "status": "FAILED", "whole_tree": true,
-    "inputs": ["BUILD.bazel", "docs/solutions/github/join-a-job-to-the-ci-router.md", "packages/design/BUILD.bazel"],
+    "inputs": ["BUILD.bazel", "README.md", "packages/design/BUILD.bazel"],
     "records": ["packages/design/BUILD.bazel: diff"],
     "named_paths": ["packages/design/BUILD.bazel"],
     "defects": ["no-sandbox"]
@@ -105,22 +106,28 @@ const (
 func testWholeTreeNamedPaths(t *testing.T) {
 	for _, tc := range []struct {
 		name, file string
-		edit       func(*mergebot.FailedTarget)
+		edit       func(*mergebot.FailedTargetsFile)
 	}{
 		{name: "build_member_named", file: wholeTreeDesign},
 		{name: "package_file_member_named", file: "packages/daemon/internal/launcher/new_test.go"},
 		{name: "parent_build_member_named", file: "BUILD.bazel"},
 		{name: "global_file_member_named", file: "packages/envoy/go.mod"},
-		{name: "no_named_paths_reach_as_today", file: wholeTreeMarkdown, edit: func(target *mergebot.FailedTarget) { target.NamedPaths = nil }},
-		{name: "unmarked_target_reach_as_today", file: wholeTreeMarkdown, edit: func(target *mergebot.FailedTarget) { target.WholeTree = false }},
+		{name: "biome_config_member_named", file: "biome.json", edit: func(file *mergebot.FailedTargetsFile) {
+			target := &file.Targets[0]
+			target.Label, target.NamedPaths = wholeTreeBiome, []string{"packages/dispatch/src/app.ts"}
+			target.Records = []string{"packages/dispatch/src/app.ts:1:2 lint/style"}
+			file.GlobalNames = append(file.GlobalNames, "biome.json")
+		}},
+		{name: "no_named_paths_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].NamedPaths = nil }},
+		{name: "unmarked_target_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].WholeTree = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := markdownWholeTreeRig(t, 1)
 			file := wholeTreeLegFile(t)
-			target := &file.Targets[0]
 			if tc.edit != nil {
-				tc.edit(target)
+				tc.edit(file)
 			}
+			target := &file.Targets[0]
 			r.setWholeTreeChange(1, tc.file)
 			r.g.failures[100] = wholeTreeFailures(wholeTreeLeg, file)
 			r.step(t)

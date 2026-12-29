@@ -14,7 +14,9 @@
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
-        "packages/envoy/scripts/count-filters/count-filters.ts"
+        "packages/envoy/scripts/count-filters/count-filters.ts",
+        // packages/envoy/scripts/e2e-merge-state.sh runs it.
+        "packages/envoy/scripts/e2e-merge-state.ts"
       ]
     },
     "scripts": {
@@ -32,6 +34,7 @@
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
+        "e2e/session-path-host.ts",
         "e2e/lib/dispatch-session-settings.ts",
         "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",

@@ -271,15 +271,23 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				t.Fatalf("the part command: %v\n%s", err, out)
 			}
 			t.Logf("part output:\n%s", out)
+			args, err := os.ReadFile(argLog)
+			if err != nil {
+				t.Fatalf("read target Bazel invocation: %v", err)
+			}
+			actual := strings.Split(string(args), "\n")
 			if tc.cache {
-				args, err := os.ReadFile(argLog)
-				if err != nil {
-					t.Fatalf("read target Bazel invocation: %v", err)
-				}
-				actual := strings.Split(string(args), "\n")
 				for _, want := range []string{"--remote_cache=" + cache, "--credential_helper=" + helper, "--remote_accept_cached=true", "--remote_upload_local_results=true"} {
 					if !slices.Contains(actual, want) {
 						t.Errorf("configured cache flag %q was absent from the Bazel test invocation", want)
+					}
+				}
+			} else {
+				for _, arg := range actual {
+					for _, flag := range []string{"--remote_cache", "--credential_helper", "--remote_accept_cached", "--remote_upload_local_results"} {
+						if strings.HasPrefix(arg, flag) {
+							t.Errorf("with no remote_cache the Bazel test invocation has %q", arg)
+						}
 					}
 				}
 			}

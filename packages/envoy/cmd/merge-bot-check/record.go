@@ -33,6 +33,7 @@ type runActor struct {
 }
 
 type job struct {
+	HeadSHA     string    `json:"head_sha,omitempty"`
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	Status      string    `json:"status"`
@@ -132,6 +133,7 @@ type stagingRecord struct {
 	LatestAttempt int                     `json:"latest_attempt"`
 	Jobs          []job                   `json:"jobs"`
 	Caches        map[string]stagingCache `json:"caches"`
+	SharedCache   string                  `json:"shared_cache,omitempty"`
 	Window        *stagingWindowRecord    `json:"-"`
 }
 

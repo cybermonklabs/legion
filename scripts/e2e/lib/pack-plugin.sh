@@ -75,6 +75,9 @@ for path in "$src"/*; do
   *) cp -a "$path" "$staged/" ;;
   esac
 done
+if [ "$package" = pi-dispatch ]; then
+  find -P "$staged/bin" -maxdepth 1 -name dispatch -type f -exec chmod u+w -- {} +
+fi
 shopt -u nullglob dotglob
 trap - ERR
 

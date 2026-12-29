@@ -1,15 +1,44 @@
 package cireconcile
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func (h *harness) passWhoseLeaseASuccessorTakes(path string, successor func(ctx context.Context), then func()) {
+	h.t.Helper()
+	leases := storetest.Leases(h.t, h.pool)
+	asked, answer, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(answer) })
+	h.github.onRequest(path, func() {
+		close(asked)
+		<-answer
+	})
+	go func() {
+		defer close(ended)
+		duty.ExclusiveFenced(h.ctx, nil, leases, Lease, time.Time{}, 0, h.reconciler.Pass)
+	}()
+	defer func() {
+		letGo()
+		testwait.Receive(h.t, "the end of the pass that lost its lease", ended)
+	}()
+	testwait.Receive(h.t, "the pass's request for "+path, asked)
+	dutytest.LoseLease(h.t, h.pool, Lease)
+	if !duty.ExclusiveFenced(h.ctx, nil, storetest.Leases(h.t, h.pool), Lease, time.Time{}, 0, successor) {
+		h.t.Fatal("no other process took the lease that the pass lost")
+	}
+	then()
+}
 
 func TestOneProcessServesEachPeriod(t *testing.T) {
 	t.Parallel()

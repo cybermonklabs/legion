@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-const tourPrincipalLogin = "verified-alice"
-
-var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}
-
-func tourVerifiedPerson() tourCaller { return tourPerson(tourPrincipalLogin) }
-
 type onePrincipalIdentity struct {
 	header    identity.HeaderIdentity
 	login     string

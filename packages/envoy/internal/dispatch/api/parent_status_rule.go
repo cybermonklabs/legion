@@ -84,7 +84,7 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 	if !ok {
 		return issueWriter{}, errNoAdmittedCaller
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
@@ -117,6 +117,7 @@ type issueWriteStep struct {
 	parentBefore *string
 	reparent     bool
 	parentAfter  *string
+	fold         bool
 }
 
 func (step issueWriteStep) changesStatus() bool {

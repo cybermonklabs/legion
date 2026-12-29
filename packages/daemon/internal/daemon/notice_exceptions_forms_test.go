@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -22,7 +23,7 @@ func TestAnExceptionForAnUnsupportedNoticeDoesNotRehold(t *testing.T) {
 		{"unsupported-notice", false},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			notice, ok, err := runner.exceptionNotice(t.Context(), roleLaneException{
+			notice, ok, err := runner.exceptionNotice(t.Context(), listenerwire.RoleLaneException{
 				OriginalTopic:  "notifications.role.LEGION.legion-legion-legion-1-architect",
 				DedupeKey:      "legion-outbox:9",
 				PayloadSummary: tc.kind + " on LEGION-1",

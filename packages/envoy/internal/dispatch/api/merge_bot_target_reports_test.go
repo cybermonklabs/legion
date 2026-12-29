@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -205,7 +204,7 @@ func TestQualifiedSuppressionInAnAcceptedBuildReportProvesNoNamedCheck(t *testin
 	t.Parallel()
 	_, db := newTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
-	cases, err := cievidence.AppendJUnitCases(nil, []byte(`<testsuite xmlns:x="urn:foreign">
+	cases, err := mergebot.AppendJUnitCases(nil, []byte(`<testsuite xmlns:x="urn:foreign">
 		<testcase classname="pkg.Example" name="ok"/>
 		<testcase classname="pkg.Example" name="disabled" x:disabled="true"/>
 		<testcase classname="pkg.Example" name="skipped" x:skipped="true"/>

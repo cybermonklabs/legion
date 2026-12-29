@@ -21,11 +21,12 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in. Drain is the handover out of land: it records no
-// group, starts no staging and merges nothing; it reads each pending stack merge until GitHub
-// resolves it, posts merge-bot failure on each head where a success of the bot's stands and did
-// not merge, and writes the journal's drained row once a read of each such head shows none
-// standing.
+// holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
+// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// each pending merge call until it settles, posts merge-bot failure on each head where a success
+// of the bot's stands and did not merge, keeps the success of each head that merged, and writes
+// the journal's drained row with its drain id once no call is pending and a read of each such head
+// shows none standing.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
