@@ -114,12 +114,14 @@ test("on a phone the outline issue page keeps Details whole beside Search @phone
     return {
       away: Math.abs(drawn.top - node.getBoundingClientRect().top),
       height: held.getBoundingClientRect().height,
+      over: Math.max(0, drawn.right - window.innerWidth),
       taken,
     };
   });
-  expect(read?.away, "how far Details sits from Search down the page").toBeLessThan(1);
-  expect(read?.height, "the height of the identity row both sit in").toBeLessThan(40);
-  expect(read?.taken, "the points of Details the header's Search answers for").toBe(0);
+  expect.soft(read?.away, "how far Details sits from Search down the page").toBeLessThan(1);
+  expect.soft(read?.height, "the height of the identity row both sit in").toBeLessThan(40);
+  expect.soft(read?.taken, "the points of Details the header's Search answers for").toBe(0);
+  expect.soft(read?.over, "how far the right edge of Details lies past the window").toBeLessThan(1);
 });
 
 test("a wide page offers no Close in the bar", async ({ page }) => {
