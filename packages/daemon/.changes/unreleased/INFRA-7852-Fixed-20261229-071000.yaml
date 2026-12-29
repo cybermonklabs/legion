@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  `legion-harness executor` gives its HTTP server 3 seconds to shut down, in place of 5, when its record
-  directory was removed or replaced. A connection that a client opened and never used no longer holds that
-  exit for 5 seconds. A normal stop keeps the 5 seconds.
+  `legion-harness executor` no longer waits 5 seconds for a connection that a client opened and never used
+  when its record directory was removed or replaced: it closes such connections. A request in progress keeps
+  its 5 seconds, and a normal stop does not change.
 time: 2026-12-29T07:10:00Z
 custom:
   Issue: INFRA-7852
