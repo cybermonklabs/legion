@@ -236,21 +236,46 @@ func TestPrewarmCountersCountPassesWithoutInventingUnavailableReads(t *testing.T
 	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "prewarm_unavailable, public, pg_catalog"
 	})
-	residency := NewMeaningVectorResidency()
-	registry := metrics.New()
-	RegisterMeaningGraphMisses(registry, residency)
-	reads := residency.pass(ctx, database, time.Minute)
-	if len(reads) != 1 || reads[0].readsUnavailable == nil {
-		t.Fatalf("a pass with unavailable backend I/O returned %+v, want one unavailable reading", reads)
-	}
-	if reads[0].blocks == 0 || reads[0].readBytes != 0 || reads[0].readTime != 0 {
-		t.Fatalf("a pass with unavailable backend I/O returned %+v, want known blocks and no invented backend bytes or time", reads[0])
-	}
-	samples := prewarmMetricSamples(t, registry, 1, "graphs")
-	if samples[0].passes != 1 || samples[0].sequential != float64(reads[0].blocks*8192) ||
-		samples[0].probe != 0 || samples[0].seconds != 0 {
-		t.Errorf("the unavailable pass exported %+v, want one pass, %d measured sequential bytes and no probe bytes or read seconds",
-			samples[0], reads[0].blocks*8192)
+	for _, scope := range []MeaningPrewarmScope{MeaningPrewarmGraphs, MeaningPrewarmRerank} {
+		t.Run(scope.String(), func(t *testing.T) {
+			seedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+			var windows int64
+			if scope == MeaningPrewarmRerank {
+				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
+					where project_key = 'VUNK' and kind in ('document_block', 'comment_block')`).Scan(&windows); err != nil {
+					t.Fatal(err)
+				}
+				if windows == 0 {
+					t.Fatal("the fixture holds no document or comment window")
+				}
+			}
+			residency := NewMeaningVectorResidency()
+			residency.prewarm = MeaningVectorPrewarm{Scope: scope, Sessions: 1}
+			registry := metrics.New()
+			RegisterMeaningGraphMisses(registry, residency)
+			reads := residency.pass(ctx, database, time.Minute)
+			if len(reads) != 1 || reads[0].readsUnavailable == nil {
+				t.Fatalf("a pass with unavailable backend I/O returned %+v, want one unavailable reading", reads)
+			}
+			if reads[0].blocks == 0 || reads[0].readBytes != 0 || reads[0].readTime != 0 || reads[0].probeBytes != 0 || reads[0].windows != windows {
+				t.Errorf("a pass with unavailable backend I/O returned %+v, want known blocks, %d windows and no invented backend bytes or time", reads[0], windows)
+			}
+			indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+			if err != nil || len(indexes) == 0 {
+				t.Fatalf("the graphs read %v (error %v)", indexes, err)
+			}
+			for _, index := range indexes {
+				if !index.Resident {
+					t.Errorf("a pass with unavailable backend I/O did not record the graph %s", index.Index)
+				}
+			}
+			samples := prewarmMetricSamples(t, registry, 1, scope.String())
+			if samples[0].passes != 1 || samples[0].sequential != float64(reads[0].blocks*8192) ||
+				samples[0].probe != 0 || samples[0].seconds != 0 {
+				t.Errorf("the unavailable pass exported %+v, want one pass, %d measured sequential bytes and no probe bytes or read seconds",
+					samples[0], reads[0].blocks*8192)
+			}
+		})
 	}
 }
 
