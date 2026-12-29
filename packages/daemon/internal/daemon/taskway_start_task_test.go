@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -34,6 +36,7 @@ func (l startTaskLaunches) TaskProcessLaunches(context.Context, claim.Token, uin
 
 type startTaskAuthority struct {
 	eligible bool
+	noText   bool
 	err      error
 	errOf    map[string]error
 	asked    int
@@ -44,16 +47,21 @@ func dispatchStatus(status int) error {
 	return &dispatch.Error{Status: status, Message: "Dispatch refused the launch"}
 }
 
-func (a *startTaskAuthority) TaskLaunchEligible(_ context.Context, _ claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+func (a *startTaskAuthority) TaskLaunchText(_ context.Context, _ claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
 	a.asked++
 	a.session = session
 	if err, named := a.errOf[proof.BindingID]; named {
-		return false, err
+		return dispatch.TaskLaunchWord{}, err
 	}
 	if proof.TeamRun == "" || proof.BindingID == "" {
-		return false, errors.New("the ask carried no exact proof of the launch")
+		return dispatch.TaskLaunchWord{}, errors.New("the ask carried no exact proof of the launch")
 	}
-	return a.eligible, a.err
+	word := dispatch.TaskLaunchWord{Eligible: a.eligible}
+	if a.eligible && !a.noText {
+		bound := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+		word.TaskText = &report.SavedTaskText{Text: "", BoundAt: &bound}
+	}
+	return word, a.err
 }
 
 func startTaskLaunchRow(token claim.Token, session string, generation uint64) store.SavedTaskLaunch {
@@ -372,5 +380,23 @@ func TestTheWorkHoldOfAnIssueComesFromTheStore(t *testing.T) {
 	}
 	if allowed, err := w.taskLaunchAllowed(ctx, custodyTestIssue); allowed || err != nil {
 		t.Fatalf("taskLaunchAllowed while the daemon is being replaced = %t, %v; want false, as before", allowed, err)
+	}
+}
+
+func TestALaunchWhoseTextDispatchHasNotSavedYetWaits(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &startTaskAuthority{eligible: true, noText: true}
+	rig := newStartTaskRig(t, workingClaim(), true,
+		startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}}, authority)
+	answer := rig.ask(t, startTaskGeneration, startTaskSession)
+	if answer.State != shimwire.StartTaskWait || !strings.Contains(answer.Reason, "text") {
+		t.Fatalf("a launch whose text Dispatch has not saved answers %+v, want a wait for the text", answer)
+	}
+	if answer.Launch != nil {
+		t.Fatalf("the wait names a launch: %+v", answer.Launch)
 	}
 }

@@ -39,3 +39,15 @@ func (r *Registry) AgentRun(token claim.Token) (Run, bool) {
 	run, ok := r.runs[token]
 	return run, ok
 }
+
+// Runs names every run the daemon ordered this way. The daemon walks them to see which agent still
+// waits for a task of its own.
+func (r *Registry) Runs() map[claim.Token]Run {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	runs := make(map[claim.Token]Run, len(r.runs))
+	for token, run := range r.runs {
+		runs[token] = run
+	}
+	return runs
+}

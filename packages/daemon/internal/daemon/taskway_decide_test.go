@@ -100,7 +100,7 @@ func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
 	if runs == nil {
 		t.Fatal("the booted daemon holds no agent runs, and acp_roles names the implementer")
 	}
-	token, err := claim.NewToken(cfg.Project, cfg.Project+"-1", claim.RoleImplementer)
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}

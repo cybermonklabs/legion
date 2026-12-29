@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -42,6 +43,7 @@ type taskwayRuns struct {
 	claimOf   func(claim.Token) (supervise.Claim, bool)
 	hold      func(ctx context.Context, issue string) (taskWorkHold, error)
 	authority taskwayLaunchAuthority
+	shorten   func(claim.Token)
 	waiting   map[claim.Token]agentStateOfPod
 }
 
@@ -67,7 +69,7 @@ type taskwayLaunchReader interface {
 }
 
 type taskwayLaunchAuthority interface {
-	TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error)
+	TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error)
 }
 
 func (t *taskwayRuns) decide(launches taskwayLaunchReader, claimOf func(claim.Token) (supervise.Claim, bool),
@@ -210,15 +212,16 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shim
 		return answer
 	}
 	var current store.SavedTaskLaunch
+	var text *report.SavedTaskText
 	var found bool
 	for _, row := range open {
-		eligible, err := authority.TaskLaunchEligible(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
+		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
 		case taskCustodyRefusal(err):
 			continue
 		case err != nil:
 			return wait("Dispatch did not answer about this task. Ask again.")
-		case !eligible:
+		case !word.Eligible:
 			continue
 		case found:
 			if log := t.logger(); log != nil {
@@ -228,7 +231,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shim
 			}
 			return wait("This run holds more than one current task. Ask again.")
 		}
-		current, found = row, true
+		current, text, found = row, word.TaskText, true
 	}
 	if !found {
 		return none
@@ -236,8 +239,19 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shim
 	if answer, held := t.workHeld(ctx, claimOf, hold, token, current.Issue, ask.ID); held {
 		return answer
 	}
+	if text == nil || text.BoundAt == nil {
+		return wait("Dispatch does not hold this task's text yet. Ask again.")
+	}
 	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
 		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
+}
+
+// tellAgain gives the runs the way to bring an agent's next notice forward. A turn that just ended
+// is the moment the agent can take a task that waits.
+func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.shorten = shorten
 }
 
 func (t *taskwayRuns) logger() *slog.Logger {
@@ -279,7 +293,7 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	recorder, now, log := t.recorder, t.now, t.log
+	recorder, now, log, shorten := t.recorder, t.now, t.log, t.shorten
 	t.mu.RUnlock()
 	if recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -287,6 +301,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended sh
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
 	if err != nil {
 		return err
+	}
+	if shorten != nil {
+		shorten(token)
 	}
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
@@ -365,17 +382,22 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 // decideAgentRuns gives the daemon's answers for the launchers of agent runs what they need: the
 // claim's launches and state, what holds an issue's work back, and Dispatch's word on a launch.
 // Until it is called, StartTask answers wait, so a daemon that never reaches it starts no task.
-func decideAgentRuns(p plan, sup *supervisor, w *workflowRuntime, st *store.Store) error {
+func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRuntime, st *store.Store) error {
 	if p.agentRuns == nil {
 		return nil
 	}
 	if sup == nil || w == nil || st == nil {
 		return errors.New("the daemon runs agent programs, and its supervision, workflow or store is missing")
 	}
-	authority, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	authority, ok := w.dispatch.(dispatch.TaskLaunchTextClient)
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
+	_, registry, _ := p.agentRuns.held()
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.outbox.reportSender,
+		w.dispatchProject, time.Now, w.log)
+	p.agentRuns.tellAgain(notices.shorten)
+	go notices.run(ctx)
 	return nil
 }
