@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -748,5 +749,108 @@ func TestACleanStopWaitsForAnAnswerWriteBeforeReleasingTheLease(t *testing.T) {
 	rig.awaitAnsweredByTheListener(t, frame.seq)
 	if rig.marked(t) {
 		t.Fatal("the clean stop left the session marked as told after its recorded answer")
+	}
+}
+
+func TestACleanStopRetriesAnAnswerWhoseFirstWriteFailsDuringTheStop(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	writing, resume := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	released := make(chan struct{}, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() { released <- struct{}{} })
+	frame := answerPaths[0].handOver(t, rig)
+	var first atomic.Bool
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID && first.CompareAndSwap(false, true) {
+				close(writing)
+				<-resume
+				return errAnswerNotStored
+			}
+			return nil
+		}
+	})
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the first answer write to block", writing)
+	stopped := startStopWrites(t, receiver)
+	testwait.Receive(t, "the lease release with the first answer write still blocked", released)
+	testwait.Receive(t, "the bounded clean stop to return", stopped)
+	if pending := rig.consumer(t).NumAckPending; pending != 1 {
+		t.Fatalf("the blocked first answer left %d messages unacknowledged, want its one frame", pending)
+	}
+	handle, received := recordingHandler()
+	standby := startReceiverRigOnHeldLeaseClock(t, rig.url, rig.relays.machineID, "pod-next", handle, testReceiveTiming(), patientLeaseTiming())
+	standby.awaitState(t, receiveActive, 5*time.Second)
+	if status := standby.lease.Status(); status.How != leaseTakenReleased {
+		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
+	}
+	publishDurable(t, standby.client, "after the hung answer")
+	if message := awaitReceived(t, received, 5*time.Second, "the standby while the first answer write is blocked"); message.data != "after the hung answer" {
+		t.Fatalf("the standby received %q", message.data)
+	}
+	finish()
+	rig.stopListener(t)
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+		t.Fatalf("%s after the clean stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
+	}
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after retrying its first answer")
+	}
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", frame.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+}
+
+func TestACleanStopDoesNotDuplicateAHeldAnswerWhoseRetryIsInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	released := make(chan struct{}, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() { released <- struct{}{} })
+	frame := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	rig.awaitFailed(t, 1)
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("the failed first answer write did not finish")
+	}
+	writing, resume := make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				entered()
+				<-resume
+			}
+			return nil
+		}
+	})
+	stopped := startStopWrites(t, receiver)
+	testwait.Receive(t, "the held answer's retry to block", writing)
+	testwait.Receive(t, "the lease release while the held answer's retry is blocked", released)
+	testwait.Receive(t, "the bounded clean stop to return", stopped)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	testwait.Returns(t, "the final relay stop to respect its ended budget", func() { rig.relays.stop(ctx) })
+	if pending := rig.consumer(t).NumAckPending; pending != 1 {
+		t.Fatalf("the blocked retry left %d messages unacknowledged, want its one frame", pending)
+	}
+	finish()
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("the held answer's retry did not finish after its writer was released")
+	}
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after the held answer's retry")
+	}
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", frame.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+	if warnings := linesIn(rig.harness.logs.String(), "session relay could not answer the consumer for a frame", map[string]any{"session_id": rig.sessionID, "reply": bus.RelayReplyDone}); len(warnings) != 0 {
+		t.Fatalf("the listener could not acknowledge the held answer after its retry: %v", warnings)
 	}
 }

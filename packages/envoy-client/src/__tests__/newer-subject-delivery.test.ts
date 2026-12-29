@@ -289,7 +289,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
               }
               arrived.resolve(frame);
             },
-            gap: (notice) => failures.push(notice.message),
+            gap: (notice) => {
+              failures.push(notice.message);
+            },
             log: (message, error) => failures.push(`${message}: ${String(error)}`),
           },
           publish: (reply, body) => {
@@ -333,6 +335,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
                 driving: false,
                 selfSubscribed: true,
                 plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
                 delivery: request,
               }),
             answered: (result) => delivery.answered(result.delivery),
@@ -344,6 +347,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           await settled("the listener's repeat", repeated.promise);
           if (!written) {
             expect(answered).not.toContain("done");
+            await ledger.recordDelivered(EnvelopeSchema.parse(JSON.parse(original.data)));
             original.done();
           }
 
@@ -352,6 +356,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           const jsm = await jetstreamManager(nats);
           await until("the listener to hold no message of the session as unanswered", async () => {
             const consumer = await jsm.consumers.info(STREAM, `s-${session}`);
+            expect(handed.map((frame) => frame.streamSeq)).toEqual([original.streamSeq]);
             return consumer.num_ack_pending === 0 && consumer.num_pending === 0;
           });
           expect(handed.map((frame) => frame.streamSeq)).toEqual([original.streamSeq]);

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -134,6 +135,10 @@ func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err
 	if errors.Is(hookErr, bus.ErrMarkerRead) {
 		dependency, step = "cutover marker read", "read"
 		extra = listenerwire.Health{Bucket: consumernames.SessionBucket, Key: consumernames.SentinelKey}
+		joined, ok := hookErr.(interface{ Unwrap() []error })
+		if ok && slices.ContainsFunc(joined.Unwrap(), func(failure error) bool { return !errors.Is(failure, bus.ErrMarkerRead) }) {
+			dependency, step = "KV watch rebuild and cutover marker read", "rebuild or read"
+		}
 	}
 	err = fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
 	if hookErr != nil {

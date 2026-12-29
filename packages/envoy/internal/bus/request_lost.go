@@ -127,7 +127,7 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 // closed, with ErrRequestLostWithConnection as its cause. It is for a request on a connection that
 // no Client owns: nats.go leaves such a request waiting for an answer that can no longer come.
 func EndsWithConnection(ctx context.Context, conn *nats.Conn) (context.Context, context.CancelFunc) {
-	return connWatch{conn: conn, life: lifeOf(conn).current()}.bound(ctx)
+	return connWatch{conn: conn, life: lifeOf(conn).settled()}.bound(ctx)
 }
 
 func (c *Client) lifeEndGateForTest() {

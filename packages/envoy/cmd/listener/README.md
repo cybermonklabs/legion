@@ -116,7 +116,7 @@ The lease's own connection takes the rules of the listener's other connections: 
 When the server ends its login, it redials at once, and it stays open however often the server refuses it (`bus.WithPromptReconnect`).
 On each of the listener's connections, the first 12 waits between two redials are at most 500 ms (`listenerRedialMax`), and later ones grow to 2 s.
 So a loss of the link that closes the connections and is over after 2 s ends no term, at whatever moment between two renewals it comes (`TestALinkBackAfterTwoSecondsEndsNoTerm`).
-Where packets only vanish, the listener counts a connection as lost after two to three seconds, and a call of the lease on it ends then too (`bus.EndsWithConnection`).
+Where packets only vanish, the listener counts a connection as lost after two to three seconds, and a call made by the running lease on it ends then too (`bus.EndsWithConnection`).
 So a silent loss of 2 s ends the term only where it comes shortly before a renewal and the pings notice it late.
 When nats.go closes it for good, as it does on a server error that it does not know, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
 A read answered with no responders, or a write with no stream, can mean a stream electing a leader as well as a gone one, so the lease first reads whether the stream is gone (`bus.KeyValue.StreamGone`) and opens nothing while it stands.
@@ -137,7 +137,7 @@ Queued messages that it never began are dropped on lease loss, or handed back wi
 
 With fixed consumer names, the receiver opens the cutover marker's gate itself (`bus.Client.OpenMarker`) before it creates, corrects or subscribes to the durable.
 It does not wait for the reconnect hook that reads the same marker, which runs late when an earlier hook is slow.
-An earlier hook's error does not skip the later hooks; the run reports its errors and retries until all hooks succeed.
+An earlier hook's error does not skip the later hooks; the run reports its errors, and each retry for that connection event runs only the hooks that have not succeeded.
 It opens the gate before the read that a policy change is judged by, and the change itself is refused at once if the gate has shut since, so no wait comes between the judgment and the write.
 A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
 The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.

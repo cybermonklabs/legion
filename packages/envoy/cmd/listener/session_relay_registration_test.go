@@ -448,6 +448,7 @@ func TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration(t *test
 	held := holdCreates(t, rig.sessionConsumerRig, sessionID, errors.New("the hub answered no create in this test"))
 	answer := answerWhileCreateIsHeld(t, rig, sessionID, held)
 	item, _ := rig.storeEvent(t, agent)
+	awaitLogLine(t, rig, "session relay paused: the session's consumer create is in flight")
 	held.let()
 	awaitLines(t, rig, relayFoundNoConsumer, sessionID, 1)
 	if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{agent}, answer.Delivery.ConsumerStart); err != nil {

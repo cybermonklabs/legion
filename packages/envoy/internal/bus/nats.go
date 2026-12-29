@@ -438,7 +438,7 @@ type Client struct {
 	stopMode        clientStopMode
 
 	reconnectHooksMu   sync.Mutex
-	reconnectHooks     []func(context.Context, *nats.Conn) error
+	reconnectHooks     []*reconnectHook
 	disconnectHooks    []func()
 	drainHooks         []func(context.Context)
 	rewatchMu          sync.Mutex

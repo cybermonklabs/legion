@@ -424,6 +424,7 @@ func TestACleanStopWaitsForAnOwedRoleReceiptBeforeReleasingTheLease(t *testing.T
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
 
+//nolint:paralleltest // The lease release must complete within two seconds while the receipt write is held.
 func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T) {
 	const holder, role, key = "ses_stop_receipt_hung", "stop-receipt-hung", "legion-outbox:1240"
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)

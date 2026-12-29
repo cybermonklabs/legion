@@ -248,16 +248,15 @@ type sessionRelays struct {
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
 
-	ctx              context.Context
-	cancel           context.CancelCauseFunc
-	owned            atomic.Bool
-	stopChange       func()
-	runs             inflight
-	loopDone         chan struct{}
-	stopOnce         sync.Once
-	handOverTimer    clock.Timer
-	handOverEnded    error
-	closeRepliesOnce sync.Once
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	owned         atomic.Bool
+	stopChange    func()
+	runs          inflight
+	loopDone      chan struct{}
+	stopOnce      sync.Once
+	handOverTimer clock.Timer
+	handOverEnded error
 
 	eventsMu             sync.Mutex
 	events               map[string]relayNotice
@@ -1021,13 +1020,13 @@ func (m *sessionRelays) beginStop() {
 	})
 }
 
-func (m *sessionRelays) closeRepliesAndRetryHeld() {
-	m.closeRepliesOnce.Do(func() {
-		m.framesMu.Lock()
-		m.repliesClosed = true
-		m.framesMu.Unlock()
-		m.retryHeldAnswers()
-	})
+func (m *sessionRelays) waitReplyWrites(ctx context.Context) bool {
+	m.framesMu.Lock()
+	m.repliesClosed = true
+	m.framesMu.Unlock()
+	m.lines.wait(ctx)
+	m.retryHeldAnswers()
+	return m.lines.wait(ctx)
 }
 
 func (m *sessionRelays) waitCleanStopWrites(ctx context.Context) {
@@ -1043,8 +1042,7 @@ func (m *sessionRelays) waitCleanStopWrites(ctx context.Context) {
 		m.logger.Warn("session relays still running before lease release")
 		return
 	}
-	m.closeRepliesAndRetryHeld()
-	if !m.lines.wait(ctx) {
+	if !m.waitReplyWrites(ctx) {
 		m.logger.Warn("session relay writes still in flight before lease release")
 	}
 }
@@ -1065,8 +1063,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	m.closeRepliesAndRetryHeld()
-	if !m.lines.wait(ctx) {
+	if !m.waitReplyWrites(ctx) {
 		m.logger.Warn("session relay lines still being written at shutdown")
 	}
 }

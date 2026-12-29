@@ -544,8 +544,11 @@ func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
 	var succeed atomic.Bool
 	for i, hookErr := range []error{firstErr, secondErr, nil} {
 		client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
-			if i == 0 {
-				runs.Add(1)
+			if i == 0 && runs.Add(1) == 1 {
+				client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+					ran <- hookRun{pass: runs.Load(), hook: 4, conn: conn}
+					return nil
+				})
 			}
 			ran <- hookRun{pass: runs.Load(), hook: i + 1, conn: conn}
 			if succeed.Load() {
@@ -560,17 +563,23 @@ func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
 	}
 	backoff := start.Add(bus.RecoveryFirstBackoff)
 	clock.AwaitArmedAt(t, "the recovery's backoff after the hooks failed again", backoff)
-	for pass := int32(1); pass <= 2; pass++ {
-		for hook := 1; hook <= 3; hook++ {
+	requireHooks := func(pass int32, hooks ...int) {
+		t.Helper()
+		for _, hook := range hooks {
 			select {
 			case got := <-ran:
 				if got.pass != pass || got.hook != hook || got.conn != conn {
-					t.Fatalf("before the recovery backoff, got hook %d on pass %d, original connection %t; want hook %d on failing pass %d on the original connection", got.hook, got.pass, got.conn == conn, hook, pass)
+					t.Fatalf("got hook %d on pass %d, original connection %t; want hook %d on pass %d on the original connection", got.hook, got.pass, got.conn == conn, hook, pass)
 				}
 			default:
-				t.Fatalf("hook %d did not run on failing pass %d before the recovery backoff", hook, pass)
+				t.Fatalf("hook %d did not run on pass %d", hook, pass)
 			}
 		}
+	}
+	requireHooks(1, 1, 2, 3)
+	requireHooks(2, 1, 2, 4)
+	if extra := len(ran); extra != 0 {
+		t.Fatalf("successful hooks ran %d extra time(s) before the recovery backoff", extra)
 	}
 	if got := client.HookedConnectionEvents(); got != covered {
 		t.Fatalf("the failed runs covered %d connection events; want %d", got, covered)
@@ -584,20 +593,29 @@ func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
 	waitFor(t, "the successful retry to cover the reconnect without another connection event", func() bool {
 		return client.HookedConnectionEvents() == covered+1
 	})
-	for hook := 1; hook <= 3; hook++ {
-		got := testwait.Receive(t, fmt.Sprintf("hook %d on the successful retry", hook), ran)
-		if got.pass != 3 || got.hook != hook || got.conn != conn {
-			t.Fatalf("the successful retry ran hook %d on pass %d, original connection %t; want hook %d on pass 3 on the original connection", got.hook, got.pass, got.conn == conn, hook)
-		}
-	}
+	requireHooks(3, 1, 2)
 	if got, extra := runs.Load(), len(ran); got != 3 || extra != 0 {
-		t.Fatalf("the hooks ran %d passes with %d extra calls; want exactly three complete passes", got, extra)
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want three attempts and no repeated successful hooks", got, extra)
 	}
 	if stall, hookErr := client.HookStall(); stall != 0 || hookErr != nil {
 		t.Fatalf("HookStall() = (%v, %v) after the successful retry; want (0, nil)", stall, hookErr)
 	}
 	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 1 {
 		t.Fatalf("after recovery, original connection %t, reconnects %d; want the original connection and only the one in-place reconnect", current == conn, reconnects)
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place again: %v", err)
+	}
+	waitFor(t, "every hook to cover the next real reconnect", func() bool {
+		return client.HookedConnectionEvents() == covered+2
+	})
+	requireHooks(4, 1, 2, 3, 4)
+	if got, extra := runs.Load(), len(ran); got != 4 || extra != 0 {
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want four attempts and every hook run once on the second reconnect", got, extra)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 2 {
+		t.Fatalf("after the next reconnect, original connection %t, reconnects %d; want the original connection and two in-place reconnects", current == conn, reconnects)
 	}
 }
 
