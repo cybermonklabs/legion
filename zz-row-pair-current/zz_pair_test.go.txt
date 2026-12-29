@@ -1,0 +1,190 @@
+package pmdoc_test
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+)
+
+func TestDiagnosePairs(t *testing.T) {
+	seeds := []uint64{
+		36, 54, 111, 183, 201, 232, 257, 271, 335, 345, 449, 474, 480, 497, 543, 631, 648, 664, 670, 750, 756, 852, 937, 980,
+		1013, 1115, 1132, 1182, 1199, 1339, 1344, 1365, 1414, 1427,
+	}
+	var want []uint64
+	switch mode := os.Getenv("DIAGNOSE_WANT"); mode {
+	case "the 34 seeds":
+		want = seeds
+	case "none":
+	default:
+		t.Fatalf("DIAGNOSE_WANT is %q, want \"the 34 seeds\" or \"none\"", mode)
+	}
+	var differ, beside []uint64
+	short, unread, printed := 0, 0, 0
+	for seed := range uint64(1500) {
+		tables := pmdoctest.NewTables(seed)
+		before := tables.Table()
+		after, edit := tables.Edit(before)
+		pairBefore, pairAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
+		if holdsOwnRow(before, pairBefore.Block) || holdsOwnRow(after, pairAfter.Block) {
+			short++
+		}
+		if wholeAfter.Block == nil {
+			unread++
+			continue
+		}
+		if pairAfter.Block == nil {
+			t.Errorf("seed %d, %s: the pair reads no table back, and the whole table reads back as one", seed, edit)
+			continue
+		}
+		whole, pair := settledBy(before, after, wholeBefore, wholeAfter), settledBy(before, after, pairBefore, pairAfter)
+		same := whole.EqualWithBlockIDs(pair)
+		if !same {
+			differ = append(differ, seed)
+			if wholeAfter.Shape == nil {
+				beside = append(beside, seed)
+			}
+		}
+		unexpected := !same && !slices.Contains(want, seed) && printed < 5
+		if unexpected {
+			printed++
+		}
+		if !unexpected && seed != 201 && seed != 345 && seed != 1132 {
+			continue
+		}
+		fmt.Printf("PAIR seed %d, %s; the settled trees are the same: %v\n", seed, edit, same)
+		showRows("old table", before, nil)
+		showRows("new table", after, nil)
+		for _, read := range []struct {
+			name  string
+			back  pmdoc.BlockReadBack
+			table *pmdoc.Node
+		}{
+			{"whole read of the old table", wholeBefore, before},
+			{"whole read of the new table", wholeAfter, after},
+			{"pair read of the old table", pairBefore, before},
+			{"pair read of the new table", pairAfter, after},
+		} {
+			fmt.Printf("%s: Read %v, Shape %v\n", read.name, read.back.Read, read.back.Shape)
+			showRows("  its Block", read.back.Block, read.table)
+		}
+		given, byWhole, byPair := alignments(after), alignments(whole), alignments(pair)
+		pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+			if id := node.ID(); byWhole[id] != byPair[id] {
+				fmt.Printf("DIFFERS cell %s: alignment %s in the new table, %s as the whole tables settle it, %s as the pair does\n",
+					id, given[id], byWhole[id], byPair[id])
+			}
+			return true
+		})
+	}
+	fmt.Printf("DIAGNOSIS of 1500 pairs: %d read by their changed rows, %d whole tables read back as no table, %d settled otherwise %v, of them with a whole table that reads back in its shape %v\n",
+		short, unread, len(differ), differ, beside)
+	if !slices.Equal(differ, want) {
+		t.Errorf("the pairs that settle otherwise are the seeds %v, want %v", differ, want)
+	}
+}
+
+func alignments(table *pmdoc.Node) map[string]string {
+	found := map[string]string{}
+	pmdoc.Walk(table, func(node *pmdoc.Node) bool {
+		if attrs, ok := node.Attrs.Core.(pmdoc.TableCellAttrs); ok {
+			found[node.ID()] = alignmentOf(attrs)
+		}
+		return true
+	})
+	return found
+}
+
+func alignmentOf(attrs pmdoc.TableCellAttrs) string {
+	if value := attrs.Alignment.Value(); value != "" {
+		return value
+	}
+	return "none"
+}
+
+func showRows(name string, table, own *pmdoc.Node) {
+	if table == nil {
+		fmt.Printf("%s: none\n", name)
+		return
+	}
+	fmt.Printf("%s: %d rows\n", name, len(table.Children))
+	for index, row := range table.Children {
+		fmt.Printf("  row %d", index)
+		if own != nil && slices.Contains(own.Children, row) {
+			fmt.Print(" (the table's own node)")
+		}
+		for _, cell := range row.Children {
+			attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+			id := cell.ID()
+			if own != nil && !slices.Contains(own.Children, row) {
+				id = "read"
+			}
+			fmt.Printf(" | %s %s:", id, alignmentOf(attrs))
+			pmdoc.Walk(cell, func(node *pmdoc.Node) bool {
+				html, isHTML := node.Attrs.Core.(pmdoc.HTMLAttrs)
+				switch {
+				case isHTML:
+					fmt.Printf(" html %q", html.Value.Value())
+				case node.Type == "text":
+					fmt.Printf(" %q", node.Text)
+					for _, mark := range node.Marks {
+						fmt.Printf("+%s", mark.Type)
+					}
+				case node.Type != "paragraph" && node != cell:
+					fmt.Printf(" %s", node.Type)
+				}
+				return true
+			})
+		}
+		fmt.Println()
+	}
+}
+
+func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
+	t.Parallel()
+	doc, err := pmdoc.Parse("| a | b |\n| :--- | --- |\n| c | d |\n| e | f |\n| g | h |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := doc.Children[0]
+	misaligned := before.Children[2].Children[0]
+	core, ok := misaligned.Attrs.Core.(pmdoc.TableCellAttrs)
+	if !ok {
+		t.Fatalf("the cell holds attributes %#v, want a table cell's", misaligned.Attrs.Core)
+	}
+	core.Alignment = pmdoc.Some("right")
+	misaligned.Attrs.Core = core
+
+	again := *before.Children[2]
+	again.Attrs.BlockID = pmdoc.Some("again")
+	again.Children = slices.Clone(again.Children)
+	for index, cell := range again.Children {
+		put := *cell
+		put.Attrs.BlockID = pmdoc.Some(fmt.Sprintf("again-%d", index))
+		again.Children[index] = &put
+	}
+	last := *before.Children[3]
+	cell := *last.Children[0]
+	paragraph := *cell.Children[0]
+	paragraph.Children = []*pmdoc.Node{{Type: "text", Text: "changed"}}
+	cell.Children = []*pmdoc.Node{&paragraph}
+	last.Children = []*pmdoc.Node{&cell, last.Children[1]}
+	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{before.Children[0], before.Children[1], &again, &last}}
+
+	whole := settledBy(before, after, pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after))
+	if whole.EqualWithBlockIDs(after) {
+		t.Fatal("the whole tables settle nothing, so this edit shows no difference")
+	}
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	if !holdsOwnRow(after, readAfter.Block) {
+		t.Fatal("the pair read the whole table, want its changed rows alone")
+	}
+	if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(whole) {
+		t.Error("a row put in again with other ids settles otherwise by the pair than by the whole tables")
+	}
+}

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -59,10 +59,7 @@
+ 	}
+ 	columns := len(table.Children[0].Children)
+ 	return columns > 0 && !slices.ContainsFunc(table.Children, func(row *Node) bool {
+-		return len(row.Children) != columns || slices.ContainsFunc(row.Children, func(cell *Node) bool {
+-			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+-			return IntOr(spans.Colspan, 1) != 1 || IntOr(spans.Rowspan, 1) != 1
+-		})
++		return len(row.Children) != columns
+ 	})
+ }
+ 

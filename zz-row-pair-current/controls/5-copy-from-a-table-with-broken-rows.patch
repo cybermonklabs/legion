@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -141,9 +141,6 @@
+ 		return nil
+ 	}
+ 	lines := strings.Split(markdown, "\n")
+-	if len(lines) != len(before.Children)+1 {
+-		return nil
+-	}
+ 	lines = slices.Delete(lines, 1, 2)
+ 	unchanged := map[*Node]string{}
+ 	old := 0

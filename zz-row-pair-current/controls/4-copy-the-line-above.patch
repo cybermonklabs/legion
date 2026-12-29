@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -144,7 +144,6 @@
+ 	if len(lines) != len(before.Children)+1 {
+ 		return nil
+ 	}
+-	lines = slices.Delete(lines, 1, 2)
+ 	unchanged := map[*Node]string{}
+ 	old := 0
+ 	for index, kept := range now {
