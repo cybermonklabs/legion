@@ -33,6 +33,7 @@ import {
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -116,6 +117,7 @@ const test = stubbed(async (): Promise<Scene> => {
     records[urgency] = ask.id;
   }
   const popover = await seedCompactPopover();
+  await markIssuesRead([source.key, ...Object.values(asked), settled.key, popover.long]);
   return {
     asked,
     asks,
@@ -435,7 +437,11 @@ async function expectAskUrgencyGrey(
   where: string
 ): Promise<void> {
   for (const [urgency, issue] of Object.entries(scene.asked)) {
-    await page.goto(`/issues/${issue}/conversation`);
+    const thread = `/api/v1/asks/${scene.asks[urgency]}`;
+    await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === thread),
+      page.goto(`/issues/${issue}/conversation`),
+    ]);
     const card = page.locator(`[data-turn] [data-ask-card="${scene.asks[urgency]}"]`);
     await expect(card, `${where}: ${urgency}'s open card`).toBeVisible();
     const edge = await drawnColour(card, "borderLeftColor");

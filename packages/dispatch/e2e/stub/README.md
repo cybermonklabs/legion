@@ -30,6 +30,10 @@ A request outside that set reaches the static file server instead, which
 answers any path under `/api` or `/auth` with a 404 that names itself
 (`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
 counted as an unanswered request and never fails a row here.
+An issue's page left open for a second marks the issue as read. A row that checks only how such a
+page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
+write that adds an event: the server then holds the mark already, and the page sends none. A row
+about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. A file names its known unanswered requests, reads and writes
 alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project and that whole
