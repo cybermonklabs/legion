@@ -1,0 +1,69 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const ClosedSettlementSpec = "Context\n\n" +
+	":::ask{#withdrawn-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
+	":::ask{#answered-decision urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
+
+func AwaitOwingNothingOn(t *testing.T, database *store.Store, document string, clocks ...*clocktest.Fake) {
+	t.Helper()
+	AwaitSettledOn(t, fmt.Sprintf("document %s to owe no settlement (whether it owes one)", document), func() (bool, bool) {
+		owed := DocumentOwesSettlement(t, database, document)
+		return owed, !owed
+	}, clocks...)
+}
+
+func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, settles *clocktest.Fake) {
+	t.Helper()
+	documents.SettleNow(document)
+	AwaitOwingNothingOn(t, database, document, settles)
+}
+
+func CloseIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {
+	t.Helper()
+	CloseArtifactIssue(t, handler, issue)
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() + make_interval(secs => $2) where key = $1`, issue, PastTheRun.Seconds()); err != nil {
+		t.Fatalf("move the close of %s past the run: %v", issue, err)
+	}
+}
+
+func IssueAskEventCount(t *testing.T, database *store.Store, issue string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from events where issue_key = $1 and type like 'ask.%'
+	`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the ask events of %s: %v", issue, err)
+	}
+	return count
+}
+
+func DocumentOwesSettlement(t *testing.T, database *store.Store, document string) bool {
+	t.Helper()
+	ctx := context.Background()
+	if end, bounded := testwait.GiveUpAt(t); bounded && testwait.Now().Before(end) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (select from doc_settlements_pending where artifact_id = $1)
+	`, document).Scan(&owed); err != nil {
+		t.Fatalf("read whether %s owes a settlement: %v", document, err)
+	}
+	return owed
+}
