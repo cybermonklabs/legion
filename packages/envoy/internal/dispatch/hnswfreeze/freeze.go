@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -216,9 +217,7 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', '0', false),
-		case when current_setting('transaction_timeout', true) is null then null
-		     else set_config('transaction_timeout', '0', false) end`, lockTimeoutSetting(wait)); err != nil {
+	if _, err = conn.Exec(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())

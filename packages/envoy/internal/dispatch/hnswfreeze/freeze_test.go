@@ -583,7 +583,7 @@ func TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 
-		_, err = vacuum(runCtx, conn, target)
+		_, err = vacuum(runCtx, conn, target, LockTimeout)
 		if !tracer.fired {
 			t.Fatalf("VACUUM did not complete successfully before cancellation (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
 		}
@@ -604,7 +604,7 @@ func TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 
-		_, err = vacuum(runCtx, conn, target)
+		_, err = vacuum(runCtx, conn, target, LockTimeout)
 		if !tracer.fired {
 			t.Fatalf("VACUUM did not complete successfully before close (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
 		}

@@ -9,13 +9,13 @@ import (
 	"sync"
 	"time"
 	"weak"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const leakWaitBudget = 30 * time.Second
 
 const leakWaitStep = 250 * time.Millisecond
-
-const leakCheckMargin = 30 * time.Second
 
 var binaryStarted = time.Now()
 
@@ -85,7 +85,7 @@ func leakCheckDeadline(start time.Time) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	deadline := binaryStarted.Add(limit - leakCheckMargin)
+	deadline := binaryStarted.Add(limit - testwait.Margin())
 	if budgetEnds := start.Add(leakWaitBudget); deadline.Before(budgetEnds) {
 		deadline = budgetEnds
 	}
