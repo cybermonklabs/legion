@@ -17,9 +17,9 @@ type preloadedEditKey struct{}
 
 // LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
 // opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. The caller releases the turn when its edit ends. A resident room
-// needs no preload. A failed load releases the turn and returns the error; a nil document falls
-// back to the locked load.
+// wait without a queue place. The caller releases the turn once its edit commits, before
+// post-commit checks or a response write. A resident room needs no preload. A failed load
+// releases the turn and returns the error; a nil document falls back to the locked load.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
 	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
 	if err != nil {

@@ -16,12 +16,13 @@ type roomShadow struct {
 	repairs    []shadowRepair
 	logger     *slog.Logger
 
-	mu       sync.Mutex
-	doc      *crdt.Doc
-	markdown *string
-	rendered bool
-	repaired int
-	released bool
+	mu        sync.Mutex
+	doc       *crdt.Doc
+	markdown  *string
+	installed bool
+	rendered  bool
+	repaired  int
+	released  bool
 }
 
 type shadowRepair struct {
@@ -43,7 +44,7 @@ func (w *liveWrite) unsharedFork() bool {
 	}
 	w.shadow.mu.Lock()
 	defer w.shadow.mu.Unlock()
-	return w.shadow.doc == nil
+	return !w.shadow.installed
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
@@ -66,6 +67,9 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			return
 		}
 	}
+	shadow.mu.Lock()
+	shadow.installed = true
+	shadow.mu.Unlock()
 	shadow.logger = s.logger
 	state.shadow = shadow
 }

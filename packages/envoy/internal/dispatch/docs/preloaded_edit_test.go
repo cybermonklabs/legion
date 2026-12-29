@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -597,7 +598,30 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 
 func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.T) {
 	t.Parallel()
+	for _, invalidated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalidated-shadow=%t", invalidated), func(t *testing.T) {
+			t.Parallel()
+			refusedPageFlushLossVerdict(t, invalidated)
+		})
+	}
+}
+
+func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	if invalidated {
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("open the page before storage advances: %v", err)
+		}
+		if service.srv.GetDoc(artifactID).StateVector().Clock(2) != 0 {
+			t.Fatal("the fixture's GC client already has a clock in the page")
+		}
+		if _, err := service.persistence.AppendUpdate(context.Background(), artifactID, []byte{1, 1, 2, 0, 0, 1, 0}); err != nil {
+			t.Fatalf("store the GC prefix without applying it to the page: %v", err)
+		}
+		if !roomBehind(t, service, artifactID) {
+			t.Fatal("the page is not behind the stored GC prefix")
+		}
+	}
 	ctx, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
 	if err != nil {
 		t.Fatalf("preload the cold edit: %v", err)
@@ -628,6 +652,9 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 	if instance == nil {
 		t.Fatal("the page opened no resident instance")
 	}
+	if write.generation != instance.cursor.historyGeneration() {
+		t.Fatal("the cold edit and stale page hold different history generations")
+	}
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit before pausing publication: %v", err)
 	}
@@ -635,6 +662,7 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 	if shadow == nil || shadow.doc != write.fork {
 		t.Fatal("the committed cold fork was not installed as the page's shadow")
 	}
+	written := write.fork
 	var publication sync.WaitGroup
 	resume, reached := make(chan struct{}), make(chan struct{})
 	letPublish := sync.OnceFunc(func() { close(resume) })
@@ -653,12 +681,33 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 	}()
 	testwait.Receive(t, "the committed edit to pause before publication", reached)
 	page := newDocumentCopy()
+	defer page.Destroy()
 	if err := decodeStoredState(page, crdt.EncodeStateAsUpdateV1(live, nil)); err != nil {
 		t.Fatalf("copy the page's view: %v", err)
 	}
 	before := page.StateVector()
 	page.Transact(func(txn *crdt.Transaction) { txn.GetXmlFragment(fragmentName).Delete(txn, 1, 1) })
 	update := crdt.EncodeStateAsUpdateV1(page, before)
+	var continuation []byte
+	if invalidated {
+		writer := crdt.New(crdt.WithClientID(2))
+		defer writer.Destroy()
+		writer.Transact(func(txn *crdt.Transaction) { txn.GetText("shadow-only").Insert(txn, 0, "ab", nil) })
+		continuation = crdt.EncodeStateAsUpdateV1(writer, nil)
+		if err := crdt.ApplyUpdateV1(page, continuation, nil); err != nil {
+			t.Fatalf("the stale page refused the text continuation: %v", err)
+		}
+		probe := written.Clone(documentCopyOptions(maxUpdateItems)...)
+		defer probe.Destroy()
+		if err := crdt.ApplyUpdateV1(probe, continuation, nil); !errors.Is(err, crdt.ErrInvalidUpdate) || !strings.Contains(err.Error(), "item continues its client's GC struct") {
+			t.Fatalf("the stored GC prefix refused the continuation with %v, want the pinned decoder's GC-continuation refusal", err)
+		}
+	}
+	history := historyCountOf(t, service, artifactID)
+	stored, deletes, err := currentHistoryHead(context.Background(), database.Pool, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	admission := &schemaAdmission{canWrite: func(context.Context, store.Queryer, string) (bool, error) { return false, nil }}
 	class := service.queueUpdateClass(artifactID, update, documentUpdateClass{
 		seq: 1, durable: true, contentChanged: true,
@@ -666,6 +715,15 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 		observed: time.Now().Add(-roomAppendLinger),
 	}, false)
 	instance.listUnstored(class)
+	var invalidClass *queuedClass
+	if invalidated {
+		invalidClass = service.queueUpdateClass(artifactID, continuation, documentUpdateClass{
+			seq: 2, durable: true, contentChanged: true,
+			cursor: &instance.cursor, instance: instance, admission: admission,
+			observed: time.Now().Add(-roomAppendLinger),
+		}, false)
+		instance.listUnstored(invalidClass)
+	}
 	adapter := &servicePersistenceAdapter{service: service, store: service.persistence}
 	if stored, err := adapter.StoreUpdateStored(testwait.Context(t), artifactID, update); stored || err != nil {
 		t.Fatalf("the page's refused flush returned stored=%t, err=%v, want unstored with the refusal handled by closing its room", stored, err)
@@ -677,13 +735,34 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 	if !class.shadowed {
 		t.Fatal("the refused flush did not measure its deletion on the cold edit's shadow")
 	}
+	if invalidated {
+		if !invalidClass.shadowed {
+			t.Fatal("the refused flush did not apply the continuation after measuring its deletion")
+		}
+		if stored, err := adapter.StoreUpdateStored(testwait.Context(t), artifactID, continuation); stored || err != nil {
+			t.Fatalf("the refused batch's remaining update returned stored=%t, err=%v, want unstored with the refusal handled by closing its room", stored, err)
+		}
+	}
 	shadow.mu.Lock()
-	removed, lossErr := write.loss.lost(shadow.doc)
+	doc, released := shadow.doc, shadow.released
+	removed, lossErr := write.loss.lost(written)
 	shadow.mu.Unlock()
+	if invalidated {
+		if doc != nil || released {
+			t.Fatal("the continuation did not invalidate the still-owned shadow")
+		}
+	} else if doc != written {
+		t.Fatal("the refused deletion no longer shares the cold edit's fork")
+	}
 	if lossErr != nil || !slices.Equal(removed, []int{0}) {
 		t.Fatalf("the refused flush left the shadow's lost operations %v (%v), want [0] so trusting it would report a false loss", removed, lossErr)
 	}
-	history := historyCountOf(t, service, artifactID)
+	if now := historyCountOf(t, service, artifactID); now != history {
+		t.Fatalf("the refused flush changed the history from %+v to %+v", history, now)
+	}
+	if now, nowDeletes, err := currentHistoryHead(context.Background(), database.Pool, artifactID); err != nil || now != stored || nowDeletes != deletes {
+		t.Fatalf("the refused flush changed the stored head/generation/deletes from %+v/%d to %+v/%d (%v)", stored, deletes, now, nowDeletes, err)
+	}
 	loadedAt := loads.loads.Load()
 	letPublish()
 	testwait.Returns(t, "publication to finish after the refused flush", publication.Wait)
