@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/unread_words.go
++++ b/packages/envoy/internal/dispatch/delivery/unread_words.go
+@@ -177,7 +177,7 @@
+ 	}
+ 	for _, window := range u.quota().Windows {
+ 		if window.Installation == strconv.FormatInt(id, 10) && window.Resource == githubrate.Core &&
+-			window.Reset.After(now) && window.Remaining < window.Limit/unreadWordsShare {
++			window.Reset.After(now) && window.Remaining < 0 {
+ 			u.hold(account, window.Reset)
+ 			return true
+ 		}

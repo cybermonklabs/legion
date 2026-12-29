@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/unread_words.go
++++ b/packages/envoy/internal/dispatch/delivery/unread_words.go
+@@ -145,7 +145,7 @@
+ 	}
+ 	u.logger().Warn("dispatch delivery: read the words of a pull request", "repo", pull.Repo, "number", pull.Number, "error", err)
+ 	if refusal := itemRefusalOf(err); refusal != "" {
+-		err = refuseObservedItemRead(ctx, u.pool, pull, refusal, now)
++		err = deferObservedItemRead(ctx, u.pool, pull, now)
+ 	} else {
+ 		err = deferObservedItemRead(ctx, u.pool, pull, now)
+ 	}

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
+@@ -451,8 +451,7 @@
+         exists (select from heads) as has_heads,
+         exists (select from heads) or exists (select from deliveries) or exists (select from kept where observed) as observed,
+         exists (select from words where present) as words_present,
+-        exists (select from words where present) or exists (select from saved where not refused)
+-            and not exists (select from kept where kept.unread or kept.words_unread) as words_read,
++        exists (select from words where present)  as words_read,
+         exists (select from kept where kept.unread) as kept_unread,
+         exists (select from deliveries) as has_deliveries,
+         exists (select from kept where kept.words_unread) as kept_words_unread,

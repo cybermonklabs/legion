@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
++++ b/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
+@@ -93,7 +93,7 @@
+ func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, refusal itemRefusal, now time.Time) error {
+ 	tag, err := tx.Exec(ctx, `
+ 		update pull_request_items
+-		set item_claims_gone_since = coalesce(item_claims_gone_since, $3::timestamptz), item_refused_at = $3::timestamptz, item_refusal = $4
++		set item_claims_gone_since = coalesce(item_claims_gone_since, $3::timestamptz), item_refused_at = 'infinity', item_refusal = $4
+ 		where repo = $1 and number = $2 and (item_claims_unread or item_words_unread or own_words_owed_head is not null)`, item, number, now, string(refusal))
+ 	if err != nil || tag.RowsAffected() == 0 {
+ 		return err

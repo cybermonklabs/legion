@@ -1,0 +1,7 @@
+uncontrolled	uncontrolled.tsv	-
+control-only-where-needed	only-where-needed.tsv	control-only-where-needed.diff
+control-hide-at-each-push	hide-at-each-push.tsv	control-hide-at-each-push.diff
+control-refusal-keeps-decision	refusal-keeps-decision.tsv	control-refusal-keeps-decision.diff
+control-no-wake	no-wake.tsv	control-no-wake.diff
+control-no-quarter	no-quarter.tsv	control-no-quarter.diff
+control-reason-kept	reason-kept.tsv	control-reason-kept.diff
