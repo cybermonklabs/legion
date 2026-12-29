@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -60,6 +61,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	var wakeTaskIssue func(context.Context, string) error
+	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
+	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -73,6 +76,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			claimRegistered = workflow.prepareReport
 		} else {
 			wakeTaskIssue = workflow.wakeTaskIssue
+			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
 		}
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -174,6 +178,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		GateRegistrationRead: p.gateRegistrationRead,
 		WakeTaskIssue:        wakeTaskIssue,
+		TaskRetryIssues:      taskRetryIssues,
+		EndStoppedTaskLaunch: endStoppedTaskLaunch,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		ClaimTaskWorkingCopy: claimTaskWorkingCopy,
