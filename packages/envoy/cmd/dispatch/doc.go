@@ -589,7 +589,7 @@
 //   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
 //     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
 //     transaction must stay unbounded: a document settlement's (docs/settlement.go,
-//     settleRoomWithin) and the block-index reconciliation's pass over an owed document
+//     inTurn) and the block-index reconciliation's pass over an owed document
 //     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its
 //     blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
 //     the tuple append and the version event's read at 140 s) gives this one back after it, and

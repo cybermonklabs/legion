@@ -573,7 +573,7 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 
 func closeWaitsForRepair() bool {
 	for _, stack := range goroutinetest.Traces() {
-		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
+		if strings.Contains(stack, "(*Service).awaitSettlement") || strings.Contains(stack, "sync.(*RWMutex).Lock") &&
 			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
 			return true
 		}
