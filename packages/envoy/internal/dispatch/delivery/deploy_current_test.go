@@ -219,6 +219,68 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 	}
 }
 
+// TestTheRollbackModeRepointsAPairThatHoldsAReceipt is the rollback the down file of
+// 20261229064715_deploy_receipts asks for: the check and switch modes leave a receipt-holding pair
+// out, so only this mode can bring its pointer to the row a build before the switch reads.
+func TestTheRollbackModeRepointsAPairThatHoldsAReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	admitReceipts(t, ctx, pool)
+	applied := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	post := func(key string, commit int, at time.Time) StoredReceipt {
+		t.Helper()
+		deploy := routeDeploy("renderer", commit)
+		deploy.DeployedAt = at
+		stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(key, 1))
+		if err != nil {
+			t.Fatalf("record %s: %v", key, err)
+		}
+		return stored
+	}
+	current := post("current", 1, applied.Add(time.Minute))
+	history := post("same-clock", 2, applied.Add(time.Minute))
+	if history.Outcome != OrderSameClock || pointerOf(t, ctx, pool, "renderer") != current.Deploy.ID {
+		t.Fatalf("the second Apply answered %s and left the pointer at %d; want same_clock and row %d, so the pointer and the greatest (deployed_at, id) disagree",
+			history.Outcome, pointerOf(t, ctx, pool, "renderer"), current.Deploy.ID)
+	}
+	byLatest, err := CurrentDeployByLatest(ctx, pool, routeDeploy("renderer", 1).Repo, "renderer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byLatest.ID != history.Deploy.ID {
+		t.Fatalf("a build before the switch reads row %d as current; want the later id %d", byLatest.ID, history.Deploy.ID)
+	}
+
+	checked, err := SwitchDeployPointer(ctx, pool, true, false)
+	if err != nil || len(checked.Reconciled) != 0 {
+		t.Fatalf("the check mode answered %+v, %v; want it to leave the receipt-holding pair alone", checked, err)
+	}
+	if pointerOf(t, ctx, pool, "renderer") != current.Deploy.ID {
+		t.Fatalf("the check mode moved the pointer to %d; want it held at %d", pointerOf(t, ctx, pool, "renderer"), current.Deploy.ID)
+	}
+
+	refused, err := RollbackDeployPointer(ctx, pool, false)
+	disagree := (*DeployPointerNotReconciled)(nil)
+	if !errors.As(err, &disagree) || len(disagree.Disagreements) != 1 ||
+		disagree.Disagreements[0].Pointer != current.Deploy.ID || disagree.Disagreements[0].Latest != history.Deploy.ID {
+		t.Fatalf("the rollback check answered %+v, %v; want the one pair named, pointer %d against latest %d",
+			refused, err, current.Deploy.ID, history.Deploy.ID)
+	}
+	if pointerOf(t, ctx, pool, "renderer") != current.Deploy.ID {
+		t.Fatal("the rollback check wrote: it must compare and write nothing")
+	}
+
+	done, err := RollbackDeployPointer(ctx, pool, true)
+	if err != nil || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != history.Deploy.ID {
+		t.Fatalf("the rollback reconcile answered %+v, %v; want the pair repointed at %d", done, err, history.Deploy.ID)
+	}
+	if pointerOf(t, ctx, pool, "renderer") != history.Deploy.ID {
+		t.Fatalf("after the rollback reconcile the pointer is %d; want %d, the row a build before the switch reads",
+			pointerOf(t, ctx, pool, "renderer"), history.Deploy.ID)
+	}
+}
+
 // TestAReRunThatMovesItsRowBehindARunnerUpKeepsThePointer is the contract's synthetic delivery
 // program: the reconciler's in-place backward move recomputes the pointer, and the transaction
 // says so for the row it did not write.
