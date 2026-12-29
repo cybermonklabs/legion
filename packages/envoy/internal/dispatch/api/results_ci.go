@@ -308,7 +308,8 @@ func (s *server) answerCI(ctx context.Context, source *ciSource, commit string, 
 			}
 			selected := at.answers[p.name]
 			listed := gate == nil && ordinaryHeads[key] && at.read.err == nil
-			if fallback && !event && at.mapErr == nil {
+			listingMissed := errors.Is(at.read.err, errCloseFactMissing) && !cichecks.IsWholeSuiteJob(p.name)
+			if fallback && !event && at.mapErr == nil && !listingMissed {
 				subject, found := bridgeSubjects[key]
 				if !found {
 					atHead[key] = bridgeUnreadCase(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words, unreadCase).ci
@@ -618,6 +619,7 @@ func (s *server) readCIAtHeads(ctx context.Context, source *ciSource, commit str
 		answers := cichecks.Select(cichecks.Head{
 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
 			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
+			Unread: ciSuitesMissed(read.runs, recordErr),
 		}, asked)
 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
 			for name, answer := range answers {
@@ -639,6 +641,17 @@ func (s *server) readCIAtHeads(ctx context.Context, source *ciSource, commit str
 		source.request.wantWholeRead(delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
 	}
 	return atHeads, nil
+}
+
+func ciSuitesMissed(runs []cichecks.Run, err error) func(name string, app int64) (string, bool) {
+	if !errors.Is(err, errCloseFactMissing) {
+		return nil
+	}
+	return func(name string, app int64) (string, bool) {
+		return err.Error(), app == cichecks.GitHubActionsAppID && slices.ContainsFunc(runs, func(run cichecks.Run) bool {
+			return run.Name == name && run.AppID == app
+		})
+	}
 }
 
 type ciPulls struct {
@@ -856,22 +869,32 @@ type ciHeadRead struct {
 	err  error
 }
 
-func (read ciHeadRead) only(names map[string]struct{}) ciHeadRead {
-	if read.err != nil {
-		return read
+type ciListing struct {
+	runs   []cichecks.Run
+	listed []*ciRun
+	err    error
+}
+
+func (listing ciListing) only(names map[string]struct{}) ciHeadRead {
+	if listing.err != nil {
+		return ciHeadRead{err: listing.err}
 	}
-	kept := ciHeadRead{byID: make(map[int64]*ciRun, len(read.byID))}
-	for _, run := range read.runs {
-		if _, asked := names[run.Name]; asked {
-			kept.runs = append(kept.runs, run)
-			kept.byID[run.ID] = read.byID[run.ID]
+	read := ciHeadRead{byID: make(map[int64]*ciRun)}
+	for index, run := range listing.runs {
+		if _, asked := names[run.Name]; !asked {
+			continue
 		}
+		if _, held := read.byID[run.ID]; held {
+			continue
+		}
+		read.runs = append(read.runs, run)
+		read.byID[run.ID] = listing.listed[index]
 	}
-	return kept
+	return read
 }
 
 func (s *server) ciRunsAt(ctx context.Context, source *ciSource, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
-	reads := make([]ciHeadRead, len(heads))
+	listings := make([]ciListing, len(heads))
 	var fetch []int
 	for index, head := range heads {
 		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -881,35 +904,36 @@ func (s *server) ciRunsAt(ctx context.Context, source *ciSource, heads []deliver
 		held, read := source.request.runs[key]
 		switch {
 		case read:
-			reads[index] = held
+			listings[index] = held
 		case source.stored:
-			reads[index] = ciHeadRead{err: source.miss()}
+			listings[index] = ciListing{err: source.miss()}
 		default:
 			fetch = append(fetch, index)
 		}
 	}
 	if len(fetch) > 0 {
-		s.readCIHeads(ctx, heads, fetch, reads)
+		s.readCIHeads(ctx, heads, fetch, listings)
 	}
 	for _, index := range fetch {
-		keepAnswer(&source.request.runs, ciHeadKeyOf(heads[index].Repo, heads[index].HeadSHA), reads[index])
+		keepAnswer(&source.request.runs, ciHeadKeyOf(heads[index].Repo, heads[index].HeadSHA), listings[index])
 	}
+	reads := make([]ciHeadRead, len(heads))
 	for index, head := range heads {
 		if ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
-			reads[index] = reads[index].only(ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
+			reads[index] = listings[index].only(ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
 		}
 	}
 	return reads
 }
 
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, fetch []int, reads []ciHeadRead) {
+func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, fetch []int, listings []ciListing) {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(ciHeadReadConcurrency)
 	for _, index := range fetch {
 		group.Go(func() error {
-			reads[index] = s.readCIRuns(groupCtx, heads[index])
+			listings[index] = s.readCIRuns(groupCtx, heads[index])
 			return nil
 		})
 	}
@@ -952,48 +976,45 @@ func ciRepoScopeOf(repo string) string {
 	return scope
 }
 
-func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead) ciHeadRead {
+func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead) ciListing {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return ciHeadRead{err: fmt.Errorf("the pull request row's %w", err)}
+		return ciListing{err: fmt.Errorf("the pull request row's %w", err)}
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
-	read := s.readCIRunPages(ctx, owner, repo, head.HeadSHA)
-	if read.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		read.err = fmt.Errorf("no answer within %s: %w", ciReadDeadline, read.err)
+	listing := s.readCIRunPages(ctx, owner, repo, head.HeadSHA)
+	if listing.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		listing.err = fmt.Errorf("no answer within %s: %w", ciReadDeadline, listing.err)
 	}
-	return read
+	return listing
 }
 
-func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string) ciHeadRead {
+func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string) ciListing {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return ciHeadRead{err: fmt.Errorf("mint an installation token: %w", err)}
+		return ciListing{err: fmt.Errorf("mint an installation token: %w", err)}
 	}
-	read := ciHeadRead{byID: make(map[int64]*ciRun)}
+	var listing ciListing
 	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {
 			run := &runs[i]
-			if _, held := read.byID[run.GetID()]; held {
-				continue
-			}
-			kept := ciRunOf(run)
-			read.byID[kept.id] = kept
-			read.runs = append(read.runs, cichecks.Run{
-				ID: kept.id, Name: kept.name, AppID: kept.app.id, AppSlug: kept.app.slug, SuiteID: run.GetCheckSuite().GetID(),
-				Status: kept.status, Conclusion: kept.conclusion, StartedAt: run.GetStartedAt().Time, CompletedAt: kept.completedAt,
-				URL: kept.htmlURL,
+			listed := ciRunOf(run)
+			listing.listed = append(listing.listed, listed)
+			listing.runs = append(listing.runs, cichecks.Run{
+				ID: listed.id, Name: listed.name, AppID: listed.app.id, AppSlug: listed.app.slug, SuiteID: run.GetCheckSuite().GetID(),
+				Status: listed.status, Conclusion: listed.conclusion, StartedAt: run.GetStartedAt().Time, CompletedAt: listed.completedAt,
+				URL: listed.htmlURL,
 			})
 		}
 	})
 	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
-		return ciHeadRead{err: fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)}
+		return ciListing{err: fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)}
 	}
 	if err != nil {
-		return ciHeadRead{err: err}
+		return ciListing{err: err}
 	}
-	return read
+	return listing
 }
 
 func ciUnreadDetail(head delivery.NewestHead, err error) string {

@@ -14,9 +14,13 @@ import (
 type closeRequestKey struct{}
 
 type closeRequest struct {
-	runs       map[ciHeadKey]ciHeadRead
-	events     map[ciHeadKey]ciEventsRead
-	records    map[ciRecordKey]ciRecordAnswer
+	*closeAnswers
+	events  map[ciHeadKey]ciEventsRead
+	records map[ciRecordKey]ciRecordAnswer
+}
+
+type closeAnswers struct {
+	runs       map[ciHeadKey]ciListing
 	refreshed  map[mergeRow]bool
 	pulls      map[[2]string]commitPullsAnswer
 	predicates map[[2]string]predicateAnswer
@@ -47,17 +51,18 @@ type commitPullsAnswer struct {
 }
 
 func withCloseRequest(ctx context.Context) context.Context {
-	if _, held := ctx.Value(closeRequestKey{}).(*closeRequest); held {
+	if _, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
 		return ctx
 	}
-	return context.WithValue(ctx, closeRequestKey{}, &closeRequest{})
+	return context.WithValue(ctx, closeRequestKey{}, &closeAnswers{})
 }
 
 func closeRequestOf(ctx context.Context) *closeRequest {
-	if request, held := ctx.Value(closeRequestKey{}).(*closeRequest); held {
-		return request
+	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
+	if !held {
+		answers = &closeAnswers{}
 	}
-	return &closeRequest{}
+	return &closeRequest{closeAnswers: answers}
 }
 
 func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {

@@ -32,12 +32,12 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: checkRuns})
 
 	for i := range 2 {
-		read := served.readCIRuns(t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head})
-		if read.err != nil {
-			t.Fatalf("check-run read %d: %v", i+1, read.err)
+		listing := served.readCIRuns(t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head})
+		if listing.err != nil {
+			t.Fatalf("check-run read %d: %v", i+1, listing.err)
 		}
-		if run := read.byID[81]; run == nil || run.name != "go-checks" {
-			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, read.byID)
+		if len(listing.listed) != 1 || listing.listed[0].id != 81 || listing.listed[0].name != "go-checks" {
+			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, listing.runs)
 		}
 	}
 	mu.Lock()
