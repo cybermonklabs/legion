@@ -1203,6 +1203,152 @@ test("a Codex host that starts after a subagent's records shows it running and f
   expect(processStartedAt(codex.pid, BEFORE_ROWS)).toBe(BEFORE_ROWS)
 })
 
+test("a Codex host that starts after a subagent's records shows it incomplete when its own rollout gives no turn at the first read, and as that rollout says once it does", async () => {
+  const CHILD = "01a2bf85-075d-7660-bcd5-a256594513b5"
+  const main = fixture("codex/work-0.174.0-idle-fail.jsonl")
+  const child = fixture(`codex/work-0.174.0-idle-fail/${CHILD}.jsonl`)
+  const time = (line: string | undefined): number => Date.parse(JSON.parse(line ?? "{}").timestamp)
+  const codexStarted = time(main[0]) - 1_000
+  const before = time(main[0]) - 500
+  const after = time(main.at(-1)) + 60_000
+  const live = child.slice(0, 1)
+  const early = shifted(live, -1_000)
+  const incomplete = ["notes_checker incomplete"]
+  const ownRunning = ["notes_checker running"]
+  const ownFailed = ["notes_checker failed 01:58:17.820"]
+  const mainFailed = ["notes_checker failed 01:58:20.424"]
+  const cases: readonly {
+    readonly how: string
+    readonly own: readonly string[] | undefined
+    readonly refused?: boolean
+    readonly through?: readonly number[]
+    readonly hostStarted?: number
+    readonly steps?: readonly ("opens" | "main" | "turn")[]
+    readonly expected: string[][]
+  }[] = [
+    { how: "refused", own: live, refused: true, expected: [incomplete] },
+    { how: "missing", own: undefined, expected: [incomplete] },
+    { how: "empty", own: [], expected: [incomplete] },
+    { how: "live", own: live, expected: [ownRunning] },
+    { how: "ended", own: child, expected: [ownFailed] },
+    {
+      how: "refused, then opens on a live subagent",
+      own: live,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning],
+    },
+    {
+      how: "refused, then opens on its end",
+      own: child,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning, ownFailed],
+    },
+    { how: "live, only older than the main records", own: early, expected: [ownRunning] },
+    {
+      how: "refused, then opens on a live subagent whose records are older than the main ones",
+      own: early,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning],
+    },
+    {
+      how: "refused, launched after the host started",
+      own: live,
+      refused: true,
+      hostStarted: before,
+      expected: [ownRunning],
+    },
+    {
+      how: "refused, with its end in the main rollout",
+      own: live,
+      refused: true,
+      through: [main.length],
+      expected: [mainFailed],
+    },
+    {
+      how: "refused, then its end in the main rollout, then opens",
+      own: live,
+      refused: true,
+      through: [10],
+      steps: ["main", "opens"],
+      expected: [incomplete, mainFailed],
+    },
+    {
+      how: "refused, then opens, then a new main turn",
+      own: live,
+      refused: true,
+      through: [11],
+      steps: ["opens", "turn"],
+      expected: [incomplete, ownRunning],
+    },
+  ]
+  for (const { how, own, refused, through, hostStarted, steps, expected } of cases) {
+    for (const lines of through ?? [10, 11]) {
+      const label = `${how}, main rollout through line ${lines}`
+      const rollout = await codexRollout(
+        main.slice(0, lines),
+        new Map(own === undefined ? [] : [[CHILD, own]]),
+      )
+      const ownPath = childPath(rollout.codexHome, CHILD)
+      let refusing = refused === true
+      let ownEvents = 0
+      const realOpen = fs.open
+      const opened = spyOn(fs, "open").mockImplementation(async (...args) => {
+        if (refusing && args[0] === ownPath) {
+          throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+        }
+        return realOpen(...args)
+      })
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({
+        connection: nats,
+        followChild: (id, options) =>
+          followCodexChild(id, {
+            ...options,
+            event: (event) => {
+              ownEvents += 1
+              options.event(event)
+            },
+            pollMs: 20,
+          }),
+        now: () => hostStarted ?? after,
+        sessionId: CODEX_SESSION,
+        startedAt: codexStarted,
+        transcriptSources: () => RECORDED_SOURCES,
+        warn: () => {},
+      })
+      const watched = await watchedCodex(nats)
+      const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+      const states = (): string[][] =>
+        workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+          frame.kind === "subagents" ? [subagentRows(frame.subagents)] : [],
+        )
+      try {
+        await follower.read()
+        await until(`the list after the first read, ${label}`, () => states().length > 0)
+        for (const step of steps ?? []) {
+          if (step === "opens") {
+            refusing = false
+            await until(`the subagent's own rollout, ${label}`, () => ownEvents > 0)
+            continue
+          }
+          const more = step === "main" ? main.slice(lines) : main.slice(10, 11)
+          await appendFile(rollout.path, `${more.join("\n")}\n`)
+          await follower.read()
+        }
+        expect([label, states()]).toEqual([label, expected])
+      } finally {
+        opened.mockRestore()
+        follower.stop()
+        stream.stop()
+        await nats.close()
+      }
+    }
+  }
+})
+
 test("a watched Codex switch clears the old transcript's work before stating the next transcript", async () => {
   const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
   const second = await codexRollout(["{}"])

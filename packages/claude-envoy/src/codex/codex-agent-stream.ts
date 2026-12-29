@@ -203,7 +203,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publisher.setPlan(framesSubject(), plan)
     publisher.setSubagents(framesSubject(), subagents)
   })
-  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? now() })
+  const hostStarted = now()
+  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
   let children: ChildFollowers | undefined
   let firstRead: (() => void) | undefined
   const childEvent = (id: string, event: CodexTranscriptEvent): void => {
@@ -418,14 +419,25 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.resetConversation()
       if (codexHome !== undefined) {
         const follow = options.followChild ?? followCodexChild
-        children = new ChildFollowers((id) =>
-          follow(id, {
-            event: (event) => childEvent(id, event),
-            hold: () => (firstRead === read ? hold.hold() : () => undefined),
+        children = new ChildFollowers((id) => {
+          let heard = false
+          return follow(id, {
+            event: (event) => {
+              heard = true
+              childEvent(id, event)
+            },
+            hold: () => {
+              if (firstRead !== read) return () => undefined
+              const release = hold.hold()
+              return () => {
+                if (!heard) work.unheard(id, hostStarted)
+                release()
+              }
+            },
             home: codexHome,
             warn,
-          }),
-        )
+          })
+        })
       }
       rollout = next
       publisher.attachHistory(session, next)

@@ -122,6 +122,7 @@ export class Subagents {
   readonly #rows = new Map<string, Child>()
   readonly #left = new Map<string, AgentStreamSubagent>()
   readonly #endedIn = new Map<string, number>()
+  readonly #unheard = new Map<string, Child>()
   #turn = 0
   #turnRunning = false
 
@@ -147,6 +148,7 @@ export class Subagents {
     this.#rows.clear()
     this.#left.clear()
     this.#endedIn.clear()
+    this.#unheard.clear()
     this.#turn = 0
     this.#turnRunning = false
   }
@@ -262,6 +264,25 @@ export class Subagents {
       stopped = true
     }
     return stopped
+  }
+
+  unheard(id: string, since: number): boolean {
+    const child = this.#rows.get(id)
+    if (child?.row.state !== "running" || child.at === undefined || child.at >= since) return false
+    const doubted: Child = { ...child, row: { ...child.row, state: "incomplete" } }
+    this.#rows.set(id, doubted)
+    rememberBoundedEntry(this.#unheard, id, doubted, WORK_ROWS_MAX)
+    this.#endedNow(id)
+    return true
+  }
+
+  heard(id: string): boolean {
+    const doubted = this.#unheard.get(id)
+    this.#unheard.delete(id)
+    if (doubted === undefined || this.#rows.get(id) !== doubted) return false
+    this.#rows.set(id, { ...doubted, row: { ...doubted.row, state: "running" } })
+    this.#endedIn.delete(id)
+    return true
   }
 
   #put(id: string, next: Child, before: Child): boolean {

@@ -133,12 +133,17 @@ export class CodexWork {
 
   child(id: string, event: CodexTranscriptEvent): void {
     if (event.kind !== "turn-started" && event.kind !== "turn-ended") return
+    const heard = this.#subagents.heard(id)
     const record = { at: dated(event.at), own: true }
     const changed =
       event.kind === "turn-started"
         ? this.#subagents.run(id, record.at, record)
         : this.#subagents.end(id, event.outcome, record.at, {}, record)
-    if (changed) this.publish()
+    if (changed || heard) this.publish()
+  }
+
+  unheard(id: string, since: number): void {
+    if (this.#subagents.unheard(id, since)) this.publish()
   }
 
   listed(): string[] {
