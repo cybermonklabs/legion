@@ -359,7 +359,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
-	if state, why := records.unreadGuard(); state != mergebot.OwnCIStoppedAtLimit {
+	if state, why := records.unreadRecords(); state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
 	// ci.yaml takes the base it gives Bazel from the first parent of the commit GitHub tested
@@ -380,29 +380,41 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 }
 
 type ownCIRecords struct {
-	event           ownCIEventRecord
-	hasEvent        bool
-	guardRecord     ownCIEndingRecord
-	hasGuardRecord  bool
-	guardRecordRead bool
-	invocations     []ownCIStream
-	unreadStream    bool
-	base            string
+	event        ownCIEventRecord
+	hasEvent     bool
+	endings      map[string]ownCIEndingRecord
+	unreadRecord bool
+	invocations  []ownCIStream
+	unreadStream bool
+	base         string
 }
 
-// unreadGuard judges the record ci-build-and-test.sh writes for the Go workspace guard wherever that
-// phase started, whose stream can be missing when Bazel ended before it opened its event file.
-func (o *ownCIRecords) unreadGuard() (mergebot.OwnCIState, string) {
-	if !o.hasGuardRecord {
+// unreadRecords judges the ending records ci-build-and-test.sh writes beside the streams. They hold
+// what the workflow saw of each invocation: a failed target of a stream whose last event lost its
+// newline, and the guard's invocation wherever that phase started, whose stream can be missing
+// because Bazel ended before it opened its event file.
+func (o *ownCIRecords) unreadRecords() (mergebot.OwnCIState, string) {
+	if o.unreadRecord {
+		return mergebot.OwnCIUnread, "record"
+	}
+	for _, record := range o.endings {
+		if len(record.FailedTargets) > 0 {
+			return mergebot.OwnCINotPassed, "bazel_failure"
+		}
+	}
+	guard, held := o.endings[ownCIGuardFile]
+	if !held {
+		// ci-build-and-test.sh records the guard wherever that phase started, so its stream without
+		// its record is an archive this reader cannot judge.
+		if slices.ContainsFunc(o.invocations, func(s ownCIStream) bool { return s.file == ownCIGuardFile }) {
+			return mergebot.OwnCIUnread, "guard_record"
+		}
 		return mergebot.OwnCIStoppedAtLimit, ""
 	}
-	if !o.guardRecordRead {
-		return mergebot.OwnCIUnread, "guard_record"
-	}
-	if len(o.guardRecord.FailedTargets) > 0 || o.guardRecord.ExitCode == nil || *o.guardRecord.ExitCode != 0 {
+	if guard.ExitCode == nil || *guard.ExitCode != 0 {
 		return mergebot.OwnCINotPassed, "bazel_failure"
 	}
-	if o.guardRecord.Termination != "exited" || !o.guardRecord.EventsRead {
+	if guard.Termination != "exited" || !guard.EventsRead {
 		return mergebot.OwnCIUnread, "guard_record"
 	}
 	if !slices.ContainsFunc(o.invocations, func(s ownCIStream) bool { return s.file == ownCIGuardFile }) {
@@ -413,12 +425,21 @@ func (o *ownCIRecords) unreadGuard() (mergebot.OwnCIState, string) {
 
 // ownCIEndingRecord holds the fields of an ending record that decide a stop, as
 // .github/scripts/ci-failed-targets.py writes them.
+// ownCIRecordFiles names the ending record ci-build-and-test.sh writes for each stream.
+var ownCIRecordFiles = map[string]string{
+	ownCITestBuildFile:  "ci-failed-targets-test-build.json",
+	runner.BazelBEPFile: "ci-failed-targets.json",
+	ownCIGuardFile:      ownCIGuardRecordFile,
+	ownCIBuildFile:      "ci-failed-targets-build.json",
+}
+
 type ownCIEndingRecord struct {
 	Command       string            `json:"command"`
 	Termination   string            `json:"termination"`
 	ExitCode      *int              `json:"exit_code"`
 	EventFile     string            `json:"event_file"`
 	EventsRead    bool              `json:"events_read"`
+	StoppedAt     *int              `json:"stopped_at"`
 	FailedTargets []json.RawMessage `json:"failed_targets"`
 }
 
@@ -444,14 +465,22 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 			return err
 		}
 	}
-	if held(ownCIGuardRecordFile) {
-		if err := delivery.VisitArtifactEntry(archive, ownCIGuardRecordFile, ownCIEventLimit, func(input io.Reader) error {
+	o.endings = map[string]ownCIEndingRecord{}
+	for stream, name := range ownCIRecordFiles {
+		if !held(name) {
+			continue
+		}
+		if err := delivery.VisitArtifactEntry(archive, name, ownCIEventLimit, func(input io.Reader) error {
 			data, err := io.ReadAll(input)
 			if err != nil {
 				return err
 			}
-			o.hasGuardRecord = true
-			o.guardRecordRead = json.Unmarshal(data, &o.guardRecord) == nil
+			var record ownCIEndingRecord
+			if json.Unmarshal(data, &record) != nil {
+				o.unreadRecord = true
+				return nil
+			}
+			o.endings[stream] = record
 			return nil
 		}); err != nil {
 			return err
@@ -462,10 +491,21 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 			continue
 		}
 		if err := delivery.VisitArtifactEntry(archive, name, runner.BazelBEPMaxBytes, func(input io.Reader) error {
-			stream, err := readOwnCIStream(input)
+			// ci.yaml snapshots the stream's length before its cleanup, because Bazel can outlive the
+			// step and the cleanup can make it report failures the invocation did not have. The record
+			// counts to that bound, so this read takes the same events and no more.
+			events := input
+			if bound := o.endings[name].StoppedAt; bound != nil && *bound >= 0 {
+				events = io.LimitReader(input, int64(*bound))
+			}
+			stream, err := readOwnCIStream(events)
 			if err != nil {
 				o.unreadStream = true
 				_, err = io.Copy(io.Discard, input)
+				return err
+			}
+			// The entry is read whole whatever the bound, so the archive's own checks still see it.
+			if _, err := io.Copy(io.Discard, input); err != nil {
 				return err
 			}
 			stream.file = name

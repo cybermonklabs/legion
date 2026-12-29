@@ -253,6 +253,21 @@ const ownCIStreamOptions = `{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine
 // The events Bazel writes for what it had not finished when something stopped it.
 const ownCIStreamInterrupted = `{"id":{"targetCompleted":{"label":"//packages/envoy:envoy"}},"aborted":{"reason":"USER_INTERRUPTED"}}`
 
+// ownCIStoppedRecord is the ending record of an invocation the deadline stopped, which carries the
+// length its stream had when ci.yaml took its snapshot, before the cleanup.
+func ownCIStoppedRecord(command string, stoppedAt int) []byte {
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%d}`,
+		command, stoppedAt)
+}
+
+// ownCIFailedRecord is the ending record of a stopped invocation whose failed target the workflow saw.
+func ownCIFailedRecord(command string) []byte {
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+		`"exit_code":124,"event_file":"incomplete","events_read":true,"stopped_at":null,`+
+		`"failed_targets":[{"label":"//packages/envoy/cmd/dispatch:dispatch","kind":"build_failure"}]}`, command)
+}
+
 // ownCIGuardRecord is the ending record ci-failed-targets.py writes for the guard's invocation.
 func ownCIGuardRecord(exit int, termination string, failed ...string) []byte {
 	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":"test","termination":%q,`+
@@ -995,6 +1010,43 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				"ci-failed-targets-guard.json": ownCIGuardRecord(0, "exited"),
 				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		// ci.yaml snapshots each stream's length before its cleanup, because Bazel can outlive the step
+		// and the cleanup can make it report false failures, and the record carries that bound. A failure
+		// Bazel wrote after it is not the stopped invocation's.
+		{name: "failure_after_the_recorder_bound", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"ci-failed-targets-build.json": ownCIStoppedRecord("build", len(stopped)),
+				"build.json": withLines(stopped,
+					`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"cleanup removed the output"}}}`)})
+		}},
+		{name: "failure_before_the_recorder_bound", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted,
+				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"compile error"}}}`)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"ci-failed-targets-build.json": ownCIStoppedRecord("build", len(stopped)),
+				"build.json":                   stopped})
+		}},
+		// The record holds what the workflow saw. A stream whose last event lost its newline hides that
+		// event from this reader, so a failed target the record names is not read from the stream.
+		{name: "record_names_a_failed_target", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"ci-failed-targets-build.json": ownCIFailedRecord("build"),
+				"build.json": append(stopped,
+					`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"compile error"}}}`...)})
+		}},
+		{name: "passed_guard_without_its_record", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"go-work-sum-bep.json": withLines(nil, ownCIStartedGuard, ownCIStreamOptions,
+					`{"id":{"testSummary":{"label":"//bazel/go:check_go_work_sum"}},"testSummary":{"overallStatus":"PASSED"}}`,
+					ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
 		{name: "guard_ends_with_no_tests_found", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
