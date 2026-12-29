@@ -16,8 +16,9 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { openChoices, pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -978,8 +979,9 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
+    const openStatus = await screen.findByRole("combobox", { name: "Status" });
+    expect(rows(await openChoices(user, openStatus))).not.toContain("Done");
+    await user.keyboard("{Escape}");
 
     await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
@@ -996,9 +998,11 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
-    expect(closedStatus.disabled).toBe(true);
-    expect(closedStatus.value).toBe("done");
+    const closedStatus = screen.getByRole("combobox", { name: "Status" });
+    expect(closedStatus).toHaveAttribute("aria-disabled", "true");
+    expect(closedStatus).toHaveTextContent(/^Done$/);
+    await user.click(closedStatus);
+    expect(closedStatus).toHaveAttribute("aria-expanded", "false");
 
     await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
@@ -1017,7 +1021,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect(((await screen.findByLabelText("Status")) as HTMLSelectElement).value).toBe("backlog");
+    expect(await screen.findByRole("combobox", { name: "Status" })).toHaveTextContent(/^Backlog$/);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1035,22 +1039,20 @@ test("the header lets a human move a Todo issue to In progress", async () => {
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect(status.value).toBe("todo");
-    expect(
-      [...status.options].map((option) => ({ text: option.text, value: option.value }))
-    ).toEqual([
-      { text: "Triage", value: "triage" },
-      { text: "Icebox", value: "icebox" },
-      { text: "Backlog", value: "backlog" },
-      { text: "Todo", value: "todo" },
-      { text: "In progress", value: "in_progress" },
-      { text: "Testing", value: "testing" },
-      { text: "Needs review", value: "needs_review" },
-      { text: "Retro", value: "retro" },
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    expect(status).toHaveTextContent(/^Todo$/);
+    expect(rows(await openChoices(user, status))).toEqual([
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
     ]);
 
-    await user.selectOptions(status, "in_progress");
+    await pickIn(user, () => status, "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -1453,7 +1455,7 @@ test.each(["Cancel", "Escape"])(
 );
 
 test.each(["waits on the reader", "is answered"])(
-  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  "Status keeps the focus and says that it cannot be used as the issue turns closed while the document's request %s, and the chip takes nothing",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
@@ -1474,12 +1476,11 @@ test.each(["waits on the reader", "is answered"])(
           status: "done",
         });
       });
-      await waitFor(() => expect(status).toBeDisabled());
-
-      const issueActions = screen.getByRole("button", { name: "Issue actions" });
-      await waitFor(() => expect(issueActions).toHaveFocus());
+      await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "true"));
+      await afterFrameAndTasks();
+      expect(status).toHaveFocus();
+      expect(status).toHaveTextContent(/^Done$/);
       expect(chip).toBeInTheDocument();
-      expect(chip).not.toHaveFocus();
     } finally {
       view.unmount();
       restore();
@@ -2458,7 +2459,7 @@ test("a title an edit ended with nothing typed while its write was out stays the
     await screen.findByText("Could not update this issue.");
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
-    await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+    await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2498,7 +2499,8 @@ test("a title draft the reader never touched takes the title a status pick's wri
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await screen.findByRole("combobox", { name: "Status" });
+    await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2529,7 +2531,8 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await screen.findByRole("combobox", { name: "Status" });
+    await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2957,15 +2960,73 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(status).toHaveValue("todo");
+    expect(status).toHaveTextContent(/^Todo$/);
     expect(patchIssue).not.toHaveBeenCalled();
 
     const checked = statusChanges.mock.calls.length;
-    await user.selectOptions(status, "backlog");
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
     expect(statusChanges.mock.calls.slice(checked)).toEqual([]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a letter typed over the closed Status picks the status that starts with it at once", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "backlog" });
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    act(() => status.focus());
+    await afterFrameAndTasks();
+    await user.keyboard("b");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("an open Status list closes as the issue closes under it, and no report of a status writes one", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  const report = (status: IssueDetails["status"]) =>
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (shown) =>
+        shown === undefined
+          ? shown
+          : { ...shown, closed_at: status === "done" ? "2026-09-12T10:00:00Z" : null, status }
+      );
+    });
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    await user.click(status);
+    await waitFor(() => expect(status).toHaveAttribute("aria-expanded", "true"));
+    report("done");
+    await waitFor(() => expect(status).toHaveAttribute("aria-expanded", "false"));
+    expect(status).toHaveTextContent(/^Done$/);
+    report("backlog");
+    await waitFor(() => expect(status).toHaveTextContent(/^Backlog$/));
+    await afterFrameAndTasks();
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -2988,7 +3049,7 @@ test("a close whose dry run is refused for another reason says why, and the stat
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
-    expect(status).toHaveValue("todo");
+    expect(status).toHaveTextContent(/^Todo$/);
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -3013,8 +3074,8 @@ test("a status pick while a close's dry run is out shows at once, and both are w
     await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
-    await user.selectOptions(status, "needs_review");
-    expect(status).toHaveValue("needs_review");
+    await pickIn(user, () => status, "Needs review");
+    expect(status).toHaveTextContent(/^Needs review$/);
     expect(statusChanges).toHaveBeenCalledTimes(1);
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3029,7 +3090,7 @@ test("a status pick while a close's dry run is out shows at once, and both are w
     expect(statusChanges.mock.calls.map(([, input]) => input)).toEqual([
       { dry_run: true, status: "done" },
     ]);
-    await waitFor(() => expect(status).toHaveValue("needs_review"));
+    await waitFor(() => expect(status).toHaveTextContent(/^Needs review$/));
   } finally {
     view.unmount();
     patchIssue.mockRestore();

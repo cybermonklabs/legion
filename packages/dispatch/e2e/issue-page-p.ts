@@ -393,7 +393,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
               ?.textContent === name
         ) ?? null;
       const named: [string, Element | null][] = [
-        ["the status", header.querySelector('select[aria-label="Status"]')],
+        ["the status", header.querySelector('[role="combobox"][aria-label="Status"]')],
         ["the priority", trigger(`Priority of ${key}`)],
         ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],

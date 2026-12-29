@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { openChoices } from "../../__tests__/issue-picks";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
@@ -36,6 +38,15 @@ function renderBesideDetails(): RenderResult {
           <Controls />
           <textarea aria-label="Your answer" />
           <button type="button">Elsewhere</button>
+          <Select defaultValue="Todo">
+            <SelectTrigger aria-label="Step">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup aria-label="Step">
+              <SelectItem value="Todo">Todo</SelectItem>
+              <SelectItem value="Testing">Testing</SelectItem>
+            </SelectPopup>
+          </Select>
         </DetailsDrawerShell>
       </QueryClientProvider>
     </MemoryRouter>
@@ -87,6 +98,30 @@ test("opening Details on the new page without the control's request puts the foc
     expect(details.hasAttribute("hidden"), "opening Details left it hidden").toBe(false);
     expect(document.activeElement, "opening Details left the focus off its Close").toBe(
       screen.getByTestId("details-close")
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("an Escape in a list beside Details closes the list alone, and one on its button leaves Details open", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = renderBesideDetails();
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+    const step = screen.getByRole("combobox", { name: "Step" });
+    await openChoices(user, step);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(step).toHaveAttribute("aria-expanded", "false"));
+    expect(details.hasAttribute("hidden"), "Escape in the open list closed Details").toBe(false);
+    expect(step).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(details.hasAttribute("hidden"), "Escape on the list's button closed Details").toBe(
+      false
     );
   } finally {
     view.unmount();

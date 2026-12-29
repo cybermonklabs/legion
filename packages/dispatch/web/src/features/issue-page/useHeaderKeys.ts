@@ -10,7 +10,7 @@ import { usableControl } from "./usable-control";
 
 const HEADER = "[data-issue-header]";
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
-const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
+const STATUS_SELECT = `[role="combobox"][aria-label="${PROPERTY_LABELS.status}"]`;
 
 function menuGroup(node: Element): Element | null {
   const header = node.closest(HEADER);

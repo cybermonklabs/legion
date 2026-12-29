@@ -74,29 +74,6 @@ export function StatusPill({
   );
 }
 
-export function StatusOutline({
-  children,
-  status,
-}: {
-  children: ReactNode;
-  status: string;
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: the caller supplies the status select as this label's child.
-    <label
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-      data-list-part="status"
-      data-list-form="outline"
-    >
-      <span className="self-center">
-        <StatusGlyph decorative status={status} />
-      </span>
-      {children}
-    </label>
-  );
-}
-
 export function StatusSelectPill({
   children,
   status,

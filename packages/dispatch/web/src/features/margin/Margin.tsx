@@ -282,6 +282,7 @@ function DetailsDrawer({
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.tagName === "SELECT" ||
+          target.matches('[role="combobox"]') ||
           target.tagName === "TEXTAREA" ||
           (target instanceof HTMLInputElement &&
             !["button", "checkbox", "radio", "reset", "submit"].includes(target.type)));

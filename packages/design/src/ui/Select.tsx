@@ -76,7 +76,7 @@ export function SelectTrigger({
       className={
         render
           ? className
-          : `${CONTROL_FACE} ${CONTROL_TARGET} ${PICKER_FIELD} ${sizing === "fill" ? "w-full" : ""} inline-flex items-center justify-between gap-2 ${className ?? ""}`
+          : `${CONTROL_FACE} ${CONTROL_TARGET} ${PICKER_FIELD} ${sizing === "fill" ? "w-full" : ""} inline-flex items-center justify-between gap-2 whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 ${className ?? ""}`
       }
     />
   );
@@ -139,7 +139,7 @@ export function SelectItem({ children, className, ...props }: SelectItemProps) {
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
+      className={`${LIST_ROW} cursor-pointer select-none any-pointer-coarse:min-h-11 ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseSelect.ItemIndicator>
