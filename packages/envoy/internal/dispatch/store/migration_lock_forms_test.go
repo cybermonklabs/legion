@@ -368,3 +368,46 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		})
 	}
 }
+
+func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {
+	var relations int
+	for relation := range locks {
+		if existing[relation] {
+			relations++
+		}
+	}
+	if relations <= 1 {
+		return nil
+	}
+	var failures []string
+	for relation, modes := range locks {
+		if existing[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
+			failures = append(failures, relation)
+		}
+	}
+	slices.Sort(failures)
+	return failures
+}
+
+func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
+	t.Parallel()
+	existing := map[string]bool{"comments": true, "messages": true}
+	held := map[string]bool{"comments": true}
+	for _, test := range []struct {
+		name  string
+		locks map[string][]string
+		want  []string
+	}{
+		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil},
+		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := heldRelationLockErrors(test.locks, existing, held); !slices.Equal(got, test.want) {
+				t.Fatalf("held-relation violations = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
