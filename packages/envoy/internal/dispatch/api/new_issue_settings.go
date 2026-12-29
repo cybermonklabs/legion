@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -42,15 +45,39 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 		return newIssueSettings{}, err
 	}
 	var set newIssueSettings
-	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err = store.AsOwnerIn(r.Context(), pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
 	}
 	return set, err
 }
 
+func (s *server) withholdNewIssueSession(ctx context.Context, set newIssueSettings) (newIssueSettings, error) {
+	if set.Session == "" {
+		return set, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return set, err
+	}
+	var seen bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+		set.Session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return newIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
+	}
+	if !seen {
+		set.Session = ""
+	}
+	return set, nil
+}
+
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	set, err := s.configuredNewIssue(r)
+	if err == nil {
+		set, err = s.withholdNewIssueSession(r.Context(), set)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -114,6 +141,10 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func keptNewIssueSession(configured, sent, viewer string) string {
+	return `case when ` + sent + ` = '' and not ` + access.SessionClause(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
+}
+
 func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[putNewIssueSettingsInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
@@ -141,19 +172,30 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if _, err := s.readyPool(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	_, err = tx.Exec(r.Context(), `
-		insert into new_issue_settings (singleton, label, session, updated_by)
-		values (true, $1, $2, $3)
-		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
-			updated_by = excluded.updated_by, updated_at = now()
-	`, set.Label, set.Session, by)
-	if err != nil {
+	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.Context(), `
+			insert into new_issue_settings (singleton, label, session, updated_by)
+			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
+			on conflict (singleton) do update set label = excluded.label, session = `+keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")+`,
+				updated_by = excluded.updated_by, updated_at = now()
+		`, set.Label, set.Session, by, s.deps.NewIssueSession, access.VisibilityArgument(viewer))
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -174,7 +216,10 @@ func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
+	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

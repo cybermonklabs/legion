@@ -5,13 +5,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/me/answers",
-	Caller:  callerRule{Kind: callerPerson},
-	Sight:   sightUntilPrivate,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/me/answers",
+	Caller:     callerRule{Kind: callerPerson},
+	Sight:      sightUntilPrivate,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
 	Description: fmt.Sprintf("The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-%d, default %d) and offset; {rows, total, limit, offset}.",
 		myAnswersMaxLimit, myAnswersDefaultLimit) +
 		" A row is an answer with current, or a reply. Each row gives the ask's question, kind, state, owner, " +
