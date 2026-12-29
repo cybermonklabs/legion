@@ -25,8 +25,12 @@ import (
 
 func previousNoticeBinary(t *testing.T) string {
 	t.Helper()
-	if binary := os.Getenv("ENVOY_NOTICE_PREVIOUS_BINARY"); binary != "" {
-		return testcheckout.Runfile(binary)
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		binary := os.Getenv("ENVOY_NOTICE_PREVIOUS_BINARY")
+		if binary == "" {
+			t.Fatal("ENVOY_NOTICE_PREVIOUS_BINARY is unset; Bazel must supply the listener with the previous notice code")
+		}
+		return filepath.Join(root, filepath.FromSlash(binary))
 	}
 	source := testcheckout.Dir(t)
 	dir := t.TempDir()
@@ -66,22 +70,10 @@ func previousNoticeBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Flags: []string{"-overlay", path}})
 }
 
-func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
-	t.Parallel()
-	const session = "ses_public_notice_rollout"
-	const limit = 64 << 10
-	_, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
-	window := newNoticeAckWindow(t)
-	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil,
-		[]bus.ConnectOption{bus.WithMaxPayloadCap(limit)}), url, relayPauseFirst, relayPauseMax, nil)
-	window.configure(relay.relays)
-	shortenEdgeNakLadder(relay.relays)
-	relay.relays.setOwned(true)
-	current := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck,
-		connectOptions: []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}})
+func openPreviousNoticeSocket(t *testing.T, url, session, token string) (*listenerProcess, *relaySocketClient) {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	const token = "public-notice-rollout-token"
 	broker.Says(token, relaySocketAnswer(session, caller.JKT(), time.Hour, "PUB"))
 	listenertest.Provision(t, url, nil)
 	old := startEdgeListenerProcess(t, previousNoticeBinary(t), url, "old-notice-socket", "PUB", broker.Server.URL, edgeAccountToken)
@@ -95,8 +87,50 @@ func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open old socket: %v (%s): %s", err, describeUpgrade(response), old.Output.String())
 	}
-	oldClient := startRelaySocketClient(t, connection)
-	oldClient.subscribeOwn(session)
+	client := startRelaySocketClient(t, connection)
+	client.subscribeOwn(session)
+	return old, client
+}
+
+func requireHeldByTheOldSocket(t *testing.T, old *listenerProcess, client *relaySocketClient, consumers *bus.SessionConsumers, session string, seq uint64) {
+	t.Helper()
+	old.WaitForOutput(t, "listener: the relay socket held a frame", withheldNoticeNotCanonical)
+	if floor := ackFloorOf(t, consumers, session); floor >= seq {
+		t.Fatalf("the old socket acknowledged held message %d at floor %d", seq, floor)
+	}
+	select {
+	case got := <-client.frames:
+		t.Fatalf("the old socket exposed the held notice: %s", got.raw)
+	default:
+	}
+}
+
+func requireFenceNext(t *testing.T, relay *relayRig, client *relaySocketClient, session string, seq uint64) {
+	t.Helper()
+	marker, markerSeq := relay.storeEvent(t, contracts.LegacyAgentSubject(session))
+	next := client.next(listenerWaitBound(t))
+	if item := envelopeOf(t, next); item.EventID != marker.EventID {
+		t.Fatalf("the socket sent %+v before the fence %s, want nothing before it", item, marker.EventID)
+	}
+	answer(client, next)
+	requireSettledBefore(t, relay.consumers, session, seq, markerSeq)
+}
+
+func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
+	t.Parallel()
+	const session = "ses_public_notice_rollout"
+	const limit = 64 << 10
+	_, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
+	window := newNoticeAckWindow(t)
+	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil,
+		[]bus.ConnectOption{bus.WithMaxPayloadCap(limit)}), url, relayPauseFirst, relayPauseMax, nil)
+	window.configure(relay.relays)
+	shortenEdgeNakLadder(relay.relays)
+	relay.relays.setOwned(true)
+	current := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck,
+		connectOptions: []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}})
+	const token = "public-notice-rollout-token"
+	old, oldClient := openPreviousNoticeSocket(t, url, session, token)
 	relay.subscribe(t, consumerRegistration(session, "epoch-1"))
 	window.require(t, relay.consumers, session)
 	var stored contracts.Envelope
@@ -115,15 +149,7 @@ func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.WaitForOutput(t, "listener: the relay socket held a frame", withheldNoticeNotCanonical)
-	if floor := ackFloorOf(t, relay.consumers, session); floor >= ack.Sequence {
-		t.Fatalf("the old socket acknowledged held message %d at floor %d", ack.Sequence, floor)
-	}
-	select {
-	case got := <-oldClient.frames:
-		t.Fatalf("the old socket exposed the held notice: %s", got.raw)
-	default:
-	}
+	requireHeldByTheOldSocket(t, old, oldClient, relay.consumers, session, ack.Sequence)
 	old.Terminate(t)
 	old.WaitExit(t, "replacement of the old notice socket")
 	current.broker.Says(token, relaySocketAnswer(session, current.caller.JKT(), time.Hour, "PUB"))
@@ -135,14 +161,75 @@ func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
 		t.Fatalf("replacement did not deliver the projected notice of %d: %+v, original=%d", ack.Sequence, detail, len(data))
 	}
 	answer(client, frame)
-	marker, markerSeq := relay.storeEvent(t, contracts.LegacyAgentSubject(session))
-	next := client.next(listenerWaitBound(t))
-	if item := envelopeOf(t, next); item.EventID != marker.EventID {
-		t.Fatalf("replacement delivered the old event twice before its fence: %+v, want %s", item, marker.EventID)
+	requireFenceNext(t, relay, client, session, ack.Sequence)
+}
+
+func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		blockedBy []string
+		held      bool
+	}{
+		{"an event that the old socket's token sees whole", []string{"PUB-3"}, false},
+		{"an event that the old socket's token cuts", []string{"PUB-3", "MID-4"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const session, token = "ses_edge_notice_rollout", "edge-notice-rollout-token"
+			const limit = 64 << 10
+			_, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
+			window := newNoticeAckWindow(t)
+			projects := []string{"MID", "PUB"}
+			grant, err := newEdgeGrant("test-machine", projects, metrics.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			capped := []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}
+			relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, capped),
+				url, relayPauseFirst, relayPauseMax, grant)
+			rig := newEdgeRigServingOn(t, projects, relay, window.configure, shortenEdgeNakLadder)
+			current := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: capped})
+			old, oldClient := openPreviousNoticeSocket(t, url, session, token)
+			requireStatus(t, rig.subscribe(t, rig.personToken(session, projects...), session), http.StatusOK, "register both projects with the edge relay")
+			window.require(t, relay.consumers, session)
+			subject := contracts.LegacyAgentSubject(session)
+			build := func(title string) []byte {
+				return routed(t, issueEvent("PUB", "issue.updated", map[string]any{
+					"title": title, "blocked_by": row.blockedBy,
+					"references_changed": []map[string]string{{"kind": "issue", "id": "PUB-2", "project": "PUB"}},
+				}), subject, "edge-notice-rollout")
+			}
+			data := build(bandText(t, func(title string) int { return len(build(title)) }, limit-64))
+			ack, err := relay.harness.client.JS().Publish(subject, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.held {
+				requireHeldByTheOldSocket(t, old, oldClient, relay.consumers, session, ack.Sequence)
+			} else {
+				frame := oldClient.next(listenerWaitBound(t))
+				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size != len(data) {
+					t.Fatalf("the old socket sent %+v, want the edge relay's own notice of the %d stored bytes at %d", detail, len(data), ack.Sequence)
+				}
+				answer(oldClient, frame)
+				requireFenceNext(t, relay, oldClient, session, ack.Sequence)
+			}
+			old.Terminate(t)
+			old.WaitExit(t, "replacement of the old notice socket")
+			current.broker.Says(token, relaySocketAnswer(session, current.caller.JKT(), time.Hour, "PUB"))
+			client := current.openWith(t, session, token)
+			client.subscribeOwn(session)
+			if row.held {
+				frame := client.next(listenerWaitBound(t))
+				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size >= len(data) {
+					t.Fatalf("the replacement sent %+v, want the notice of %d with a size below the %d stored bytes", detail, ack.Sequence, len(data))
+				}
+				answer(client, frame)
+			}
+			requireFenceNext(t, relay, client, session, ack.Sequence)
+		})
 	}
-	answer(client, next)
-	requireSettledBefore(t, relay.consumers, session, ack.Sequence, markerSeq)
-	t.Logf("the old socket held event %d; its replacement delivered it once and acknowledged fence %d", ack.Sequence, markerSeq)
 }
 
 func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) {
@@ -151,7 +238,7 @@ func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) 
 	const limit = 4 << 10
 	url := testnats.URL(t)
 	window := newNoticeAckWindow(t)
-	projects := []string{"PUB", "MID"}
+	projects := []string{"MID", "PUB"}
 	grant, err := newEdgeGrant("test-machine", projects, metrics.New())
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +252,7 @@ func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) 
 	current.broker.Says(token, relaySocketAnswer(session, current.caller.JKT(), time.Hour, "PUB"))
 	client := current.openWith(t, session, token)
 	client.subscribeOwn(session)
-	requireStatus(t, rig.subscribe(t, rig.personToken(session, "PUB", "MID"), session), http.StatusOK, "register the intermediate relay scope")
+	requireStatus(t, rig.subscribe(t, rig.personToken(session, projects...), session), http.StatusOK, "register the intermediate relay scope")
 	window.require(t, relay.consumers, session)
 	subject := contracts.LegacyAgentSubject(session)
 	data := routed(t, issueEvent("PUB", "issue.updated", map[string]any{
@@ -181,11 +268,5 @@ func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) 
 		t.Fatalf("the intermediate relay lost the original basis: %+v, original=%d", detail, len(data))
 	}
 	answer(client, frame)
-	marker, markerSeq := relay.storeEvent(t, subject)
-	next := client.next(listenerWaitBound(t))
-	if envelopeOf(t, next).EventID != marker.EventID {
-		t.Fatalf("the notice was delivered twice: %s", next.raw)
-	}
-	answer(client, next)
-	requireSettledBefore(t, relay.consumers, session, ack.Sequence, markerSeq)
+	requireFenceNext(t, relay, client, session, ack.Sequence)
 }

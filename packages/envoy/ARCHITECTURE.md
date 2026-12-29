@@ -562,6 +562,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
+  Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`eventAnswerPayload`, `internal/dispatch/api/events.go`), and the stored event keeps it for the reads that decide who may see the event.
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
@@ -572,6 +573,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
+
+- An edge relay builds the notice that replaces a Dispatch event too large to relay from the stored event, not from the event that it has cut (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name fewer projects than the registration's, and the socket could not build the notice of another token's cut again to check it.
+  The socket builds the notice of the stored event itself and compares the two byte for byte before it passes anything on (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
+  The session then gets the event as the socket's token allows it where that fits the max payload, and otherwise a notice of that event, because the sizes of the stored event would tell that something was taken out.
+  A notice of an event from which nothing is taken out goes on unchanged.
+  A relay that is not at the edge sends to the session itself, so it builds the notice from the event that it has cut.
+  The socket also takes a notice of the event as it has cut it itself, with or without what the event holds for the servers.
+  It holds any other notice of an event that the session may get, and a notice whose stored event it cannot read.
+  So while a relay and a socket run builds that make different notices of one event, the socket holds the notice and the message stays unacknowledged: the relay sends it again, after a delay that grows to 30 seconds, until the two run builds that agree.
+  The message is lost where `ENVOY_NOTIFICATIONS` drops it before that, at 72 hours.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.

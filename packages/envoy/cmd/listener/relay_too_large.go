@@ -49,7 +49,6 @@ type relayTooLargePayload struct {
 
 func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID, storedSubject string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
-	// The socket can hold fewer projects than the relay, so its proof must use the stored event.
 	if m.repositories != nil && roleframe.JSONText(frameprojects.Read(msg.Data).Event["type"]) != "" {
 		original, err := storedMessageOn(ctx, m.delivery.stream, storedSubject, msg.StreamSeq)
 		if err != nil {
