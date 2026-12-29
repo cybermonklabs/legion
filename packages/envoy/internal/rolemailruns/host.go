@@ -171,6 +171,9 @@ func (w *world) isPutOffNow(l string, c *hostCall) bool {
 
 func (w *world) arrives(o *Outside, l string, c *hostCall) {
 	c.arrived = true
+	if w.run.Stuck == "host "+l {
+		return
+	}
 	switch {
 	case c.number < w.of[l].back:
 		w.later(0, func() {
@@ -229,9 +232,6 @@ func (w *world) work(o *Outside, l string) {
 	w.of[l].working = true
 	first := open[0]
 	w.of[l].worksUntil = time.Now().Add(first.mood.takes.d())
-	if w.run.Stuck == "host "+l {
-		return
-	}
 	w.later(first.mood.takes.d(), func() {
 		w.mu.Lock()
 		if o != w.out {
@@ -333,7 +333,7 @@ func (o *Outside) Tell(r Role, t Told) {
 	if t == ToldNewer || t == ToldSilent {
 		return
 	}
-	if t != ToldHeld {
+	if t != ToldHeld && w.run.Stuck != "host "+l {
 		row := slices.DeleteFunc(slices.Clone(w.of[l].open), func(c *hostCall) bool { return !c.arrived })
 		w.later(0, func() {
 			w.mu.Lock()

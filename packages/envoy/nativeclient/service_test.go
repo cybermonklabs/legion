@@ -55,6 +55,7 @@ type request struct {
 type treatment struct {
 	loseRequest bool
 	loseAnswer  bool
+	slowAnswer  time.Duration
 	delay       time.Duration
 	answer      []byte
 }
@@ -176,7 +177,7 @@ func (c *connection) Send(subject string, header nats.Header, body []byte, id st
 		}
 		s.mu.Unlock()
 		if !how.loseAnswer {
-			time.AfterFunc(lag, func() { p.answer <- raw })
+			time.AfterFunc(lag+how.slowAnswer, func() { p.answer <- raw })
 		}
 	})
 	return p, nil
