@@ -42,7 +42,7 @@ type PremortemReport struct {
 	Lens             PremortemLens     `json:"lens"`
 	Risks            []PremortemRisk   `json:"risks"`
 	Summary          string            `json:"summary"`
-	sends            docs.RoomSyncSends
+	signals          docs.RoomSignals
 }
 
 type PremortemDocument struct {
@@ -630,7 +630,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	if err != nil {
 		return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
 	}
-	report.Lens.Address, report.Document.MovedTo, report.sends = &lens, &lens, retired.Sends
+	report.Lens.Address, report.Document.MovedTo, report.signals = &lens, &lens, retired.Signals
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
 	return report, []model.Event{retired.Event}, nil
@@ -777,7 +777,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, events...)
-	s.deps.Docs.CountRoomSyncSends(report.sends)
+	s.deps.Docs.PublishRoomSignals(report.signals)
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)

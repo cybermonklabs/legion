@@ -28,6 +28,7 @@ go_test(
         "prompt_reconnect_test.go",
         "recorder_test.go",
         "requests_test.go",
+        "rooms_deadline_test.go",
         "rooms_test.go",
     ],
     embed = [":envoybus"],
