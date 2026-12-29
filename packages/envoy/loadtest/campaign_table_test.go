@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,5 +110,22 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAFleetOfSeveralServersOfEveryRoleIsRead(t *testing.T) {
+	want := []string{"--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "9", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "3"}
+	args := make([]any, len(want))
+	for i, a := range want {
+		args[i] = a
+	}
+	table := testShapeTable()
+	table["fleet"].(map[string]any)["args"] = args
+	got, err := readShapeTable(writeShapeTable(t, t.TempDir(), table))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Fleet.Args, want) {
+		t.Errorf("the fleet's args are %q, want %q", got.Fleet.Args, want)
 	}
 }
