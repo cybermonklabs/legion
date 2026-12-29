@@ -97,11 +97,11 @@ const keywords = words(
 const ws = "[ \\t]*";
 const str = `(?:'[^'\\n]*'|"[^"\\n]*")`;
 const list = `${str}(?:${ws},${ws}${str})*(?:${ws},)?`;
-const topics = (group: string) =>
-  `\\{${ws}(?:'topics'|"topics")${ws}:${ws}\\[${ws}(?<${group}>${list})${ws}\\]${ws}(?:,${ws})?\\}`;
+const topics = (group: string, items = list) =>
+  `\\{${ws}(?:'topics'|"topics")${ws}:${ws}\\[${ws}(?<${group}>${items})${ws}\\]${ws}(?:,${ws})?\\}`;
 const call =
   `await[ \\t]+tool\\.(?:(?<sub>envoy_subscribe)\\(${ws}${topics("subTopics")}${ws}\\)` +
-  `|(?<unsub>envoy_unsubscribe)\\(${ws}(?:${topics("unsubTopics")}|\\{${ws}\\})?${ws}\\))`;
+  `|(?<unsub>envoy_unsubscribe)\\(${ws}(?:${topics("unsubTopics", `(?:${list})?`)}|\\{${ws}\\})?${ws}\\))`;
 const templates = [
   ["S1", new RegExp(call, "dy")],
   ["S2", new RegExp(`(?<target>[A-Za-z_][A-Za-z0-9_]*)${ws}=${ws}${call}`, "dy")],

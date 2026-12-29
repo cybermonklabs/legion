@@ -1296,8 +1296,14 @@
       "rows": {
         "calls": [
           { "call_id": "cut", "newest": ["eval", 0, false, "{", true] },
-          { "call_id": "empty", "newest": ["eval", 500, false, "{\"code\":\"await envoy_unsubscribe({'topics': []})\"}", false] },
-          { "call_id": "omitted", "newest": ["eval", 1500, false, "{\"code\":\"await envoy_unsubscribe({})\"}", false] }
+          {
+            "call_id": "empty",
+            "newest": ["eval", 500, false, "{\"language\":\"py\",\"code\":\"await tool.envoy_unsubscribe({'topics': []})\"}", false]
+          },
+          {
+            "call_id": "omitted",
+            "newest": ["eval", 1500, false, "{\"language\":\"py\",\"code\":\"await tool.envoy_unsubscribe({})\"}", false]
+          }
         ],
         "dispositions": {
           "empty": { "op": "envoy_unsubscribe", "topics": [] },

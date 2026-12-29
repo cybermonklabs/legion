@@ -86,6 +86,25 @@ test("grammar: the reader gives each row's declared answer", () => {
   expect(wrong).toEqual([]);
 });
 
+test.each([
+  ["explicit empty topics", 'await tool.envoy_unsubscribe({"topics": []})', []],
+  ["omitted topics", "await tool.envoy_unsubscribe({})", null],
+  [
+    "an empty list inside an assignment",
+    "result = await tool.envoy_unsubscribe({'topics': []})",
+    [],
+  ],
+] as const)("the recorded eval unsubscribe distinguishes %s", (_label, code, topics) => {
+  expect(
+    callFromRow({
+      call_id: "unsubscribe",
+      newest: ["eval", 950, false, JSON.stringify({ language: "py", code }), false],
+    })
+  ).toEqual({
+    envoy: { at: 950, callId: "unsubscribe", outcome: "ok", op: "unsubscribe", topics },
+  });
+});
+
 for (const v of versions)
   test(`soundness under CPython ${v}: definite calls and no-call answers match the recorded execution`, () => {
     const wrong: unknown[] = [];
