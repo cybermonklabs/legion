@@ -943,6 +943,10 @@ An image predating the setting ignores it, so deploying the input alone does not
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
 
+`roleDelivery`, unset by default, is `listener` or `service`: how Dispatch delivers a message to a role ([Delivering role messages through the role service](gcp-dispatch-operations.md#delivering-role-messages-through-the-role-service)).
+The component refuses `service` without `natsAudience` and without `ownReplyInbox`.
+Only `service` renders `DISPATCH_ROLE_DELIVERY`. An image that predates the setting refuses that variable in `envoy-dispatch config check` and in the migrate Job, so deploy an image that reads it first.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -1222,7 +1226,8 @@ already binds (above), an `apiV1End` that is not an RFC 3339 time (above), a `re
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a
+`priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

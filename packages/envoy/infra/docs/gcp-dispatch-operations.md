@@ -379,6 +379,35 @@ Without it, a release that gives another count than the last `kubectl scale` sto
 A release that changes nothing on the Deployment sends nothing, so a count set by hand stays until the next change.
 An entry with an `autoscaler` gives no count, so its releases leave the count to the autoscaler.
 
+### Delivering role messages through the role service
+
+`roleDelivery`, unset by default, says how Dispatch delivers a message to a role: `listener`, which
+an unset input means too, through the deployment's listener, or `service`, through Envoy's role
+service. Only `service` renders the variable, `DISPATCH_ROLE_DELIVERY=service`, on the
+`envoy-dispatch` container in every mode that runs Dispatch; with `migrateStep` the migrate Job takes
+it too, since it shares the app's environment. Unset and `listener` render the same pod. The
+component refuses any other word before it registers a resource, and `clusterOnly` refuses the input,
+since that mode runs no Dispatch.
+
+The component refuses `service` without either of these two inputs:
+
+- `natsAudience`, which connects Dispatch through the NATS auth service. The auth service alone gives
+  Dispatch the right to ask the role service: the hub's static user for `dispatchMachineId` does not
+  have it, and NATS would refuse each message to a role.
+- `ownReplyInbox`, with the grant that it needs ([its input](gcp-dispatch-inputs.md)). It sets
+  `ENVOY_MACHINE_ID`, the id under which Dispatch asks the role service, and at `service` Dispatch
+  does not start without that id.
+
+The component cannot check the rest. Before a stack sets `service`:
+
+- Deploy an image that reads the setting. The migrate Job and `envoy-dispatch config check` of an
+  older one refuse a `DISPATCH_` variable that they do not know.
+- Run Envoy's role service, and an auth service whose release gives Dispatch that right
+  (`natsgrant.RoleDispatch`).
+
+Setting the input back to `listener`, or unsetting it, removes the variable and replaces the app's
+pods, as setting it does.
+
 ## The front door
 
 The front door is built only where the tailnet group is set: `tailnetDnsName`, `tags`,
