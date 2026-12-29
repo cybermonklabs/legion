@@ -645,10 +645,9 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
-// acting with no agent, or a run of the command bar started there, which acts as the person on each
-// route and which no token, session or list bounds. A person-scope token acting for its person
-// (actingPerson) is a user that carries an act, and it sees what its own list lets it see, never
-// everything its person sees.
+// acting with no agent, or a run of the command bar started there, which no token, session or list
+// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
+// and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's
 // credential, every project it sees, whatever the deployment holds (R3), so it sees exactly the
