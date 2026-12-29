@@ -3,11 +3,20 @@ package mergestate
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingBucket counts the listings of one filter, as unwritableBucket does.
@@ -95,6 +104,45 @@ func TestAWriteWakesTheReaderAtOnce(t *testing.T) {
 		}
 		if late := asked[0].start - quiet; late > wakeGap+PassInterval {
 			t.Errorf("the first query came %s after the write, want no more than %s", late, wakeGap+PassInterval)
+		}
+	})
+}
+
+// A write that is there when the deadline comes gives one answer, a wake with no wakeGap, whichever
+// of the two a select takes. A select picks at random among ready cases, so one trial of a reader
+// that let it choose would pass half the time.
+func TestAWriteAtTheDeadlineWakesTheReaderWithNoGap(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := &Reader{}
+		for trial := range 64 {
+			writes := &Writes{}
+			woken := writes.Changed()
+			writes.Wrote()
+			began := time.Now()
+			if !r.waitFor(ctx, began, woken) {
+				t.Fatalf("trial %d: a write that was there at the deadline did not wake the reader", trial)
+			}
+			if waited := time.Since(began); waited != 0 {
+				t.Fatalf("trial %d: the reader waited %s past its deadline for the rest of the writes", trial, waited)
+			}
+		}
+		began := time.Now()
+		writes := &Writes{}
+		woken := writes.Changed()
+		writes.Wrote()
+		if !r.waitFor(ctx, began.Add(time.Hour), woken) {
+			t.Fatal("a write before the deadline did not wake the reader")
+		}
+		if waited := time.Since(began); waited != wakeGap {
+			t.Errorf("a write before the deadline waited %s for the rest of the writes, want %s", waited, wakeGap)
+		}
+		began = time.Now()
+		if r.waitFor(ctx, began.Add(time.Second/2), (&Writes{}).Changed()) {
+			t.Error("a deadline with no write answered a wake")
+		}
+		if waited := time.Since(began); waited != time.Second/2 {
+			t.Errorf("a deadline with no write waited %s, want %s", waited, time.Second/2)
 		}
 	})
 }
@@ -294,3 +342,89 @@ func TestDueAtIsTheFirstMomentTheRecordIsDue(t *testing.T) {
 		t.Fatal("no record was checked")
 	}
 }
+
+type wakeGitHub struct {
+	mu     sync.Mutex
+	asked  []PullRequest
+	answer Answer
+}
+
+func (g *wakeGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked = append(g.asked, pulls...)
+	answers := map[PullRequest]Answer{}
+	for _, p := range pulls {
+		a := g.answer
+		a.PullRequest = p
+		answers[p] = a
+	}
+	return Read{Answers: answers, Sent: true}, nil
+}
+
+func (g *wakeGitHub) queries() []PullRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asked)
+}
+
+// The whole path, over a real NATS bucket: a pull_request webhook reaches the listener, the listener
+// writes the record, the watch of the bucket wakes the reader, and the reader asks GitHub. The
+// reader's own interval is an hour here, so only the write can have woken it.
+func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
+	ctx := testwait.Context(t)
+	client := bustest.HeldClient(t, testnats.URL(t))
+	if err := Open(ctx, client, 1); err != nil {
+		t.Fatalf("open the merge-state bucket: %v", err)
+	}
+	bucket := &Bound{Client: client, Log: slog.New(slog.DiscardHandler)}
+	writes := &Writes{}
+	watching, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go WatchWrites(watching, client, slog.New(slog.DiscardHandler), writes.Wrote)
+	github := &wakeGitHub{answer: Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}}
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner,
+		Log: slog.New(slog.DiscardHandler), Wake: writes.Changed}
+	listener := &Listener{Bucket: bucket, Subscribers: staticSubscribers{testPR: {"s1"}},
+		Publisher: &memStream{stored: map[string]contracts.Envelope{}}, Log: slog.New(slog.DiscardHandler)}
+	reading, stopReading := context.WithCancel(ctx)
+	defer stopReading()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reader.Run(reading, func(context.Context) (Hold, error) { return wakeHold{lost: make(chan struct{})}, nil })
+	}()
+	defer func() { stopReading(); <-done }()
+	// A reader with the hold waits QueryTimeout before its first query, and that wait is not a pass.
+	testwait.Until(t, "the reader to take the hold and finish its first pass", func() (string, bool) {
+		return "no query yet", len(github.queries()) == 0
+	})
+	if err := listener.Observe(ctx, "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+		t.Fatalf("observe the pull_request webhook: %v", err)
+	}
+	testwait.Until(t, "the write of the webhook to wake a query of GitHub", func() (string, bool) {
+		asked := github.queries()
+		return fmt.Sprintf("%d pull requests asked", len(asked)), slices.Contains(asked, testPR)
+	})
+	rec, err := readOne(bucket, testPR)
+	if err != nil {
+		t.Fatalf("read the record the query answered: %v", err)
+	}
+	if rec.Owed {
+		t.Errorf("the record still owes a read after GitHub answered it: %+v", rec)
+	}
+}
+
+func readOne(b Bucket, p PullRequest) (Record, error) {
+	value, _, err := b.Get(Key(p))
+	if err != nil {
+		return Record{}, err
+	}
+	return decode(Key(p), value)
+}
+
+type wakeHold struct{ lost chan struct{} }
+
+func (h wakeHold) Deadline() time.Time           { return time.Now().Add(time.Hour) }
+func (h wakeHold) Lost() <-chan struct{}         { return h.lost }
+func (h wakeHold) Release(context.Context) error { return nil }

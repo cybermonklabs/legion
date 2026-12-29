@@ -28,7 +28,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The log has `merge state hold taken`, and `merge state hold ended` with the `reason`.
 
 - Dispatch's reader waits for a write to the records instead of listing them on a timer (`mergestate.Reader.Wake`, `mergestate.WatchWrites`).
-  A watch of the merge-state bucket wakes it when a write leaves a record that owes a read or waits to confirm one, unclaimed and open; one second later (the writes of one push land within it) the reader lists the records.
+  A watch of the merge-state bucket wakes it when a write leaves a record that owes a read or waits to confirm one, unclaimed and open; one second later (the writes of one push land within it), or sooner when a record falls due first, the reader lists the records.
   Without a write it passes again when the first listed record falls due by the clock alone (the unknown-answer ladder, the confirming read a minute after a first conflict, a claim that runs out, a pull request's own wait) or an installation's rest ends, and at the latest after a minute (`mergestate.IdleInterval`), which bounds what a wake that NATS never delivers costs.
   GitHub sends no event when it finishes computing a merge state, so those clock waits stay.
   A reader with no `Wake` lists the records every 5 seconds (`mergestate.PassInterval`), as before.

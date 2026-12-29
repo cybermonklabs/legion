@@ -138,18 +138,26 @@ func (r *Reader) woken() <-chan struct{} {
 }
 
 // waitFor waits until next, a write, or the end of ctx, and answers whether a write ended the wait.
-// After a write it waits wakeGap more, for the rest of the writes that came with it.
+// After a write it waits up to wakeGap more, for the rest of the writes that came with it, but not
+// past next. A write that is there when next comes gives the same answer and no wait, whichever of the
+// two the select takes first.
 func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struct{}) bool {
 	timer := time.NewTimer(next.Sub(r.now()))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		return false
 	case <-timer.C:
+		select {
+		case <-woken:
+			return true
+		default:
+			return false
+		}
 	case <-woken:
-		pause(ctx, wakeGap)
+		pause(ctx, min(wakeGap, next.Sub(r.now())))
 		return true
 	}
-	return false
 }
 
 func pause(ctx context.Context, d time.Duration) {
