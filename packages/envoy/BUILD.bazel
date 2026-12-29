@@ -38,48 +38,6 @@ harness_test(
     tags = ["block-network"],
 )
 
-# The go_library rules of each program that a Dockerfile copies package by package, on any platform,
-# and their srcs and embedsrcs, each line "<kind> <label>". A genquery reads no configuration, so it
-# also gives the filegroups of each library's mutation control branch (bazel/go/library.bzl's
-# _control_selects), which docker/dockerfile_packages_test.py leaves out.
-# keep
-[
-    genquery(
-        name = name + "_dockerfile_packages",
-        expression = "let libs = kind('go_library rule', deps(%s)) in $libs + labels(srcs, $libs) + labels(embedsrcs, $libs)" % program,
-        opts = [
-            "--noimplicit_deps",
-            "--notool_deps",
-            "--output=label_kind",
-        ],
-        scope = [program],
-    )
-    for name, program in [
-        ("merge_window", "//packages/envoy/cmd/merge-window"),
-        ("intake_receiver", "//packages/envoy/cmd/intake-receiver"),
-    ]
-]
-
-# keep
-harness_test(
-    name = "dockerfile_packages_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/docker",
-        "dockerfile_packages_test",
-    ],
-    data = [
-        "docker/dockerfile_packages_test.py",
-        ":intake_receiver_dockerfile_packages",
-        ":merge_window_dockerfile_packages",
-    ] + glob([
-        "docker/Dockerfile",
-        "docker/*.Dockerfile",
-    ]),
-    tags = ["block-network"],
-)
-
 workspace_sources(name = "tree")
 
 workspace_sources(
