@@ -69,7 +69,7 @@ func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, e
 func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	work supervise.StartWork, c supervise.Claim) error {
 	r.log.Info("outbox start of another agent's work, queued before the start its claim stands at, reaches a claim that holds its task; finished without acting",
-		"row", row.ID, "start-row", c.LastStartRow, "issue", issue.Key, "claim", c.Token, "state", c.State,
+		"dropped-row", row.ID, "start-row", c.LastStartRow, "issue", issue.Key, "claim", c.Token, "state", c.State,
 		"agent", work.Agent, "sessionAgent", c.SessionAgent)
 	return r.owedRowDropped(ctx, issue.Key, payload)
 }
