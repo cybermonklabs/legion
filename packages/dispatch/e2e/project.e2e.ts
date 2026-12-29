@@ -8,6 +8,7 @@ import {
   getIssue,
   patchIssue,
   putIssueState,
+  putProjectAccessPerson,
   putProjectDefaultRepository,
 } from "./api";
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
@@ -30,7 +31,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { expect, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
@@ -478,4 +479,87 @@ test("a pick that is late and still being tried stays on screen over a read, and
   } finally {
     await context.close();
   }
+});
+
+const LONG_ADDRESS =
+  "maximiliana.featherstonehaugh-cholmondeley.infrastructure-and-reliability@research-partners.example.com";
+
+// SLOW(>=2s): three people sign in first, and one is added through the page.
+test("on a phone the list of people shows a long address in whole, and stays in place while a name lands above it @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  for (const person of ["bea@example.com", "xia@example.com", "yan@example.com"]) {
+    await (await asUser(browser, person)).close();
+  }
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectAccessPerson("CORE", LONG_ADDRESS);
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  await button.click();
+  const list = listOf(button);
+  const words = list
+    .getByRole("option", { exact: true, name: LONG_ADDRESS })
+    .getByText(LONG_ADDRESS);
+  await expect(words).toBeInViewport({ ratio: 1 });
+  expect(
+    await words.evaluate((node) => {
+      const drawn = document.createRange();
+      drawn.selectNodeContents(node);
+      const { left, right } = drawn.getBoundingClientRect();
+      const panel = node.closest("[data-anchored-panel]")?.getBoundingClientRect();
+      return panel !== undefined && left >= panel.left && right <= panel.right;
+    })
+  ).toBe(true);
+  const search = await list.evaluate((node) => {
+    const panel = node.closest("[data-anchored-panel]");
+    const field = panel?.querySelector("label");
+    if (panel === null || field === null || field === undefined) return null;
+    panel.scrollTop = 72;
+    const edge = panel.getBoundingClientRect().top + panel.clientTop;
+    return {
+      above: Math.round(field.getBoundingClientRect().top - edge),
+      scrolled: panel.scrollTop,
+    };
+  });
+  expect(search?.scrolled, "the list has a scrolled row").toBeGreaterThan(0);
+  expect(search?.above, "the search field leaves no gap above it for a scrolled row").toBe(0);
+
+  const at = async (what: Locator) => (await what.boundingBox())?.y;
+  const [buttonAt, listAt] = [await at(button), await at(list)];
+  await list.getByRole("option", { exact: true, name: "bea@example.com" }).click();
+  await expect(
+    page.getByRole("button", { exact: true, name: "Remove bea@example.com" })
+  ).toHaveCount(1);
+  await nextFrames(page);
+  expect(await at(button), "the name moved nothing below it").toBeGreaterThan(buttonAt ?? 0);
+  expect(await at(list)).toBe(listAt);
+});
+
+// SLOW(>=2s): a person signs in first, and the issue page draws a question.
+test("on a phone an issue and its question that wait on a long address keep to the screen's width @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, LONG_ADDRESS)).close();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Brass sextant" }, session);
+  await patchIssue(issue.key, { assignee: LONG_ADDRESS }, session);
+  await createAsk(issue.key, { question: "Which flag?" }, session);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const main = page.getByTestId("main-content");
+  const waiting = main.getByText(`Waiting on ${LONG_ADDRESS}`);
+  await expect(waiting).toBeVisible();
+  await expect(main.getByText(LONG_ADDRESS, { exact: true })).toBeVisible();
+  const {
+    drawn,
+    page: whole,
+    screen,
+  } = await waiting.evaluate((node) => ({
+    drawn: node.scrollWidth,
+    page: document.documentElement.scrollWidth,
+    screen: document.documentElement.clientWidth,
+  }));
+  expect(whole, "nothing makes the page scroll sideways").toBe(screen);
+  expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });

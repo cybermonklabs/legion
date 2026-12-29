@@ -533,13 +533,26 @@ export function createReader(
   env: NodeJS.ProcessEnv,
   options: { retry?: StoreRetry } = {}
 ): StoreReader {
-  const url = new URL(env.TRANSCRIPT_STORE_URL ?? env.ACTIVITY_TRANSCRIPT_STORE_URL ?? "");
-  const tokenFile = env.TRANSCRIPT_STORE_TOKEN_FILE;
-  const identityUrl = env.ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL;
+  const prefix = env.ACTIVITY_TRANSCRIPT_STORE_URL === undefined ? "" : "ACTIVITY_";
+  const otherPrefix = prefix === "" ? "ACTIVITY_" : "";
+  const urlSetting = `${prefix}TRANSCRIPT_STORE_URL`;
+  const tokenSetting = `${prefix}TRANSCRIPT_STORE_TOKEN_FILE`;
+  const identitySetting = `${prefix}TRANSCRIPT_STORE_IDENTITY_URL`;
+  const url = new URL(env[urlSetting] ?? "");
+  const tokenFile = env[tokenSetting];
+  const identityUrl = env[identitySetting];
   if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) {
     throw new Error("Use an HTTP or HTTPS activity store URL without embedded credentials.");
   }
   if (tokenFile && identityUrl) throw new Error("Configure one activity store identity.");
+  if (
+    !tokenFile &&
+    !identityUrl &&
+    (env[`${otherPrefix}TRANSCRIPT_STORE_TOKEN_FILE`] ||
+      env[`${otherPrefix}TRANSCRIPT_STORE_IDENTITY_URL`])
+  ) {
+    throw new Error(`Set ${tokenSetting} or ${identitySetting} for ${urlSetting}.`);
+  }
   url.searchParams.set("database", "transcripts");
   url.searchParams.set("default_format", "JSONEachRow");
   url.searchParams.set("readonly", "1");

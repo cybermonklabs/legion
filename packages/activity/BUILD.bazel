@@ -143,6 +143,7 @@ bun_test(
     data = _TEST_DATA + _PERF_SCRIPTS + [
         "deploy/activity-preview.sh",
         "e2e/scenario.ts",
+        "scripts/prepare-comparison-calibration.ts",
     ],
 )
 
