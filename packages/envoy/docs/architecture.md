@@ -1767,7 +1767,8 @@ A give-up writes one `give_up` line and no `ack` line, whether the program ackno
 Each program builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
 - The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`).
-  The listener answers that durable only with `Ack` and `NakWithDelay`, so it writes no `give_up`: a nak at the last delivery is a `nak`.
+  A message of which a session's wake cannot be stored at its last delivery is acknowledged to end it, and writes `give_up` and no `ack` (`reportNoRecordWake` for an agent message, `reportFollowedWakes` for a followed topic's), also where its other followers took it.
+  A nak at the last delivery is a `nak`.
   An answer on a session's consumer (`takeOverFrame`) writes none.
   On `listener-ci-repairs` (`bus.ListenerCIRepairsDurable`), whose messages are Dispatch's repair answers, `ciRepairs.pull` (`cmd/listener/ci_repairs.go`) writes one line for each answer the client sent, by what `fold` made of the message.
   A failed write of the CI record writes `nak`.

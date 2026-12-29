@@ -279,8 +279,8 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 				c := newTestCensusRecords(t, logs)
 				var answer http.Handler = subscribeHandler(&listenerDeps{records: c}, "census-wrapper", logging.NewWithWriter("census-wrapper", io.Discard))
 				if row.standIn {
-					answer = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-						writeJSON(w, http.StatusOK, listenerwire.SubscribeResponse{})
+					answer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, nil)
 						c.testHooks().registrationAnswered()
 					})
 				}
@@ -319,6 +319,42 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An answer that tells a session of lost messages reaches the client before the listener notes the
+// telling, also through the wrapper, which records the answer once.
+func TestAnAnswerThatTellsOfALossArrivesBeforeItIsNoted(t *testing.T) {
+	t.Parallel()
+	logs := &cmdtest.LockedBuffer{}
+	c := newTestCensusRecords(t, logs)
+	arrived, noted := make(chan struct{}), make(chan struct{})
+	chain := startRegistrationChain(t, c, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func() {
+			select {
+			case <-arrived:
+				close(noted)
+			case <-r.Context().Done():
+			}
+		})
+	}))
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+	defer client.CloseIdleConnections()
+	response, err := client.Post(chain.server.URL+subscribeRoute, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("the answer did not arrive while the listener waits to note it: %v", err)
+	}
+	_, err = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read the answer: %v", err)
+	}
+	close(arrived)
+	testwait.Receive(t, "the listener to note that it told the session", noted)
+	chain.server.Close()
+	records := censusRecordsOf(t, logs.String())
+	if len(records) != 1 || records[0]["committed"] != true || records[0]["status"] != float64(http.StatusOK) {
+		t.Fatalf("the told answer wrote the census records %v, want one of a committed 200", records)
 	}
 }
 

@@ -190,14 +190,18 @@ func (message deliveryMessage) storedSeq() uint64 {
 }
 
 func (message deliveryMessage) finalize(retry bool) {
+	if retry {
+		message.finalizeAfter(durableRetryDelay)
+		return
+	}
+	message.end(eventline.AckAck)
+}
+
+func (message deliveryMessage) end(outcome eventline.AckOutcome) {
 	if message.mode != durableDelivery {
 		return
 	}
-	if retry {
-		message.answered(eventline.AckNak, message.msg.NakWithDelay(durableRetryDelay))
-		return
-	}
-	message.answered(eventline.AckAck, message.msg.Ack())
+	message.answered(outcome, message.msg.Ack())
 }
 
 func (message deliveryMessage) finalizeAfter(delay time.Duration) {
@@ -821,14 +825,19 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
-	if reportFollowedWakes(cfg, message, item, items) {
+	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
+	if sendBack {
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 		return
 	}
+	end := eventline.AckAck
+	if wakeLost {
+		end = eventline.AckGiveUp
+	}
 	if len(items) == 0 {
 		cfg.logger.Info("listener no matching interests", slog.String("topic", item.Topic))
-		message.finalize(false)
+		message.end(end)
 		return
 	}
 	mode, modeErr := payloadDeliveryMode(item.Payload)
@@ -893,6 +902,6 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 	} else {
-		message.finalize(false)
+		message.end(end)
 	}
 }
