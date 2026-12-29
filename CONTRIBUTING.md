@@ -14,7 +14,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
   A changelog entry in `.changes/unreleased` of a package that `.github/changelog-packages` names selects `//:changelog_fragments_test` and not its package.
-  A mapped package need not exist yet. Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
+  A mapped package need not exist yet.
+  Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
   The separate `Full CI` workflow runs the changed packages' larger tests without these omissions.
   It does not block merging.
