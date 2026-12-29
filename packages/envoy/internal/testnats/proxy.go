@@ -203,6 +203,7 @@ type Withheld struct {
 	mu       sync.Mutex
 	released bool
 	ops      []withheldOp
+	requests int
 }
 
 type withheldOp struct {
@@ -217,6 +218,12 @@ func (w *Withheld) Count() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return len(w.ops)
+}
+
+func (w *Withheld) Requests() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.requests
 }
 
 func (w *Withheld) Release() {
@@ -254,6 +261,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 		close(w.held)
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
+	w.requests++
 	return true
 }
 
