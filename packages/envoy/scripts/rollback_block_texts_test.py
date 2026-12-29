@@ -119,7 +119,7 @@ class RollbackTest(unittest.TestCase):
         """)
         process = subprocess.Popen(["bash", str(SCRIPTS / "rollback-block-texts.sh"), "--batch-size", "1"],
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=self.environment, start_new_session=True)
+                                   env=dict(self.environment, PGAPPNAME=self.database + "_restore"), start_new_session=True)
         try:
             for line in process.stderr:
                 if "restored 1 block text" in line:
@@ -131,6 +131,8 @@ class RollbackTest(unittest.TestCase):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.communicate()
+            self.sql("select pg_terminate_backend(pid) from pg_stat_activity where application_name = '%s_restore'" %
+                     self.database)
         self.assertEqual(self.sql("select count(*) from document_block_texts where shortened_version is not null"), "1")
         self.sql("drop trigger pause_second_restore on document_block_texts; drop function pause_second_restore();")
         result = self.rollback("--batch-size", "1")

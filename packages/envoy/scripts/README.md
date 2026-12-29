@@ -13,13 +13,12 @@ They refuse any raw `?` in the user name, since a URL parser such as Go's `net/u
 
 ## rollback-block-texts.sh
 
-Run this script before rolling Dispatch back past the release that writes through
-`document_block_text_store`. It restores shortened block texts from their versions, checks each
-SHA-256, renames `kept_text` back to `text`, and removes the three range-migration records.
+Run this script before rolling Dispatch back past the release that writes through `document_block_text_store`.
+It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the three range-migration records.
 A later upgrade applies those migrations again.
 
-Use a checkout that holds the script and its migration files. Connect with libpq's `PGHOST`,
-`PGPORT`, `PGDATABASE` and `PGUSER`, and supply the password through `PGPASSFILE` or `PGPASSWORD`.
+Use a checkout that holds the script and its migration files.
+Connect with libpq's `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`, and supply the password through `PGPASSFILE` or `PGPASSWORD`.
 The database role must own the affected tables and views.
 
 1. Pause the pass:
@@ -37,17 +36,22 @@ The database role must own the affected tables and views.
 
 3. Deploy the earlier release after the script exits successfully.
 
-The script holds the pass's advisory lock across its restore batches. Each batch commits
-independently, and each progress notice follows that commit. Restart the same command after
-an interruption. A repeated run after success reports that the original column already exists.
+The script holds the pass's advisory lock across its restore batches.
+Each batch commits independently, and each progress notice follows that commit.
+Restart the same command after an interruption.
+A repeated run after success reports that the original column already exists.
 The batch size defaults to 100 and accepts an integer from 1 to 999999.
 
 A missing version, a changed slice or a remaining mark fails the command before the rename.
-Earlier committed batches remain restored. Investigate the failing version before restarting.
-The final schema changes acquire their locks without waiting and release all acquired locks
-between attempts. A busy database can make that step fail after 30 seconds. Restart the command
-when the locks are available. Validation scans for remaining marks before the final exclusive
-lock, while reads and saves can continue.
+Earlier committed batches remain restored.
+Read the failing row's version with `select artifact_version_text(artifact_id, shortened_version)` from `document_block_texts`, selecting that row by its artifact, block and version.
+The row's `shortened_offset` and `shortened_length` select bytes of that version's UTF-8 Markdown, starting at byte one.
+Its `shortened_sha256` identifies the exact block text to recover from a backup.
+Recover the version text that reproduces that slice and digest before restarting.
+The final schema changes acquire their locks without waiting and release all acquired locks between attempts.
+A busy database can make that step fail after 30 seconds.
+Restart the command when the locks are available.
+Validation scans for remaining marks before the final exclusive lock, while reads and saves can continue.
 
 ## e2e-local.sh
 

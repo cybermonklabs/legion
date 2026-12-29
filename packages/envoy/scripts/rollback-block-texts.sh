@@ -128,7 +128,6 @@ select exists (select from information_schema.columns
   \ir :validation_down
   \ir :key_down
   \ir :ranges_down
-  delete from public.schema_migrations where version in (20261229071434, 20261229071435, 20261229071436);
   commit;
   \echo 'Block texts restored. The column is text. A later upgrade will apply all three migrations again.'
 \else
