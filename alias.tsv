@@ -1,0 +1,1130 @@
+READ AT	2026-12-29 13:59:03.83248+00
+STATS	1460744		2026-12-28 20:37:33.777386+00	1000	0	513493793:513493880:513493793
+NSHAPE	1	found	false	W1 <-> W2 <-> W3 & W4 & W5 & W6 <-> W7 <2> W8 & W9 & W10 <-> W11 <-> W12 & W13 & W4 & W14 & W15 & W16 & W17 & W18 & W19 & W20 & W21 & W22 & W23 & W24 & W25 & W26 <-> W27 & W28 & W29 <-> W30 <-> W29 <-> W30 <-> W31 & W32 & W33 & W34 & W7 & W8 <-> W35 <-> W36 <-> W37 & W38 & W39 & W40 & W41 & W4 & W5 & W17 & W4 & W24 & W23 & W42 & W43 & W44 & W45 & W46 & W42 & W4 & W47 & W48 & W49 & W50 & W5 & W13 & W51 & W15 & !W52 & W53 & W23 & W4 & W54 & W55 & W56 & W57 & W29 <-> W30 <-> W58 <-> W59 <-> W36 <-> W60 & W52 & W61 & W62 & W63 <-> W64 <-> W36 <-> W65 & W66	
+WORD	1	1	339378	statistics	0.23233333
+WORD	1	2	192379	statistics	0.1317
+WORD	1	3	34093	counted	
+WORD	1	4	641411	statistics	0.4391
+WORD	1	5	884672	statistics	0.6056333
+WORD	1	6	2958	counted	
+WORD	1	7	25662	counted	
+WORD	1	8	41889	counted	
+WORD	1	9	63834	statistics	0.0437
+WORD	1	10	11683	counted	
+WORD	1	11	142033	statistics	0.09723333
+WORD	1	12	16041	counted	
+WORD	1	13	118223	statistics	0.08093333
+WORD	1	14	139209	statistics	0.0953
+WORD	1	15	49	counted	
+WORD	1	16	604746	statistics	0.414
+WORD	1	17	30829	counted	
+WORD	1	18	250469	statistics	0.17146666
+WORD	1	19	433158	statistics	0.29653335
+WORD	1	20	322824	statistics	0.221
+WORD	1	21	781	counted	
+WORD	1	22	3217	counted	
+WORD	1	23	49519	statistics	0.0339
+WORD	1	24	599439	statistics	0.41036665
+WORD	1	25	125039	statistics	0.0856
+WORD	1	26	111065	statistics	0.07603333
+WORD	1	27	25929	counted	
+WORD	1	28	688203	statistics	0.47113332
+WORD	1	29	638099	statistics	0.43683332
+WORD	1	30	32	counted	
+WORD	1	31	2	counted	
+WORD	1	32	446402	statistics	0.3056
+WORD	1	33	142520	statistics	0.097566664
+WORD	1	34	43366	counted	
+WORD	1	35	2	counted	
+WORD	1	36	217114	statistics	0.14863333
+WORD	1	37	2	counted	
+WORD	1	38	465197	statistics	0.31846666
+WORD	1	39	661423	statistics	0.4528
+WORD	1	40	913011	statistics	0.6250333
+WORD	1	41	28610	counted	
+WORD	1	42	119829	statistics	0.082033336
+WORD	1	43	1953	counted	
+WORD	1	44	54534	statistics	0.037333332
+WORD	1	45	278855	statistics	0.1909
+WORD	1	46	29111	counted	
+WORD	1	47	358758	statistics	0.2456
+WORD	1	48	91102	statistics	0.062366668
+WORD	1	49	10237	counted	
+WORD	1	50	177578	statistics	0.12156667
+WORD	1	51	214535	statistics	0.14686666
+WORD	1	52	825026	statistics	0.5648
+WORD	1	53	58770	statistics	0.040233333
+WORD	1	54	261619	statistics	0.1791
+WORD	1	55	87547	statistics	0.059933335
+WORD	1	56	98600	statistics	0.0675
+WORD	1	57	289957	statistics	0.1985
+WORD	1	58	5	counted	
+WORD	1	59	0	counted	
+WORD	1	60	0	counted	
+WORD	1	61	96214	statistics	0.065866664
+WORD	1	62	448447	statistics	0.307
+WORD	1	63	2	counted	
+WORD	1	64	2	counted	
+WORD	1	65	2	counted	
+WORD	1	66	94656	statistics	0.0648
+NSHAPE	2	found	false	W1 <-> W2 & W3 & W4 & W5 & W6 & W7 & W8 & W9 & W10 & W11 & W12 & W13 <-> W14 <-> W15 & W16 & W17 & W18 & W19 & W20 & !W21 & W22 <-> W23 <-> W24 & W8 & W9 & W25 & W11 & !W12 & W9 & W26 & W27 & W11 & W8 & W28 & W29 & W30 & W31 & W32 & W9 & W33 & W34 & W16 & W35 & W36 & W37 & W38 & W39 & W40 & W10 & W11 & W33 & W41 & W8 & W42 & W43 & W44 & W45 & W44 & W46 & W34 & W47 & W34 & W48 & W49 & W50 & W51 & W21 & W52 & W53 & W51 & W24 & !W10 & W11 & W20 & W34 & W54 & W55 & W56 & W57 & W58 & W11 & W59 & W33 & W39 & W60 & W61 & W62 & W63 & W56 & W57 & W64 & W65 <-> W1 <-> W2 <-> W66 & W67 & W5 & W16 & W10 <-> W11 & W27 <-> W11 <2> W8 <-> W9 <3> W34 <2> W68 <-> W33 <-> W69 <3> W33 <-> W70 <2> W29 <2> W71 <3> W17 <-> W72 <-> W73	
+WORD	2	1	638099	statistics	0.43683332
+WORD	2	2	25580	counted	
+WORD	2	3	447717	statistics	0.3065
+WORD	2	4	468411	statistics	0.32066667
+WORD	2	5	76640	statistics	0.05246667
+WORD	2	6	434180	statistics	0.29723334
+WORD	2	7	339232	statistics	0.23223333
+WORD	2	8	884672	statistics	0.6056333
+WORD	2	9	433158	statistics	0.29653335
+WORD	2	10	199927	statistics	0.13686667
+WORD	2	11	473280	statistics	0.324
+WORD	2	12	1086	counted	
+WORD	2	13	872	counted	
+WORD	2	14	506049	statistics	0.34643334
+WORD	2	15	72696	statistics	0.049766667
+WORD	2	16	913011	statistics	0.6250333
+WORD	2	17	295606	statistics	0.20236667
+WORD	2	18	103420	statistics	0.0708
+WORD	2	19	414948	statistics	0.28406668
+WORD	2	20	57456	statistics	0.039333332
+WORD	2	21	200170	statistics	0.13703333
+WORD	2	22	20478	counted	
+WORD	2	23	640729	statistics	0.43863332
+WORD	2	24	184832	statistics	0.12653333
+WORD	2	25	19294	counted	
+WORD	2	26	47523	statistics	0.032533333
+WORD	2	27	47571	statistics	0.032566667
+WORD	2	28	163797	statistics	0.11213333
+WORD	2	29	303347	statistics	0.20766667
+WORD	2	30	94169	statistics	0.06446667
+WORD	2	31	465197	statistics	0.31846666
+WORD	2	32	661423	statistics	0.4528
+WORD	2	33	641411	statistics	0.4391
+WORD	2	34	62763	statistics	0.042966668
+WORD	2	35	300668	statistics	0.20583333
+WORD	2	36	180207	statistics	0.12336667
+WORD	2	37	283140	statistics	0.19383334
+WORD	2	38	374436	statistics	0.25633332
+WORD	2	39	66269	statistics	0.045366667
+WORD	2	40	89933	statistics	0.061566666
+WORD	2	41	329203	statistics	0.22536667
+WORD	2	42	431795	statistics	0.2956
+WORD	2	43	8389	counted	
+WORD	2	44	523919	statistics	0.35866666
+WORD	2	45	9573	counted	
+WORD	2	46	47328	statistics	0.0324
+WORD	2	47	59063	statistics	0.040433332
+WORD	2	48	107949	statistics	0.0739
+WORD	2	49	45230	counted	
+WORD	2	50	18572	counted	
+WORD	2	51	147487	statistics	0.10096667
+WORD	2	52	73183	statistics	0.0501
+WORD	2	53	62228	statistics	0.0426
+WORD	2	54	36907	counted	
+WORD	2	55	93439	statistics	0.06396667
+WORD	2	56	75958	statistics	0.052
+WORD	2	57	141935	statistics	0.097166665
+WORD	2	58	825026	statistics	0.5648
+WORD	2	59	169008	statistics	0.1157
+WORD	2	60	66561	statistics	0.045566667
+WORD	2	61	182544	statistics	0.124966666
+WORD	2	62	927	counted	
+WORD	2	63	15711	counted	
+WORD	2	64	266779	statistics	0.18263334
+WORD	2	65	358368	statistics	0.24533333
+WORD	2	66	6	counted	
+WORD	2	67	214047	statistics	0.14653334
+WORD	2	68	197882	statistics	0.13546667
+WORD	2	69	531319	statistics	0.36373332
+WORD	2	70	825172	statistics	0.5649
+WORD	2	71	20447	counted	
+WORD	2	72	44259	counted	
+WORD	2	73	7191	counted	
+NSHAPE	3	found	false	W1 & W2 & W3 & W4 <-> W5 <-> W6 <-> W7 <-> W8 & W9 & W10 & W11 & W12 & W13 & W14 & W15 & W14 & W16 & W17 & W13 & W18 & W19 & W20 & W21 & W22 & W11 & W23 & W16 & W19 & W16 & W13 & W24 & W25 & W26 & W23 & W27 & W19 & W16 & W28 & W29 & W30 & W31 & W32 & W5 & W33 & W34 & W35 & W36 & W37 & W10 & W38 & W39 & W17 & W38 & W40 <-> W41 <-> W7 <-> W42 & W43 & W44 <-> W45 <-> W46 <-> W47 <-> W48 & W49 & W50 & W51 & W35 & W52 & W43 & W5 & W53 & W54	
+WORD	3	1	117005	statistics	0.0801
+WORD	3	2	465197	statistics	0.31846666
+WORD	3	3	661423	statistics	0.4528
+WORD	3	4	366	counted	
+WORD	3	5	6750	counted	
+WORD	3	6	0	counted	
+WORD	3	7	217114	statistics	0.14863333
+WORD	3	8	0	counted	
+WORD	3	9	476688	statistics	0.32633334
+WORD	3	10	94	counted	
+WORD	3	11	134826	statistics	0.0923
+WORD	3	12	159026	statistics	0.10886667
+WORD	3	13	18911	counted	
+WORD	3	14	154060	statistics	0.105466664
+WORD	3	15	303152	statistics	0.20753333
+WORD	3	16	235861	statistics	0.16146667
+WORD	3	17	139549	statistics	0.09553333
+WORD	3	18	7136	counted	
+WORD	3	19	182106	statistics	0.12466667
+WORD	3	20	52441	statistics	0.0359
+WORD	3	21	330565	statistics	0.2263
+WORD	3	22	576554	statistics	0.3947
+WORD	3	23	393669	statistics	0.2695
+WORD	3	24	30393	counted	
+WORD	3	25	116957	statistics	0.080066666
+WORD	3	26	311770	statistics	0.21343334
+WORD	3	27	78296	statistics	0.0536
+WORD	3	28	515835	statistics	0.35313332
+WORD	3	29	61546	statistics	0.042133335
+WORD	3	30	200170	statistics	0.13703333
+WORD	3	31	43366	counted	
+WORD	3	32	101424	statistics	0.06943333
+WORD	3	33	640729	statistics	0.43863332
+WORD	3	34	234351	statistics	0.16043334
+WORD	3	35	312258	statistics	0.21376666
+WORD	3	36	199	counted	
+WORD	3	37	131223	statistics	0.089833334
+WORD	3	38	56092	statistics	0.0384
+WORD	3	39	144	counted	
+WORD	3	40	3	counted	
+WORD	3	41	0	counted	
+WORD	3	42	0	counted	
+WORD	3	43	446402	statistics	0.3056
+WORD	3	44	638099	statistics	0.43683332
+WORD	3	45	372	counted	
+WORD	3	46	3	counted	
+WORD	3	47	34195	counted	
+WORD	3	48	3	counted	
+WORD	3	49	18095	counted	
+WORD	3	50	248132	statistics	0.16986667
+WORD	3	51	387388	statistics	0.2652
+WORD	3	52	402970	statistics	0.27586666
+WORD	3	53	134972	statistics	0.0924
+WORD	3	54	289957	statistics	0.1985
+NSHAPE	4	found	false	W1 & W2 & W3 & W4 & W5 & W6 & W7 & W8 & W9 & W10 & W11 & W4 & W12 & W13 & W14 & W7 & W15 & W16 & W17 & W18 & W19 <-> W20 <-> W21 <-> W22 <-> W23 & W24 & W7 & W25 & W26 & W15 & W27 & W11 & W28 <-> W29 & W28 & W29 & W30 & W7 & W31 & W27 & W32 & W33 & W7 & W34 & W8 & W35 & W29 & W30 & W36 & W34 & W7 & W13 & W37 & W38 & W9 & W39 & W16 & W40 & W41 & W7 & W27 & W42 & W43 & W44 & W45 & W46 & W47 & W48 & W49 & W50 & W51 & W39 & W52 & W53 & W28 & W29 & W54 & W55 & W56 & W57 & W58 & W59 & W27 & W11 & W7 & W60 & W28 & W61 & W53 & W62 & W6 & W63 & W64 & W65 & W66 & W67 & W68 & W69	
+WORD	4	1	217358	statistics	0.1488
+WORD	4	2	6314	counted	
+WORD	4	3	123043	statistics	0.084233336
+WORD	4	4	85502	statistics	0.058533333
+WORD	4	5	614	counted	
+WORD	4	6	322824	statistics	0.221
+WORD	4	7	180596	statistics	0.12363333
+WORD	4	8	113451	statistics	0.07766667
+WORD	4	9	312258	statistics	0.21376666
+WORD	4	10	44565	counted	
+WORD	4	11	152793	statistics	0.1046
+WORD	4	12	280656	statistics	0.19213334
+WORD	4	13	540474	statistics	0.37
+WORD	4	14	330565	statistics	0.2263
+WORD	4	15	102641	statistics	0.070266664
+WORD	4	16	543493	statistics	0.37206668
+WORD	4	17	139209	statistics	0.0953
+WORD	4	18	260060	statistics	0.17803334
+WORD	4	19	95825	statistics	0.0656
+WORD	4	20	671	counted	
+WORD	4	21	2	counted	
+WORD	4	22	217114	statistics	0.14863333
+WORD	4	23	2	counted	
+WORD	4	24	640729	statistics	0.43863332
+WORD	4	25	302665	statistics	0.2072
+WORD	4	26	41929	counted	
+WORD	4	27	447669	statistics	0.30646667
+WORD	4	28	255435	statistics	0.17486666
+WORD	4	29	120121	statistics	0.08223333
+WORD	4	30	115642	statistics	0.079166666
+WORD	4	31	306511	statistics	0.20983334
+WORD	4	32	697211	statistics	0.4773
+WORD	4	33	168764	statistics	0.11553334
+WORD	4	34	134972	statistics	0.0924
+WORD	4	35	249154	statistics	0.17056666
+WORD	4	36	570759	statistics	0.39073333
+WORD	4	37	83214	statistics	0.056966666
+WORD	4	38	578063	statistics	0.39573333
+WORD	4	39	303152	statistics	0.20753333
+WORD	4	40	128009	statistics	0.087633334
+WORD	4	41	880486	statistics	0.6027667
+WORD	4	42	477856	statistics	0.32713333
+WORD	4	43	326329	statistics	0.2234
+WORD	4	44	279586	statistics	0.1914
+WORD	4	45	358368	statistics	0.24533333
+WORD	4	46	24551	counted	
+WORD	4	47	407498	statistics	0.27896667
+WORD	4	48	265416	statistics	0.1817
+WORD	4	49	24127	counted	
+WORD	4	50	220426	statistics	0.1509
+WORD	4	51	48643	statistics	0.0333
+WORD	4	52	180547	statistics	0.1236
+WORD	4	53	72696	statistics	0.049766667
+WORD	4	54	200170	statistics	0.13703333
+WORD	4	55	428143	statistics	0.2931
+WORD	4	56	34001	counted	
+WORD	4	57	523919	statistics	0.35866666
+WORD	4	58	303347	statistics	0.20766667
+WORD	4	59	137553	statistics	0.094166666
+WORD	4	60	134339	statistics	0.09196667
+WORD	4	61	431795	statistics	0.2956
+WORD	4	62	96214	statistics	0.065866664
+WORD	4	63	12632	counted	
+WORD	4	64	60669	statistics	0.041533332
+WORD	4	65	138722	statistics	0.094966665
+WORD	4	66	433499	statistics	0.29676667
+WORD	4	67	271065	statistics	0.18556666
+WORD	4	68	397321	statistics	0.272
+WORD	4	69	170030	statistics	0.1164
+NSHAPE	5	found	false	W1 & W2 & W3 & W4 <-> W5 & W6 & W7 & W8 & W9 <-> W10 <-> W11 <-> W12 & W13 & W14 & W15 <-> W16 <-> W17 <-> W18 <-> W19 <2> W20 <-> W21 <3> W22 <-> W23 <-> W7 & W24 <-> W25 <-> W22 & W23 & W26 & W27 & W28 & W29 & W30 & W31 & W32 & W33 <-> W15 <-> W16 <-> W34 <-> W35 & W36 & W37 & W38 & W39 & W40 & W41 & W42 & W3 & W43 & W44 & W3 & W8 & W45 & W26 & W46 & W47 & W23 & W26 & W48 & W49 & W50 & W51 & W49 & W26 & W52 & W30 & W23 & W53 & W54 & W55 & W42 & W56 & W57 & W26 & W36	
+WORD	5	1	97431	statistics	0.0667
+WORD	5	2	492756	statistics	0.33733332
+WORD	5	3	825026	statistics	0.5648
+WORD	5	4	34179	counted	
+WORD	5	5	142033	statistics	0.09723333
+WORD	5	6	661423	statistics	0.4528
+WORD	5	7	69921	statistics	0.047866665
+WORD	5	8	70797	statistics	0.048466668
+WORD	5	9	18473	counted	
+WORD	5	10	2	counted	
+WORD	5	11	2575	counted	
+WORD	5	12	2	counted	
+WORD	5	13	220864	statistics	0.1512
+WORD	5	14	433158	statistics	0.29653335
+WORD	5	15	638099	statistics	0.43683332
+WORD	5	16	729	counted	
+WORD	5	17	204942	statistics	0.1403
+WORD	5	18	162336	statistics	0.11113334
+WORD	5	19	123968	statistics	0.084866665
+WORD	5	20	402970	statistics	0.27586666
+WORD	5	21	578063	statistics	0.39573333
+WORD	5	22	175095	statistics	0.11986667
+WORD	5	23	60377	statistics	0.041333333
+WORD	5	24	518	counted	
+WORD	5	25	162240	statistics	0.11106667
+WORD	5	26	259476	statistics	0.17763333
+WORD	5	27	187705	statistics	0.1285
+WORD	5	28	158296	statistics	0.10836667
+WORD	5	29	290201	statistics	0.19866666
+WORD	5	30	324186	statistics	0.22193334
+WORD	5	31	138770	statistics	0.095
+WORD	5	32	110822	statistics	0.07586667
+WORD	5	33	106683	statistics	0.07303333
+WORD	5	34	4	counted	
+WORD	5	35	36934	counted	
+WORD	5	36	265319	statistics	0.18163334
+WORD	5	37	531319	statistics	0.36373332
+WORD	5	38	52733	statistics	0.0361
+WORD	5	39	168764	statistics	0.11553334
+WORD	5	40	601727	statistics	0.41193333
+WORD	5	41	235861	statistics	0.16146667
+WORD	5	42	311770	statistics	0.21343334
+WORD	5	43	12005	counted	
+WORD	5	44	180596	statistics	0.12363333
+WORD	5	45	576554	statistics	0.3947
+WORD	5	46	308168	statistics	0.21096666
+WORD	5	47	129227	statistics	0.08846667
+WORD	5	48	825172	statistics	0.5649
+WORD	5	49	152111	statistics	0.10413333
+WORD	5	50	170128	statistics	0.116466664
+WORD	5	51	227729	statistics	0.1559
+WORD	5	52	122800	statistics	0.08406667
+WORD	5	53	913011	statistics	0.6250333
+WORD	5	54	428143	statistics	0.2931
+WORD	5	55	28061	counted	
+WORD	5	56	414948	statistics	0.28406668
+WORD	5	57	94120	statistics	0.064433336
+NSHAPE	6	found	false	W1 & W2 <-> W3	
+WORD	6	1	234351	statistics	0.16043334
+WORD	6	2	638099	statistics	0.43683332
+WORD	6	3	13832	counted	
+NSHAPE	7	found	false	W1 | W2 <-> W3	
+WORD	7	1	42681	counted	
+WORD	7	2	295216	statistics	0.2021
+WORD	7	3	44431	counted	
+NSHAPE	8	found	false	W1 <-> W2 <-> W3 | W4 | W5	
+WORD	8	1	0	counted	
+WORD	8	2	125039	statistics	0.0856
+WORD	8	3	5765	counted	
+WORD	8	4	0	counted	
+WORD	8	5	0	counted	
+NSHAPE	9	found	false	W1 <2> W2 <-> W3 <2> W4 | W5 <-> W6 <2> W7 <2> W8 <3> W5 <2> W9	
+WORD	9	1	214047	statistics	0.14653334
+WORD	9	2	631576	statistics	0.43236667
+WORD	9	3	492756	statistics	0.33733332
+WORD	9	4	574071	statistics	0.393
+WORD	9	5	180596	statistics	0.12363333
+WORD	9	6	248132	statistics	0.16986667
+WORD	9	7	158929	statistics	0.1088
+WORD	9	8	884672	statistics	0.6056333
+WORD	9	9	46407	counted	
+NSHAPE	10	found	false	W1 <-> W2 | W3 <-> W4 <-> W5	
+WORD	10	1	8501	counted	
+WORD	10	2	62471	statistics	0.042766668
+WORD	10	3	114863	statistics	0.07863333
+WORD	10	4	57505	statistics	0.039366666
+WORD	10	5	24059	counted	
+NSHAPE	11	found	false	W1 <-> W2 & W3	
+WORD	11	1	638099	statistics	0.43683332
+WORD	11	2	13832	counted	
+WORD	11	3	234351	statistics	0.16043334
+NSHAPE	12	found	false	W1 <-> W2 | W2 <-> W3	
+WORD	12	1	152793	statistics	0.1046
+WORD	12	2	72404	statistics	0.049566668
+WORD	12	3	154060	statistics	0.105466664
+NSHAPE	13	found	false	W1 <-> W2 | W3 <-> W4 | W5 <-> W6 <-> W7 <-> W8	
+WORD	13	1	49373	statistics	0.0338
+WORD	13	2	291904	statistics	0.19983333
+WORD	13	3	134972	statistics	0.0924
+WORD	13	4	5033	counted	
+WORD	13	5	94072	statistics	0.0644
+WORD	13	6	0	counted	
+WORD	13	7	126451	statistics	0.086566664
+WORD	13	8	150797	statistics	0.10323333
+NSHAPE	14	found	false	W1 <-> W2 | W3 <-> W4 | W5 <-> W6 <-> W7	
+WORD	14	1	200511	statistics	0.13726667
+WORD	14	2	54340	statistics	0.0372
+WORD	14	3	51418	statistics	0.0352
+WORD	14	4	95922	statistics	0.06566667
+WORD	14	5	4	counted	
+WORD	14	6	631576	statistics	0.43236667
+WORD	14	7	87352	statistics	0.0598
+NSHAPE	15	found	false	W1 <-> W2 <-> W3 <-> W4 <-> W5 <-> W6	
+WORD	15	1	0	counted	
+WORD	15	2	920	counted	
+WORD	15	3	1459	counted	
+WORD	15	4	0	counted	
+WORD	15	5	3	counted	
+WORD	15	6	60134	statistics	0.041166667
+NSHAPE	16	found	false	W1 & W2 <-> W3 <-> W4	
+WORD	16	1	147	counted	
+WORD	16	2	519	counted	
+WORD	16	3	333973	statistics	0.22863333
+WORD	16	4	307048	statistics	0.2102
+NSHAPE	17	found	false	W1 & W2 <-> W3	
+WORD	17	1	147	counted	
+WORD	17	2	10180	counted	
+WORD	17	3	697211	statistics	0.4773
+NSHAPE	18	found	false	W1 & W2 <-> W3 <-> W4 <-> W5	
+WORD	18	1	147	counted	
+WORD	18	2	23	counted	
+WORD	18	3	333973	statistics	0.22863333
+WORD	18	4	197152	statistics	0.13496667
+WORD	18	5	134972	statistics	0.0924
+NSHAPE	19	found	false	W1	
+WORD	19	1	11	counted	
+NSHAPE	20	found	false	W1 & W2	
+WORD	20	1	147	counted	
+WORD	20	2	8035	counted	
+NSHAPE	21	found	false	W1 <-> W2 | W3 <-> W1 <3> W4 <-> W5	
+WORD	21	1	631576	statistics	0.43236667
+WORD	21	2	7271	counted	
+WORD	21	3	279586	statistics	0.1914
+WORD	21	4	265416	statistics	0.1817
+WORD	21	5	88083	statistics	0.0603
+NSHAPE	22	found	false	W1 <-> W2 | W3 <-> W4 | W3 <-> W5 <-> W4	
+WORD	22	1	143	counted	
+WORD	22	2	53220	statistics	0.03643333
+WORD	22	3	18775	counted	
+WORD	22	4	7007	counted	
+WORD	22	5	473280	statistics	0.324
+NSHAPE	23	found	false	W1 | W2 <-> W3 <-> W4 <-> W5	
+WORD	23	1	0	counted	
+WORD	23	2	66	counted	
+WORD	23	3	271454	statistics	0.18583333
+WORD	23	4	324186	statistics	0.22193334
+WORD	23	5	90907	statistics	0.062233333
+NSHAPE	24	found	false	W1 <2> W2 | W3	
+WORD	24	1	150066	statistics	0.10273334
+WORD	24	2	393669	statistics	0.2695
+WORD	24	3	278855	statistics	0.1909
+NSHAPE	25	found	false	W1 <-> W2 & W3 <-> W4	
+WORD	25	1	638099	statistics	0.43683332
+WORD	25	2	3625	counted	
+WORD	25	3	77176	statistics	0.052833334
+WORD	25	4	33654	counted	
+NSHAPE	26	found	false	W1 <-> W2	
+WORD	26	1	515835	statistics	0.35313332
+WORD	26	2	94169	statistics	0.06446667
+NSHAPE	27	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	27	1	85	counted	
+WORD	27	2	333973	statistics	0.22863333
+WORD	27	3	159853	statistics	0.10943333
+WORD	27	4	884672	statistics	0.6056333
+NSHAPE	28	found	false	W1 <-> W2	
+WORD	28	1	26313	counted	
+WORD	28	2	574071	statistics	0.393
+NSHAPE	29	found	false	W1 <-> W2 <-> W3 | W1 <-> W4 <-> W3	
+WORD	29	1	247498	statistics	0.16943334
+WORD	29	2	414948	statistics	0.28406668
+WORD	29	3	688203	statistics	0.47113332
+WORD	29	4	266391	statistics	0.18236667
+NSHAPE	30	found	false	W1 <-> W2	
+WORD	30	1	2029	counted	
+WORD	30	2	364601	statistics	0.2496
+NSHAPE	31	found	false	W1 <-> W2 <2> W3	
+WORD	31	1	653437	statistics	0.44733334
+WORD	31	2	543493	statistics	0.37206668
+WORD	31	3	441484	statistics	0.30223334
+NSHAPE	32	found	false	W1 <-> W2	
+WORD	32	1	303152	statistics	0.20753333
+WORD	32	2	261765	statistics	0.1792
+NSHAPE	33	found	false	W1 <-> W2	
+WORD	33	1	51077	statistics	0.034966666
+WORD	33	2	261765	statistics	0.1792
+NSHAPE	34	found	false	W1 <-> W2 | W3 <-> W4	
+WORD	34	1	54729	statistics	0.037466668
+WORD	34	2	29505	counted	
+WORD	34	3	51077	statistics	0.034966666
+WORD	34	4	261765	statistics	0.1792
+NSHAPE	35	found	false	W1 <-> W2 <-> W3 <-> W4 | W5 <3> W6 <2> W7 | W8 <-> W9 | W10 <-> W11	
+WORD	35	1	9848	counted	
+WORD	35	2	335192	statistics	0.22946666
+WORD	35	3	339232	statistics	0.23223333
+WORD	35	4	57456	statistics	0.039333332
+WORD	35	5	162240	statistics	0.11106667
+WORD	35	6	506049	statistics	0.34643334
+WORD	35	7	4444	counted	
+WORD	35	8	631576	statistics	0.43236667
+WORD	35	9	247498	statistics	0.16943334
+WORD	35	10	172611	statistics	0.11816667
+WORD	35	11	913011	statistics	0.6250333
+NSHAPE	36	found	false	W1 <-> W2 | W3 <2> W4	
+WORD	36	1	638099	statistics	0.43683332
+WORD	36	2	3165	counted	
+WORD	36	3	27901	counted	
+WORD	36	4	7523	counted	
+NSHAPE	37	found	false	W1 <-> W2 <-> W3 & W4 <-> W5	
+WORD	37	1	206	counted	
+WORD	37	2	200511	statistics	0.13726667
+WORD	37	3	302665	statistics	0.2072
+WORD	37	4	506049	statistics	0.34643334
+WORD	37	5	153086	statistics	0.1048
+NSHAPE	38	found	false	W1 <-> W2 & W3 <-> W4 <-> W5	
+WORD	38	1	72404	statistics	0.049566668
+WORD	38	2	72940	statistics	0.049933333
+WORD	38	3	54	counted	
+WORD	38	4	63299	statistics	0.043333333
+WORD	38	5	164041	statistics	0.1123
+NSHAPE	39	found	false	W1 & W2	
+WORD	39	1	162	counted	
+WORD	39	2	45039	statistics	0.030833334
+NSHAPE	40	found	false	W1 <-> W2 & W3 <-> W4	
+WORD	40	1	81948	statistics	0.0561
+WORD	40	2	94510	statistics	0.0647
+WORD	40	3	184832	statistics	0.12653333
+WORD	40	4	26466	counted	
+NSHAPE	41	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	41	1	14161	counted	
+WORD	41	2	27	counted	
+WORD	41	3	237224	statistics	0.1624
+WORD	41	4	45526	statistics	0.031166667
+NSHAPE	42	found	false	W1 <-> W2 <-> W3 & W4 <-> W5	
+WORD	42	1	4910	counted	
+WORD	42	2	309385	statistics	0.2118
+WORD	42	3	250469	statistics	0.17146666
+WORD	42	4	275301	statistics	0.18846667
+WORD	42	5	50298	statistics	0.034433335
+NSHAPE	43	found	false	W1 <2> W2 | W1 <-> W3	
+WORD	43	1	27901	counted	
+WORD	43	2	7523	counted	
+WORD	43	3	54340	statistics	0.0372
+NSHAPE	44	found	false	W1 | W2 <-> W3 <2> W4 <-> W5	
+WORD	44	1	57	counted	
+WORD	44	2	265416	statistics	0.1817
+WORD	44	3	180596	statistics	0.12363333
+WORD	44	4	17768	counted	
+WORD	44	5	12109	counted	
+NSHAPE	45	found	false	W1 & W2 & W3	
+WORD	45	1	106683	statistics	0.07303333
+WORD	45	2	312550	statistics	0.21396667
+WORD	45	3	57	counted	
+NSHAPE	46	found	false	W1 <-> W2 <-> W3 & W4 <-> W5	
+WORD	46	1	4910	counted	
+WORD	46	2	309385	statistics	0.2118
+WORD	46	3	250469	statistics	0.17146666
+WORD	46	4	155033	statistics	0.106133334
+WORD	46	5	81022	statistics	0.055466667
+NSHAPE	47	found	false	W1 & W2 & W3 & W4	
+WORD	47	1	370	counted	
+WORD	47	2	184832	statistics	0.12653333
+WORD	47	3	91150	statistics	0.0624
+WORD	47	4	46549	statistics	0.031866666
+NSHAPE	48	found	false	W1 <-> W2 <-> W3 | W4 | W5 <-> W6 <2> W7 <-> W8 | W9 <-> W10 <-> W11 <-> W12 <-> W13 <-> W14 | W15 <-> W16 <-> W17 <-> W18	
+WORD	48	1	30884	counted	
+WORD	48	2	64662	statistics	0.044266667
+WORD	48	3	91150	statistics	0.0624
+WORD	48	4	1	counted	
+WORD	48	5	71041	statistics	0.048633333
+WORD	48	6	5699	counted	
+WORD	48	7	123968	statistics	0.084866665
+WORD	48	8	249154	statistics	0.17056666
+WORD	48	9	7944	counted	
+WORD	48	10	48643	statistics	0.0333
+WORD	48	11	515835	statistics	0.35313332
+WORD	48	12	661423	statistics	0.4528
+WORD	48	13	21517	counted	
+WORD	48	14	63591	statistics	0.043533333
+WORD	48	15	744	counted	
+WORD	48	16	142422	statistics	0.0975
+WORD	48	17	142081	statistics	0.09726667
+WORD	48	18	506049	statistics	0.34643334
+NSHAPE	49	found	false	W1 & W2 | W1 <-> W3	
+WORD	49	1	72696	statistics	0.049766667
+WORD	49	2	51223	statistics	0.035066668
+WORD	49	3	7	counted	
+NSHAPE	50	found	false	W1 <-> W2 <-> W3 <-> W4 <-> W5 <-> W6 <-> W7	
+WORD	50	1	430	counted	
+WORD	50	2	188	counted	
+WORD	50	3	231	counted	
+WORD	50	4	34030	counted	
+WORD	50	5	166	counted	
+WORD	50	6	203	counted	
+WORD	50	7	166	counted	
+NSHAPE	51	found	false	W1 | W2 | W3 | W4 | W5 | W6	
+WORD	51	1	0	counted	
+WORD	51	2	0	counted	
+WORD	51	3	0	counted	
+WORD	51	4	0	counted	
+WORD	51	5	0	counted	
+WORD	51	6	0	counted	
+NSHAPE	52	found	false	W1 & W2	
+WORD	52	1	425	counted	
+WORD	52	2	155861	statistics	0.1067
+NSHAPE	53	found	false	W1 <-> W2 & W3	
+WORD	53	1	72404	statistics	0.049566668
+WORD	53	2	16041	counted	
+WORD	53	3	19518	counted	
+NSHAPE	54	found	false	W1 <-> W2 & W3	
+WORD	54	1	2615	counted	
+WORD	54	2	184832	statistics	0.12653333
+WORD	54	3	237030	statistics	0.16226667
+NSHAPE	55	found	false	W1 <-> W2 & W1 <-> W3	
+WORD	55	1	825026	statistics	0.5648
+WORD	55	2	67389	statistics	0.046133332
+WORD	55	3	81850	statistics	0.056033332
+NSHAPE	56	found	false	W1 & W2	
+WORD	56	1	83	counted	
+WORD	56	2	67389	statistics	0.046133332
+NSHAPE	57	found	false	W1 <-> W2 & W3	
+WORD	57	1	6802	counted	
+WORD	57	2	67389	statistics	0.046133332
+WORD	57	3	23269	counted	
+NSHAPE	58	found	false	W1 <-> W2 & W3 <-> W4	
+WORD	58	1	402970	statistics	0.27586666
+WORD	58	2	19386	counted	
+WORD	58	3	638099	statistics	0.43683332
+WORD	58	4	10147	counted	
+NSHAPE	59	found	false	W1 <-> W2	
+WORD	59	1	638099	statistics	0.43683332
+WORD	59	2	2613	counted	
+NSHAPE	60	found	false	W1 <-> W2	
+WORD	60	1	638099	statistics	0.43683332
+WORD	60	2	25580	counted	
+NSHAPE	61	found	false	W1 <-> W2 | W3 <-> W4 | W1 <-> W5	
+WORD	61	1	180207	statistics	0.12336667
+WORD	61	2	248132	statistics	0.16986667
+WORD	61	3	85599	statistics	0.0586
+WORD	61	4	68849	statistics	0.047133334
+WORD	61	5	46744	statistics	0.032
+NSHAPE	62	found	false	W1 <-> W2 & !W3 & !W4 & !W5 & !W6 & !W7 & !W8 & !W9	
+WORD	62	1	1683	counted	
+WORD	62	2	265	counted	
+WORD	62	3	110773	statistics	0.075833336
+WORD	62	4	27008	counted	
+WORD	62	5	55995	statistics	0.038333334
+WORD	62	6	358076	statistics	0.24513334
+WORD	62	7	44451	counted	
+WORD	62	8	11405	counted	
+WORD	62	9	113451	statistics	0.07766667
+NSHAPE	63	found	false	W1 <-> W2 <-> W3 <-> W4 & !W5 & !W6 & !W7 & !W8 & !W9 & !W10 & !W11	
+WORD	63	1	43971	counted	
+WORD	63	2	297358	statistics	0.20356667
+WORD	63	3	1683	counted	
+WORD	63	4	265	counted	
+WORD	63	5	110773	statistics	0.075833336
+WORD	63	6	27008	counted	
+WORD	63	7	55995	statistics	0.038333334
+WORD	63	8	358076	statistics	0.24513334
+WORD	63	9	44451	counted	
+WORD	63	10	11405	counted	
+WORD	63	11	113451	statistics	0.07766667
+NSHAPE	64	found	false	W1 <-> W2 <-> W3 <-> W4 | W5 <-> W6 | W3 & W7 <-> W6 | W3 & W8	
+WORD	64	1	10	counted	
+WORD	64	2	43971	counted	
+WORD	64	3	15474	counted	
+WORD	64	4	653437	statistics	0.44733334
+WORD	64	5	27502	counted	
+WORD	64	6	9948	counted	
+WORD	64	7	10961	counted	
+WORD	64	8	847	counted	
+NSHAPE	65	found	false	W1 & W2 <-> W3 <-> W4 & W5 | W6 & W7 | W8 & W9 & W7	
+WORD	65	1	74985	statistics	0.051333334
+WORD	65	2	10759	counted	
+WORD	65	3	312452	statistics	0.2139
+WORD	65	4	43971	counted	
+WORD	65	5	83	counted	
+WORD	65	6	1086	counted	
+WORD	65	7	42527	counted	
+WORD	65	8	15474	counted	
+WORD	65	9	640729	statistics	0.43863332
+NSHAPE	66	found	false	W1 <-> W2 & W3 | W1 & W4 & W5 | W1 & W6 <-> W7 <-> W8	
+WORD	66	1	1683	counted	
+WORD	66	2	265	counted	
+WORD	66	3	41977	counted	
+WORD	66	4	265319	statistics	0.18163334
+WORD	66	5	261472	statistics	0.179
+WORD	66	6	36	counted	
+WORD	66	7	231089	statistics	0.1582
+WORD	66	8	42527	counted	
+NSHAPE	67	found	false	W1 <-> W2 <-> W3 <-> W4 & W5 | W6 <-> W4 <3> W7 <-> W8 & W9	
+WORD	67	1	1	counted	
+WORD	67	2	1086	counted	
+WORD	67	3	231089	statistics	0.1582
+WORD	67	4	42527	counted	
+WORD	67	5	653437	statistics	0.44733334
+WORD	67	6	570759	statistics	0.39073333
+WORD	67	7	604746	statistics	0.414
+WORD	67	8	10961	counted	
+WORD	67	9	1683	counted	
+NSHAPE	68	found	false	W1 <-> W2 & W3 | W4 <-> W5 <-> W1 & W6 | W2 & W7 <-> W8 <-> W9 & !W10 & !W11 & !W12 & !W13 & !W14	
+WORD	68	1	1683	counted	
+WORD	68	2	265	counted	
+WORD	68	3	41977	counted	
+WORD	68	4	43971	counted	
+WORD	68	5	297358	statistics	0.20356667
+WORD	68	6	64808	statistics	0.044366665
+WORD	68	7	36	counted	
+WORD	68	8	231089	statistics	0.1582
+WORD	68	9	42527	counted	
+WORD	68	10	110773	statistics	0.075833336
+WORD	68	11	27008	counted	
+WORD	68	12	44451	counted	
+WORD	68	13	11405	counted	
+WORD	68	14	113451	statistics	0.07766667
+NSHAPE	69	found	false	W1 <-> W2 <-> W3 & W4 | W1 <-> W2 <-> W3 & W5 | W3 & W6 <-> W7 <-> W8 <-> W9	
+WORD	69	1	59	counted	
+WORD	69	2	884672	statistics	0.6056333
+WORD	69	3	1683	counted	
+WORD	69	4	38111	counted	
+WORD	69	5	265319	statistics	0.18163334
+WORD	69	6	1	counted	
+WORD	69	7	1086	counted	
+WORD	69	8	231089	statistics	0.1582
+WORD	69	9	42527	counted	
+NSHAPE	70	found	false	W1 <-> W2 <-> W3 <-> W4 <-> W5 <-> W6 & W7 <-> W8 | W9 & W7 <-> W10 & W11 | W11 & W12 <-> W13 & !W14 & !W15 & !W16 & !W17 & !W18	
+WORD	70	1	12	counted	
+WORD	70	2	17	counted	
+WORD	70	3	15	counted	
+WORD	70	4	55	counted	
+WORD	70	5	33	counted	
+WORD	70	6	13	counted	
+WORD	70	7	297358	statistics	0.20356667
+WORD	70	8	42527	counted	
+WORD	70	9	1683	counted	
+WORD	70	10	68752	statistics	0.047066666
+WORD	70	11	265	counted	
+WORD	70	12	10661	counted	
+WORD	70	13	275301	statistics	0.18846667
+WORD	70	14	110773	statistics	0.075833336
+WORD	70	15	27008	counted	
+WORD	70	16	44451	counted	
+WORD	70	17	11405	counted	
+WORD	70	18	113451	statistics	0.07766667
+NSHAPE	71	found	false	W1 & W2 | W1 & W3 & W4 | W1 & W5 & W6	
+WORD	71	1	1086	counted	
+WORD	71	2	0	counted	
+WORD	71	3	1584	counted	
+WORD	71	4	9948	counted	
+WORD	71	5	653437	statistics	0.44733334
+WORD	71	6	234693	statistics	0.16066666
+NSHAPE	72	found	false	W1 & W2 & W3 & !W4 & !W5 & !W6 & !W7 & !W8	
+WORD	72	1	265	counted	
+WORD	72	2	41977	counted	
+WORD	72	3	1683	counted	
+WORD	72	4	110773	statistics	0.075833336
+WORD	72	5	27009	counted	
+WORD	72	6	44451	counted	
+WORD	72	7	11405	counted	
+WORD	72	8	113451	statistics	0.07766667
+NSHAPE	73	found	false	W1 <-> W2 <-> W3 <-> W4 & !W5 & !W6 & !W7 & !W8 & !W9 & !W10 & !W11	
+WORD	73	1	43971	counted	
+WORD	73	2	297358	statistics	0.20356667
+WORD	73	3	1584	counted	
+WORD	73	4	2	counted	
+WORD	73	5	110773	statistics	0.075833336
+WORD	73	6	27009	counted	
+WORD	73	7	55995	statistics	0.038333334
+WORD	73	8	358076	statistics	0.24513334
+WORD	73	9	44451	counted	
+WORD	73	10	11405	counted	
+WORD	73	11	113451	statistics	0.07766667
+NSHAPE	74	found	false	W1 & W2 & W3	
+WORD	74	1	55119	statistics	0.037733335
+WORD	74	2	225294	statistics	0.15423334
+WORD	74	3	465197	statistics	0.31846666
+NSHAPE	75	found	false	W1 <-> W2 | W3 <2> W2	
+WORD	75	1	11920	counted	
+WORD	75	2	257090	statistics	0.176
+WORD	75	3	147779	statistics	0.101166666
+NSHAPE	76	found	false	W1 & W2	
+WORD	76	1	81120	statistics	0.055533335
+WORD	76	2	15091	counted	
+NSHAPE	77	found	false	W1 <-> W2 | W3 <-> W4 | W5 <-> W6 <-> W7 <-> W8 | W9 <-> W10	
+WORD	77	1	173146	statistics	0.118533336
+WORD	77	2	103226	statistics	0.07066666
+WORD	77	3	68849	statistics	0.047133334
+WORD	77	4	64808	statistics	0.044366665
+WORD	77	5	0	counted	
+WORD	77	6	180207	statistics	0.12336667
+WORD	77	7	245648	statistics	0.16816667
+WORD	77	8	89495	statistics	0.06126667
+WORD	77	9	6552	counted	
+WORD	77	10	180596	statistics	0.12363333
+NSHAPE	78	found	false	W1 | W2 <-> W3 <-> W4 | W5 <-> W6	
+WORD	78	1	339	counted	
+WORD	78	2	180207	statistics	0.12336667
+WORD	78	3	78344	statistics	0.053633332
+WORD	78	4	404285	statistics	0.27676666
+WORD	78	5	27076	counted	
+WORD	78	6	84869	statistics	0.0581
+NSHAPE	79	found	false	W1	
+WORD	79	1	66	counted	
+NSHAPE	80	found	false	W1 <-> W2 & W3 <-> W4	
+WORD	80	1	16274	counted	
+WORD	80	2	94461	statistics	0.064666666
+WORD	80	3	104930	statistics	0.071833335
+WORD	80	4	50785	statistics	0.034766667
+NSHAPE	81	found	false	W1 <-> W2 | W3 <-> W4 | W5 <-> W6 <-> W7 <-> W8 <-> W9	
+WORD	81	1	20991	counted	
+WORD	81	2	225294	statistics	0.15423334
+WORD	81	3	27076	counted	
+WORD	81	4	125039	statistics	0.0856
+WORD	81	5	74	counted	
+WORD	81	6	123968	statistics	0.084866665
+WORD	81	7	280170	statistics	0.1918
+WORD	81	8	97675	statistics	0.066866666
+WORD	81	9	259476	statistics	0.17763333
+NSHAPE	82	found	false	W1 & W2	
+WORD	82	1	2	counted	
+WORD	82	2	73	counted	
+NSHAPE	83	found	false	W1 <-> W2 <-> W3 & W4	
+WORD	83	1	91	counted	
+WORD	83	2	312452	statistics	0.2139
+WORD	83	3	28396	counted	
+WORD	83	4	1468	counted	
+NSHAPE	84	found	false	W1 & W2 & W3	
+WORD	84	1	312452	statistics	0.2139
+WORD	84	2	28015	counted	
+WORD	84	3	142033	statistics	0.09723333
+NSHAPE	85	found	false	W1	
+WORD	85	1	355252	statistics	0.2432
+NSHAPE	86	found	false	W1 & W2	
+WORD	86	1	278807	statistics	0.19086666
+WORD	86	2	200511	statistics	0.13726667
+NSHAPE	87	found	false	W1 & W2	
+WORD	87	1	10001	counted	
+WORD	87	2	83749	statistics	0.05733333
+NSHAPE	88	found	false	W1 <-> W2 & W3	
+WORD	88	1	47961	statistics	0.032833334
+WORD	88	2	65198	statistics	0.044633333
+WORD	88	3	312550	statistics	0.21396667
+NSHAPE	89	found	false	W1 <-> W2 <-> W3 <-> W4 & W5	
+WORD	89	1	34	counted	
+WORD	89	2	920	counted	
+WORD	89	3	53804	statistics	0.036833335
+WORD	89	4	2363	counted	
+WORD	89	5	312550	statistics	0.21396667
+NSHAPE	90	found	false	W1 <-> W2 <-> W3	
+WORD	90	1	1468	counted	
+WORD	90	2	10001	counted	
+WORD	90	3	4764	counted	
+NSHAPE	91	found	false	W1 <-> W2 <-> W3 & W4	
+WORD	91	1	91	counted	
+WORD	91	2	312452	statistics	0.2139
+WORD	91	3	28396	counted	
+WORD	91	4	142033	statistics	0.09723333
+NSHAPE	92	found	false	W1 & W2	
+WORD	92	1	17971	counted	
+WORD	92	2	131369	statistics	0.089933336
+NSHAPE	93	found	false	W1 <-> W2	
+WORD	93	1	638099	statistics	0.43683332
+WORD	93	2	3165	counted	
+NSHAPE	94	found	false	W1 <-> W2 <-> W3 | W4 <-> W5 | W6 <-> W7 <-> W8 | W9	
+WORD	94	1	165	counted	
+WORD	94	2	0	counted	
+WORD	94	3	1	counted	
+WORD	94	4	123968	statistics	0.084866665
+WORD	94	5	69921	statistics	0.047866665
+WORD	94	6	185612	statistics	0.12706667
+WORD	94	7	67389	statistics	0.046133332
+WORD	94	8	880486	statistics	0.6027667
+WORD	94	9	19	counted	
+NSHAPE	95	found	false	W1 | W2	
+WORD	95	1	0	counted	
+WORD	95	2	0	counted	
+NSHAPE	96	found	false	W1 & W2 & W3 | W4 & W5	
+WORD	96	1	357687	statistics	0.24486667
+WORD	96	2	248132	statistics	0.16986667
+WORD	96	3	173146	statistics	0.118533336
+WORD	96	4	180207	statistics	0.12336667
+WORD	96	5	32985	counted	
+NSHAPE	97	found	false	W1 <-> W2 <-> W3 & W4	
+WORD	97	1	0	counted	
+WORD	97	2	602	counted	
+WORD	97	3	73232	statistics	0.050133333
+WORD	97	4	144078	statistics	0.098633334
+NSHAPE	98	found	false	W1 & W2 <-> W3 | W4 <-> W5 <-> W6	
+WORD	98	1	29113	counted	
+WORD	98	2	250469	statistics	0.17146666
+WORD	98	3	55119	statistics	0.037733335
+WORD	98	4	144078	statistics	0.098633334
+WORD	98	5	27076	counted	
+WORD	98	6	150797	statistics	0.10323333
+NSHAPE	99	found	false	W1 <-> W2 & W3	
+WORD	99	1	234693	statistics	0.16066666
+WORD	99	2	19855	counted	
+WORD	99	3	0	counted	
+NSHAPE	100	found	false	W1 & W2 & W3	
+WORD	100	1	186975	statistics	0.128
+WORD	100	2	175095	statistics	0.11986667
+WORD	100	3	84	counted	
+NSHAPE	101	found	false	W1	
+WORD	101	1	0	counted	
+NSHAPE	102	found	false	W1 <-> W2 | W3 <-> W4	
+WORD	102	1	97334	statistics	0.066633336
+WORD	102	2	29707	counted	
+WORD	102	3	358368	statistics	0.24533333
+WORD	102	4	45283	statistics	0.031
+NSHAPE	103	found	false	W1 <-> W2 | W3 <-> W4	
+WORD	103	1	638099	statistics	0.43683332
+WORD	103	2	430	counted	
+WORD	103	3	133171	statistics	0.09116667
+WORD	103	4	54340	statistics	0.0372
+NSHAPE	104	found	false	W1 <-> W2 | W3 <-> W1 <-> W2	
+WORD	104	1	280656	statistics	0.19213334
+WORD	104	2	248132	statistics	0.16986667
+WORD	104	3	96214	statistics	0.065866664
+NSHAPE	105	found	false	W1 & W2 <-> W3	
+WORD	105	1	44	counted	
+WORD	105	2	105368	statistics	0.07213333
+WORD	105	3	407498	statistics	0.27896667
+NSHAPE	106	found	false	W1 <-> W2	
+WORD	106	1	180207	statistics	0.12336667
+WORD	106	2	154060	statistics	0.105466664
+NSHAPE	107	found	false	W1 <-> W2 & W3	
+WORD	107	1	280656	statistics	0.19213334
+WORD	107	2	248132	statistics	0.16986667
+WORD	107	3	197152	statistics	0.13496667
+NSHAPE	108	found	false	W1 <-> W2 <-> W3 <-> W4 & W5	
+WORD	108	1	4	counted	
+WORD	108	2	155861	statistics	0.1067
+WORD	108	3	825172	statistics	0.5649
+WORD	108	4	17088	counted	
+WORD	108	5	576554	statistics	0.3947
+NSHAPE	109	found	false	W1 <-> W2	
+WORD	109	1	102641	statistics	0.070266664
+WORD	109	2	913011	statistics	0.6250333
+NSHAPE	110	found	false	W1 <-> W2 <-> W3 <-> W4 | W5 <-> W6	
+WORD	110	1	180207	statistics	0.12336667
+WORD	110	2	225294	statistics	0.15423334
+WORD	110	3	131369	statistics	0.089933336
+WORD	110	4	355642	statistics	0.24346666
+WORD	110	5	111844	statistics	0.07656667
+WORD	110	6	28556	counted	
+NSHAPE	111	found	false	W1 <-> W2 <2> W3 | W4 <3> W5	
+WORD	111	1	259	counted	
+WORD	111	2	234351	statistics	0.16043334
+WORD	111	3	139549	statistics	0.09553333
+WORD	111	4	641411	statistics	0.4391
+WORD	111	5	244236	statistics	0.1672
+NSHAPE	112	found	false	W1 <-> W2	
+WORD	112	1	312258	statistics	0.21376666
+WORD	112	2	1267	counted	
+NSHAPE	113	found	false	W1 <-> W2 | W3 <-> W4 | W5 <-> W6	
+WORD	113	1	52441	statistics	0.0359
+WORD	113	2	65052	statistics	0.044533335
+WORD	113	3	233280	statistics	0.1597
+WORD	113	4	14028	counted	
+WORD	113	5	280560	statistics	0.19206667
+WORD	113	6	3354	counted	
+NSHAPE	114	found	false	W1 & W2 | W3 & W2 & W4	
+WORD	114	1	19518	counted	
+WORD	114	2	661423	statistics	0.4528
+WORD	114	3	70797	statistics	0.048466668
+WORD	114	4	492756	statistics	0.33733332
+NSHAPE	115	found	false	W1 <-> W2 <-> W3 <-> W4 <-> W5 & W6	
+WORD	115	1	50	counted	
+WORD	115	2	308168	statistics	0.21096666
+WORD	115	3	27901	counted	
+WORD	115	4	103810	statistics	0.07106667
+WORD	115	5	145587	statistics	0.09966667
+WORD	115	6	2192	counted	
+NSHAPE	116	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	116	1	170	counted	
+WORD	116	2	641411	statistics	0.4391
+WORD	116	3	40814	counted	
+WORD	116	4	523919	statistics	0.35866666
+NSHAPE	117	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	117	1	170	counted	
+WORD	117	2	641411	statistics	0.4391
+WORD	117	3	40814	counted	
+WORD	117	4	523919	statistics	0.35866666
+NSHAPE	118	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	118	1	170	counted	
+WORD	118	2	641411	statistics	0.4391
+WORD	118	3	40814	counted	
+WORD	118	4	523919	statistics	0.35866666
+NSHAPE	119	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	119	1	170	counted	
+WORD	119	2	641411	statistics	0.4391
+WORD	119	3	40814	counted	
+WORD	119	4	523919	statistics	0.35866666
+NSHAPE	120	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	120	1	170	counted	
+WORD	120	2	641411	statistics	0.4391
+WORD	120	3	40814	counted	
+WORD	120	4	523919	statistics	0.35866666
+NSHAPE	121	found	false	W1 <-> W2 <-> W3 <-> W4	
+WORD	121	1	170	counted	
+WORD	121	2	641411	statistics	0.4391
+WORD	121	3	40814	counted	
+WORD	121	4	523919	statistics	0.35866666
+NSHAPE	122	found	false	W1 <-> W2 <-> W3	
+WORD	122	1	170	counted	
+WORD	122	2	13005	counted	
+WORD	122	3	641411	statistics	0.4391
+NSHAPE	123	found	false	W1 <-> W2 <-> W3	
+WORD	123	1	170	counted	
+WORD	123	2	13005	counted	
+WORD	123	3	641411	statistics	0.4391
+NSHAPE	124	found	false	W1 <-> W2 <-> W3	
+WORD	124	1	170	counted	
+WORD	124	2	13005	counted	
+WORD	124	3	641411	statistics	0.4391
+NSHAPE	125	found	false	W1 <-> W2 <-> W3	
+WORD	125	1	170	counted	
+WORD	125	2	13005	counted	
+WORD	125	3	641411	statistics	0.4391
+NSHAPE	126	found	false	W1 <-> W2 <-> W3	
+WORD	126	1	170	counted	
+WORD	126	2	13005	counted	
+WORD	126	3	641411	statistics	0.4391
+NSHAPE	127	found	false	W1 <-> W2 <-> W3	
+WORD	127	1	170	counted	
+WORD	127	2	13005	counted	
+WORD	127	3	641411	statistics	0.4391
+NSHAPE	128	found	false	W1 <-> W2	
+WORD	128	1	170	counted	
+WORD	128	2	641411	statistics	0.4391
+NSHAPE	129	found	false	W1 <-> W2	
+WORD	129	1	170	counted	
+WORD	129	2	641411	statistics	0.4391
+NSHAPE	130	found	false	W1 <-> W2	
+WORD	130	1	170	counted	
+WORD	130	2	641411	statistics	0.4391
+NSHAPE	131	found	false	W1 <-> W2	
+WORD	131	1	170	counted	
+WORD	131	2	641411	statistics	0.4391
+NSHAPE	132	found	false	W1 <-> W2	
+WORD	132	1	170	counted	
+WORD	132	2	641411	statistics	0.4391
+NSHAPE	133	found	false	W1 <-> W2	
+WORD	133	1	170	counted	
+WORD	133	2	641411	statistics	0.4391
+NSHAPE	134	found	false	W1 <-> W2	
+WORD	134	1	69921	statistics	0.047866665
+WORD	134	2	641411	statistics	0.4391
+NSHAPE	135	found	false	W1 & W2 & W3 & W4 & W5 & W6 & W6 & W7 & W8	
+WORD	135	1	280656	statistics	0.19213334
+WORD	135	2	46549	statistics	0.031866666
+WORD	135	3	184832	statistics	0.12653333
+WORD	135	4	172611	statistics	0.11816667
+WORD	135	5	640729	statistics	0.43863332
+WORD	135	6	825026	statistics	0.5648
+WORD	135	7	641411	statistics	0.4391
+WORD	135	8	48837	statistics	0.033433333
+NSHAPE	136	found	false	W1 & W2 & W3	
+WORD	136	1	55995	statistics	0.038333334
+WORD	136	2	235861	statistics	0.16146667
+WORD	136	3	389628	statistics	0.26673332
+NSHAPE	137	found	false	W1 <-> W2 & W3	
+WORD	137	1	501	counted	
+WORD	137	2	641411	statistics	0.4391
+WORD	137	3	98600	statistics	0.0675
+NSHAPE	138	found	false	W1 <-> W2 & W3	
+WORD	138	1	501	counted	
+WORD	138	2	641411	statistics	0.4391
+WORD	138	3	515835	statistics	0.35313332
+NSHAPE	139	found	false	W1 & W2	
+WORD	139	1	6	counted	
+WORD	139	2	515835	statistics	0.35313332
+NSHAPE	140	found	false	W1 & W2	
+WORD	140	1	6	counted	
+WORD	140	2	98600	statistics	0.0675
+NSHAPE	141	found	false	W1 <-> W2 <-> W3	
+WORD	141	1	501	counted	
+WORD	141	2	260060	statistics	0.17803334
+WORD	141	3	641411	statistics	0.4391
+NSHAPE	142	found	false	W1 <-> W2 & W3	
+WORD	142	1	184832	statistics	0.12653333
+WORD	142	2	515835	statistics	0.35313332
+WORD	142	3	501	counted	
+NSHAPE	143	found	false	W1 <-> W2 & W3 & W4 & W5	
+WORD	143	1	85502	statistics	0.058533333
+WORD	143	2	1149	counted	
+WORD	143	3	87644	statistics	0.06
+WORD	143	4	54340	statistics	0.0372
+WORD	143	5	280560	statistics	0.19206667
+NSHAPE	144	found	false	W1 <-> W2 & W3	
+WORD	144	1	22387	counted	
+WORD	144	2	657	counted	
+WORD	144	3	64808	statistics	0.044366665
+NSHAPE	145	found	false	W1 <-> W2 & W3	
+WORD	145	1	22387	counted	
+WORD	145	2	657	counted	
+WORD	145	3	64808	statistics	0.044366665
+NSHAPE	146	found	false	W1 <-> W2 & W3	
+WORD	146	1	22387	counted	
+WORD	146	2	657	counted	
+WORD	146	3	64808	statistics	0.044366665
+NSHAPE	147	found	false	W1 <-> W2 & W3	
+WORD	147	1	22387	counted	
+WORD	147	2	657	counted	
+WORD	147	3	64808	statistics	0.044366665
+NSHAPE	148	found	false	W1 & W2 & W3 <-> W4 <-> W2 & W5 & W6 <-> W7 <-> W8	
+WORD	148	1	46549	statistics	0.031866666
+WORD	148	2	640729	statistics	0.43863332
+WORD	148	3	5428	counted	
+WORD	148	4	17203	counted	
+WORD	148	5	441484	statistics	0.30223334
+WORD	148	6	81948	statistics	0.0561
+WORD	148	7	297358	statistics	0.20356667
+WORD	148	8	638099	statistics	0.43683332
+NSHAPE	149	found	false	W1	
+WORD	149	1	14	counted	
+NSHAPE	150	found	false	W1 & W2	
+WORD	150	1	144078	statistics	0.098633334
+WORD	150	2	407498	statistics	0.27896667
+NSHAPE	151	found	false	W1	
+WORD	151	1	14	counted	
+NSHAPE	152	found	false	W1	
+WORD	152	1	14	counted	
+NSHAPE	153	found	false	W1	
+WORD	153	1	14	counted	
+NSHAPE	154	found	false	W1	
+WORD	154	1	14	counted	
+NSHAPE	155	found	false	W1	
+WORD	155	1	14	counted	
+NSHAPE	156	found	false	W1	
+WORD	156	1	14	counted	
+NSHAPE	157	found	false	W1	
+WORD	157	1	14	counted	
+NSHAPE	158	found	false	W1	
+WORD	158	1	14	counted	
+NSHAPE	159	found	false	W1	
+WORD	159	1	47	counted	
+NSHAPE	160	found	false	W1	
+WORD	160	1	47	counted	
+NSHAPE	161	found	false	W1	
+WORD	161	1	47	counted	
+NSHAPE	162	found	false	W1	
+WORD	162	1	47	counted	
+NSHAPE	163	found	false	W1	
+WORD	163	1	47	counted	
+NSHAPE	164	found	false	W1	
+WORD	164	1	47	counted	
+NSHAPE	165	found	false	W1	
+WORD	165	1	47	counted	
+NSHAPE	166	found	false	W1	
+WORD	166	1	47	counted	
