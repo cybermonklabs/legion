@@ -7,13 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -99,41 +101,54 @@ func TestAListenersFailureTextReachesNeitherTheSubscriberListNorTheAPILog(t *tes
 	requireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", operations)
 }
 
-// A subscription removal whose unsubscribe fails in transport answers 502
-// ENVOY_UNSUBSCRIBE_FAILED in Dispatch's words on /api/v1 and /api/v2. The listener client's error
-// quotes the listener's URL, whose user name holds the canary, and the canary reaches neither the
-// answer nor the API's own log, whose line of the conversion names the code, the operation and the
-// error's structured fields.
+type failingUnsubscribeBody struct {
+	canary string
+	next   http.RoundTripper
+}
+
+func (transport failingUnsubscribeBody) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Path != "/v1/interests/unsubscribe" {
+		return transport.next.RoundTrip(request)
+	}
+	if request.Body != nil {
+		_ = request.Body.Close()
+	}
+	return &http.Response{
+		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header:  http.Header{"Content-Type": {"application/json"}},
+		Body:    io.NopCloser(unreadableBody{err: errors.New(transport.canary)}),
+		Request: request,
+	}, nil
+}
+
+// A subscription removal whose unsubscribe answer cannot be read answers 502
+// ENVOY_UNSUBSCRIBE_FAILED in Dispatch's words on /api/v1 and /api/v2. The listener answers the
+// unsubscribe 200 with a body whose read fails with the canary, which the listener client's decode
+// error carries, and the canary reaches neither the answer nor the API's own log, whose line of the
+// conversion names the code, the operation and the error's structured fields.
 func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := plantedCanary()
-	bootstrap, database, _ := newTestServer(t, testServerOptions{})
-	key := createTestIssue(t, bootstrap, "TEST", "A followed issue")
+	database := storetest.Open(t)
+	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "A followed issue")
 	topic := "notifications.dispatch.issue." + key + ".>"
 	envoyURL, _ := newFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
-	upstream, err := url.Parse(envoyURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/unsubscribe" {
-			proxy.ServeHTTP(w, r)
-			return
-		}
-		connection, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Errorf("hijack the unsubscribe: %v", err)
-			return
-		}
-		_ = connection.Close()
-	}))
-	testcleanup.Add(t, listener.Close)
-	listenerURL := strings.Replace(listener.URL, "http://", "http://"+canary+"@", 1)
-	_, err = envoy.New(listenerURL).Unsubscribe(t.Context(), "planner", []string{topic})
+	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport}}))
+	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic})
 	requireCarries(t, "the listener client's unsubscribe", err, canary)
+
+	broker := events.NewBroker()
+	documentService := docs.New(docs.Deps{Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	shutDownAtEnd(t, documentService)
+	deps, err := NewDeps(DepsInput{Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		ServerURL: "https://dispatch.example", Docs: documentService, Events: broker})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
 	var logs logtest.Buffer
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listenerURL, logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, nil))
+	handler := http.NewServeMux()
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 
 	var operations []string
 	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "writer"}} {
