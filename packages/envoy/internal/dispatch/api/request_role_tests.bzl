@@ -14,6 +14,7 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_ancestor_events_test": ["TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain"],
     "api_issue_stored_inheritance_test": ["TestIssueWriterVisibilityDoesNotChangeStoredInheritance"],
     "api_issue_owner_effects_test": [
+        "TestAnIssueWriteOfARequestKeepsItsListTimes",
         "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
         "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
         "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
@@ -172,6 +173,8 @@ _ISSUE_SURFACE = [
 ]
 
 _ISSUE_SNAPSHOT = [
+    "TestAContinuedListIsSavedUnderTheGrantsOfItsOwnSnapshot",
+    "TestAContinuedListsTransactionWritesAsTheRequestRole",
     "TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot",
     "TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
     "TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot",

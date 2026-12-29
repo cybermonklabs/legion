@@ -74,7 +74,7 @@ var unmarkedGates = []string{
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	goneNodeUnderIssueQuery,
 	projectNamedPeopleSQL,
-	projectsNameRepositoryQuery,
+	"or exists (select from issues i where i.repo = $2::text and i.project_key = any($1::text[]))",
 	ownedPodSessionsStatement,
 	documentProjectsByID,
 }

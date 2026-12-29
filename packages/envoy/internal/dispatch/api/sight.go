@@ -468,7 +468,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
 		browserLate := callerKindFactsOf(route.Caller.Kind).browserLate
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
@@ -500,7 +500,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun)
+				writeError(w, r, notFound, message)
 				return
 			}
 			next(w, r)

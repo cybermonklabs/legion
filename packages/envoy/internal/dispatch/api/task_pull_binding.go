@@ -137,6 +137,9 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 		repositories = append(repositories, ref.Repository)
 		numbers = append(numbers, ref.Number)
 	}
+	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
+		return err
+	}
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(key)
 		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key

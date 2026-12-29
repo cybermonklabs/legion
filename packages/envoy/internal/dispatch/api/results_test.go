@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -3782,7 +3783,7 @@ func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 // A rate limit carries GitHub's whole body in its error too, and none of it reaches the detail:
 // GitHub's 429, which needs no header to be a limit, is named by its status and the `message`
 // of its JSON body alone. The error's text ends with the body as githubapp.ShownBody shows it, and
-// that is what gives way to the message (gitHubErrorText), so a body padded far past ShownBody's
+// that is what gives way to the message (githubapp.ErrorText), so a body padded far past ShownBody's
 // 512 characters is named by its message alone too, with none of its padding. Each case has a
 // server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
 // the other.
@@ -4640,9 +4641,9 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 // the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
 // githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
 // not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than gitHubReasonBytes, and gitHubReason's cut, which bounds the
-// whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the start
-// of the page and says it was cut.
+// its 512 characters take more than githubapp.ReasonBytes, and githubapp.Reason's cut, which bounds
+// the whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the
+// start of the page and says it was cut.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
@@ -4667,7 +4668,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			longest: gitHubReasonBytes + 512,
+			longest: githubapp.ReasonBytes + 512,
 		},
 		{
 			name: "an installation token mint GitHub refused 403",
