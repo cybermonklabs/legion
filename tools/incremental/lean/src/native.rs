@@ -27,8 +27,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// Goes up with each change of what a step's identity holds.
-const VERSION: &str = "1";
+/// Goes up with each change of what a step's identity holds. At "2" a path of the project or of the toolchain stands in
+/// an identity as a path from the one or the other, so that two checkouts share one store.
+const VERSION: &str = "2";
 
 /// What lakeside says of the native code of a library (`programs/lakeside.lean`, `nativeOf`).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -623,14 +624,32 @@ fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
     args
 }
 
+/// A text of the identity, with each path below the project's root, or below the toolchain, as a path from it. Two
+/// checkouts of one project ask the same question of a step, so that one store serves both: what a step reads is a
+/// question of its own ([`reads`]), and the toolchain's files are the question of its digest.
+fn without_places(project: &Project, text: &str) -> String {
+    let (root, sysroot) = (project.root.display().to_string(), project.sysroot.display().to_string());
+    let (first, second) = if root.len() >= sysroot.len() {
+        ((root, "<root>"), (sysroot, "<toolchain>"))
+    } else {
+        ((sysroot, "<toolchain>"), (root, "<root>"))
+    };
+    text.replace(&first.0, first.1).replace(&second.0, second.1)
+}
+
 /// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
-/// environment of its tool, the toolchain, and what the compiler or linker is.
+/// environment of its tool, the toolchain, and what the compiler or linker is. Each path of the project or of the
+/// toolchain stands in it as a path from the one or the other ([`without_places`]).
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
     let tools = tools(project)?;
     let (tool, link) = tool_of(project, step)?;
-    let command = command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?;
+    let said = |text: &String| without_places(project, text);
+    let command: Vec<String> =
+        command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?.iter().map(said).collect();
+    let link: Vec<String> = link.iter().map(said).collect();
+    let env: Vec<(String, String)> = tools.env.iter().map(|(name, value)| (name.clone(), said(value))).collect();
     let made = format!("{:?}", step.made);
-    let of = json!([VERSION, step.name, made, command, link, tools.env, project.toolchain_digest, tool.hash]);
+    let of = json!([VERSION, step.name, made, command, link, env, project.toolchain_digest, tool.hash]);
     Ok(sha256(of.to_string().as_bytes()))
 }
 
