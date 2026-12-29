@@ -302,9 +302,11 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	concurrentEngine := objectTestEngine()
 	concurrentEngine.Release = "v1.0.1"
 	concurrentEngine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] = "2000"
-	_, entry := objectTestSealed(t)
-	entry.Generation = objectTestOtherGeneration
-	entry.PublishedAt = entry.Created.Add(time.Second)
+	var fixture Index
+	if err := jsonv2.Unmarshal(readObjectGolden(t, "index"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	entry := fixture.Entries[1]
 	indexName := objectTestIndexName()
 	concurrent, err := jsonv2.Marshal(Index{Engine: concurrentEngine, Entries: []Entry{entry}, Withdrawn: []string{entry.Generation}})
 	if err != nil {
@@ -326,6 +328,9 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
 	if err != nil || len(index.Entries) != 1 || !index.Entries[0].Withdrawn || len(index.Withdrawn) != 2 || index.Withdrawn[0] != objectTestOtherGeneration || index.Withdrawn[1] != objectTestGeneration {
 		t.Fatalf("%s = %+v, %v", indexName, index, err)
+	}
+	if got := index.Entries[0]; got.Generation != entry.Generation || got.Manifest != entry.Manifest || got.Database != entry.Database {
+		t.Fatalf("withdrawal replaced the concurrently published generation or object references: %+v", got)
 	}
 	if index.Engine.Release != concurrentEngine.Release || index.Engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] != "2000" {
 		t.Fatalf("withdrawal replaced the concurrently published engine row: %+v", index.Engine)
