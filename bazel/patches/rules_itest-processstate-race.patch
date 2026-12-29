@@ -7,7 +7,8 @@ failure when shutdown also fails. Check reaped service failures after
 a successful workload, even if the notification is still pending.
 Use the same Wait result for notifications and final reporting. Match
 a signalled exit to successful shutdown signals for that command, and
-preserve independent nonzero exits.
+preserve independent nonzero exits. If the leader has already been
+reaped, a successful signal to its group only stops the survivors.
 
 The two rules_itest targets in //bazel/patches use the fixture sources
 and library visibility in this patch.
@@ -401,18 +402,25 @@ diff --git a/runner/BUILD.bazel b/runner/BUILD.bazel
 diff --git a/runner/pgroup_unix.go b/runner/pgroup_unix.go
 --- a/runner/pgroup_unix.go
 +++ b/runner/pgroup_unix.go
-@@ -4,6 +4,7 @@
+@@ -3,7 +3,9 @@
+ package runner
  
  import (
++	"errors"
  	"fmt"
 +	"os"
  	"os/exec"
  	"syscall"
  )
-@@ -29,3 +30,8 @@
+@@ -29,3 +31,13 @@
  	}
  	return syscall.Kill(pid, sig)
  }
++
++func shutdownLeaderGone(process *os.Process) bool {
++	err := process.Signal(syscall.Signal(0))
++	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
++}
 +
 +func matchesShutdownSignal(state *os.ProcessState, sig syscall.Signal) bool {
 +	status := state.Sys().(syscall.WaitStatus)
@@ -429,10 +437,15 @@ diff --git a/runner/pgroup_windows.go b/runner/pgroup_windows.go
  	"os/exec"
  	"syscall"
  )
-@@ -24,3 +25,8 @@
+@@ -24,3 +25,13 @@
  	// Windows doesn't have process groups, so just kill the process.
  	return cmd.Process.Kill()
  }
++
++func shutdownLeaderGone(_ *os.Process) bool {
++	// A successful Windows termination already targets the leader directly.
++	return false
++}
 +
 +func matchesShutdownSignal(state *os.ProcessState, _ syscall.Signal) bool {
 +	// Windows Process.Kill terminates the process with exit status 1.
@@ -553,7 +566,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  	"strings"
  	"sync"
  	"syscall"
-@@ -27,13 +28,28 @@
+@@ -27,13 +28,29 @@
  	startDuration time.Duration
  
  	startErrFn func() error
@@ -568,6 +581,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
 +}
 +
 +type serviceRun struct {
++	cmd             *exec.Cmd
 +	signal          func(syscall.Signal) error
 +	wait            func() serviceWaitResult
 +	shutdownSignals []syscall.Signal
@@ -585,7 +599,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Start(ctx context.Context) error {
-@@ -64,7 +80,7 @@
+@@ -64,7 +81,7 @@
  
  	coloredLabel := s.Colorize(s.Label)
  	if s.Type == "task" {
@@ -594,7 +608,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  		log.Printf("%s completed.\n", coloredLabel)
  		return err
  	}
-@@ -87,7 +103,7 @@
+@@ -87,7 +104,7 @@
  		}
  
  		if s.isDone() {
@@ -603,7 +617,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  			if state != nil {
  				return fmt.Errorf("%s exited before becoming healthy: %s", coloredLabel, state.String())
  			}
-@@ -206,7 +222,10 @@
+@@ -206,7 +223,10 @@
  func (s *ServiceInstance) Error() error {
  	s.mu.Lock()
  	defer s.mu.Unlock()
@@ -615,7 +629,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Stop() error {
-@@ -233,89 +252,126 @@
+@@ -233,89 +253,128 @@
  	return errors.As(err, &errno) && errnoMeansProcessGone(errno)
  }
  
@@ -623,8 +637,10 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
 +	// Serialize signal delivery and classification with Wait publication.
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
++	// A group signal can succeed after the command itself has been reaped.
++	leaderCanReceive := run.result.state == nil && !shutdownLeaderGone(run.cmd.Process)
 +	err := run.signal(sig)
-+	if err == nil && run.result.state == nil && !slices.Contains(run.shutdownSignals, sig) {
++	if err == nil && leaderCanReceive && !slices.Contains(run.shutdownSignals, sig) {
 +		run.shutdownSignals = append(run.shutdownSignals, sig)
 +	}
 +	return err
@@ -811,7 +827,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Pid() int {
-@@ -323,20 +379,25 @@
+@@ -323,20 +382,25 @@
  }
  
  func (s *ServiceInstance) ProcessState() *os.ProcessState {
@@ -843,7 +859,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) isRunning() bool {
-@@ -345,7 +406,7 @@
+@@ -345,7 +409,7 @@
  	return s.cmd != nil &&
  		s.cmd.Process != nil &&
  		!s.done &&
@@ -852,13 +868,16 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) SetDone() {
-@@ -353,3 +414,24 @@
+@@ -353,3 +417,27 @@
  	defer s.mu.Unlock()
  	s.done = true
  }
 +
 +func (s *ServiceInstance) newServiceRun(cmd *exec.Cmd, reap func() error) *serviceRun {
-+	run := &serviceRun{signal: func(sig syscall.Signal) error { return killGroup(cmd, sig) }}
++	run := &serviceRun{
++		cmd:    cmd,
++		signal: func(sig syscall.Signal) error { return killGroup(cmd, sig) },
++	}
 +	run.wait = sync.OnceValue(func() serviceWaitResult {
 +		err := reap()
 +		state := cmd.ProcessState
@@ -881,7 +900,7 @@ diff --git a/runner/shutdown_unix_test.go b/runner/shutdown_unix_test.go
 new file mode 100644
 --- /dev/null
 +++ b/runner/shutdown_unix_test.go
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,518 @@
 +//go:build unix
 +
 +package runner
@@ -1184,9 +1203,11 @@ new file mode 100644
 +		reaped     bool
 +		canceled   bool
 +		exitStatus int
++		external   syscall.Signal
 +	}{
 +		{name: "leader exited 23 before group signal", reaped: true, exitStatus: 23},
 +		{name: "canceled before publishing leader exit 23", reaped: true, canceled: true, exitStatus: 23},
++		{name: "leader reaped after external SIGKILL", reaped: true, external: syscall.SIGKILL},
 +		{name: "leader stopped by supervisor signal"},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
@@ -1194,14 +1215,29 @@ new file mode 100644
 +			member := startShutdownChildInGroup(t, "//:member", leader.Pid(), 0)
 +			var leaderExit *exec.ExitError
 +			if tc.reaped {
-+				if err := leader.input.Close(); err != nil {
++				if tc.external != 0 {
++					if err := leader.cmd.Process.Signal(tc.external); err != nil {
++						t.Fatal(err)
++					}
++				} else if err := leader.input.Close(); err != nil {
 +					t.Fatal(err)
 +				}
-+				if err := leader.reap(); !errors.As(err, &leaderExit) || leaderExit.ExitCode() != 23 {
-+					t.Fatalf("leader reaped before group signal = %v, want exit status 23", err)
++				if err := leader.reap(); !errors.As(err, &leaderExit) {
++					t.Fatalf("leader reaped before group signal = %v, want failed exit", err)
++				}
++				if tc.external != 0 {
++					status := leaderExit.Sys().(syscall.WaitStatus)
++					if !status.Signaled() || status.Signal() != tc.external {
++						t.Fatalf("leader exit = %v, want external %v", leaderExit, tc.external)
++					}
++				} else if leaderExit.ExitCode() != tc.exitStatus {
++					t.Fatalf("leader exit = %v, want exit status %d", leaderExit, tc.exitStatus)
 +				}
 +				if err := syscall.Kill(leader.Pid(), 0); !errors.Is(err, syscall.ESRCH) {
 +					t.Fatalf("leader is still visible after reap: %v", err)
++				}
++				if err := leader.cmd.Process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
++					t.Fatalf("leader's process handle did not record reaping: %v", err)
 +				}
 +			}
 +
@@ -1261,7 +1297,7 @@ new file mode 100644
 +				var wantFailure error
 +				if tc.reaped {
 +					if shutdown.state != leaderExit.ProcessState {
-+						t.Errorf("shutdown lost the state paired with exit status 23")
++						t.Errorf("shutdown lost the state paired with the leader failure")
 +					}
 +					if !tc.canceled {
 +						wantFailure = leaderExit
