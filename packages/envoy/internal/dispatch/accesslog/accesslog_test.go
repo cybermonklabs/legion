@@ -1158,6 +1158,69 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 	}
 }
 
+// The two issue lists of /api/v2 name the page of a continued list on their line:
+// continuation=later on a request whose query holds page_token, whatever else it holds, an empty
+// one or one beside continuation=true among them, and continuation=first on one whose query holds
+// no page_token and continuation=true. The field comes after every field the line carried before
+// it, on a request its handler answered and on one it refused alike, since the recorder reads the
+// query itself, as it reads query_keys. A query with continuation=false, or with neither key,
+// carries no field; so does a request to another route whose query holds either key; and no line
+// names the value of page_token.
+func TestTheRecorderWritesTheContinuationPage(t *testing.T) {
+	const token = "AWJ1c3QtYS10b2tlbi12YWx1ZS10aGF0LWxlYWtz"
+	for _, row := range []struct {
+		name, route, target string
+		status              int
+		want                string
+	}{
+		{name: "a first page", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&limit=2",
+			status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page of one project's list", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?limit=2&continuation=true", status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page refused for its offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&offset=5",
+			status: http.StatusBadRequest, want: ContinuationFirst},
+		{name: "a later page", route: "/api/v2/issues", target: "/api/v2/issues?limit=2&page_token=" + token,
+			status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page of one project's list beside continuation=true", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?continuation=true&page_token=" + token, status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page the decoder refused", route: "/api/v2/issues", target: "/api/v2/issues?offset=x&page_token=" + token,
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "a later page whose list expired", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?page_token=" + token, status: http.StatusGone, want: ContinuationLater},
+		{name: "an empty page_token", route: "/api/v2/issues", target: "/api/v2/issues?page_token=",
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "continuation=false beside an offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=false&offset=250",
+			status: http.StatusOK},
+		{name: "neither key", route: "/api/v2/projects/{key}/issues", target: "/api/v2/projects/P/issues?limit=2",
+			status: http.StatusOK},
+		{name: "no query", route: "/api/v2/issues", target: "/api/v2/issues", status: http.StatusOK},
+		{name: "another route's page_token", route: "/api/v1/issues", target: "/api/v1/issues?page_token=" + token,
+			status: http.StatusBadRequest},
+		{name: "another route's continuation=true", route: "/api/v2/asks", target: "/api/v2/asks?continuation=true",
+			status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler(row.route, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			got := line(t, logged)
+			page, carried := valueOf(got, "continuation")
+			if carried != (row.want != "") || page != row.want {
+				t.Fatalf("access-log line %q names continuation %q (carried %v), want %q (carried %v)", got, page, carried, row.want, row.want != "")
+			}
+			if read := accesslogtest.Members(got); carried && read[len(read)-1] != [2]string{"continuation", row.want} {
+				t.Errorf("access-log line %q does not end with continuation %s, after the fields it carried before", got, row.want)
+			}
+			carries(t, got, "status="+strconv.Itoa(row.status))
+			if strings.Contains(got, token) {
+				t.Errorf("access-log line %q carries the value of page_token", got)
+			}
+			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
 var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms", "stream_end"}
 
 var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
@@ -1849,7 +1912,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
-		member{"aborted", truth}, member{"request_started_at", text},
+		member{"code", text}, member{"aborted", truth}, member{"request_started_at", text},
 	)
 	answered := append(slices.Clip(every),
 		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
@@ -1862,9 +1925,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -1929,6 +1993,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				NoteRefusal(w, "NOT_FOUND")
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil)).ServeHTTP(httptest.NewRecorder(), request)
@@ -1962,6 +2027,12 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a later page of a continued list", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/api/v2/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues?limit=2&page_token=x", nil))
+		check(t, line(t, logged), continued)
 	})
 	t.Run("a member that answered a server fault", func(t *testing.T) {
 		logged := capture(t)

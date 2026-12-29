@@ -64,13 +64,13 @@ func relatedKeywordCoordination() string {
     union all
     select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
       from (select c.id, c.body from public.comments c
-             where ` + searchStatusProjectFilterSQL(searchViewer) + `
-               and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
+             where ` + refs.ViewerHidesProjectsSQL(searchViewer) + `
+               and c.deleted_at is null and ` + refs.StatusCommentAuthorSQL("c.author") + `
             offset 0) c
      cross join lateral (select status_item.* from search_items status_item
                           where status_item.kind = 'comment' and status_item.id = c.id::text
                          offset 0) s
-     cross join lateral (select ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer)) + ` as search
+     cross join lateral (select ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", searchViewer)) + ` as search
                          offset 0) projected
       join term_weights w on projected.search @@ w.tq
      where ` + searchOneProject.of("s.project_key") + `

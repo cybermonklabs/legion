@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -42,10 +43,10 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
    where ` + match + ` and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
 			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince)
 	}
-	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
+	projectStatus := refs.ViewerHidesProjectsSQL(searchViewer) + " and " + refs.StatusCommentAuthorSQL("c.author")
 	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
 		"\n  union all" + commentLeg(`(select c.*, `+
-		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
+		searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", searchViewer))+` as visible_search
                    from comments c where `+projectStatus+` offset 0) c`,
 		"c.visible_search", "c.visible_search @@ q.tsq")
 	ask := `

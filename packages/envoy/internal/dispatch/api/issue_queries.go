@@ -453,7 +453,7 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, coalesce(blockers.unmet, '{}'), i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -485,29 +485,6 @@ const issueSummaryPrimaryArtifactJoin = `left join lateral (
 		limit 1
 	) spec on true`
 
-func pageBlockerTerms(issueKeyIn string) string {
-	return `page_links as materialized (
-		select l.issue_key, l.target_key
-		from issue_links l
-		where l.kind = 'blocked_by' and ` + issueKeyIn + `
-	), page_targets as materialized (
-		select t.key, t.status, t.parent_key,
-		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition
-		from issues t` + store.IssueBlockerDecisionJoin("t") + `
-		where t.key = any(array(select target_key from page_links))
-	)`
-}
-
-var issueSummaryBlockersJoin = `left join (
-		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `
-		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
-		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
-	store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)) as unmet
-		from page_links pl
-		left join page_targets pt on pt.key = pl.target_key
-		group by pl.issue_key
-	) blockers on blockers.issue_key = i.key`
-
 func issueSummaryJoins(values listingValues, progress, moved string) string {
 	return issueSubjectsJoins + `
 	` + progress + `
@@ -516,7 +493,12 @@ func issueSummaryJoins(values listingValues, progress, moved string) string {
 	` + moved
 }
 
-var issueSubjectsJoins = issueSummaryBlockersJoin + `
+const issueSubjectsJoins = `left join (
+		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
+		from issue_links l
+		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
+		group by l.issue_key
+	) blockers on blockers.issue_key = i.key
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join lateral (
 		select count(*) as total
@@ -558,6 +540,15 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 		}
 	}
 	return priorities, unset, nil
+}
+
+func namesEveryPriorityLevel(priorities []int16) bool {
+	for level := int16(0); level <= 3; level++ {
+		if !slices.Contains(priorities, level) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseAdvancesFilter(values []string) (ids []string, none, some bool, err error) {
@@ -1179,14 +1170,6 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
 	w.out = append(w.out, `,"needs":`...)
 	w.out = appendJSONStringSlice(w.out, issue.Needs)
-	if issue.Eligible != nil {
-		w.out = append(w.out, `,"eligible":`...)
-		w.out = strconv.AppendBool(w.out, *issue.Eligible)
-	}
-	if issue.UnmetBlockers != nil {
-		w.out = append(w.out, `,"unmet_blockers":`...)
-		w.out = appendJSONStringSlice(w.out, issue.UnmetBlockers)
-	}
 	w.out = append(w.out, `,"advances":`...)
 	if issue.Advances == nil {
 		w.out = append(w.out, "null"...)
@@ -1316,7 +1299,6 @@ type issueSummaryRow struct {
 	issue      displaymodel.IssueSummary
 	createdBy  []byte
 	movedBy    []byte
-	unmet      []*string
 	advances   advancesScan
 	claim      claimScan
 	progress   progressScan
@@ -1328,7 +1310,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.unmet, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
@@ -1356,7 +1338,6 @@ func summaryEligibility(unmet []*string) model.IssueEligibility {
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
-	issue.IssueEligibility = summaryEligibility(r.unmet)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
 		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
@@ -1612,9 +1593,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
-	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
-	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+	form, arguments := issueRowReadForm(ctx, key, parts.progress)
+	first.Queue(issueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
+		issue, progress, err := form.scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
@@ -1848,54 +1829,63 @@ func readIssueRows(ctx context.Context, q queryer, statement string, keys []stri
 	return rows.Err()
 }
 
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
-
-var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+type issueRowForm struct {
+	progress, atCut, visible, eligibility bool
+}
 
 var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
 		` + issueAdvancesTermsAtCut
 
-var (
-	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
-	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
-)
-
-var (
-	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
-	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
-	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
-	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
-)
-
-func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
-	viewer, held := viewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
-		return issueRowStatementAt(ctx, progress), []any{key}
+var issueRowStatements = func() map[issueRowForm]string {
+	const forms = 1 << 4
+	statements := make(map[issueRowForm]string, forms)
+	for bits := range forms {
+		form := issueRowForm{progress: bits&1 != 0, atCut: bits&2 != 0, visible: bits&4 != 0, eligibility: bits&8 != 0}
+		advances, components, progress := issueAdvancesTerms, issueComponentsTerms, issueProgressLateral
+		if form.atCut {
+			advances, components, progress = issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut
+		}
+		if !form.progress {
+			progress = ""
+		}
+		extra, viewerParam := "", ""
+		if form.eligibility {
+			extra = `,
+		       ` + store.IssueUnmetBlockersOf("i.key")
+		}
+		if form.visible {
+			viewerParam = "$2"
+		}
+		statements[form] = issueRowSelectForViewer(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.atCut, viewerParam)
 	}
+	return statements
+}()
+
+func issueRowFormAt(ctx context.Context, progress bool) issueRowForm {
 	_, atCut := asof.CutFrom(ctx)
-	query := issueRowVisible
-	switch {
-	case atCut && progress:
-		query = issueRowWithProgressVisibleAtCut
-	case atCut:
-		query = issueRowVisibleAtCut
-	case progress:
-		query = issueRowWithProgressVisible
-	}
-	return query, []any{key, access.VisibilityArgument(viewer)}
+	return issueRowForm{progress: progress, atCut: atCut, eligibility: contextAPIVersion(ctx) == apiV2}
 }
 
-func issueRowStatementAt(ctx context.Context, progress bool) string {
-	_, atCut := asof.CutFrom(ctx)
-	switch {
-	case atCut && progress:
-		return issueRowWithProgressStatementAtCut
-	case atCut:
-		return issueRowStatementAtCut
-	case progress:
-		return issueRowWithProgressStatement
+func issueRowReadForm(ctx context.Context, key string, progress bool) (issueRowForm, []any) {
+	form, arguments := issueRowFormAt(ctx, progress), []any{key}
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
+		form.visible = true
+		arguments = append(arguments, access.VisibilityArgument(viewer))
 	}
-	return issueRowStatement
+	return form, arguments
+}
+
+func (form issueRowForm) scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {
+	if !form.eligibility {
+		return scanIssueRow(row)
+	}
+	var unmet []string
+	issue, progress, err := scanIssueRow(row, &unmet)
+	if err != nil {
+		return model.Issue{}, model.IssueProgress{}, err
+	}
+	issue.IssueEligibility = model.NewIssueEligibility(unmet)
+	return issue, progress, nil
 }
 
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
@@ -1908,11 +1898,11 @@ var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`,
 const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
-func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
-	return issueRowSelectForViewer(subjects, links, where, advances, components, progress, atCut, "")
+func issueRowSelect(subjects, extra, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectForViewer(subjects, extra, where, advances, components, progress, atCut, "")
 }
 
-func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
+func issueRowSelectForViewer(subjects, extra, where, advances, components, progress string, atCut bool, viewerParam string) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
@@ -1925,7 +1915,7 @@ func issueRowSelectForViewer(subjects, links, where, advances, components, progr
 	return issueRowCTEsStart + subjects + `),
 		` + advances + `,
 		` + components + issueRowCTEsEnd + issueRowColumns(parent, priority, atCut) + progressColumns +
-		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
+		issueRowColumnsAfterProgress + extra + issueRowFrom + progress + issueRowJoins + where + "\n\t"
 }
 
 const issueRowCTEsStart = `
@@ -1949,7 +1939,7 @@ const issueRowColumnsAfterPriority = `,
 		       `
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
-		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + store.IssueUnmetBlockersOf("i.key") + `, ` + issueClaimColumns + `,
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       `
 
 func issueRowColumns(parent, priority string, atCut bool) string {
@@ -2039,7 +2029,6 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	var progress progressScan
 	var repo repoScan
 	var advances advancesScan
-	var unmet []string
 	targets := []any{
 		&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Priority, &issue.Rank, &issue.Labels,
 		&issue.Parent, &issue.BlockedBy,
@@ -2049,7 +2038,6 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
 		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
-		&unmet,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)
@@ -2065,7 +2053,6 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
-	issue.IssueEligibility = model.NewIssueEligibility(unmet)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)
@@ -2096,7 +2083,11 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 }
 
 func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx, true), key))
+	return loadIssueForm(ctx, q, key, issueRowFormAt(ctx, true))
+}
+
+func loadIssueForm(ctx context.Context, q queryer, key string, form issueRowForm) (model.Issue, model.IssueProgress, error) {
+	issue, progress, err := form.scan(q.QueryRow(ctx, issueRowStatements[form], key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

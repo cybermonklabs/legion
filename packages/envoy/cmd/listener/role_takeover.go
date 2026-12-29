@@ -116,17 +116,25 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
 }
 
-func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
-	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
-	at := strings.LastIndex(msgID, suffix)
-	if at <= 0 {
+func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
+	marked := bus.KeptMsgID("", role) + mark
+	at := strings.LastIndex(msgID, marked)
+	if at < 0 {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(msgID[at+len(suffix):], 10, 64)
+	seq, err := strconv.ParseUint(msgID[at+len(marked):], 10, 64)
 	if err != nil {
 		return "", 0, false
 	}
 	return msgID[:at], seq, true
+}
+
+func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
+	key, seq, ok = markedKeptMsgID(msgID, role, keptFrameMark)
+	if key == "" {
+		return "", 0, false
+	}
+	return key, seq, ok
 }
 
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
@@ -319,7 +327,7 @@ func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	for {
 		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
@@ -577,7 +585,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
 			if originCopyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyTakeover, sentTo: "role " + frame.Role, mayHaveIt: record.Previous, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -593,7 +601,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
 			if originCopyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, sentTo: "session " + record.Previous, mayHaveIt: record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: frame.Envelope(), refusal: err}
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: frame.Envelope(), refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -910,7 +918,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 		stored, err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
 		uncopied = originCopyTooLarge(err)
 		if uncopied {
-			err = endedOriginCopy{path: originCopyRelay, sentTo: "role " + role, mayHaveIt: sessionID, origin: keep.Origin, sequence: msg.StreamSeq, item: item, refusal: err}.end(ctx, m.cfg)
+			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, sequence: msg.StreamSeq, item: item, refusal: err}.end(ctx, m.cfg)
 		}
 		if err != nil {
 			return giveBack("its copy to the role's kept lane did not store", err)

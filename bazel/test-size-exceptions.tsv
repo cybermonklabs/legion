@@ -2,7 +2,6 @@
 //:check_release_credentials_test	medium	moderate	-	//.github/scripts:check_release_credentials_test
 //:release_build_legion_test	medium	moderate	-	//.github/scripts:release_build_legion_test
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
-//bazel/go:check_go_work_sum	medium	moderate	-
 //bazel/go:shard_fixture_test	small	short	-
 //bazel/tools:defs_test	medium	moderate	-
 //docs/site:build	medium	long	800
@@ -983,7 +982,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_prerequisite_edges_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_private_repository_migration_test	medium	moderate	300
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_reference_columns_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_read_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_farm_issue_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_figures_test	medium	moderate	300

@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -161,7 +161,7 @@ func runtimeResultsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := cistore.OpenReader(conn, js)
+		reader, err := cirecord.OpenReader(conn, js)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,11 +240,11 @@ func runtimeResultsReads(t *testing.T) {
 		return states
 	}
 
-	var window cistore.Summary
+	var window cirecord.Summary
 	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
 	windowPassed := windowErr == nil && !slices.Contains(window.Failed.Checks, "go-checks") && !slices.Contains(window.Cancelled.Checks, "go-checks") &&
-		slices.ContainsFunc(window.CheckRuns, func(run cistore.CheckRunRef) bool {
+		slices.ContainsFunc(window.CheckRuns, func(run cirecord.CheckRunRef) bool {
 			return run.Name == "go-checks" && run.Conclusion == "success" && run.AppID == runtimeOtherApp
 		})
 
@@ -467,7 +467,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
 	wake()
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
-		"record": cistore.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
+		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
 	steps = runtimeResultsStepsAfterFirstGroup(output, head)
 	var after int64
@@ -972,7 +972,7 @@ type runtimeHeadListings struct {
 func followRuntimeHeadListings(h *mergeBotRuntime) *runtimeHeadListings {
 	t := h.t
 	l := &runtimeHeadListings{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
-	subject := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
+	subject := "$JS.API.STREAM.INFO.KV_" + cievidence.BucketName
 	var err error
 	if l.sub, err = l.conn.SubscribeSync(subject); err != nil {
 		t.Fatalf("subscribe to %s: %v", subject, err)
@@ -1042,7 +1042,7 @@ func (l *runtimeHeadListings) count(t *testing.T, output fmt.Stringer, lines fun
 	counted := map[string]runtimeHeadReads{}
 	for number, head := range heads {
 		r := after[head]
-		r.Requests = counted[head].Requests + requested[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, head)]
+		r.Requests = counted[head].Requests + requested[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", cievidence.BucketName, number, head)]
 		r.Crossed = before[head] != after[head]
 		counted[head] = r
 	}

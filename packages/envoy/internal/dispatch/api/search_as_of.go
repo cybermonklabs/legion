@@ -63,11 +63,11 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
   select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
-         ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("v.body", searchViewer)) + ` as search
+         ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("v.body", searchViewer)) + ` as search
     from public.comments c
    cross join ` + searchAsOfVersionAt("comment", "c.id::text", "n.body, n.project_key", cut) + `
-   where ` + searchStatusProjectFilterSQL(searchViewer) + `
-     and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
+   where ` + refs.ViewerHidesProjectsSQL(searchViewer) + `
+     and c.deleted_at is null and ` + refs.StatusCommentAuthorSQL("c.author") + `
 ),
 `
 }
@@ -403,7 +403,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
-      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+      when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
