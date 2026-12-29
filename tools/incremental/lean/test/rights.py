@@ -16,13 +16,15 @@ READ, WRITE, RUN = (0o755, 0o377), (0o755, 0o577), (0o755, 0o677)
 
 @dataclasses.dataclass
 class Form:
-    """`act` ends with the text that the module says. `at` is what loses the right, or gets it, or the directory that comes and goes. `is_read` says that the act only reads,
-    so a module that did it is kept where nothing changes."""
+    """`act` ends with the text that the module says. `at` is what loses the right, or gets it, or the directory that comes and
+    goes. `is_kept` says that a module that did it with the right is kept where nothing changes, and `is_kept_without` that one
+    is that was refused. A module that wrote compiles each time, and so does one whose record can't say all that it asked."""
 
     act: str
     at: str
     modes: tuple
-    is_read: bool = False
+    is_kept: bool = False
+    is_kept_without: bool = False
 
 
 def opened(path, mode):
@@ -55,8 +57,8 @@ FORMS = {
     "RemoveDirectory": Form('IO.FS.removeDir "{d}/s/empty"; return "well"', "s", WRITE),
     # a directory that is opened, listed or gone through
     "OpenDirectory": Form(opened("s", "read"), "s", READ, True),
-    "List": Form('return toString (← System.FilePath.readDir "{d}/s").size', "s", READ, True),
-    "Walk": Form('return toString (← System.FilePath.walkDir "{d}/s").size', "s", READ, True),
+    "List": Form('return toString (← System.FilePath.readDir "{d}/s").size', "s", READ, True, True),
+    "Walk": Form('return toString (← System.FilePath.walkDir "{d}/s").size', "s", READ, False, True),
     "Enter": Form('IO.Process.setCurrentDir "{d}/s"; IO.Process.setCurrentDir "../../.."; return "well"', "s", RUN),
     "StartThere": Form('let o ← IO.Process.output {{cmd := "/bin/true", cwd := some "{d}/s"}}; return s!"{{o.exitCode}} {{o.stderr}}"', "s", RUN),
     "Below": Form('return ← IO.FS.readFile "{d}/s/a"', "s", RUN, True),

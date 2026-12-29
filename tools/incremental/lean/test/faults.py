@@ -159,6 +159,14 @@ FAULTS = {
             )
         ],
     ),
+    "late": (
+        "nobody notices that anything a compile looked at changed while it ran, nor the rights to it",
+        [
+            ("compile.rs", "if is_absent && !began.is_missing_as_before(&name) {", 'if is_absent && !began.is_missing_as_before(&name) && !crate::fault("late") {'),
+            ("compile.rs", "if !is_absent && !began.opens_as_before(&name) {", 'if !is_absent && !began.opens_as_before(&name) && !crate::fault("late") {'),
+            ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
+        ],
+    ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
         [("engine/world.rs", "            Err(unread) => Err(unread),\n", '            Err(_) if crate::fault("unread") => Ok(true),\n            Err(unread) => Err(unread),\n')],
@@ -223,7 +231,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "unread"}
+OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "late", "unread"}
 
 
 def names():

@@ -326,7 +326,8 @@ def forms(has_right, others=False):
     return lambda one: rights.make(one.tree, has_right, others)
 
 
-READING = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_read))
+KEPT = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_kept))
+KEPT_WITHOUT = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_kept_without))
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
 
 CASES = {
@@ -380,6 +381,7 @@ CASES = {
         [("nothing changes", nothing), ("nobody may write it", mode("notes.txt", 0o444)), ("and its owner may", mode("notes.txt", 0o644))],
         kept=LOOKED,
         rights=True,
+        found_by=("rights", "denied"),
     ),
     "rights-lost": Case(
         "modules read a file and run a script, and lose the right to",
@@ -403,29 +405,32 @@ CASES = {
         never=("Garden.Run", "Garden.Start"),
         kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Read", "Garden.Try")},
         rights=True,
+        found_by=("programs", "denied"),
     ),
     "forms-taken": Case(
         "modules use a right in each way that Lean has, and lose it",
         files(**rights.sources()),
         [("nothing changes", forms(True)), ("the rights are gone", forms(False)), ("and are as they were", forms(True))],
         first=[forms(True)],
-        kept={"nothing changes": READING},
+        kept={"nothing changes": KEPT},
         rights=True,
+        found_by=("rights", "denied", "programs", "files"),
     ),
     "forms-given": Case(
         "modules lack a right in each way that Lean has, and get it",
         files(**rights.sources()),
         [("nothing changes", forms(False)), ("the rights come", forms(True)), ("and go", forms(False))],
         first=[forms(False)],
-        kept={"nothing changes": READING},
+        kept={"nothing changes": KEPT_WITHOUT},
         rights=True,
+        found_by=("rights", "denied", "programs", "files"),
     ),
     "forms-of-others": Case(
         "modules use a right in each way that Lean has, and everybody else loses theirs",
         files(**rights.sources()),
         [("nobody else may do a thing", forms(True, others=True))],
         first=[forms(True)],
-        kept={"nobody else may do a thing": READING},
+        kept={"nobody else may do a thing": KEPT},
         rights=True,
     ),
     "source-shut": Case(
@@ -445,6 +450,7 @@ CASES = {
         [("nothing changes", nothing), ("nobody may read it", mode("seeds", 0o111)), ("and its owner may", mode("seeds", 0o755))],
         kept=LOOKED,
         rights=True,
+        found_by=("rights", "denied"),
     ),
     "read-only": Case(
         "a module reads a file that nobody may write",
@@ -453,6 +459,7 @@ CASES = {
         first=[mode("notes.txt", 0o444)],
         kept=LOOKED,
         rights=True,
+        found_by=("denied", "files"),
     ),
     "which-error": Case(
         "modules look for what is not there, and say which error they get",
@@ -473,6 +480,7 @@ CASES = {
         ],
         kept=dict.fromkeys(("nothing changes", "nothing changes there"), ("Garden.Read", "Garden.Kind", "Garden.List")),
         rights=True,
+        found_by=("denied",),
     ),
     "error-of-a-load": Case(
         "compile-time code loads a library below a directory that is missing, and a file comes where the directory was",
@@ -762,6 +770,7 @@ CASES = {
         ],
         kept=dict.fromkeys(("nothing changes", "nothing changes then"), ("Garden", "Garden.A", "Garden.B")),
         rights=True,
+        found_by=("unread",),
     ),
     "build-files-read-only": Case(
         "nobody may write files of the build directory",
@@ -824,36 +833,41 @@ CASES = {
         [("it changes", lambda one: (write("notes.txt", "two\n")(one), during("Garden.Look", write("notes.txt", "three\n"))(one)))],
         lake=False,
     ),
-    "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111), rights=True),
+    "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111), rights=True, found_by=("before", "late")),
     "hidden-meanwhile": look_meanwhile(
         "nobody may search a directory any more, after a module found a file in it",
         SAY('← System.FilePath.pathExists "seeds/bean"'),
         mode("seeds", 0o000),
         rights=True,
+        found_by=("during", "late"),
     ),
     "read-below-meanwhile": look_meanwhile(
         "nobody may search a directory any more, after a module read a file in it",
         SAY('← IO.FS.readFile "seeds/bean"'),
         mode("seeds", 0o000),
         rights=True,
+        found_by=("late",),
     ),
     "listed-meanwhile": look_meanwhile(
         "nobody may list a directory any more, after a module listed it",
         SAY('(← System.FilePath.readDir "seeds").size'),
         mode("seeds", 0o333),
         rights=True,
+        found_by=("during", "late"),
     ),
     "added-and-shut-meanwhile": look_meanwhile(
         "nobody may read a directory any more, and then it gets another entry, after a module opened it",
         OPEN("seeds", "read"),
         lambda one: (mode("seeds", 0o333)(one), time.sleep(0.05), write("seeds/pea", "")(one)),
         rights=True,
+        found_by=("before", "late"),
     ),
     "hidden-above-meanwhile": look_meanwhile(
         "nobody may search a directory further up any more, after a module read a file below it",
         SAY('← IO.FS.readFile "seeds/deep/pea"'),
         mode("seeds", 0o000),
         rights=True,
+        found_by=("late",),
     ),
     "unhidden-above-meanwhile": look_meanwhile(
         "a directory further up may be searched, after a module looked for a file below it",
@@ -861,6 +875,7 @@ CASES = {
         mode("seeds", 0o755),
         first=[mode("seeds", 0o600)],
         rights=True,
+        found_by=("late",),
     ),
     "unlocked-meanwhile": look_meanwhile(
         "a file may be read, after a module tried to",
@@ -868,6 +883,7 @@ CASES = {
         mode("notes.txt", 0o644),
         first=[mode("notes.txt", 0o000)],
         rights=True,
+        found_by=("late",),
     ),
     "unlocked-for-writing-meanwhile": look_meanwhile(
         "a file may be written, after a module tried to open it to read and to write",
@@ -875,6 +891,7 @@ CASES = {
         mode("notes.txt", 0o644),
         first=[mode("notes.txt", 0o444)],
         rights=True,
+        found_by=("late",),
     ),
     "unlocked-directory-meanwhile": look_meanwhile(
         "a directory may be read, after a module tried to open it",
@@ -882,6 +899,7 @@ CASES = {
         mode("seeds", 0o755),
         first=[mode("seeds", 0o111)],
         rights=True,
+        found_by=("late",),
     ),
     "unlocked-and-added-meanwhile": look_meanwhile(
         "a directory may be read, and then it gets another entry, after a module tried to open it",
@@ -889,12 +907,14 @@ CASES = {
         lambda one: (mode("seeds", 0o755)(one), time.sleep(0.05), write("seeds/pea", "")(one)),
         first=[mode("seeds", 0o111)],
         rights=True,
+        found_by=("late",),
     ),
     "rights-meanwhile": look_meanwhile(
         "nobody may write a file any more, after a module opened it to read and to write, and its text stays as it was",
         OPEN("notes.txt", "readWrite"),
         mode("notes.txt", 0o444),
         rights=True,
+        found_by=("during", "late"),
     ),
     "error-meanwhile": look_meanwhile(
         "a file comes where a directory was missing, after a module looked below it",
@@ -907,6 +927,7 @@ CASES = {
         mode("seeds", 0o755),
         first=[mode("seeds", 0o600)],
         rights=True,
+        found_by=("late",),
     ),
 }
 
