@@ -271,12 +271,9 @@ test("Escape with a hand-drawn dialog open inside a package dialog closes only t
   view.unmount();
 });
 
-function bodyButton(name: string, notices: boolean) {
+function bodyButton(name: string, live: boolean) {
   const holder = document.createElement("div");
-  if (notices) {
-    holder.dataset.appNotices = "";
-    holder.setAttribute("aria-live", "off");
-  }
+  if (live) holder.setAttribute("aria-live", "off");
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = name;
