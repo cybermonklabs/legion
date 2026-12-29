@@ -406,6 +406,39 @@ describe("review: what a caller broke", () => {
     expect(rules(service)).toEqual([]);
   });
 
+  test("a live copy of a restored mailbox ends the wait that a page of the one before named", async () => {
+    const { service, program, store, pass } = bench();
+    await program.signIn();
+    store(1);
+    const { mailboxes } = service.moment();
+    service.hold(1n, 30_000);
+    expect(await program.page()).toMatchObject({ retry_after_ms: 30_000 });
+    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
+    store(2);
+    await pass(0);
+    await program.page();
+    expect(rules(service)).toEqual([]);
+  });
+
+  test("the page of an older read that comes after a newer one leaves nothing to be read", async () => {
+    const { service, program, store, pass } = bench();
+    const { pageSize } = service.settings;
+    await program.signIn();
+    for (const n of [1, 2]) store(n);
+    service.settings.pageSize = 1;
+    service.plan("mail", { answer: { lateBy: 6_000 } });
+    program.send("mail", program.mailBody());
+    await pass(5_000);
+    service.settings.pageSize = pageSize;
+    expect((await program.page()).more).toBe(false);
+    await pass(1_000);
+    store(3);
+    await pass(0);
+    for (const n of [1, 2, 3]) service.hostHandled(SESSION, digest(n));
+    await program.receipt({ place: at(3, 4) });
+    expect(rules(service)).toEqual([]);
+  });
+
   test("the second answer to one call leaves a newer call of its kind under way", async () => {
     const { service, program, pass } = bench();
     await program.signIn();

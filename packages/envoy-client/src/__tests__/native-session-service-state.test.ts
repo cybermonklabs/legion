@@ -59,6 +59,17 @@ describe("a copy of the stand-in", () => {
     two.store(1);
     expect(two.service.text()).not.toBe(one.service.text());
   });
+
+  test("a heartbeat before the sign-in leaves nothing in the text", async () => {
+    const one = bench();
+    await one.program.signIn();
+    await one.program.beat();
+    const two = bench();
+    await two.program.beat();
+    await two.program.signIn();
+    await two.program.beat();
+    expect(two.service.text()).toBe(one.service.text());
+  });
 });
 describe("exact wire limits and state identity", () => {
   test("two requests due at different times cannot have the same state text", async () => {

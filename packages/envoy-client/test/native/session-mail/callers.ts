@@ -10,6 +10,11 @@ import { type Ledger, maySee } from "./ledger";
 import type { Call, Connection, ProgramState } from "./types";
 import { readable, scopeOf } from "./wire";
 
+/** @internal The reads without an answer, each by its place among all calls. */
+export function openReads({ outstanding }: Connection): number[] {
+  return Object.keys(outstanding.mail ?? {}).map(Number);
+}
+
 export class Callers {
   constructor(readonly ledger: Ledger) {}
 
@@ -93,7 +98,7 @@ export class Callers {
     }
     if ("end" in list) return;
     if (list.start) {
-      connection.signedIn = this.ledger.state.asked.length;
+      connection.openAtSignIn = openReads(connection);
       connection.owed = 0n;
     }
     if (!program.started && !list.start) this.break("no_start", call);

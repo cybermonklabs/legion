@@ -179,9 +179,11 @@ export interface Connection {
   up: boolean;
   mailbox?: string;
   firstPage: boolean;
+  /** @internal The open reads that are older than one that has its page. What theirs say is left says nothing any more. */
+  overtaken: number[];
   pageRest: boolean;
-  /** @internal The place of the last sign-in among all calls. */
-  signedIn: number;
+  /** @internal The open reads that went out before the last sign-in. */
+  openAtSignIn: number[];
   reading: bigint;
   /** @internal A caller may use the page of a read that was open when it signed in again, and does not have to. So a
    * receipt may go up to `reading`, and has to name what is handled up to here. */
