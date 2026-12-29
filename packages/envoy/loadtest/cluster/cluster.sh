@@ -3650,7 +3650,7 @@ exec_apart() {
 exec_said() {
   [ -n "$at" ] || return 0
   exec_look read "$at" out 2>/dev/null || true
-  exec_look read "$at" err 2>/dev/null >&2 || true
+  exec_look read "$at" err >&2 2>/dev/null || true
 }
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
@@ -8201,7 +8201,7 @@ replay_log_follows() {
       continue
     fi
     ask=$((silent + (${#follow} > 0 ? REPLAY_LOG_QUIET_SECONDS : REPLAY_LOG_SILENT_SECONDS)))
-    running=$(kube_for 20 get pod "$pod" --ignore-not-found -o json | jq -r '[.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state | .running.startedAt // (if .waiting then "waiting" else empty end)][0] // ""') || continue
+    running=$(kube_for 20 get pod "$pod" --ignore-not-found -o json | jq -r '[.status | select(.phase != "Failed" and .phase != "Succeeded") | .containerStatuses[]? | select(.name == "envoy-dispatch") | .state | .running.startedAt // (if .waiting then "waiting" else empty end)][0] // ""') || continue
     [ "$running" != waiting ] || continue
     started=${started:-$running}
     if [ -z "$running" ] || [ "$running" != "$started" ]; then

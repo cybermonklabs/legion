@@ -1315,7 +1315,7 @@ shape_prewarm_report() {
     ! jq -e --arg s "prewarm-$id" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
-  runner_exec /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
+  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
     -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} -out "$step/prewarm-$id.json" ||
     die "shape: loadgen prewarm-report of the prewarm step $id failed (above)"
   step_job_files "prewarm-$id" "${files[@]}"

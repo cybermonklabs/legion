@@ -151,6 +151,7 @@ mkdir -p "$RUN_DIR"
 printf '%s\n' "$RUN" >"$1/generated-run"
 export JOB_FILES_WORK=$1/work
 runner_exec() {
+  [ "$1" != -t ] || shift 2
   local arg args=()
   for arg in "$@"; do args+=("${arg//\/work/$JOB_FILES_WORK}"); done
   "${args[@]}"

@@ -10783,7 +10783,7 @@ pass "the dry run's host runs the swap's first commands with no replay: the head
 # the fake's clock, the fake's runner and kubectl; its last line printed.
 swap_unit() {
   local kind=$1 body=$2 run_dir=$tmp/root-swap-unit-$1
-  rm -rf -- "$run_dir" && mkdir -p "$run_dir/steps/shape" "$run_dir/logs" "$fake/runner/work/steps/shape" "$fake/runner/work/steps/swap-index"
+  rm -rf -- "$run_dir" && mkdir -p "$run_dir/steps/shape" "$run_dir/logs" "$run_dir/tmp" "$fake/runner/work/steps/shape" "$fake/runner/work/steps/swap-index"
   (
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
@@ -10808,7 +10808,16 @@ for kind in not-ready built ready; do
     printf '%s\n' 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: the search indexes are missing; this process builds them in the background now that it is ready"' >"$fake/followlog.dispatch-5d9c"
   # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
   got=$(swap_unit "$kind" '
-    sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; command sleep 0.3; }
+    sleep() {
+      [ "$1" = "$SWAP_POLL_SECONDS" ] || { command sleep "$1"; return; }
+      printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"
+      [ "$swap_kind" = built ] || return 0
+      local try
+      for ((try = 0; try < 300; try++)); do
+        ! grep -qs "builds them" "$RUN_DIR"/steps/shape/swap-*.log || break
+        command sleep 0.1
+      done
+    }
     SWAP_SCALE_UP_S=$(now)
     swap_servers_ready
     after_hour_streams_stop
