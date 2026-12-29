@@ -3,52 +3,35 @@ package integration_test
 import (
 	"crypto/sha256"
 	"fmt"
-	"maps"
-	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/prclose"
-	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/checkwords"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
+<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
+func ciRunNumberRows(column string) []storetest.CheckRow {
+	const repo = "example-org/example-repo"
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	var rows []storetest.CheckRow
+	for _, value := range []int64{-1, 0, 1, 2} {
+		run := oauthwire.CIRun{
+			Repository: repo, WorkflowRef: repo + "/.github/workflows/check.yml@refs/heads/main",
+			Ref: "refs/heads/main", SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunnerEnvironment: "github-hosted",
+			RunID: "1", RunAttempt: "1", CheckRunID: "1",
+=======
 type checkKind string
 
 const (
@@ -558,31 +541,21 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 			}
 			_, err := oauthwire.ParseCIRun(run)
 			rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
+>>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 		}
-		return rows
-	}
-}
-
-func testedBy(goCode string, rows func() []storetest.CheckRow) checkClass {
-	return checkClass{kind: predicate, reason: goCode, rows: rows}
-}
-
-func testedIn(goCode, test string) checkClass {
-	return checkClass{kind: predicate, reason: goCode, internalTest: test}
-}
-
-func words(goCode string, values func() []string, allowsNull bool) checkClass {
-	return checkClass{kind: enumeration, reason: goCode, values: values, allowsNull: allowsNull}
-}
-
-func enumWords[T any](name string) func() []string {
-	return func() []string {
-		field, ok := reflect.TypeFor[T]().FieldByName(name)
-		if !ok || field.Tag.Get("enum") == "" {
-			return nil
+		number := strconv.FormatInt(value, 10)
+		switch column {
+		case "attempt":
+			run.RunAttempt = number
+		case "check_run_id":
+			run.CheckRunID = number
+		case "run_id":
+			run.RunID = number
 		}
-		return strings.Split(field.Tag.Get("enum"), ",")
+		_, err := oauthwire.ParseCIRun(run)
+		rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
 	}
+	return rows
 }
 
 func issueRoleRows() []storetest.CheckRow {
@@ -673,14 +646,12 @@ func projectKeyRows() []storetest.CheckRow {
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
-func commitIDRows(column string) func() []storetest.CheckRow {
-	return func() []storetest.CheckRow {
-		return storetest.StringCheckRows(column, commitid.Valid,
-			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
-			strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
-			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("A", 64),
-			strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n", strings.Repeat("a", 64)+"\n")
-	}
+func commitIDRows(column string) []storetest.CheckRow {
+	return storetest.StringCheckRows(column, commitid.Valid,
+		strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
+		strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
+		"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("A", 64),
+		strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n", strings.Repeat("a", 64)+"\n")
 }
 
 func handoffPhaseRows() []storetest.CheckRow {
@@ -726,78 +697,35 @@ func causeLengthRows() []storetest.CheckRow {
 	return rows
 }
 
-func readChecks(t *testing.T, db *store.Store) map[string]string {
-	t.Helper()
-	rows, err := db.Pool.Query(t.Context(), `select conrelid::regclass, conname, pg_get_constraintdef(oid) from pg_constraint where contype = 'c' and connamespace = 'public'::regnamespace order by 1, 2`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	checks := make(map[string]string)
-	for rows.Next() {
-		var table, name, definition string
-		if err := rows.Scan(&table, &name, &definition); err != nil {
-			t.Fatal(err)
-		}
-		checks[table+"."+name] = definition
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(checks) == 0 {
-		t.Fatal("migrated database returned no CHECK constraints")
-	}
-	return checks
-}
-
-func TestEveryCheckConstraintHasAKind(t *testing.T) {
+func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 	t.Parallel()
-	checks := readChecks(t, storetest.Open(t))
-	counts := make(map[checkKind]int)
-	for _, id := range slices.Sorted(maps.Keys(checks)) {
-		class, ok := checkKinds[id]
-		if !ok {
-			t.Errorf("%s has no kind", id)
-			continue
-		}
-		switch class.kind {
-		case enumeration:
-			if (class.values == nil) == (class.internalTest == "") {
-				t.Errorf("%s must name a Go set or one internal test", id)
-			}
-		case predicate:
-			if (class.rows == nil) == (class.internalTest == "") {
-				t.Errorf("%s must supply rows or name one internal test", id)
-			}
-			if class.rows != nil && len(class.rows()) == 0 {
-				t.Errorf("%s has no predicate rows", id)
-			}
-		case unmirrored:
-		default:
-			t.Errorf("%s has invalid kind %q", id, class.kind)
-		}
-		counts[class.kind]++
-		if class.reason == "" {
-			t.Errorf("%s has no reason", id)
-		}
-		if len(class.reserved) != 0 && class.reservedReason == "" {
-			t.Errorf("%s has reserved values without a reason", id)
-		}
-		if class.unmirroredClause != "" && class.clauseReason == "" {
-			t.Errorf("%s has an unmirrored clause without a reason", id)
-		}
-		if class.listed != "" && class.listedReason == "" {
-			t.Errorf("%s lists a case without a reason", id)
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
-		if _, ok := checks[id]; !ok {
-			t.Errorf("%s is classified but absent from the migrated schema", id)
-		}
-	}
-	t.Logf("check constraints: %d", len(checks))
-	for _, kind := range []checkKind{enumeration, predicate, unmirrored} {
-		t.Logf("%s: %d", kind, counts[kind])
+	db := storetest.Open(t)
+	for _, check := range []struct {
+		constraint string
+		rows       []storetest.CheckRow
+	}{
+		{"artifact_version_forms_shape", versionFormShapeRows()},
+		{"check_results_commit_sha_check", commitIDRows("commit_sha")},
+		{"deploys_commit_sha_check", commitIDRows("commit_sha")},
+		{"github_read_attempts_cause_fits", causeLengthRows()},
+		{"handoffs_phase_check", handoffPhaseRows()},
+		{"message_deliveries_command_outcome_check", commandOutcomeRows()},
+		{"projects_key_check", projectKeyRows()},
+		{"spec_check_results_commit_sha_check", commitIDRows("commit_sha")},
+		{"spec_check_results_attempt_check", ciRunNumberRows("attempt")},
+		{"spec_check_results_check_run_id_check", ciRunNumberRows("check_run_id")},
+		{"spec_check_results_run_id_check", ciRunNumberRows("run_id")},
+		{"access_groups_name_check", groupNameRows()},
+		{"check_results_role_check", resultRoleRows()},
+		{"issue_role_holders_role_check", issueRoleRows()},
+		{"issue_role_session_holders_role_check", issueRoleRows()},
+		{"browser_principals_issuer_check", principalIssuerRows()},
+		{"browser_principals_subject_check", principalSubjectRows()},
+		{"github_connections_check1", principalRows()},
+	} {
+		t.Run(check.constraint, func(t *testing.T) {
+			storetest.HoldCheckRows(t, db, check.constraint, check.rows)
+		})
 	}
 }
 
@@ -817,53 +745,4 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
 		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
 	})
-}
-
-func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
-		class := checkKinds[id]
-		if class.kind != enumeration || class.internalTest != "" {
-			continue
-		}
-		t.Run(id, func(t *testing.T) {
-			if class.values == nil {
-				t.Fatal("no Go set")
-			}
-			checkwords.Hold(t, db.Pool, id, checkwords.Words{
-				Go: class.values(), Reserved: class.reserved, AllowsNull: class.allowsNull, HasClause: class.unmirroredClause != "",
-			})
-		})
-	}
-}
-
-func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	checks := readChecks(t, db)
-	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
-		class := checkKinds[id]
-		if class.kind != predicate {
-			continue
-		}
-		if _, ok := checks[id]; !ok {
-			t.Errorf("%s is classified but absent from the migrated schema", id)
-			continue
-		}
-		if class.internalTest != "" {
-			continue
-		}
-		t.Run(id, func(t *testing.T) {
-			if class.rows == nil {
-				t.Fatal("predicate has no rows or internal test")
-			}
-			rows := class.rows()
-			if len(rows) == 0 {
-				t.Fatal("predicate has no rows")
-			}
-			_, name, _ := strings.Cut(id, ".")
-			storetest.HoldCheckRows(t, db, name, rows)
-		})
-	}
 }

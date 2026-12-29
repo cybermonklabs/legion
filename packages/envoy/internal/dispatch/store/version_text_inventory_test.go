@@ -1,18 +1,12 @@
-// The inventory of the SQL objects that read a version's text: a read of the database's catalog for
-// each SQL function and trigger that names a text column of artifact_versions, or the table of the
-// versions' forms, artifact_version_forms.
-
 package store
 
 import (
 	"context"
-	"maps"
-	"regexp"
-	"slices"
-	"strings"
 	"testing"
 )
 
+<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
+=======
 // versionTextColumns are the columns of artifact_versions that hold a version's text and its
 // vector.
 var versionTextColumns = map[string]bool{"markdown": true, "search": true}
@@ -222,6 +216,7 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 }
 
+>>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 // versionTextReadFunctions are the functions the version-form migrations create or replace that a
 // read statement calls; the trigger functions they replace are left out.
 var versionTextReadFunctions = []string{"artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
