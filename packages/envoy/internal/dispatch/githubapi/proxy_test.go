@@ -26,6 +26,7 @@ import (
 type fakeGitHub struct {
 	mu            sync.Mutex
 	installations map[string]int64
+	suspended     bool
 	reads         []string
 	lookups       int
 	mint          http.HandlerFunc
@@ -72,7 +73,11 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "app_slug": "envoy", "permissions": f.permissions})
+		installation := map[string]any{"id": id, "app_slug": "envoy", "permissions": f.permissions}
+		if f.suspended {
+			installation["suspended_at"] = "2026-12-01T00:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		if f.mint != nil {
