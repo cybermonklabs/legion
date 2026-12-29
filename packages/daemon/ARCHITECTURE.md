@@ -379,6 +379,9 @@ A fact passes through one pipeline:
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+  The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
+  The first one owes the decisions of a catch-up again and leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told them since.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
