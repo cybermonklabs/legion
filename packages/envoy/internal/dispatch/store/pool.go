@@ -59,9 +59,14 @@ type Pool struct {
 	pool        *pgxpool.Pool
 	conn        Conn
 	decorators  []Decorator
+	batchTracer pgx.BatchTracer
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
+	// so that each separate pool reports under its own name (ConfigNamed).
+	onPgError        pgconn.PgErrorHandler
+	idleSessionEnded func(EndedSession)
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -121,6 +126,9 @@ type Conn interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
+	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
@@ -140,6 +148,9 @@ func NewPool(pool *pgxpool.Pool, decorators ...Decorator) *Pool {
 }
 
 func (p *Pool) under(decorators []Decorator) *Pool {
+	if p.pool != nil {
+		p.batchTracer, _ = p.pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	}
 	p.decorators, p.conn = decorators, baseConn{p}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
@@ -245,7 +256,7 @@ const roomsApplicationName = "dispatch-rooms"
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
 // other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// settlements, live writes and the other withRoomTx callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8
 
@@ -1632,7 +1643,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int, name, applicat
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, applicationName, settings)
+	config := p.separateConfig(size, name, applicationName, settings)
 	p.refusePrepared(config, name)
 	for _, fn := range configure {
 		fn(config)
@@ -1656,7 +1667,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -1692,8 +1703,8 @@ func (p *Pool) applicationName(name string) string {
 // shared pool's tracer, so its connections give back a large statement's arguments on release too
 // (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
 // pool (WithMaxConnIdleTime).
-func (p *Pool) separateConfig(size int, applicationName string, settings map[string]string) *pgxpool.Config {
-	config := p.pool.Config()
+func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
+	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
@@ -1768,6 +1779,16 @@ func (p *Pool) Close() {
 
 // Config returns a copy of the pool's configuration.
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+
+// ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
+// sitting idle in a transaction (WithIdleSessionEnded) under name.
+func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if p.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
@@ -1866,7 +1887,7 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
+// with Acquire (a document room writer's, which holdRoom marks with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

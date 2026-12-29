@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -91,6 +91,9 @@ type bootConfig struct {
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
+	DBSampleInterval              time.Duration
+	DBSizeInterval                time.Duration
+	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool

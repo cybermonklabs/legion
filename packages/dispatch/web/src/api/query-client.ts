@@ -11,6 +11,7 @@ import {
   type Query,
   type QueryCacheNotifyEvent,
   QueryClient,
+  type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -117,10 +118,77 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
   };
 }
 
+function isAskListKey(key: QueryKey): boolean {
+  return key[0] === "asks" || (key.length === 3 && key[0] === "artifact" && key[2] === "asks");
+}
+
+interface AskListReadStart {
+  readonly startedAt: number;
+  readonly startedOrder: number;
+}
+
+interface AskListReadTime extends AskListReadStart {
+  readonly landedAt: number;
+  readonly landedOrder: number;
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
+  #askEventOrder = 0;
+  readonly #askReads = new WeakMap<Query, AskListReadStart>();
+  readonly #askDataReads = new WeakMap<Query, AskListReadTime>();
+  readonly #askAnswerOrders = new WeakMap<Query, ReadonlyMap<string, number>>();
+
+  constructor(config?: QueryClientConfig) {
+    super(config);
+    this.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (!isAskListKey(event.query.queryKey)) return;
+      if (event.action.manual === true) return;
+      const started = this.#askReads.get(event.query);
+      if (started === undefined) {
+        this.#askDataReads.delete(event.query);
+        return;
+      }
+      this.#askDataReads.set(event.query, {
+        ...started,
+        landedAt: event.query.state.dataUpdatedAt,
+        landedOrder: ++this.#askEventOrder,
+      });
+      const answers = this.#askAnswerOrders.get(event.query);
+      if (answers !== undefined) {
+        const stillStale = new Map(
+          [...answers].filter(([, order]) => order > started.startedOrder)
+        );
+        if (stillStale.size === 0) this.#askAnswerOrders.delete(event.query);
+        else this.#askAnswerOrders.set(event.query, stillStale);
+      }
+    });
+  }
+
+  askListReadTime(queryKey: QueryKey): AskListReadTime | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askDataReads.get(query);
+  }
+
+  askListAnswers(queryKey: QueryKey): ReadonlyMap<string, number> | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askAnswerOrders.get(query);
+  }
+
+  recordAskAnswer(queryKey: QueryKey, askId: string): void {
+    const order = ++this.#askEventOrder;
+    for (const query of this.getQueryCache().findAll({
+      queryKey,
+      predicate: (candidate) => isAskListKey(candidate.queryKey),
+    })) {
+      const answers = new Map(this.#askAnswerOrders.get(query));
+      answers.set(askId, order);
+      this.#askAnswerOrders.set(query, answers);
+    }
+  }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
@@ -161,10 +229,17 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
-      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
+      const query = this.getQueryCache().get(queryHash);
+      const run = firstAttemptFunction(query, queryFn);
+      const send = () => {
+        if (query !== undefined && isAskListKey(query.queryKey)) {
+          this.#askReads.set(query, { startedAt: Date.now(), startedOrder: ++this.#askEventOrder });
+        }
+        return run(context);
+      };
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
-      return holdEnded(holds, context).then(() => run(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
+      return holdEnded(holds, context).then(send);
     };
     this.#told.add(telling);
     if (defaulted === options) return { ...defaulted, queryFn: telling };

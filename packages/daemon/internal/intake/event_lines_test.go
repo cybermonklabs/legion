@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -46,7 +48,7 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 // A daemon on fresh names that recreates its GitHub durable at a saved stream sequence first reads
 // the info of ENVOY_NOTIFICATIONS, to learn whether the stream still holds that sequence. That
 // read's answer writes its own envoy.jetstream_api_error line, of family STREAM.INFO and caller
-// durableNames.create, and no create follows it: here the server holds no such stream, so it
+// readNotificationStream, and no create follows it: here the server holds no such stream, so it
 // answers 10059.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -72,8 +74,8 @@ func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
 			written = append(written, entry)
 		}
 	}
-	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "durableNames.create" {
-		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller durableNames.create", written)
+	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "readNotificationStream" {
+		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller readNotificationStream", written)
 	}
 }
 
@@ -179,6 +181,42 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 			want := slices.Repeat([]eventlinetest.APIError{taken}, requests-1)
 			if got := lines.APIErrors(t); !slices.Equal(got, want) {
 				t.Errorf("%d requests to create the probe wrote the API error lines %+v, want %d of %+v", requests, got, len(want), taken)
+			}
+		})
+	}
+}
+
+// The read that settles an update whose answer was lost writes the line of its own answer: one of
+// family CONSUMER.INFO and caller writeEachTry. The open whose update it settles writes none for that
+// answer, which was no answer to its update. The try that got no answer carries no code and writes none.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
+	unavailable := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+	for _, row := range []struct {
+		name    string
+		answer  error
+		code    int
+		want    error
+		updates int
+	}{
+		{name: "the consumer is gone, so the update is sent again", answer: jetstream.ErrConsumerNotFound, code: 10014, updates: 2},
+		{name: "another error, which ends the open", answer: unavailable, code: 10008, want: unavailable, updates: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+			clk := clocktest.New(time.Now())
+			config := jetstream.ConsumerConfig{Durable: keptConsumerName("P"), FilterSubject: keptNoticeFilter("P"), AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Minute}
+			stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: config}, silentUpdates: 1, settling: row.answer}
+			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
+			defer cancel()
+			got := openThroughSilence(t, step, clk, stream, config, 1)
+			if !errors.Is(got.err, row.want) || stream.updates != row.updates {
+				t.Errorf("the open = %v after %d updates, want %v after %d", got.err, stream.updates, row.want, row.updates)
+			}
+			want := []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "writeEachTry", Code: row.code}}
+			if written := lines.APIErrors(t); !slices.Equal(written, want) {
+				t.Errorf("the open wrote the API error lines %+v, want %+v", written, want)
 			}
 		})
 	}

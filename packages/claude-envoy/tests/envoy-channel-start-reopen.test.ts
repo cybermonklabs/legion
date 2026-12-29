@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
 import {
