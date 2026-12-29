@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// errIntentLeftToLaterRelease answers a relay whose attempt a later release took after the batch
-// read it (model.IntentOutcome's LeftToLaterRelease). The batch waits as for a mention still being
-// sent (sendState waiting): nothing failed, and the event's next read leaves the intent out.
+// errIntentLeftToLaterRelease answers a relay whose attempt changed hands after the batch read
+// it (model.IntentOutcome's LeftToLaterRelease). The batch waits as for a mention still being
+// sent (sendState waiting): nothing failed, and the next read decides who sends the attempt.
 var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
 
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it

@@ -661,10 +661,10 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				noAgentPublisher: tc.noPublisher,
 			}
 			fake := newFixedStartFake()
-			if tc.pastBound {
-				options.clock = fake
-			}
 			handler, database, _, served := newRegisteredTestServer(t, options)
+			if tc.pastBound {
+				served.deps.Clock = fake
+			}
 
 			created := postAgentMessage(t, handler, "ghost", map[string]any{"body": "Queue me", "delivery": "steer"}, "alice")
 			message := requireCreatedMessage(t, created)
@@ -844,8 +844,9 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 	testcleanup.Add(t, listener.Close)
 	fake := newFixedStartFake()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: fake, takeoverWindow: time.Nanosecond,
+		envoyURL: listener.URL, takeoverWindow: time.Nanosecond,
 	})
+	served.deps.Clock = fake
 	answerSend := sync.OnceFunc(func() { close(answer) })
 	testcleanup.Add(t, answerSend)
 	message := requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice"))

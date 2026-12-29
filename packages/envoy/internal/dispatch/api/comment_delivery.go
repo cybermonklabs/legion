@@ -76,6 +76,7 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	notSent     bool
 	destination string
 	answer      *rolesend.Answer
 }
@@ -103,13 +104,18 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	project        string
 	deadline       func() time.Time
+	checked        bool
 }
 
-type preparedDelivery struct{ resolvedDelivery }
+type preparedDelivery struct {
+	resolvedDelivery
+	throughRoleService bool
+}
 
 func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
-	if target.ResolveError != "" && !s.throughRoleService(d) {
+	throughRoleService := s.throughRoleService(d)
+	if target.ResolveError != "" && !throughRoleService {
 		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -122,11 +128,11 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	return preparedDelivery{d}, sendOutcome{}
+	return preparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, sendOutcome{}
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
-	if s.throughRoleService(d.resolvedDelivery) {
+	if d.throughRoleService {
 		return s.sendToRole(ctx, d)
 	}
 	target := d.target
@@ -143,7 +149,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
+	input.Deadline = d.deadline
 	send, err := s.deps.Envoy.Send(ctx, input)
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -239,7 +249,11 @@ func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOut
 		IdempotencyKey: d.idempotencyKey,
 		Urgency:        deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
+		Deadline:       d.deadline,
 	})
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}
 	}

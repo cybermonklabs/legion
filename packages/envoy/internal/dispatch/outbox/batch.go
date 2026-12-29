@@ -675,8 +675,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
 		case errors.Is(err, errIntentLeftToLaterRelease):
-			// The relay sent nothing and nothing failed: the event's next read leaves the intent out,
-			// and a copy behind it is decided then.
+			// The relay sent nothing and nothing failed: the attempt changed hands after the batch
+			// read it. The next read decides who sends the attempt and a copy behind it.
 			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
