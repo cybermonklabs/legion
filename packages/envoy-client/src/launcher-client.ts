@@ -805,7 +805,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         onAborted() {
           reject(new Error("launcher delivery aborted"));
         },
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       void delivery.request();
       return promise;
