@@ -68,7 +68,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 
 			timers := clocktest.New(time.Time{})
 			_, atRest := rig.runRelay(t, timers)
-			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 			if row.holds {
 				atRest("the intent pass resting with the mention's intent behind the earlier event")
 				if sends := listener.sendsUnder(key); len(sends) > 0 {
