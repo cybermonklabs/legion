@@ -17404,6 +17404,44 @@ describe("envoy OMP extension", () => {
       });
     }
 
+    test("sends a bash call with its kind and command, then again with the time it started", async () => {
+      const { context, fixture } = await bootDirectSession("tool-kinds-stream");
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const message = {
+        content: [{ arguments: { command: "ls" }, id: "call-ls", name: "bash", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const before = Date.now();
+      await fixture.handlers.get("tool_execution_start")?.(
+        { args: { command: "ls" }, toolCallId: "call-ls", toolName: "bash" },
+        context
+      );
+      const toolParts = () =>
+        natsState.published
+          .filter((published) => published.subject === "agentstream.ses_delivery.frames")
+          .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
+          .filter((frame) => frame.kind === "message")
+          .map((frame) => frame.message.parts[0]);
+      await until("the call sent again with its start", () =>
+        toolParts().some((part) => part?.startedAt !== undefined)
+      );
+      const parts = toolParts();
+      expect(parts.at(-2)).toMatchObject({
+        kind: "execute",
+        toolCallId: "call-ls",
+        view: { command: "ls", kind: "execute" },
+      });
+      expect(parts.at(-2)?.startedAt).toBeUndefined();
+      expect(parts.at(-1)).toMatchObject({ kind: "execute", status: "in_progress" });
+      expect(parts.at(-1)?.startedAt).toBeGreaterThanOrEqual(before);
+    });
+
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
