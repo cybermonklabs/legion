@@ -36,6 +36,7 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 		if _, err := service.store.Pool.Exec(testwait.Context(t), `update doc_room_state set owner = null, owner_fence = owner_fence + 1 where artifact_id = $1`, artifactID); err != nil {
 			t.Fatalf("clear the seeded document's owner: %v", err)
 		}
+		setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 		runRoomSync(t, newRoomSync(service))
 		leave := silentMember(t, service)
 		defer leave()
@@ -49,7 +50,10 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 	})
 	for _, name := range []string{"live room", "silent owner", "refusing owner", "owner releases", "gone owner"} {
 		t.Run(name, func(t *testing.T) {
-			pair := newBusProcessPair(t)
+			pair := newBusProcessPair(t, func(pair processPair) {
+				setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+				setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+			})
 			room := pair.artifactID
 			if err := pair.taskA.Evict(testwait.Context(t), room); err != nil {
 				t.Fatal(err)
@@ -64,12 +68,12 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 				}
 			}
 			if name == "silent owner" {
-				if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
+				if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if name == "refusing owner" || name == "gone owner" {
-				if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{OwnerClosed: true}); err != nil {
+				if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{RereadOff: true, OwnerClosed: true}); err != nil {
 					t.Fatal(err)
 				}
 				testwait.Eventually(t, "A's owner subscription to close", func() bool {
@@ -133,13 +137,17 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 		})
 	}
 	t.Run("only browser is on non-owner C", func(t *testing.T) {
-		pair := newBusProcessPair(t)
+		pair := newBusProcessPair(t, func(pair processPair) {
+			setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+			setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+		})
 		room := pair.artifactID
 		if err := pair.taskA.Evict(testwait.Context(t), room); err != nil {
 			t.Fatal(err)
 		}
 		rooms := newBusRooms(t, pair.busServer.URL(), "process-c")
 		c := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), rooms, nil)
+		setRoomFaults(t, c, roombus.FaultSettings{RereadOff: true})
 		runRoomSync(t, newRoomSync(c))
 		reader := pair.openReader(t, newTestServer(t, c), "carol")
 		if err := reader.SetAwareness(301, map[string]any{"name": "carol"}); err != nil {
@@ -147,7 +155,7 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 		}
 		testwait.Eventually(t, "A to hear C's only browser", func() bool { return pair.taskA.awarenessRelay.hearsRemote(room) })
 		takeQueryOwner(t, pair.taskA, room)
-		if err := c.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+		if err := c.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 			t.Fatal(err)
 		}
 		history := historyCountOf(t, pair.taskB, room)

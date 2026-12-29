@@ -264,16 +264,31 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 ## Frames and the page policy
 
-Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy in report-only mode, and every file it serves carries `nosniff`.
-The report-only policy allows Dispatch's own scripts alone: `'self'`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
-It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
-A later change enforces the policy once the reports show what Dispatch's own pages need.
+Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and enforced Content-Security-Policy headers, and every file it serves carries `nosniff`.
+The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, `/push-label.js`, which push notifications load, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+A worker starts from a file below `/assets/` or from `/sw.js`, the service worker of push notifications, and from no other.
+A file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
+A form may lead only to Dispatch, also through a redirect, so Dispatch answers Connect GitHub in Settings with a page that goes on to GitHub.
+Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
-Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
+A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too.
+Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
+
+The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
+A proxy in front of Dispatch must pass the browser's `Host` on unchanged; if it substitutes another host that a policy can name, the browser refuses the page's own scripts and the page stays empty.
+At an IP address other than `127.0.0.1`, a host name with an underscore, a final-dot name or another address that the policy cannot name, Dispatch sends two enforced policies.
+One admits its own origin alone, and the other admits only the build's script and worker paths at any HTTP or HTTPS host and port; a request must satisfy both.
+Both policies carry the page's inline-script hashes and, where applicable, the assets' WebAssembly permission; both report to `/api/csp-reports`.
+Chromium, Firefox and WebKit match wildcard sources to IP addresses, which [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts) does not promise.
+A browser that follows the standard's IP restriction refuses the build at that address rather than allowing an upload.
+
+A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
+
+Every page refuses to be shown in a frame of any site, with `frame-ancestors 'none'` in its policy and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
 Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash, is another page and refuses every frame.
 `DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
-That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
-Unset or empty, the conversation page carries no frame protection, so any site may frame it, and every other page still refuses every frame.
+That page's `frame-ancestors` then names those origins alone, and it carries no `X-Frame-Options`, which can name no site.
+Unset or empty, the conversation page refuses every frame, as every other page does.
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 
@@ -1370,10 +1385,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `worker` or `rooms,worker` | 135 | 45 |
+| `api,worker` or `all` | 140 | 48 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 

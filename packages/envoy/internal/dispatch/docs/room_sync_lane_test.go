@@ -120,6 +120,7 @@ func (pair processPair) awaitTaskAAtHead(t *testing.T, what string) {
 func TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained(t *testing.T) {
 	t.Parallel()
 	pair := newRereadPair(t)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	passFence, _ := runFencedRoomSync(t, pair.taskA)
 	catchUps := pair.taskA.catchUps
 	catchUps.mu.Lock()
@@ -143,6 +144,7 @@ func TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained(t *testing.T) {
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while task A's lane is full.\n")
 	passFence(pair.taskB)
 	pair.requireTaskABehind(t)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{})
 	release()
 	pair.awaitTaskAAtHead(t, "task A's room to reach the head whose notification its full lane dropped")
 }

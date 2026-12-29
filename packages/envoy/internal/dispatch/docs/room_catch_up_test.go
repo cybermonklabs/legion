@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -236,6 +237,7 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
 	drain(notes.decided)
 
@@ -870,6 +872,7 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 		t.Fatalf("load task A's room: %v", err)
 	}
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
 	catchUps := pair.taskA.catchUps
 	catchUps.mu.Lock()

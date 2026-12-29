@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -387,6 +388,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
 		decisions := watchDecisions(t, pair.taskA)
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)
@@ -471,6 +473,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Run("the other process's write with this process's notifications dropped", func(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		stop := runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)

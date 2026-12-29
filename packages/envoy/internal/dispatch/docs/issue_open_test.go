@@ -773,6 +773,7 @@ func TestRepeatedIssueWakeDuringOldSocketTeardownKeepsTheNewRoom(t *testing.T) {
 		depart(ctx, room)
 	}
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	runRoomSync(t, newRoomSync(service))
 	writeIssueClosed(t, database, "DOC-1", true)
 	requireEnds(t, alice, "the close must end the first browser")

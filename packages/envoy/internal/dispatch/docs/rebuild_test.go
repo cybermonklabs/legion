@@ -525,7 +525,10 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 
 func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
@@ -534,7 +537,7 @@ func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *tes
 	head := storedHead(t, pair.database, pair.artifactID)
 	takeQueryOwner(t, pair.taskB, pair.artifactID)
 	pair.taskA.roomQueries.wait = roomQueryWait
-	if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindOwner}}); err != nil {
+	if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropSent: []roombus.Kind{roombus.KindOwner}}); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := rebuildDocument(t, pair.taskA, pair.artifactID, nil)
@@ -553,7 +556,10 @@ func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *tes
 // If this test fails because it is brittle, delete it.
 func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	database, artifactID := pair.database, pair.artifactID
 	taskA, taskB := pair.taskA, pair.taskB
 	seedServiceText(t, taskA, artifactID, "before\n")
@@ -586,12 +592,15 @@ func TestARebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 			name = "gone owner"
 		}
 		t.Run(name, func(t *testing.T) {
-			pair := newBusProcessPair(t)
+			pair := newBusProcessPair(t, func(pair processPair) {
+				setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+				setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+			})
 			ctx, room := testwait.Context(t), pair.artifactID
 			if err := pair.taskA.Evict(ctx, room); err != nil {
 				t.Fatalf("close task A's room: %v", err)
 			}
-			if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+			if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 				t.Fatal(err)
 			}
 			browser := pair.openReader(t, pair.serverB, "bob")
@@ -627,12 +636,16 @@ func TestARebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 
 func TestARebuildRefusesWhenItsOwnerHearsABrowserElsewhere(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	ctx, room := testwait.Context(t), pair.artifactID
 	if err := pair.taskA.Evict(ctx, room); err != nil {
 		t.Fatalf("close the owner's room: %v", err)
 	}
 	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{
+		RereadOff:    true,
 		DropReceived: []roombus.Kind{roombus.KindAwareness},
 		DropLegacy:   []string{documentAwarenessChannel},
 	}); err != nil {
@@ -640,8 +653,9 @@ func TestARebuildRefusesWhenItsOwnerHearsABrowserElsewhere(t *testing.T) {
 	}
 	rooms := newBusRooms(t, pair.busServer.URL(), "process-c")
 	other := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), rooms, nil)
+	setRoomFaults(t, other, roombus.FaultSettings{RereadOff: true})
 	runRoomSync(t, newRoomSync(other))
-	if err := other.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+	if err := other.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 		t.Fatal(err)
 	}
 	browser := pair.openReader(t, newTestServer(t, other), "carol")
