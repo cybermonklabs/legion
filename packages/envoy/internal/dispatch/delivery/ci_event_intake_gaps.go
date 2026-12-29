@@ -673,7 +673,7 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		for i, d := range reading.deliveries {
 			inHand[i] = d.seq
 		}
-		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor, inHand)
+		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor, inHand[:0])
 		if err != nil {
 			return finding, nil, err
 		}
