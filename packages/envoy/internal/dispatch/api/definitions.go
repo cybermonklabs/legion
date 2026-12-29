@@ -42,7 +42,7 @@ const (
 const DefineBound = 150 * time.Second
 
 func (s *server) defineBound() time.Duration {
-	return cmp.Or(s.deps.DefineBound, DefineBound)
+	return cmp.Or(s.deps.DefineBound, DefineBound) + 10*time.Second
 }
 
 const (
