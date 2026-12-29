@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/envoy/role_holders.go
++++ b/packages/envoy/internal/dispatch/envoy/role_holders.go
+@@ -73,7 +73,7 @@
+ 	read, err := askRoleService(ctx, r, r.service.Read, request, native.DecodeRoleLeaseRead)
+ 	switch {
+ 	case err != nil:
+-	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
++	case read.Result != native.LeaseResultNotAllowed && read.Holder == nil:
+ 		return RoleHolder{}, nobodyHolds(role)
+ 	case read.Result == native.LeaseResultLease:
+ 		holder := RoleHolder{SessionID: read.Holder.Session, State: string(read.Holder.HolderState), Epoch: read.HolderEpoch}

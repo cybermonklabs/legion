@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -598,7 +598,7 @@
+ 				return
+ 			}
+ 			sends := send.event.roleSends[send.dest.role]
+-			if forward.keepAttempt = sends.Number; sends.PayloadLeftOut && send.standIn == nil {
++			if sends.PayloadLeftOut && send.standIn == nil {
+ 				standIn := standInEnvelope(send.envelope())
+ 				send.standIn = &standIn
+ 			}

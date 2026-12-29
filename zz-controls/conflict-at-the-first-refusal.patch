@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/role_route_reply.go
++++ b/packages/envoy/internal/dispatch/api/role_route_reply.go
+@@ -113,7 +113,7 @@
+ 	route := "role:" + role
+ 	holder, err := s.deps.RoleHolders.Holder(r.Context(), role)
+ 	switch {
+-	case err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive:
++	case err == nil && holder.SessionID == actor.ID && holder.State == "never":
+ 		if reply(&roleHolderReply{route: route, named: true, epoch: holder.Epoch}) == "" {
+ 			return
+ 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/message_delivery.go
++++ b/packages/envoy/internal/dispatch/api/message_delivery.go
+@@ -628,7 +628,7 @@
+ 		select
+ 			$1, next.attempt, $2, $3, nullif($5::bigint, 0), 'pending', now(), $4,
+ 			(select connected_only from message_deliveries where message_id = $1 order by attempt limit 1),
+-			case when ended.attempt is not null then coalesce((
++			case when true then coalesce((case when true then next.attempt end), (
+ 				select min(attempt) from message_deliveries where message_id = $1 and delivery = $2 and attempt > ended.attempt
+ 			), next.attempt) end
+ 		from next, ended

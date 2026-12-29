@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go
+@@ -976,7 +976,7 @@
+ 	case held == nil && attemptIsFor(deref(attempt.SessionID), actor.ID):
+ 		epoch = storedEpoch
+ 	}
+-	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
++	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, 0*epoch); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}

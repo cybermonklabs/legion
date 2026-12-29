@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -139,6 +139,9 @@
+ 	case rolesend.Settled:
+ 		return nil
+ 	case rolesend.Ended:
++		if answer.Outcome == rolesend.EndedByEnvoy {
++			return errNoRunningController
++		}
+ 		return roleSendEnded{answer: answer}
+ 	}
+ 	switch {
+--- a/packages/envoy/internal/dispatch/outbox/role_send_number.go
++++ b/packages/envoy/internal/dispatch/outbox/role_send_number.go
+@@ -48,7 +48,7 @@
+ 		return false, false
+ 	}
+ 	answered := f.service.answered.Load()
+-	if answered == nil || answered.Outcome != rolesend.Refused {
++	if answered == nil || answered.Outcome != rolesend.Refused && answered.Outcome != rolesend.EndedByEnvoy {
+ 		return false, false
+ 	}
+ 	_, final := endedForGood(err)

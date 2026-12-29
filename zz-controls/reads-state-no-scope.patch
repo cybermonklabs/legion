@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/envoy/role_holders.go
++++ b/packages/envoy/internal/dispatch/envoy/role_holders.go
+@@ -146,7 +146,7 @@
+ 	var none T
+ 	asking, cancel := r.clock.WithTimeout(ctx, CallWindow)
+ 	defer cancel()
+-	answer, err := ask(asking, r.caller.stated, request)
++	answer, err := ask(asking, "", request)
+ 	if err != nil {
+ 		if words, refused := envoybus.ServerRefusal(err); refused || errors.Is(err, envoybus.ErrRefused) {
+ 			r.fault(roleRightRefused, cmp.Or(words, err.Error()))

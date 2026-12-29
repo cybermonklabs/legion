@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -304,7 +304,7 @@
+ 			continue
+ 		}
+ 		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
+-		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.number
++		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
+ 		switch {
+ 		case forward.skip != "":
+ 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

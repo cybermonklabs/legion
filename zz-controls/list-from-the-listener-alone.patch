@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_route_status.go
++++ b/packages/envoy/internal/dispatch/api/issue_route_status.go
+@@ -317,7 +317,7 @@
+ 	case err != nil:
+ 		return routeRoster{reason: model.RouteReasonUnreachable, err: err}
+ 	}
+-	if s.deps.RoleHolders != nil {
++	if false {
+ 		held, err := s.deps.RoleHolders.Holders(ctx)
+ 		if err != nil {
+ 			return routeRoster{reason: model.RouteReasonUnreachable, err: err}

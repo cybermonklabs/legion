@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/rolefence/rolefence.go
++++ b/packages/envoy/internal/dispatch/rolefence/rolefence.go
+@@ -28,7 +28,7 @@
+ 	var stored uint64
+ 	err = tx.QueryRow(ctx, `
+ 		insert into role_epochs (role, holder_epoch) values ($1, $2)
+-		on conflict (md5(role)) do update set holder_epoch = excluded.holder_epoch, raised_at = excluded.raised_at
++		on conflict (role) do update set holder_epoch = excluded.holder_epoch, raised_at = excluded.raised_at
+ 		where excluded.holder_epoch >= role_epochs.holder_epoch
+ 		returning holder_epoch
+ 	`, claim.Key, epoch).Scan(&stored)
+--- a/packages/envoy/internal/dispatch/store/migrations/20261229120000_role_epochs.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261229120000_role_epochs.up.sql
+@@ -25,7 +25,7 @@
+     raised_at timestamptz not null default now()
+ );
+ 
+-create unique index role_epochs_key on role_epochs (md5(role));
++create unique index role_epochs_key on role_epochs (role);
+ 
+ alter table comment_deliveries add column holder_epoch bigint;
+ 

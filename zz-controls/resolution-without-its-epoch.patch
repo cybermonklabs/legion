@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+@@ -334,7 +334,7 @@
+ 		`,
+ 			    delivery = $4,
+ 			    session_id = coalesce(session_id, $5),
+-			    holder_epoch = case when session_id is null and $5::text is not null then nullif($8::bigint, 0) else holder_epoch end,
++			    holder_epoch = case when session_id is null and $5::text is not null then nullif($8::bigint, $8::bigint) else holder_epoch end,
+ 			    resolve_error = $6`,
+ 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
+ 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
