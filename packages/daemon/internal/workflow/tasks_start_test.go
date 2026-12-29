@@ -484,7 +484,14 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 			firstStep(t, pool, engine, root.Key)
 
 			assertOutboxKinds(t, pool, []string{"dispatch_status", "notice", "supervise"})
-			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+			if len(tc.tasks) == 2 {
+				assertTask(t, tasks, "b", record.TaskWaiting, record.TaskPlace{})
+			}
+			if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 || starts[0].PlanTask != "a" {
+				t.Fatalf("the gate queued implementer starts %+v, want only the ready task a", starts)
+			}
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
 			}

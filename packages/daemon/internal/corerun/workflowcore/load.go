@@ -352,6 +352,16 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	if t.Wait == workflow.WaitJoin && l.task.Place.Kind == record.PlaceStep {
+		if err := tx.QueryRow(ctx, `select exists (
+			select from task_workflow_imports i where i.issue = $1 and i.generation = $2
+			  and i.legacy->'tasks' @> jsonb_build_array(jsonb_build_object(
+			    'task', $3::text, 'generation', $2::bigint, 'state', 'running', 'running_kind', 'step',
+			    'position', $4::bigint, 'step_wait', 'join', 'join_attempt', $5::bigint))
+		)`, issue.Key, issue.Generation, t.ID, t.At, t.JoinAttempt).Scan(&t.JoinInTaskImport); err != nil {
+			return workflow.Task{}, fmt.Errorf("read the staged join of task %s of %s: %w", t.ID, issue.Key, err)
+		}
+	}
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)

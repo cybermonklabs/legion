@@ -3,12 +3,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +20,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -60,6 +66,7 @@ const lateCompletionAnswered = "api: handoff completion answered"
 const lateReply = "Standing by for the daemon's next task: the legion tool has answered."
 
 const (
+	lateImplementerEntry  = "take up the implementing work the release before left"
 	lateImplementerRepeat = "report the implementing completion again"
 	lateTesterRepeat      = "report the testing completion again"
 )
@@ -88,14 +95,24 @@ type lateCompletionLive struct {
 	spareOverlays                   []string
 	workspace, testerCommit         string
 	run                             fixturegit.Runner
-	implementerCall, testerCall     *paneCall
+	implementerCall                 *paneCall
+	testerCall, testerReportCall    *paneCall
+	taskClient                      *dispatch.HTTPClient
+	retained, testerRetained        retainedLaunch
 	implementRecord, testRecord     handoffRecord
+	implementReceipt, testReceipt   report.Receipt
+	legacyCompletions               *lateCompletionRequests
 	implementerRepeat, testerRepeat lateAnswer
 }
 
 type lateAnswer struct {
 	result toolResult
 	lines  []loggedRecord
+}
+
+type lateCompletionRequests struct {
+	posts atomic.Int64
+	keys  sync.Map // a synthetic pane's claim token to its in-memory registration
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -155,11 +172,14 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 }
 
 func (r *lateCompletionLive) proveLateCompletions() {
-	r.step("step1-the-implementer-pane-completes-implementing-through-the-real-tool-at-its-pushed-head", r.implementerCompletes)
+	r.step("step1-the-implementer-whose-retained-launch-the-upgrade-imported-completes-implementing-through-the-real-tool-at-its-pushed-head", r.implementerCompletes)
 	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
-	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
-	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
-	r.step("step5-each-repeat-is-answered-already-recorded-in-one-request", r.eachAnswerIsTheBranchs)
+	if r.twoTreeInputs == nil {
+		r.step("step3-the-testers-completion-is-refused-while-no-imported-launch-serves-its-claim", r.unimportedClaimIsRefused)
+	}
+	r.step("step4-the-tester-the-task-engine-launched-completes-testing-through-the-real-tool-naming-its-own-test-report", r.testerCompletes)
+	r.step("step5-the-finished-tester-calls-handoff-complete-again-and-writes-no-second-report", r.finishedTesterRepeats)
+	r.step("step6-each-answer-is-the-branchs-head-in-one-request", r.eachAnswerIsTheBranchs)
 }
 
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
@@ -199,6 +219,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProofOn(t, testnats.InProcessURL(t))
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
+	}
+	if inputs == nil {
+		st, dsn := storeOfTheReleaseBefore(t)
+		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
 	proof.cfg.Project = "LC" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
@@ -292,8 +316,12 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	if inputs == nil {
+		r.rt.daemonURL = r.observeLegacyCompletions(r.cfg.DaemonURL)
+	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
+		token = r.drivenToken(token)
 		if pane := r.panes[token]; pane != nil && pane.harness == runtime.BackendClaude {
 			return nil
 		}
@@ -305,7 +333,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		r.rt.claude = claude
 		r.rt.claimEnvironment = func(token claim.Token) []string {
-			return claudeEnvironments[token]
+			return claudeEnvironments[r.drivenToken(token)]
 		}
 	}
 	if inputs == nil {
@@ -316,12 +344,19 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
-		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
-			"report": r.report("implement")}, true)
-	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
-			"report": r.report("test")}, true)
+	implementerMarker := "Phase: implementing."
+	if inputs == nil {
+		implementerMarker = lateImplementerEntry
+	}
+	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm(implementerMarker, r.implementation(), true)
+	testerMarker := handoffReportMarker
+	if inputs != nil {
+		testerMarker = "Phase: testing."
+	}
+	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker, r.testing(), true)
+	if inputs == nil {
+		r.testerReportCall = r.testerCall.then(r.testing(), true)
+	}
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
@@ -447,88 +482,297 @@ func (r *lateCompletionLive) seed() {
 		r.key, phase.Implementing, r.number, r.head)
 }
 
+const lateImplementSummary = "Implemented the change at the head the implement report names, pushed to the branch."
+
+const lateTestSummary = "Tested the head the test report names: it passes."
+
+var lateRefusedRepeatCodes = []string{"HANDOFF_ALREADY_RECORDED", "HANDOFF_NOT_CURRENT_PHASE"}
+
+func (r *lateCompletionLive) implementation() map[string]any {
+	return map[string]any{"op": "handoff_complete", "summary": lateImplementSummary, "report": r.report("implement")}
+}
+
+func (r *lateCompletionLive) implementFacts() report.Facts {
+	return report.Facts{Summary: lateImplementSummary, Commit: r.head, Body: r.report("implement")}
+}
+
+func (r *lateCompletionLive) testFacts() report.Facts {
+	return report.Facts{Summary: lateTestSummary, Verdict: "pass", Commit: r.head, Body: r.report("test")}
+}
+
+func (r *lateCompletionLive) testing() map[string]any {
+	return map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass", "report": r.report("test")}
+}
+
+func (r *lateCompletionLive) observeLegacyCompletions(daemonURL string) string {
+	t := r.t
+	t.Helper()
+	target, err := url.Parse(daemonURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := &lateCompletionRequests{}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path != "/legion/v1/claims/register" || response.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			return err
+		}
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		var registered claim.RegisterResponse
+		if err := json.Unmarshal(body, &registered); err != nil {
+			return err
+		}
+		if registered.Issue == r.key && (registered.Role == claim.RoleTester || registered.Role == claim.RoleImplementer) {
+			observed.keys.Store(registered.ClaimToken, registered)
+		}
+		return nil
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == "/legion/v1/handoff/complete" {
+			observed.posts.Add(1)
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	r.legacyCompletions = observed
+	return server.URL
+}
+
+func (r *lateCompletionLive) requireLegacyRefusal(worker api.OperatorClaim, facts report.Facts, codes ...string) {
+	t := r.t
+	t.Helper()
+	value, known := r.legacyCompletions.keys.Load(worker.Token)
+	if !known {
+		t.Fatalf("the test rig captured no registration for %s", worker.Token)
+	}
+	registered := value.(claim.RegisterResponse)
+	if registered.Generation != worker.Generation || registered.Secret == "" {
+		t.Fatalf("the captured registration does not serve %s at generation %d", worker.Token, worker.Generation)
+	}
+	status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
+		SessionID: worker.Session, Secret: registered.Secret, Tree: worker.Tree, Issue: worker.Issue,
+	}, false)
+	var grant api.GrantResponse
+	if status != http.StatusOK || json.Unmarshal(body, &grant) != nil || grant.GrantID == "" {
+		t.Fatalf("mint a grant for the fixture claim %s: status %d", worker.Token, status)
+	}
+	mark := time.Now()
+	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: grant.GrantID, Summary: facts.Summary, Commit: facts.Commit, Report: facts.Body, Verdict: facts.Verdict,
+	}, false)
+	var failure api.Failure
+	if err := json.Unmarshal(body, &failure); err != nil || status != http.StatusConflict || !slices.Contains(codes, failure.Code) {
+		t.Fatalf("the mapped completion of %s answered %d %s: %s (decode %v), want 409 %v",
+			worker.Token, status, failure.Code, failure.Error, err, codes)
+	}
+	r.await("the daemon's answer to the mapped completion", 30*time.Second, func() bool {
+		return len(r.answersSince(mark, worker.Token)) > 0
+	})
+	lines := r.answersSince(mark, worker.Token)
+	if len(lines) != 1 || lines[0].Attrs["status"] != float64(http.StatusConflict) ||
+		lines[0].Attrs["code"] != failure.Code || lines[0].Attrs["commit"] != facts.Commit {
+		t.Fatalf("the mapped completion of %s logged %+v, want one answer for %s with commit %s", worker.Token, lines, failure.Code, facts.Commit)
+	}
+	r.note("daemon: %s", answeredLine(lines[0]))
+}
+
+func (r *lateCompletionLive) unimportedClaimIsRefused() {
+	t := r.t
+	tester := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
+	before := r.legacyCompletions.posts.Load()
+	r.testerCall.release()
+	result := r.testerCall.awaitResult(t, 2*time.Minute)
+	posts := r.legacyCompletions.posts.Load() - before
+	if !result.isError || !strings.Contains(result.text, "names no completionPhase for this claim") || posts != 0 {
+		t.Fatalf("the tester's tool answered %q and sent %d completion requests, want a phase refusal before any request", result.text, posts)
+	}
+	r.note("the tester's real tool refused the unknown phase before posting a completion")
+	r.requireLegacyRefusal(tester, r.testFacts(), "HANDOFF_NO_RUN")
+	if kept := r.keptReports(); kept != 1 {
+		t.Fatalf("the refused completion of %s left %d staged reports, want only the implementer's", r.key, kept)
+	}
+	r.note("read back: the refusal wrote no report of %s, which is still in %s", r.key, r.issue(r.key).Phase)
+}
+
 func (r *lateCompletionLive) implementerCompletes() {
 	t := r.t
 	implementer := r.token(claim.RoleImplementer)
-	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
+	call := r.implementerCall
+	if r.twoTreeInputs == nil {
+		r.deliverTheEntrysWork(implementer)
+		r.turnReaches(implementer, call, 35*time.Second)
+	}
+	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
+	if r.twoTreeInputs == nil {
+		r.retained = r.retainedLaunchOf(held)
+	}
 	mark := time.Now()
-	r.implementerCall.release()
-	result := r.implementerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.implementerCall), result.isError, result.text)
+	call.release()
+	result := call.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
 	line := r.settledAnswer("the implementer's completion", mark, implementer)
 	r.note("daemon: %s", answeredLine(line))
 	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["commit"] != r.head {
 		t.Fatalf("the implementer's completion of implementing was answered %v %v at commit %v, and its tool answered %q; want 200 at its pushed head %s",
 			line.Attrs["status"], line.Attrs["code"], line.Attrs["commit"], result.text, r.head)
 	}
-	r.implementRecord = r.recorded(held.Session, "implement", line)
-	got := r.waitPhase(phase.Testing)
-	r.note("read back: %s is in %s; the implementer's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleImplementer))
+	if r.twoTreeInputs != nil {
+		r.implementRecord = r.recorded(held.Session, "implement", line)
+		legacy := r.waitPhase(phase.Testing)
+		r.note("read back: %s is in %s; the implementer's phases row holds record %s", r.key, legacy.Phase, heldRecord(legacy, claim.RoleImplementer))
+		return
+	}
+	r.implementReceipt = r.awaitReport("the implementer's report", r.retained, r.implementFacts())
+	tester := r.stepWorker(claim.RoleTester, 45*time.Second)
+	r.note("read back: the engine started the tester's step of %s as claim %s; Dispatch holds the implement report as receipt %s of the imported launch",
+		r.key, tester, r.implementReceipt.ID)
 }
 
 func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
 	r.testerCommit = r.commitAsTester()
+	stood := r.issue(r.key).Phase
+	var before int64
+	if r.legacyCompletions != nil {
+		before = r.legacyCompletions.posts.Load()
+	}
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
 	lines := r.answersAfterTurn(mark, implementer)
+	if r.legacyCompletions != nil {
+		posts := r.legacyCompletions.posts.Load() - before
+		if !result.isError || !strings.Contains(result.text, "is not on legion/") ||
+			!strings.Contains(result.text, r.testerCommit) || posts != 0 || len(lines) != 0 {
+			t.Fatalf("the finished implementer's tool answered %q and sent %d completion requests, want refusal of the unpublished tester commit before any request", result.text, posts)
+		}
+		r.requireLegacyRefusal(r.claim(implementer), r.implementFacts(), lateRefusedRepeatCodes...)
+	}
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
 	}
 	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
-	if after := r.issue(r.key); after.Phase != phase.Testing {
-		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
+	want := phase.Testing
+	if r.twoTreeInputs == nil {
+		want = stood
 	}
-	r.oneRecord("implement", r.implementRecord)
-	r.note("read back: %s is still in %s", r.key, phase.Testing)
+	if after := r.issue(r.key); after.Phase != want {
+		t.Fatalf("%s is in %s after the finished implementer's repeat, want %s: a completion of work the issue left behind moves nothing", r.key, after.Phase, want)
+	}
+	if r.twoTreeInputs != nil {
+		r.oneRecord("implement", r.implementRecord)
+	} else {
+		r.sameReport("the implementer's", r.retained, r.implementReceipt)
+	}
+	r.note("read back: %s still stands in %s", r.key, want)
 	r.implementerRepeat = lateAnswer{result: result, lines: lines}
 }
 
 func (r *lateCompletionLive) testerCompletes() {
 	t := r.t
-	tester := r.token(claim.RoleTester)
 	held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-	mark := time.Now()
-	r.testerCall.release()
-	result := r.testerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
-	line := r.settledAnswer("the tester's completion", mark, tester)
-	r.note("daemon: %s", answeredLine(line))
-	if result.isError || line.Attrs["status"] != float64(http.StatusOK) {
-		t.Fatalf("the tester's completion of testing was answered %v %v, and its tool answered %q; want 200",
-			line.Attrs["status"], line.Attrs["code"], result.text)
+	tester := r.workerToken(claim.RoleTester)
+	if r.twoTreeInputs != nil {
+		r.legacyTesterCompletes(held)
+		return
 	}
-	r.testRecord = r.recorded(held.Session, "test", line)
-	got := r.waitPhase(phase.Reviewing)
-	r.note("read back: %s is in %s; the tester's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleTester))
+	call := r.testerReportCall
+	r.note("the pane's turn went on to its second legion call: %q", call.awaitReached(t, 2*time.Minute))
+	binding := handoffTaskReport(t, call)
+	if binding == nil {
+		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, call.task)
+	}
+	mark := time.Now()
+	call.release()
+	result := call.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
+	if result.isError {
+		t.Fatalf("the tester's completion of testing on launch %d of attempt %s answered %q; want the receipt Dispatch wrote",
+			binding.Launch, binding.Run, result.text)
+	}
+	r.testerRetained = retainedLaunch{attempt: binding.Run, launch: uint64(binding.Launch), session: held.Session}
+	r.testReceipt = r.awaitReport("the tester's report", r.testerRetained, r.testFacts())
+	for _, line := range r.answersSince(mark, tester) {
+		r.note("daemon: %s", answeredLine(line))
+	}
+	reviewer := r.stepWorker(claim.RoleReviewer, 45*time.Second)
+	r.note("read back: the engine started the reviewer's step of %s as claim %s; its tester reported the task the engine gave it, which Dispatch recorded as %s",
+		r.key, reviewer, r.testReceipt.ID)
 }
 
 func (r *lateCompletionLive) finishedTesterRepeats() {
-	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat,
-		map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")})
-	line := r.settledAnswer("the finished tester's repeat", mark, r.token(claim.RoleTester))
-	r.note("daemon: %s", answeredLine(line))
-	r.note("read back: the daemon answered the tester's claim once in that turn")
-	r.oneRecord("test", r.testRecord)
-	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
+	t := r.t
+	stood := r.issue(r.key).Phase
+	repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
+		"report": r.report("test")}
+	if call := r.testerReportCall; call != nil {
+		if identity := call.input["task_report"]; identity != nil {
+			repeat["task_report"] = identity
+		}
+	}
+	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat, repeat)
+	tester := r.workerToken(claim.RoleTester)
+	var lines []loggedRecord
+	if r.twoTreeInputs != nil {
+		lines = []loggedRecord{r.settledAnswer("the finished tester's repeat", mark, r.token(claim.RoleTester))}
+	} else {
+		lines = r.answersAfterTurn(mark, tester)
+		var replayed report.Receipt
+		if err := json.Unmarshal([]byte(result.text), &replayed); result.isError || err != nil ||
+			replayed.ID != r.testReceipt.ID ||
+			!replayed.ForLaunch(r.testReceipt.Issue, r.testReceipt.Run, r.testReceipt.Launch, r.testReceipt.Session) ||
+			!replayed.Facts.SameAs(r.testReceipt.Facts) {
+			t.Fatalf("the tester's native replay answered %q (%v), want the saved receipt %s and its original facts", result.text, err, r.testReceipt.ID)
+		}
+	}
+	for _, line := range lines {
+		r.note("daemon: %s", answeredLine(line))
+	}
+	r.note("read back: requests the daemon answered for the tester's claim in that turn: %d", len(lines))
+	if r.twoTreeInputs != nil {
+		r.oneRecord("test", r.testRecord)
+	} else {
+		r.sameReport("the tester's", r.testerRetained, r.testReceipt)
+	}
+	want := phase.Reviewing
+	if r.twoTreeInputs == nil {
+		want = stood
+	}
+	if after := r.issue(r.key); after.Phase != want {
+		t.Fatalf("%s is in %s after the finished tester's repeat, want %s: a report its launch already wrote moves nothing", r.key, after.Phase, want)
+	}
+	r.testerRepeat = lateAnswer{result: result, lines: lines}
 }
 
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
-	if problem := answeredAsTaken("the finished implementer's repeat", r.implementerRepeat, r.head); problem != "" {
-		wrong = append(wrong, problem)
-	}
-	if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
-		wrong = append(wrong, problem)
+	if r.twoTreeInputs != nil {
+		if problem := answeredAsTaken("the finished implementer's repeat", r.implementerRepeat, r.head); problem != "" {
+			wrong = append(wrong, problem)
+		}
+		if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
+			wrong = append(wrong, problem)
+		}
 	}
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
-	r.note("the finished implementer's repeat: 409 HANDOFF_ALREADY_RECORDED at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
-		r.head, r.testerCommit, r.implementRecord.Version)
-	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, in one request, no record written beside test version %d", r.testRecord.Version)
+	if r.twoTreeInputs != nil {
+		r.note("the finished implementer's repeat: %v at its head %s, not the tester's commit %s its workspace stands on, in one request, record %s unchanged",
+			r.implementerRepeat.lines[0].Attrs["code"], r.head, r.testerCommit, r.implementRecord.ID)
+		r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED at %s in one request, record %s unchanged", r.head, r.testRecord.ID)
+		return
+	}
+	r.note("the tester's completion through the route the legacy claims use: 409 HANDOFF_NO_RUN at its head %s, no report written", r.head)
+	r.note("the finished implementer's tool left its receipt %s unchanged after refusing the tester's unpublished commit %s",
+		r.implementReceipt.ID, r.testerCommit)
+	r.note("the native tester's replay returned its original receipt %s without another report", r.testReceipt.ID)
 }
 
 func answeredAsTaken(what string, answer lateAnswer, head string) string {
@@ -593,10 +837,38 @@ func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 	return got
 }
 
+func (r *lateCompletionLive) stepWorker(role claim.Role, bound time.Duration) claim.Token {
+	r.t.Helper()
+	var found claim.Token
+	r.await(fmt.Sprintf("the engine to start the %s's step of %s", role, r.key), bound, func() bool {
+		found = r.workerToken(role)
+		return found != r.token(role)
+	})
+	return found
+}
+
+func (r *lateCompletionLive) drivenToken(token claim.Token) claim.Token {
+	if _, agent, ok := token.Cut(); ok && strings.HasPrefix(string(agent), "task-") {
+		return r.token(claim.RoleTester)
+	}
+	return token
+}
+
+func (r *lateCompletionLive) workerToken(role claim.Role) claim.Token {
+	own := r.token(role)
+	for _, c := range r.d.claims() {
+		if c.Role == role && c.Issue == r.key && c.Token != own {
+			return c.Token
+		}
+	}
+	return own
+}
+
 func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *paneCall) api.OperatorClaim {
 	r.t.Helper()
 	token := r.token(role)
 	r.await("the daemon to start the "+string(role), 2*time.Minute, func() bool {
+		token = r.workerToken(role)
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
 	})
 	expectedContract := api.DaemonAPIVersion()
@@ -611,7 +883,7 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	}
 	task := call.awaitReached(r.t, paneReady)
 	held := r.claim(token)
-	if r.panes[token].harness == runtime.BackendClaude {
+	if r.panes[r.drivenToken(token)].harness == runtime.BackendClaude {
 		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
 		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
 			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
@@ -621,7 +893,7 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		}
 		r.note("%s registered the Claude Code session %s, transcript %s", token, held.Session, held.SessionFile)
 	}
-	r.assertPaneBackend(role)
+	r.assertPaneBackend(role, token)
 	r.note("%s is %s in session %s, plugin contract %d, process %s", token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 	r.note("the %s's pane is in the turn its %s task began, held at the stand-in: %q", role, p, task)
 	return held
@@ -630,12 +902,12 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, input map[string]any) (toolResult, time.Time) {
 	t := r.t
 	t.Helper()
-	token := r.token(role)
+	token := r.workerToken(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
 		held := r.claim(token)
 		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
-	call := r.panes[token].arm(marker, input, false)
+	call := r.panes[r.drivenToken(token)].arm(marker, input, false)
 	task := lateRepeatTask(marker)
 	mark := time.Now()
 	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
@@ -649,7 +921,9 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 func (r *lateCompletionLive) commitAsTester() string {
 	t := r.t
 	t.Helper()
-	r.testerCall.awaitReached(t, paneReady)
+	if r.twoTreeInputs != nil {
+		r.testerCall.awaitReached(t, paneReady)
+	}
 	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
 	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")
 	commit := r.workspaceJJ("log", "-r", "@-", "--no-graph", "-T", "commit_id")
@@ -785,7 +1059,8 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 
 type completionStandin struct {
 	*modelStandin
-	harness runtime.Backend
+	harness            runtime.Backend
+	terminalResultTurn func(*paneCall, toolResult, []requestBlock) []requestBlock
 
 	mu          sync.Mutex
 	armed, made []*paneCall
@@ -795,6 +1070,7 @@ type completionStandin struct {
 type paneCall struct {
 	pane    *completionStandin
 	marker  string
+	matches func(string) bool
 	input   map[string]any
 	id      string
 	tool    string
@@ -942,6 +1218,11 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 			s.makeCall(w, req, next)
 			return
 		}
+		if s.terminalResultTurn != nil {
+			if active := s.terminalResultTurn(call, result, turn); active != nil && s.answerArmedCall(w, req, request, active) {
+				return
+			}
+		}
 		streamAnthropicText(w, s.name, lateReply)
 		return
 	}
@@ -958,16 +1239,23 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.makeCall(w, req, call)
 		return
 	}
-	if call, deferred := s.callFor(request, turn); call != nil {
-		close(call.reached)
-		if deferred != "" {
-			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
-			return
-		}
-		s.makeCall(w, req, call)
-		return
+	if !s.answerArmedCall(w, req, request, turn) {
+		streamAnthropicText(w, s.name, lateReply)
 	}
-	streamAnthropicText(w, s.name, lateReply)
+}
+
+func (s *completionStandin) answerArmedCall(w http.ResponseWriter, req *http.Request, request messagesRequest, turn []requestBlock) bool {
+	call, deferred := s.callFor(request, turn)
+	if call == nil {
+		return false
+	}
+	close(call.reached)
+	if deferred != "" {
+		streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
+	} else {
+		s.makeCall(w, req, call)
+	}
+	return true
 }
 
 func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, call *paneCall) {
@@ -1033,7 +1321,7 @@ func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, call := range s.armed {
-		if !strings.Contains(text, call.marker) {
+		if !strings.Contains(text, call.marker) || call.matches != nil && !call.matches(text) {
 			continue
 		}
 		deferred := ""

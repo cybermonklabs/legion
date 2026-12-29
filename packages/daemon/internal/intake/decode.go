@@ -484,7 +484,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	report.Event,
+	report.Event, report.ReturnEvent,
 	"result.recorded", "result.retracted", "result.superseded",
 	StopReachedEventType,
 })
@@ -590,7 +590,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	switch event.Type {
 	case StopReachedEventType:
 		return decodeStopReached(event)
-	case report.Event:
+	case report.Event, report.ReturnEvent:
 		var wake report.Wake
 		if err := json.Unmarshal(event.Payload, &wake); err != nil {
 			return nil, fmt.Errorf("decode Dispatch report wake: %w", err)
@@ -598,7 +598,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if uuid.Validate(wake.Run) != nil || uuid.Validate(wake.Receipt) != nil {
 			return nil, errors.New("Dispatch report wake requires a run and receipt ID")
 		}
-		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
+		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt, Returned: event.Type == report.ReturnEvent}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`

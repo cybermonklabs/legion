@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -169,6 +170,8 @@ func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) r
 	holder := w.workers[worker]
 	req := holder.request
 	req.WaitingOn, req.WakeAt = reason, deadline.Format(time.RFC3339Nano)
+	wakeOn := w.signalOf(worker)
+	req.WakeOn = &wakeOn
 	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait", req, false)
 	var response api.WaitResponse
 	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Wait == nil {
@@ -180,10 +183,14 @@ func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) r
 		wait.WaitingOn != reason || !wait.WakeAt.Equal(deadline) {
 		t.Fatalf("wait declaration = %+v, want %s's exact launch and deadline %s", wait, worker, deadline)
 	}
+	if wait.WakeOn == nil || *wait.WakeOn != wakeOn {
+		t.Fatalf("wait signal = %+v, want %+v", wait.WakeOn, wakeOn)
+	}
 	standing := w.read(wait.ID)
 	if !standing.Current || standing.EndedAt != nil || standing.Session != req.SessionID || standing.Task != wait.Task ||
 		standing.Attempt != wait.TaskAttempt || standing.Launch != wait.TaskLaunch || standing.WaitingOn != reason ||
-		!standing.WakeAt.Equal(deadline) || !standing.DeclaredAt.Equal(wait.DeclaredAt) {
+		!standing.WakeAt.Equal(deadline) || !standing.DeclaredAt.Equal(wait.DeclaredAt) ||
+		standing.WakeOn == nil || *standing.WakeOn != wakeOn {
 		t.Fatalf("Dispatch's wait = %+v, want its current declaration %+v for %s", standing, wait, req.SessionID)
 	}
 	var timers int
@@ -201,12 +208,21 @@ func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) r
 	return standing
 }
 
+func (w *acceptedTaskWaits) signalOf(worker string) report.TaskWaitSignal {
+	return report.TaskWaitSignal{Topic: "notifications.dispatch.issue." + w.issue + "." + worker + ".changed"}
+}
+
 func (w *acceptedTaskWaits) news(worker, id string, want bool) {
+	w.newsWithSignal(worker, id, &api.WaitNewsSignal{TaskWaitSignal: w.signalOf(worker), IssuedAt: time.Now().UnixMilli()}, want)
+}
+
+func (w *acceptedTaskWaits) newsWithSignal(worker, id string, signal *api.WaitNewsSignal, want bool) {
 	t := w.t
 	t.Helper()
 	req := w.workers[worker].request
 	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{
 		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: id,
+		DeliveryKey: "event-" + id, Signal: signal,
 	}, false)
 	var response api.WaitNewsResponse
 	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Ended != want {
@@ -232,7 +248,7 @@ func (w *acceptedTaskWaits) read(id string) report.TaskWait {
 
 func (w *acceptedTaskWaits) standing(wait report.TaskWait) {
 	w.t.Helper()
-	if got := w.read(wait.ID); got != wait {
+	if got := w.read(wait.ID); !reflect.DeepEqual(got, wait) {
 		w.t.Fatalf("wait changed from %+v to %+v", wait, got)
 	}
 }
@@ -316,6 +332,14 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	news := w.declare("news", "the result that will be brought to the session", now.Add(12*time.Second))
 	timer := w.declare("timer", "the result due earlier", now.Add(5*time.Second))
+	w.newsWithSignal("news", news.ID, nil, false)
+	w.newsWithSignal("news", news.ID, &api.WaitNewsSignal{
+		TaskWaitSignal: w.signalOf("timer"), IssuedAt: time.Now().UnixMilli(),
+	}, false)
+	w.newsWithSignal("news", news.ID, &api.WaitNewsSignal{
+		TaskWaitSignal: w.signalOf("news"), IssuedAt: news.DeclaredAt.UnixMilli() - 1,
+	}, false)
+	w.standing(news)
 	for _, id := range []string{news.ID[:8], news.ID + "/other", "news/for-a"} {
 		w.news("news", id, false)
 		w.standing(news)

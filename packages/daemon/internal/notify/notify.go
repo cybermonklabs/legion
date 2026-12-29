@@ -496,6 +496,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -507,6 +508,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
+		ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo
@@ -543,6 +545,16 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
+	}
+	if m.ConnectedOnly {
+		var sent listenerwire.SendResponse
+		if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&sent); err != nil {
+			return fmt.Errorf("read the listener's send confirmation to %s: %w", m.Target, err)
+		}
+		if sent.Recipient != m.Target || sent.State != "connected" {
+			return fmt.Errorf("the listener did not confirm a connected receiver for %s", m.Target)
+		}
+		return nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
 	return nil

@@ -141,22 +141,23 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID           string
-	Line         []LineStep
-	At           int64
-	State        TaskState
-	Pass         int64
-	OwnersRetro  bool
-	Needs        []string
-	PassedHead   string
-	JoinedHead   string
-	JoinedInputs []Input
-	JoinAttempt  int64
-	Wait         string
-	JoinBlocked  bool
-	JoinUnqueued bool
-	PullState    string
-	PullHead     string
+	ID               string
+	Line             []LineStep
+	At               int64
+	State            TaskState
+	Pass             int64
+	OwnersRetro      bool
+	Needs            []string
+	PassedHead       string
+	JoinedHead       string
+	JoinedInputs     []Input
+	JoinAttempt      int64
+	Wait             string
+	JoinBlocked      bool
+	JoinUnqueued     bool
+	JoinInTaskImport bool
+	PullState        string
+	PullHead         string
 
 	AgentHeldByChildren bool
 

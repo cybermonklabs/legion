@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -127,14 +128,14 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	if c.launched != "" {
 		launchedClaim = launch(c.launched)
 	}
-	failed, reads := false, 0
+	revision, reads := int64(1), 0
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if !cutoverSnapshot(req, issue) {
 			return false
 		}
 		mu.Lock()
 		reads++
-		snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed)
+		snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, revision)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -167,16 +168,17 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 		return messages
 	}
-	seq := int64(10)
 	publishFailure := func() busEvent {
-		seq++
-		event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+		mu.Lock()
+		revision++
+		event := r.event(issue, "check.state_changed", revision, busSession, map[string]any{
 			"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": c.result[0],
 			"reason": c.result[1], "ci_case": c.result[2], "checks": []string{reloadFailureCheck}, "roles": []string{},
 			"pull_requests": []int{reloadFailurePull},
 		})
 		r.store(event)
-		r.publish(event)
+		mu.Unlock()
+		r.handled(r.publish(event))
 		return event
 	}
 	reloadAfter := func(what string, from int) {
@@ -199,10 +201,7 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
-	mu.Lock()
-	failed = true
-	from := reads
-	mu.Unlock()
+	from := readsNow()
 	event := publishFailure()
 	reloadAfter("the daemon to reload the workflow after check.state_changed", from)
 	if c.recipient == "" {
@@ -298,14 +297,14 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	}
 	recordOutboxWrites(t, r.st.Pool())
 	var mu sync.Mutex
-	failed := map[string]bool{}
+	revisions := map[string]int64{}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		for _, issue := range issues {
 			if !cutoverSnapshot(req, issue) {
 				continue
 			}
 			mu.Lock()
-			snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed[issue])
+			snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, cmp.Or(revisions[issue], 1))
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -339,11 +338,8 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
 	var want []string
-	seq := int64(10)
 	for _, issue := range issues {
-		mu.Lock()
-		failed[issue] = true
-		mu.Unlock()
+		var events []busEvent
 		for i, repo := range append([]string{liveRepo}, c.alsoRepos...) {
 			state, reason, ciCase := "no", "fail", "failure"
 			if i > 0 && c.alsoPassed {
@@ -351,14 +347,19 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 			} else {
 				want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
 			}
-			seq++
-			event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+			event := r.event(issue, "check.state_changed", int64(i+2), busSession, map[string]any{
 				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
 				"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
 				"pull_requests": []int{reloadFailurePull + i},
 			})
 			r.store(event)
-			r.publish(event)
+			events = append(events, event)
+		}
+		mu.Lock()
+		revisions[issue] = events[len(events)-1].Seq
+		mu.Unlock()
+		for _, event := range events {
+			r.handled(r.publish(event))
 		}
 	}
 	slices.Sort(want)
@@ -383,10 +384,11 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	}
 }
 
-func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bool) map[string]any {
-	revision, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
+func reloadFailureSnapshot(project, issue string, c reloadFailureCase, revision int64) map[string]any {
+	state, reason, ciCase, head := "unknown", "ci", "", reloadFailureHead
+	failed := revision > 1
 	if failed {
-		revision, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
+		state, reason, ciCase = c.result[0], c.result[1], c.result[2]
 	}
 	if c.elsewhere {
 		head = reloadFailureOtherHead
@@ -449,7 +451,7 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	task := dispatch.WorkflowTask{ID: "work", Role: "implementer", Repository: liveRepo, PullRequest: reloadFailurePull}
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
 	snapshot := dispatch.WorkflowSnapshot{
-		Issue: custodyTestIssue, Open: true, Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task}},
+		Issue: custodyTestIssue, Open: true, Labeled: true, Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task}},
 		Tasks:        []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role}},
 		PullRequests: []dispatch.WorkflowPull{pull},
 		Checks: []dispatch.WorkflowCheckSet{{Repository: pull.Repository, Head: pull.Head, Current: true, Serial: 1,
@@ -465,17 +467,24 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		}
 		return messages
 	}
-	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
-		t.Fatal(err)
+	apply := func() {
+		t.Helper()
+		facts, _, _ := taskGraphInputs(snapshot, taskIssueFacts{admitted: true}, "", w.clockNow())
+		for _, action := range taskgraph.Decide(facts) {
+			if action.Kind == taskgraph.NotifyCI {
+				if err := w.applyTaskCINotice(ctx, snapshot, action); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
+	apply()
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("the skipped check queued %q, want no notices", got)
 	}
 	snapshot.Checks[0].Serial = 2
 	snapshot.Checks[0].Checks[0] = dispatch.WorkflowCheck{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 2}
-	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
-		t.Fatal(err)
-	}
+	apply()
 	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, pull.Repository, pull.Number, pull.Head)
 	if got := notices(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
 		t.Fatalf("the failed check queued %q, want a notice beginning %q", got, want)

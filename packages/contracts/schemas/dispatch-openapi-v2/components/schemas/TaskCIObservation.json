@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "failure": {
+      "$ref": "#/components/schemas/TaskCIRetry"
+    },
+    "round": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "attempt",
+    "failure"
+  ],
+  "type": "object"
+}

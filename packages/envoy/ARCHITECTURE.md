@@ -219,6 +219,10 @@ The three share one module, which pins their dependency versions, and one image;
   The registration floor survives deletion of the last cross-issue need.
   The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
 
+- Standalone handoff writes and reads parse the same Markdown fields with the display reader.
+  A write that would render an ask block returns `DECISION_BLOCK_IN_BODY` before appending a handoff or event.
+  Fenced examples render as code. Historical handoffs still read back with their original text.
+
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
   An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.

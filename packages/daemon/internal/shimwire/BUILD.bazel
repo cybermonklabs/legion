@@ -4,6 +4,7 @@ go_library(
     name = "shimwire",
     srcs = [
         "agentpreload.go",
+        "answer_error.go",
         "chunks.go",
         "dedupe.go",
         "env.go",
@@ -11,7 +12,6 @@ go_library(
         "reader.go",
         "shimargv.go",
         "totals.go",
-        "workspace_answer.go",
         "writer.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shimwire",
@@ -28,6 +28,7 @@ go_test(
     srcs = [
         "adopt_test.go",
         "agentpreload_test.go",
+        "answer_error_test.go",
         "chunks_test.go",
         "dedupe_test.go",
         "frames_test.go",
@@ -35,8 +36,6 @@ go_test(
         "leak_check_test.go",
         "reader_test.go",
         "totals_test.go",
-        "workspace_answer_test.go",
-        "workspace_work_test.go",
         "writer_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shimwire/shimwire_test.tsv",

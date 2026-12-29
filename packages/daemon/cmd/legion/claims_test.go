@@ -197,7 +197,7 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold, _ ...supervise.PodReplacementActivity) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
 	c, found := s.rows[token]

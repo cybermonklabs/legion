@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "launches": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectTaskReleaseLaunch"
+      },
+      "type": "array"
+    },
+    "operation": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "team_run",
+    "attempt",
+    "release_id",
+    "launches"
+  ],
+  "type": "object"
+}

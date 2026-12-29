@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -338,6 +340,40 @@ func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch
 	return errors.Join(failures...)
 }
 
+func (w *workflowRuntime) endClosedOutsideTaskGrant(ctx context.Context, issue string, attempt dispatch.WorkflowAttempt) error {
+	launches, err := w.endTaskGrant(ctx, issue, attempt.TaskKey, attempt.TeamRun)
+	if err != nil {
+		return err
+	}
+	for _, launch := range launches {
+		if launch.Attempt != attempt.ID || launch.BindingID == "" || !outsideTaskNeverStarted(launch) ||
+			!slices.ContainsFunc(attempt.Launches, func(confirmed dispatch.WorkflowLaunch) bool {
+				return confirmed.Number == launch.Launch && confirmed.BindingID == launch.BindingID &&
+					confirmed.Session == "" && confirmed.ScopeEndedAt == nil
+			}) {
+			continue
+		}
+		saved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil {
+			return err
+		}
+		if saved.BindingID != launch.BindingID || saved.ScopeEnd == nil || saved.ScopeEnd.Kind != report.TaskScopeNotStarted {
+			return fmt.Errorf("closed outside task %s/%s lacks exact never-started evidence for launch %s/%d",
+				issue, attempt.TaskKey, launch.Attempt, launch.Launch)
+		}
+		client, ok := w.dispatch.(dispatch.TaskLaunchExecutionClient)
+		if !ok {
+			return errors.New("Dispatch client cannot write task launch execution")
+		}
+		if err := client.PutTaskLaunchExecution(ctx, issue, launch.Attempt, launch.Launch, report.LaunchExecution{
+			TeamRun: launch.TeamRun, BindingID: launch.BindingID, ScopeEnd: saved.ScopeEnd,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
@@ -347,8 +383,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return nil
 	}
 	if slot.ClosedAt != nil {
-		_, err := w.endTaskGrant(ctx, source.Issue, slot.Key, attempt.TeamRun)
-		return err
+		return w.endClosedOutsideTaskGrant(ctx, source.Issue, attempt)
 	}
 	local, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
 	if err != nil || local.Tree == "" {
@@ -367,16 +402,23 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		Admitted: local.Admitted && holdsOwnPlan(team, w.dispatchProject, attempt.TeamRun),
 		Selected: true,
 		TeamRun:  attempt.TeamRun,
-		Slots: []taskgraph.Slot{{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
-		}},
+		Slots:    []taskgraph.Slot{taskSchedulingSlot(slot, definition, false)},
 	}
+	facts.Slots[0].LaunchOnly = true
+	facts.Slots[0].LaunchReady = attempt.Report == nil && (slot.LaunchReady || unselectedPlan)
+	setSchedulingAttempts(&facts, source)
+	setReturnFacts(&facts, source)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
+		case taskgraph.Retry:
+			return w.applyTaskRetry(ctx, source, slot, action)
+		case taskgraph.NotifyCI:
+			if err := w.notifyTaskCI(ctx, source, action.Attempt); err != nil {
+				return err
+			}
 		case taskgraph.Launch:
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {

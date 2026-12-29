@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "dependencies_stand": {
+      "type": "boolean"
+    },
+    "failed_when_closed": {
+      "type": "boolean"
+    },
+    "generated": {
+      "$ref": "#/components/schemas/GeneratedTaskFacts"
+    },
+    "held_dependency_match": {
+      "type": "boolean"
+    },
+    "input_graph_complete": {
+      "type": "boolean"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskInputFacts"
+      },
+      "type": "array"
+    },
+    "launch_approval_held": {
+      "type": "boolean"
+    },
+    "next_change": {
+      "type": "boolean"
+    },
+    "prior_change_owed": {
+      "type": "boolean"
+    },
+    "released_attempt": {
+      "type": "string"
+    },
+    "result_attempt": {
+      "type": "string"
+    },
+    "take_approval_held": {
+      "type": "boolean"
+    },
+    "testing_inputs_moved": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "dependencies_stand",
+    "held_dependency_match",
+    "input_graph_complete",
+    "inputs"
+  ],
+  "type": "object"
+}

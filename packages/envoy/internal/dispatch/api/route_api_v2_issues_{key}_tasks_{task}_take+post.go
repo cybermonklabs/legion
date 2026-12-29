@@ -11,11 +11,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/take", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
-		Description: "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
+		Description: "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. To retry an attempt, name the exact attempt and report evidence, and send the request ID as its Idempotency-Key. An exact retry request replays its original answer.",
 		Handler:     s.takeTask, Resource: "take", Kind: kindSingleton, Key: "{task}",
-		Body:         requestBody{Kind: bodyJSON, Type: report.TaskTake{}},
-		Shape:        routeShape{Status: http.StatusOK, Response: report.TaskGrant{}},
-		NoRequestKey: true, NoCommand: "program-only:task-workflow",
+		Body:   requestBody{Kind: bodyJSON, Type: report.TaskTake{}},
+		Shape:  routeShape{Status: http.StatusOK, Response: report.TaskGrant{}},
+		Replay: replayRecovered(s, s.replayTaskRetry), NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal, taskNeedsFleetBehindRefusal},
 	}

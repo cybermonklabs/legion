@@ -1,0 +1,77 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "waits.*.taskAttempt",
+        "waits.*.taskLaunch",
+        "waits.*.wakeOn",
+        "waits.*.wakeOn.run_attempt",
+        "waits.*.wakeOn.run_id",
+        "waits.*.wakeOn.sha",
+        "waits.*.wakeOn.topic"
+      ]
+    },
+    {
+      "answer": "owed",
+      "addKeyPaths": [
+        "wait.taskAttempt",
+        "wait.taskLaunch",
+        "wait.wakeOn",
+        "wait.wakeOn.run_attempt",
+        "wait.wakeOn.run_id",
+        "wait.wakeOn.sha",
+        "wait.wakeOn.topic"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.waits.*.taskAttempt",
+        "issues.*.waits.*.taskLaunch",
+        "issues.*.waits.*.wakeOn",
+        "issues.*.waits.*.wakeOn.run_attempt",
+        "issues.*.waits.*.wakeOn.run_id",
+        "issues.*.waits.*.wakeOn.sha",
+        "issues.*.waits.*.wakeOn.topic"
+      ]
+    },
+    {
+      "answer": "wait",
+      "addKeyPaths": [
+        "wait.taskAttempt",
+        "wait.taskLaunch",
+        "wait.wakeOn",
+        "wait.wakeOn.run_attempt",
+        "wait.wakeOn.run_id",
+        "wait.wakeOn.sha",
+        "wait.wakeOn.topic"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/wait",
+      "addFieldPaths": [
+        "wakeOn",
+        "wakeOn.run_attempt",
+        "wakeOn.run_id",
+        "wakeOn.sha",
+        "wakeOn.topic"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/claims/wait-news",
+      "addFieldPaths": [
+        "signal",
+        "signal.issuedAt",
+        "signal.run_attempt",
+        "signal.run_id",
+        "signal.sha",
+        "signal.topic"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

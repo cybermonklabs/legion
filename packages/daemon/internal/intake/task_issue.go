@@ -630,7 +630,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 			if event.ID <= 0 || event.IssueKey != issue || event.Seq <= after {
 				return TaskReopenRecovery{}, fmt.Errorf("Dispatch returned an invalid event while reading %s after revision %d", issue, after)
 			}
-			if recovered.CloseRevision > 0 && event.Seq != after+1 {
+			if recovered.CloseRevision > 0 && !taskIssueSequenceCovered(page, after, event.Seq) {
 				return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 			}
 			after = event.Seq
@@ -703,12 +703,14 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				}
 			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
+		next, ok := advanceTaskIssuePage(page, start, after, through)
+		if !ok {
 			if recovered.CloseRevision == 0 {
 				break
 			}
 			return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 		}
+		after = next
 	}
 	if recovered.CloseRevision == 0 {
 		return TaskReopenRecovery{}, fmt.Errorf("%s: %w", issue, errVerifiedTaskCloseUnavailable)
@@ -766,8 +768,11 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 			if err := json.Unmarshal(raw, &event); err != nil {
 				return TaskCloseObservation{}, err
 			}
-			if event.ID <= 0 || event.IssueKey != result.Key || event.Seq != after+1 {
+			if event.ID <= 0 || event.IssueKey != result.Key || !taskIssueSequenceCovered(page, after, event.Seq) {
 				return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", result.Key, after+1)
+			}
+			if event.Seq > through {
+				break
 			}
 			after = event.Seq
 			if event.Type == "result.retracted" {
@@ -781,9 +786,11 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 				}
 			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
+		next, ok := advanceTaskIssuePage(page, start, after, through)
+		if !ok {
 			return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", result.Key, after+1)
 		}
+		after = next
 	}
 	return TaskCloseObservation{}, nil
 }
@@ -867,19 +874,42 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 			if err := json.Unmarshal(raw, &event); err != nil {
 				return err
 			}
-			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
+			if event.ID <= 0 || event.IssueKey != issue || !taskIssueSequenceCovered(page, after, event.Seq) {
 				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			if event.Seq > through {
+				break
 			}
 			after = event.Seq
 			if err := observe(event); err != nil {
 				return err
 			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
+		next, ok := advanceTaskIssuePage(page, start, after, through)
+		if !ok {
 			return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 		}
+		after = next
 	}
 	return nil
+}
+
+func taskIssueSequenceCovered(page dispatch.EventPage, after, seq int64) bool {
+	if page.CoveredThrough != nil {
+		return seq > after && seq <= *page.CoveredThrough
+	}
+	return seq == after+1
+}
+
+func advanceTaskIssuePage(page dispatch.EventPage, start, after, through int64) (int64, bool) {
+	if after == through {
+		return after, true
+	}
+	if page.CoveredThrough != nil {
+		next := min(*page.CoveredThrough, through)
+		return next, next >= after && next > start
+	}
+	return after, page.More && page.Last == after && after > start
 }
 
 // TaskCloseObservation is a stored close or check result in one issue's closed period.
@@ -908,8 +938,11 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 			if event.ID <= 0 || event.IssueKey != issue {
 				return nil, fmt.Errorf("Dispatch returned event %d of %s while reading the closed period of %s", event.ID, event.IssueKey, issue)
 			}
-			if event.Seq != after+1 {
+			if !taskIssueSequenceCovered(page, after, event.Seq) {
 				return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			if event.Seq > through {
+				break
 			}
 			after = event.Seq
 			switch event.Type {
@@ -951,9 +984,11 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 				}
 			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
+		next, ok := advanceTaskIssuePage(page, start, after, through)
+		if !ok {
 			return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 		}
+		after = next
 	}
 	return facts, nil
 }
@@ -1030,6 +1065,10 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
+	}
+	// Report notifications need their exact stored receipt read by the intake handler.
+	if hint.Kind == report.Event || hint.Kind == report.ReturnEvent {
+		return false
 	}
 	complete := func(err error) {
 		if ctx.Err() != nil {

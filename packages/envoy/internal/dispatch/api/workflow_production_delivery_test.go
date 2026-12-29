@@ -40,6 +40,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 			rig.holdSettlementRepository(t)
+			rig.serveTaskPullIdentity(settlementRepo, joiner)
 			const projectRole = "tester"
 			decodeBody[model.PlanRecord](t, wantStatus(t, "register the plan with production verification",
 				f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
@@ -59,9 +60,12 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			}
 			implementer := f.worker(t, "session-production-input")
 			input := f.take(t, "input", f.team)
+			repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 			f.reportFor(t, input, f.confirm(t, input, f.team, implementer), implementer, report.Facts{
 				Summary: "Work published", Body: "{}", Commit: taskWorkflowHead,
-				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+				PullRequest: &report.ResultPullRequest{
+					Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID, PullID: pullID,
+				},
 			})
 
 			// GitHub's facts: the input lands on main, at its own merge or at a commit that is the

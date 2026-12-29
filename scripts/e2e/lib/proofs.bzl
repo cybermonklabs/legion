@@ -46,7 +46,11 @@ _ENVOY_COMMANDS = {
 }
 
 _DAEMON_PROOF_ENVOY = {
-    "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
+    "left-issue-reads.sh": [
+        "LEGION_TEST_BUILD_DISPATCH",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
+        "LEGION_TEST_BUILD_LISTENER",
+    ],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 

@@ -30,6 +30,15 @@ func (b *operatorParkBoard) IssueRow(_ context.Context, key string) (dispatch.Is
 	return b.issue, nil
 }
 
+func (b *operatorParkBoard) ListChildren(_ context.Context, key string) ([]dispatch.IssueSummary, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if key != b.issue.Key {
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: key + " is not on the board"}
+	}
+	return nil, nil
+}
+
 func (b *operatorParkBoard) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -98,6 +98,7 @@ type QueuedSupervise struct {
 
 type RoleClaim struct {
 	State                 supervise.ClaimState
+	Over                  bool
 	Launch                uint64
 	Tree                  string
 	Session               string
@@ -132,6 +133,11 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 
 func (c *RoleClaim) ProjectReleased() bool {
 	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
+}
+
+func (c *RoleClaim) HoldsReleaseStoppedArchitect(tree, session string) bool {
+	return c.ProjectReleased() && !c.Over && !c.StopHolds() && c.Tree == tree &&
+		c.Role == claim.RoleArchitect && session != "" && c.Session == session
 }
 
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {

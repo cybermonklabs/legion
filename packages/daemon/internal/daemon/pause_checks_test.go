@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,8 +113,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		if launched := r.rt.launches()[launchesBefore:]; len(launched) != 0 {
 			return fmt.Sprintf("%d launches since the pause (%+v), want none: the pause holds every start", len(launched), launched)
 		}
-		if deleted, read := r.rt.podReads(); len(deleted) != 0 || len(read) != 0 {
-			return fmt.Sprintf("the runtime deleted the pods of %v and read the workspaces of %v while the project is paused, want none", deleted, read)
+		if deleted := r.rt.deletedPods(); len(deleted) != 0 {
+			return fmt.Sprintf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 		}
 		state := r.state()
 		if slices.Contains(state.Admission.Active, Z) || r.count(`select count(*) from slots where issue = $1`, Z) != 0 {
@@ -727,14 +726,12 @@ func TestPauseKeepsThePods(t *testing.T) {
 	r.applyFact("dispatch", "close-3", intake.DispatchIssue{Key: closed, Seq: 2, Type: "task", Status: "backlog", Title: closed,
 		Rank: "U", HandedOver: true, ResolvedRepo: liveRepo})
 	testwait.Eventually(t, "the close of "+closed+" to delete its pod", func() bool {
-		deleted, _ := r.rt.podReads()
-		return slices.Contains(deleted, closed)
+		return slices.Contains(r.rt.deletedPods(), closed)
 	})
 
 	kept := func() string {
-		if deleted, read := r.rt.podReads(); !slices.Equal(deleted, []string{closed}) || len(read) != 0 {
-			return fmt.Sprintf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want only %s's deletion",
-				deleted, read, closed)
+		if deleted := r.rt.deletedPods(); !slices.Equal(deleted, []string{closed}) {
+			return fmt.Sprintf("while the project is paused the runtime deleted %v, want only %s's pod deleted", deleted, closed)
 		}
 		if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
 			return fmt.Sprintf("%d releases declined while the project is paused, want none", declined)
@@ -819,12 +816,6 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	})
 	if fault := oneReplacement(); fault != "" {
 		t.Fatal(fault)
-	}
-	calls := r.rt.Calls()
-	read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue })
-	replaced := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "ReplaceIssuePod" && call.Issue == issue })
-	if read < 0 || read > replaced {
-		t.Fatalf("the round's first read of the disk is call %d and its replacement call %d, want the read first", read, replaced)
 	}
 }
 

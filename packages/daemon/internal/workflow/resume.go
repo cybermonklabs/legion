@@ -30,6 +30,12 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.resumeReleaseStoppedRetros(ctx, tx, owners.issues); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.resumeReleaseStoppedAcceptingOwners(ctx, tx, owners); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 

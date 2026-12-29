@@ -10,6 +10,7 @@ import (
 )
 
 // ReadTaskImportPreparedBasis reads the live legacy plan and its branch inputs after recovery migrations.
+// The retained_tasks view predates the legacy_join_evidence column.
 func ReadTaskImportPreparedBasis(ctx context.Context, pool TxPool, issue string, generation int64) (json.RawMessage, error) {
 	return ReadOnly(ctx, pool, "read the durable basis of legacy branch preparation", func(ctx context.Context, tx pgx.Tx) (json.RawMessage, error) {
 		return readTaskImportPreparedBasis(ctx, tx, issue, generation, false)
@@ -25,7 +26,7 @@ func readTaskImportPreparedBasis(ctx context.Context, tx pgx.Tx, issue string, g
 		select tree, generation, repo, github_repo, default_branch from issues
 		where key = $1 and generation = $2%s
 	), task as materialized (
-		select t.* from retained_tasks t where t.issue = $1 and t.generation = $2 order by t.task%s
+		select t.*, (t.progress).* from plan_tasks t where t.issue = $1 and t.generation = $2 order by t.task%s
 	), step as materialized (
 		select s.* from retained_roles s where s.issue = $1 and s.generation = $2 order by s.task, s.position%s
 	), run as materialized (

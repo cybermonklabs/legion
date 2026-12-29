@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "release_id": {
+      "type": "string"
+    },
+    "restored_attempt": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "task",
+    "release_id",
+    "restored_attempt"
+  ],
+  "type": "object"
+}

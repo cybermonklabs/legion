@@ -338,6 +338,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",

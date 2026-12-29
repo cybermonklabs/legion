@@ -2477,9 +2477,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						waits.stop(line[at : at+1])
 						continue
 					}
-					if kind != signals.PassTick {
-						pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
-					}
+					pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
 					stopped = true
@@ -3464,7 +3462,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 			continue
 		}
 		run := read.runs[held.token]
-		if !agentMissing(run.Claim) {
+		failedAdmission := held.issue.Phase == phase.Admitted && record.InWorkflow(held.issue) &&
+			!held.issue.AwaitingPerson() && run.Claim != nil && run.Claim.State == supervise.StateFailed &&
+			!run.Claim.StopHolds() && workflow.ActingStop(run, held.root) == 0
+		if !agentMissing(run.Claim) && !failedAdmission {
 			continue
 		}
 		entry := read.architects[held.issue.Key]

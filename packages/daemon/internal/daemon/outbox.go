@@ -1006,6 +1006,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
+		if value.IssueCheck {
+			return r.issueCheckWaitDue(ctx, row, value)
+		}
 		if value.DeclarationEvent != 0 {
 			return r.personWaitDue(ctx, row.Issue, value)
 		}
@@ -2446,9 +2449,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
-	if hook := r.release.runningHook(); hook != nil && payload.Round == projectReleaseRound(hook.id) {
-		return r.publishReleaseAsk(ctx, row, payload, *hook, token, topic, fields)
-	}
 	machine, found := r.supervisor.Machine(token)
 	view, err := r.heldClaim(ctx, nil, token)
 	if err != nil {
@@ -2484,33 +2484,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
-	}
-	return nil
-}
-
-func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
-	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	now := r.now
-	if asks.clockNow != nil {
-		now = asks.clockNow
-	}
-	waits := now().Before(asks.bound)
-	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
-	if waits {
-		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
-	}
-	answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue), noHolder, fields...)
-	switch {
-	case err != nil:
-		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
-	case answer == roleUnread:
-		return nil
-	case answer == roleReached:
-		asks.reached(token)
-		r.log.Info("outbox update ask published to the role topic", fields...)
-	case waits:
-		return wait.Errorf("the ask of round %s for %s waits for a session to hold its %s's topic, until the release's bound %s",
-			payload.Round, row.Issue, payload.Role, asks.bound.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -2966,10 +2939,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
-	issue, err := r.issue(ctx, row.Issue)
+	savedIssue, err := r.recordedIssue(ctx, row.Issue)
 	if err != nil {
 		return err
 	}
+	if savedIssue == nil {
+		if payload.AcceptingResume.Session != "" {
+			return nil
+		}
+		return fmt.Errorf("workflow issue %s is not recorded", row.Issue)
+	}
+	issue := *savedIssue
 	var check *record.ProductionCheck
 	var whyLookEnded string
 	if payload.Op == "start" && payload.CheckLook > 0 {
@@ -3012,7 +2992,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if release != nil {
 		defer release()
 	}
+	releaseRetro := payload.Op == "start" && payload.RuleResume && payload.RetroRun > 0 &&
+		payload.AcceptingResume.Session == "" && payload.Phase == "" && payload.Task == "" && !payload.News && payload.Awaiting == nil && payload.WakeKind == ""
+	var keptRetro supervise.StartRetro
+	if resume := payload.AcceptingResume; resume.Session != "" {
+		if payload.Op != "start" || !payload.RuleResume || payload.Role != claim.RoleArchitect || !found {
+			return nil
+		}
+		held := machine.View()
+		if held.Stopping || !held.ProjectReleased() || held.Over || held.StopHolds() ||
+			held.Issue != issue.Key || held.Tree != payload.Tree || held.Role != payload.Role || held.Session != resume.Session {
+			return nil
+		}
+		if holds, err := r.acceptingReleaseStartHolds(ctx, row.Issue, token, payload); err != nil || !holds {
+			return err
+		}
+	}
 	switch {
+	case payload.AcceptingResume.Session != "":
 	case check != nil:
 		if found && !check.IsReportRole(machine.Published().Role) {
 			return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
@@ -3042,6 +3039,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if checkerWakeEnded(payload, machine.Claim().State) {
 			return r.finishCheckerWake(row, issue.Key, token, "claim failed")
+		}
+	case releaseRetro:
+		if !found {
+			return nil
+		}
+		held := machine.Claim()
+		if held.Pending == nil {
+			return nil
+		}
+		keptRetro = supervise.StartRetro{Run: held.Pending.RetroRun, PlanTask: held.Pending.PlanTask, DeliveryID: held.Pending.ID}
+		if holds, err := r.releaseStoppedRetroHolds(ctx, payload, held, keptRetro); err != nil || !holds {
+			return err
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -3202,6 +3211,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
+		if releaseRetro {
+			if holds, err := r.releaseStoppedRetroHolds(ctx, payload, machine.Claim(), keptRetro); err != nil || !holds {
+				return err
+			}
+		}
 		if err := r.stopElsewhere(ctx, issue); err != nil {
 			return err
 		}
@@ -3220,11 +3234,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if found {
 			held = machine.Claim()
 		}
-		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)
-		if err != nil {
-			return err
+		var agent stepplan.AgentID
+		if payload.AcceptingResume.Session == "" {
+			agent, err = r.startAgent(ctx, issue.Key, token, payload.Agent, held)
+			if err != nil {
+				return err
+			}
 		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask,
+			AcceptingResume: payload.AcceptingResume}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -3301,7 +3319,28 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+		if releaseRetro {
+			if held.Session != "" {
+				if err := r.provisionWorkspace(ctx, issue); err != nil {
+					return err
+				}
+			}
+			if holds, err := r.releaseStoppedRetroHolds(ctx, payload, machine.Claim(), keptRetro); err != nil || !holds {
+				return err
+			}
+			work.Retro = keptRetro
+			started, err := machine.StartedByReleaseStoppedRetro(ctx, row.ID, keptRetro, func(ctx context.Context, token claim.Token) (int64, error) {
+				return store.MarkReleaseStoppedRetroStart(ctx, r.pool, token, row.ID, func(ctx context.Context, tx pgx.Tx, stored supervise.Claim) (bool, error) {
+					if stored.Issue != row.Issue || stored.Tree != payload.Tree || !keptRetro.Matches(stored.Pending) {
+						return false, nil
+					}
+					return r.releaseStoppedRetroHoldsIn(ctx, tx, payload, stored)
+				})
+			})
+			if err != nil || !started {
+				return err
+			}
+		} else if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3331,7 +3370,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
-			if current.Session != "" {
+			if current.Session != "" && !releaseRetro {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
 				}
@@ -4637,6 +4676,24 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 		return nil, "", why, nil
 	}
 	return check, worker, "", nil
+}
+
+func (r *outbox) releaseStoppedRetroHolds(ctx context.Context, start record.SuperviseRequest, held supervise.Claim, kept supervise.StartRetro) (bool, error) {
+	if !held.ProjectReleased() || held.Tree != start.Tree || !kept.Matches(held.Pending) {
+		return false, nil
+	}
+	return store.ReadOnly(ctx, r.pool, "read the kept retrospective of the release-stopped claim", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.releaseStoppedRetroHoldsIn(ctx, tx, start, held)
+	})
+}
+
+func (r *outbox) releaseStoppedRetroHoldsIn(ctx context.Context, tx pgx.Tx, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
+	issue, err := r.records.Issue(ctx, tx, held.Issue)
+	if err != nil || issue == nil || issue.Tree != held.Tree {
+		return false, err
+	}
+	retro, err := workflow.ReleaseStoppedRetro(ctx, tx, r.records, *issue, held.Token, held.Pending)
+	return retro != nil && retro.Generation == start.RetroRun && retro.Task == start.PlanTask, err
 }
 
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {

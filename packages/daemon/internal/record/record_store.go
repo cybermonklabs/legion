@@ -19,9 +19,12 @@ type Store interface {
 	EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error
 	EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error
 	OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*FlowRun, error)
+	FlowRunAt(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time) (*FlowRun, error)
 	ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, at time.Time) error
 	FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time, otherRepo string) (legacy, observedInRun bool, err error)
-	DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time, otherRepo string) (bool, error)
+	FlowMergeHasOtherProvider(ctx context.Context, tx pgx.Tx, project string, pr, observation PullRequest) (bool, error)
+	FlowPullCredited(ctx context.Context, tx pgx.Tx, issue Issue, pr PullRequest, otherRepos ...string) (bool, error)
+	DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, recordedAt time.Time, mergeAt *time.Time, otherRepos ...string) (bool, error)
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
@@ -588,6 +591,8 @@ type Store interface {
 	SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReservation, error)
 	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error)
 	ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
+	AdmissionReservationMaySend(ctx context.Context, tx pgx.Tx, reservation SlotReservation) (bool, error)
+	RefuseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
 	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error

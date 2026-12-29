@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "claim": {
+      "type": "string"
+    },
+    "generation": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "merge": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "waiting_on": {
+      "type": "string"
+    },
+    "wake_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "claim",
+    "generation",
+    "waiting_on",
+    "wake_at"
+  ],
+  "type": "object"
+}

@@ -263,7 +263,12 @@ export async function runCodexPhaseLifecycle(deps: {
       const result = await daemon.waitNews(request, {
         signal: AbortSignal.any([stopping.signal, signal]),
       })
-      if (!result.updateAsk) await retireCodexWait(phaseSource, request.waitId)
+      const taskWait =
+        request.signal !== undefined ||
+        (currentEntry.waitId === request.waitId && currentEntry.taskWait === true)
+      if (!result.updateAsk && (!taskWait || result.ended)) {
+        await retireCodexWait(phaseSource, request.waitId)
+      }
       return result
     },
     wakeChanged: () => undefined,
@@ -274,10 +279,17 @@ export async function runCodexPhaseLifecycle(deps: {
   })
   reminder.restore(initialEntry)
 
-  const observeWait = (id: string, wakeAt: string): void => {
-    if (id === observedWaitId) return
+  let observedViewId: string | undefined
+  const observeWait = ({ id, wakeAt, view }: CodexWaitDeclaration): void => {
+    if (id === null || (id === observedWaitId && (view === undefined || id === observedViewId)))
+      return
     observedWaitId = id
-    reminder.waitDeclared(id, { wakeAt, keepPendingNews: true })
+    observedViewId = view?.id
+    reminder.waitDeclared(id, {
+      wakeAt,
+      keepPendingNews: true,
+      ...(view === undefined ? {} : { view }),
+    })
     saveEntry(currentEntry)
   }
 
@@ -285,14 +297,21 @@ export async function runCodexPhaseLifecycle(deps: {
     declaration: CodexWaitDeclaration,
     heldWait: LegionOwed["wait"],
   ): Promise<boolean> {
+    const expected = declaration.wakeOn
+    const actual = heldWait?.wakeOn
     if (
       heldWait?.wakeAt === undefined ||
       heldWait.waitingOn !== declaration.waitingOn ||
       Date.parse(heldWait.wakeAt) !== Date.parse(declaration.wakeAt) ||
+      (expected !== undefined &&
+        (expected?.topic !== actual?.topic ||
+          expected?.run_id !== actual?.run_id ||
+          expected?.run_attempt !== actual?.run_attempt ||
+          expected?.sha !== actual?.sha)) ||
       (await hasCompetingCodexWait(phaseSource, declaration, heldWait.id))
     )
       return false
-    await confirmCodexWait(phaseSource, declaration.sequence, heldWait.id, heldWait.wakeAt, true)
+    await confirmCodexWait(phaseSource, declaration.sequence, heldWait, heldWait.wakeAt, true)
     return true
   }
 
@@ -310,8 +329,7 @@ export async function runCodexPhaseLifecycle(deps: {
     }
     const current = await readCodexPhaseNews(phaseSource, false)
     if (declaration.id !== null) {
-      if (current.wait?.sequence === target.sequence)
-        observeWait(declaration.id, declaration.wakeAt)
+      if (current.wait?.sequence === target.sequence) observeWait(declaration)
       return declaration.id
     }
     const { claimToken, sessionID: sessionId, secret } = claim
@@ -324,7 +342,7 @@ export async function runCodexPhaseLifecycle(deps: {
     const confirmed = await readCodexWait(phaseSource, target.sequence)
     if (confirmed?.id == null) return undefined
     const latest = await readCodexPhaseNews(phaseSource, false)
-    if (latest.wait?.sequence === target.sequence) observeWait(confirmed.id, confirmed.wakeAt)
+    if (latest.wait?.sequence === target.sequence) observeWait(confirmed)
     return confirmed.id
   }
 
@@ -347,7 +365,7 @@ export async function runCodexPhaseLifecycle(deps: {
     } = {},
   ) => {
     const phase = await readCodexPhaseNews(phaseSource, options.declarationsOnly !== true)
-    if (phase.wait?.id != null) observeWait(phase.wait.id, phase.wait.wakeAt)
+    if (phase.wait !== null) observeWait(phase.wait)
     for (const receipt of phase.hooks) {
       const take = await hookTakeState(receipt.inbox, receipt.entry)
       if (take !== "hook" || receipt.messageId === null) continue
@@ -419,7 +437,14 @@ export async function runCodexPhaseLifecycle(deps: {
     if (binding.target.kind === "declaration") {
       await delivery.bindWait({ ...binding, target: { kind: "wait", id: waitId } })
     }
-    await reminder.news(delivery.deliveryKey, { id: waitId ?? undefined }, { deferReport })
+    await reminder.news(
+      delivery.deliveryKey,
+      { id: waitId ?? undefined },
+      {
+        deferReport,
+        ...(delivery.waitSignal === undefined ? {} : { signal: delivery.waitSignal }),
+      },
+    )
     await stateSaved()
     await delivery.remove()
   }

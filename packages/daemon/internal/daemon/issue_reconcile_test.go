@@ -764,17 +764,60 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
+type issueReconcileStopBoard struct {
+	*droppingDispatch
+	dispatch.TaskIssueClient
+}
+
+func (b *issueReconcileStopBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := b.EventsAfter(ctx, key, after)
+	if err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, events)
+}
+
+func (b *issueReconcileStopBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	row, err := b.IssueRow(ctx, key)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	return dispatch.WorkflowSnapshot{Issue: row.Key, Project: row.Project, Revision: row.LastSeq,
+		Status: row.Status, Open: row.Status != record.DoneStatus, Labeled: row.HandedOver}, nil
+}
+
 func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+	useNativeStops := func(t *testing.T, rig *issueReconcileRig) {
+		t.Helper()
+		w := rig.w
+		board := &issueReconcileStopBoard{droppingDispatch: rig.client}
+		w.dispatch = board
+		queue, err := newTaskIssueQueue(w, board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		queue.lifecycleHandlers = w.handlers
+		w.taskIssues = queue
+	}
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
-		delivered.deliver(t, "backlog", delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
+		useNativeStops(t, delivered)
+		event := delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
+		if err := delivered.w.taskIssues.reconcile(t.Context(), nativeLifecycleHint(event.Key, event.Seq)); err != nil {
+			t.Fatalf("reconcile the stored session backlog of %s: %v", event.Key, err)
+		}
+		drainFixtureRank(t, delivered.w.pool, delivered.w.admission, delivered.w.dispatch, delivered.w.handlers...)
 	})
 	if want.DispatchStatus != "backlog" || want.Slot {
 		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it out of the workflow with Dispatch's backlog, as a person's backlog leaves it", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
+	useNativeStops(t, rig)
 	rig.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {

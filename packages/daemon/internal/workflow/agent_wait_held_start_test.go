@@ -24,10 +24,6 @@ import (
 
 const legacyWaitConversionStamp = 20261218200127
 
-const attestationBlockIdentityStamp = 20261222161400
-
-var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true, 20261228153509: true, 20261228153523: true}
-
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -79,13 +75,14 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	conversion := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == legacyWaitConversionStamp
+	})
+	if conversion < 0 {
+		t.Fatalf("the embedded migrations hold no %d", legacyWaitConversionStamp)
+	}
 	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!seedReadColumns[migration.Version] &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
-			continue
-		}
+	for _, migration := range all[:conversion] {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err

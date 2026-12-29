@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -145,8 +146,52 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if err != nil || !runs {
 		return time.Time{}, false, err
 	}
+	if held.Role == claim.RoleArchitect && issue.Phase == phase.Held {
+		var acceptanceHeld bool
+		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			acceptance, stopped, err := workflow.AcceptingReleaseOf(ctx, r.records, tx, issue, held.Token, supervise.AcceptingResume{})
+			acceptanceHeld = stopped
+			if err != nil || acceptance.Task == "" || held.StopHolds() || held.Over || held.Session == "" || held.Tree != issue.Tree {
+				return err
+			}
+			run, err := r.records.RoleRun(ctx, tx, held.Token, issue, held.Role)
+			waits = err == nil && run.Claim != nil && run.Claim.HoldsReleaseStoppedArchitect(issue.Tree, held.Session) && workflow.ActingStop(run, issue) == 0
+			return err
+		})
+		if err != nil || acceptanceHeld {
+			return time.Time{}, waits, err
+		}
+	}
 	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
 	return time.Time{}, err == nil && !left, err
+}
+
+func (r *outbox) acceptingReleaseStartHolds(ctx context.Context, key string, token claim.Token, start record.SuperviseRequest) (bool, error) {
+	return store.ReadOnly(ctx, r.pool, "read the queued architect's retained acceptance", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil || start.Tree != issue.Tree ||
+			start.Generation != issue.GenerationOf("start", claim.RoleArchitect) {
+			return false, err
+		}
+		holds, err := acceptingReleaseHolds(ctx, r.records, tx, *issue, token, start.AcceptingResume, r.gatedSteps)
+		if err != nil || !holds {
+			return false, err
+		}
+		claims, err := r.records.RoleClaims(ctx, tx, []claim.Token{token})
+		return err == nil && claims[token].HoldsReleaseStoppedArchitect(issue.Tree, start.AcceptingResume.Session), err
+	})
+}
+
+func acceptingReleaseHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token,
+	want supervise.AcceptingResume, gates []record.DesignStep) (bool, error) {
+	if want.Session == "" || want.Task == "" || want.PlanGeneration == 0 || want.Position <= 0 {
+		return false, nil
+	}
+	acceptance, _, err := workflow.AcceptingReleaseOf(ctx, records, tx, issue, token, want)
+	if err != nil || acceptance != want {
+		return false, err
+	}
+	return record.TreeRunning(ctx, records, tx, issue, gates)
 }
 
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {

@@ -226,11 +226,12 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification({ content, eventId, dispatchMessageId, take, status }, deliveryKey) {
+    notification({ content, eventId, dispatchMessageId, signal, take, status }, deliveryKey) {
       const item: CodexInboxItem = {
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
+        ...(deliveryKey === undefined || signal === undefined ? {} : { waitSignal: signal }),
         ...(take === undefined ? {} : { take }),
         ...(status === true ? { status } : {}),
       }

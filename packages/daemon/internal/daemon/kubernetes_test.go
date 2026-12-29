@@ -1227,6 +1227,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
 	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	probeBudget, _ := ProbeBudget(cfg)
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration
@@ -1234,7 +1235,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox TerminationGrace", opts.TerminationGrace, cfg.WorkerStopTimeout},
 		{"sandbox BootTimeout", opts.BootTimeout, cfg.WorkerBootTimeout},
 		{"sandbox ProbeInterval", opts.ProbeInterval, cfg.ProbeInterval},
-		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
+		{"sandbox probe budget", probeBudget, max(cfg.SlowCommandTimeout, cfg.WorkerBootTimeout+probeBudgetMargin)},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
 	} {

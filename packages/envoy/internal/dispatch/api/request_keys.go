@@ -633,7 +633,7 @@ func (s *server) prepareKeyedBody(
 		if s.repeatFoundInFlight != nil {
 			s.repeatFoundInFlight()
 		}
-		if expectsContinue(r) && route.replayBeforeClaim == nil {
+		if expectsContinue(r) && route.replayBeforeClaim == nil && !decodedTaskRetry(r) {
 			return r, prepared, true
 		}
 	}
@@ -880,7 +880,7 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyReused
 	case route.resumes:
 		return held.resumedState()
-	case held.recovery != nil && route.replay != nil && (held.status != nil || held.lapsed):
+	case held.recovery != nil && route.replay != nil && (held.status != nil || held.lapsed || held.hasTaskRetryReceipt()):
 		return keyRecovered
 	case held.status != nil:
 		return keyAnswered
@@ -891,6 +891,11 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 	default:
 		return keyAbandoned
 	}
+}
+
+func (held heldRequestKey) hasTaskRetryReceipt() bool {
+	_, _, taskRetry := topLevelMember(held.recovery, "task_retry_issue")
+	return taskRetry
 }
 
 func (held heldRequestKey) resumedState() keyState {
@@ -1145,7 +1150,7 @@ func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
 func (a recoveryReplayAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
-	if expectsContinue(r) {
+	if expectsContinue(r) && !decodedTaskRetry(r) {
 		w.Header().Set(contracts.IdempotencyKeyHeader, prepared.key)
 		s.writeUnjudgedKeyInFlight(w, r, route, prepared.login, prepared.key)
 		return
@@ -1522,7 +1527,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | issueAdmissionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | issueAdmissionRecovery | taskRetryRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1697,10 +1702,11 @@ func (a *keyedAnswer) deliver() {
 // in_progress or closes, the receipt expires with the lifetime, and a repeat is decided afresh.
 func requestKeyExpired(lifetime string) string {
 	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
+		and request_keys.recovery->>'task_retry_issue' is null
 		and not exists (
 			select 1 from issues i
-			where i.key = request_keys.recovery->>'admission_issue'
-			  and i.status = 'in_progress' and i.closed_at is null
+			where i.key = request_keys.recovery->>'admission_issue' and i.status = 'in_progress'
+			  and i.closed_at is null
 		)`
 }
 

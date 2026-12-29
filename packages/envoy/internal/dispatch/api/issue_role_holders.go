@@ -501,6 +501,25 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		changed = append(changed, event)
 	}
+	if writer.actor.Proven && slices.ContainsFunc(storedSession, func(holder issueRoleHolderSetRecord) bool {
+		return holder.Role == "architect" && !slices.ContainsFunc(before.Holders, func(previous issueRoleHolderSetRecord) bool {
+			return previous.Role == holder.Role && previous.Session == holder.Session && previous.daemonProven
+		})
+	}) {
+		notices, err := appendDueTestingNotices(r.Context(), tx, s.deps.Events, issue)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		changed = append(changed, notices...)
+		if _, err := tx.Exec(r.Context(), `
+			select pg_notify('dispatch_check_states_owed', '') where exists (
+				select 1 `+schedulableTestingNotices+` and r.issue_key = $1
+				and r.testing_notice_due_at > statement_timestamp())`, issue); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

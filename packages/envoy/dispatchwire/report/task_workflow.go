@@ -12,6 +12,35 @@ type TaskTake struct {
 	HeldAttempt       string                 `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability        `json:"capability,omitempty"`
 	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	Retry             *TaskRetry             `json:"retry,omitempty"`
+}
+
+// TaskRetry identifies the reported attempt and the evidence for one retry.
+type TaskRetry struct {
+	Attempt          string         `json:"attempt" required:"true"`
+	ExpectedRevision int64          `json:"expected_revision" required:"true" minimum:"1"`
+	Round            string         `json:"round,omitempty"`
+	Reports          []string       `json:"reports,omitempty"`
+	Inputs           []AttemptInput `json:"inputs" required:"true" nullable:"false"`
+	CI               *TaskCIRetry   `json:"ci,omitempty"`
+}
+
+// TaskCIRetry identifies the exact settled check set on the bound pull.
+type TaskCIRetry struct {
+	Repository   string   `json:"repository" required:"true"`
+	Number       int      `json:"number" required:"true" minimum:"1"`
+	RepositoryID int64    `json:"repository_id" required:"true" minimum:"1"`
+	PullID       int64    `json:"pull_id" required:"true" minimum:"1"`
+	Head         string   `json:"head" required:"true"`
+	Serial       int64    `json:"serial" required:"true" minimum:"1"`
+	Checks       []string `json:"checks" required:"true" nullable:"false"`
+}
+
+// TaskCIObservation records the failed checks published for a producer attempt.
+type TaskCIObservation struct {
+	Attempt string      `json:"attempt"`
+	Failure TaskCIRetry `json:"failure"`
+	Round   string      `json:"round,omitempty"`
 }
 
 // TaskCapability is the repository and role that a take names for execution.
@@ -66,7 +95,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt   string `json:"attempt" required:"true"`
 	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch,stopped"`
 	BindingID string `json:"binding_id,omitempty"`
 }
 
@@ -125,12 +154,14 @@ type TaskWorkflow struct {
 	Open                   bool                    `json:"open"`
 	PlanCustody            *TaskSlot               `json:"plan_task"`
 	Tasks                  []TaskSlot              `json:"tasks" nullable:"false"`
+	DormantGenerated       []TaskSlot              `json:"dormant_generated,omitempty"`
 	Attempts               []TaskAttempt           `json:"attempts" nullable:"false"`
 	FailureRounds          []TaskFailureRound      `json:"failure_rounds" nullable:"false"`
 	Checks                 []TaskCheckSet          `json:"checks" nullable:"false"`
 	PullRequests           []TaskPull              `json:"pull_requests" nullable:"false"`
 	Defects                []TaskDefect            `json:"defects" nullable:"false"`
 	CIFailures             []TaskCIFailure         `json:"ci_failures" nullable:"false"`
+	CIObservations         []TaskCIObservation     `json:"ci_observations,omitempty"`
 	OpeningGitHubReference *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 }
 
@@ -173,6 +204,46 @@ type TaskSlot struct {
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`
+	Scheduling             *TaskSchedulingFacts   `json:"scheduling,omitempty"`
+}
+
+// TaskSchedulingFacts records the selected results and input evidence for this slot.
+type TaskSchedulingFacts struct {
+	ResultAttempt       string              `json:"result_attempt,omitempty"`
+	ReleasedAttempt     string              `json:"released_attempt,omitempty"`
+	DependenciesStand   bool                `json:"dependencies_stand"`
+	HeldDependencyMatch bool                `json:"held_dependency_match"`
+	InputGraphComplete  bool                `json:"input_graph_complete"`
+	NextChange          bool                `json:"next_change,omitempty"`
+	PriorChangeOwed     bool                `json:"prior_change_owed,omitempty"`
+	FailedWhenClosed    bool                `json:"failed_when_closed,omitempty"`
+	TestingInputsMoved  bool                `json:"testing_inputs_moved,omitempty"`
+	TakeApprovalHeld    bool                `json:"take_approval_held,omitempty"`
+	LaunchApprovalHeld  bool                `json:"launch_approval_held,omitempty"`
+	Inputs              []TaskInputFacts    `json:"inputs" nullable:"false"`
+	Generated           *GeneratedTaskFacts `json:"generated,omitempty"`
+}
+
+// TaskInputFacts identifies a local result, delegated result, or missing authored input.
+type TaskInputFacts struct {
+	Attempt          string `json:"attempt,omitempty"`
+	Attests          bool   `json:"attests,omitempty"`
+	RequiresDelivery bool   `json:"requires_delivery,omitempty"`
+	WithoutCommit    bool   `json:"without_commit,omitempty"`
+	Delegated        bool   `json:"delegated,omitempty"`
+	DelegatedStands  bool   `json:"delegated_stands,omitempty"`
+	ReviewOwed       bool   `json:"review_owed,omitempty"`
+	Independent      bool   `json:"independent,omitempty"`
+}
+
+// GeneratedTaskFacts records the source and delivery conditions of a generated duty.
+type GeneratedTaskFacts struct {
+	Duty                string   `json:"duty"`
+	Source              string   `json:"source,omitempty"`
+	CurrentPull         bool     `json:"current_pull"`
+	MergeChecksStand    bool     `json:"merge_checks_stand"`
+	JoinedCarryOwed     bool     `json:"joined_carry_owed"`
+	IndependentRequired []string `json:"independent_required,omitempty"`
 }
 
 // TaskChild describes the issue bound to a task, not an arbitrary issue child.
@@ -196,6 +267,9 @@ type AttemptInput struct {
 	Attests bool   `json:"attests"`
 }
 
+// TaskLaunchStopped is the result of a direct stop once Dispatch has the launch's end evidence.
+const TaskLaunchStopped = "stopped"
+
 // AttemptLaunch names one saved launch and its bound worker and placement.
 type AttemptLaunch struct {
 	Number            int64             `json:"number"`
@@ -203,7 +277,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *Placement        `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,stopped"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
@@ -227,35 +301,42 @@ const (
 
 // TaskAttempt carries the saved definition, exact inputs and evidence of one attempt.
 type TaskAttempt struct {
-	ID                string                 `json:"id"`
-	Task              string                 `json:"task"`
-	TaskKey           string                 `json:"task_key"`
-	TeamRun           string                 `json:"team_run,omitempty"`
-	TeamProject       string                 `json:"team_project,omitempty"`
-	TeamIssue         string                 `json:"team_issue,omitempty"`
-	Authority         TaskAuthority          `json:"-"`
-	PlanID            string                 `json:"plan_id,omitempty"`
-	PlanVersion       int                    `json:"plan_version,omitempty"`
-	Definition        AttemptPlanTask        `json:"definition"`
-	RoleType          string                 `json:"role_type,omitempty"`
-	Previous          string                 `json:"previous_attempt,omitempty"`
-	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
-	StartedAt         *time.Time             `json:"started_at,omitempty"`
-	FixCheck          string                 `json:"fix_check,omitempty"`
-	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`
-	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
-	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
-	Report            *Receipt               `json:"report,omitempty"`
-	Decision          TaskDecision           `json:"decision,omitempty"`
-	CheckSerial       int64                  `json:"check_serial,omitempty"`
-	Current           bool                   `json:"current"`
-	PassStands        bool                   `json:"pass_stands"`
-	Delivered         bool                   `json:"delivered"`
-	Independent       []string               `json:"independent_for" nullable:"false"`
-	Findings          []string               `json:"findings" nullable:"false"`
-	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
-	Step              *StepRecord            `json:"step,omitempty"`
+	ID                 string                 `json:"id"`
+	Task               string                 `json:"task"`
+	TaskKey            string                 `json:"task_key"`
+	TeamRun            string                 `json:"team_run,omitempty"`
+	TeamProject        string                 `json:"team_project,omitempty"`
+	TeamIssue          string                 `json:"team_issue,omitempty"`
+	Authority          TaskAuthority          `json:"-"`
+	PlanID             string                 `json:"plan_id,omitempty"`
+	PlanVersion        int                    `json:"plan_version,omitempty"`
+	Definition         AttemptPlanTask        `json:"definition"`
+	RoleType           string                 `json:"role_type,omitempty"`
+	Previous           string                 `json:"previous_attempt,omitempty"`
+	PriorMergeURLs     []string               `json:"prior_merge_urls,omitempty"`
+	CustodyPrevious    *string                `json:"custody_previous,omitempty"`
+	StartedAt          *time.Time             `json:"started_at,omitempty"`
+	FixCheck           string                 `json:"fix_check,omitempty"`
+	Inputs             []AttemptInput         `json:"inputs" nullable:"false"`
+	Launches           []AttemptLaunch        `json:"launches" nullable:"false"`
+	PreparedPlacement  *Placement             `json:"prepared_placement,omitempty"`
+	LegacyReviewID     int64                  `json:"legacy_review_id,omitempty"`
+	Report             *Receipt               `json:"report,omitempty"`
+	Decision           TaskDecision           `json:"decision,omitempty"`
+	CheckSerial        int64                  `json:"check_serial,omitempty"`
+	FailedChecks       []string               `json:"failed_checks,omitempty"`
+	FailedInputs       []string               `json:"failed_inputs" nullable:"true"`
+	Current            bool                   `json:"current"`
+	PassStands         bool                   `json:"pass_stands"`
+	Delivered          bool                   `json:"delivered"`
+	ReviewHeadLeft     bool                   `json:"review_head_left,omitempty"`
+	SlotCancelled      bool                   `json:"slot_cancelled,omitempty"`
+	InputsSuperseded   bool                   `json:"inputs_superseded,omitempty"`
+	ContinuingFailures []string               `json:"continuing_failures,omitempty"`
+	Independent        []string               `json:"independent_for" nullable:"false"`
+	Findings           []string               `json:"findings" nullable:"false"`
+	ReviewChecks       []ReviewCheckReadiness `json:"review_checks,omitempty"`
+	Step               *StepRecord            `json:"step,omitempty"`
 }
 
 // ReviewCheckReadiness is the readiness of the checks at one pull request head that a review covers.
@@ -277,12 +358,21 @@ func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
 
 // TaskFailureRound holds the failed input attempts and the checks that owe a report.
 type TaskFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs" nullable:"false"`
-	Members  []string `json:"members" nullable:"false"`
-	Failed   []string `json:"failed" nullable:"false"`
-	Reports  []string `json:"reports" nullable:"false"`
-	Released []string `json:"released" nullable:"false"`
+	ID         string               `json:"id"`
+	Inputs     []string             `json:"inputs" nullable:"false"`
+	Members    []string             `json:"members" nullable:"false"`
+	Failed     []string             `json:"failed" nullable:"false"`
+	Reports    []string             `json:"reports" nullable:"false"`
+	Released   []string             `json:"released" nullable:"false"`
+	ObservedCI []TaskCIRoundSubject `json:"-"`
+}
+
+// TaskCIRoundSubject binds the frozen group to the attempt and immutable pull revision.
+type TaskCIRoundSubject struct {
+	Attempt      string `json:"attempt"`
+	RepositoryID int64  `json:"repository_id"`
+	PullID       int64  `json:"pull_id"`
+	Head         string `json:"head"`
 }
 
 // TaskCheck describes one applicable check and its recorded evidence cursor.
@@ -311,6 +401,7 @@ type TaskPull struct {
 	PullID          int64            `json:"pull_id,omitempty" minimum:"1"`
 	Head            string           `json:"head"`
 	Merge           string           `json:"merge,omitempty"`
+	MergedAt        *time.Time       `json:"merged_at,omitempty"`
 	State           string           `json:"state"`
 	Base            string           `json:"base"`
 	BaseCommit      string           `json:"base_commit,omitempty"`

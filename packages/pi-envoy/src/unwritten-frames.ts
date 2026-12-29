@@ -1,3 +1,4 @@
+import type { LegionWaitEvent } from "@legion/contracts/legion-api";
 import type {
   DedupeIdentity,
   DeliveryClaim,
@@ -21,6 +22,7 @@ interface UnwrittenCard extends Unwritten {
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
+  readonly waitEvent: LegionWaitEvent | undefined;
   readonly handedAt: number | undefined;
 }
 
@@ -50,7 +52,8 @@ export interface UnwrittenFramesHost {
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    waitEvent?: LegionWaitEvent
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
   recordTake(sessionID: string, postID: string, message: unknown): void;
@@ -96,7 +99,8 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    delivery?: DispatchDelivery
+    delivery?: DispatchDelivery,
+    waitEvent?: LegionWaitEvent
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -116,6 +120,7 @@ export class UnwrittenFrames {
             content,
             deliverAs,
             delivery,
+            waitEvent,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -124,7 +129,7 @@ export class UnwrittenFrames {
       return "queued";
     }
     try {
-      this.#host.handCard(content, deliverAs, identity, cardTag(delivery));
+      this.#host.handCard(content, deliverAs, identity, cardTag(delivery), waitEvent);
     } catch (error) {
       if (card !== undefined) this.#stopAwaitingWrite(card);
       claim?.release();
@@ -268,7 +273,13 @@ export class UnwrittenFrames {
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
       try {
-        this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
+        this.#host.handCard(
+          card.content,
+          card.deliverAs,
+          card.identity,
+          cardTag(card.delivery),
+          card.waitEvent
+        );
       } catch (error) {
         this.#stopAwaitingWrite(again);
         this.#awaitWrite(card);

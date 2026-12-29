@@ -34,6 +34,7 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	r := newBusRig(t)
 	key := r.key(1)
 	r.seedRoot(r.rootAt(key, phase.Implementing))
+	r.board.feed(key, 1)
 	worker := mustProjectClaimToken(t, r.project, key, claim.RoleImplementer)
 	r.seed("the implementer claim of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -112,6 +113,10 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 		_, err := tx.Exec(ctx, `update issues set stopped_by = '', status = 'in_progress', phase = $2 where key = $1`, key, string(phase.Implementing))
 		return err
 	})
+	r.store(r.event(key, "issue.updated", 3, busPerson, map[string]any{
+		"key": key, "title": "The resumed issue", "status": "in_progress",
+		"rank": "A1", "labels": []string{"legion"}, "changed": []string{"title"},
+	}))
 	before := releasesOf(t, r.st.Pool(), key, claim.RoleImplementer)
 	deliver(stop(4, 14))
 	if got := r.recorded(key).StoppedBy; got != "" {

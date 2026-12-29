@@ -76,6 +76,9 @@
     "role": {
       "type": "string"
     },
+    "scheduling": {
+      "$ref": "#/components/schemas/TaskSchedulingFacts"
+    },
     "serves": {
       "type": [
         "null",

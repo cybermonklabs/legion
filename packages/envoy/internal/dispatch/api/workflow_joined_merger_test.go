@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -46,6 +47,291 @@ func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
 
 func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
 	testJoinedComponentContent(t, true, true)
+}
+
+func requireJoinedPullIdentity(t *testing.T, database *store.Store, repo string, number int) {
+	t.Helper()
+	observed, err := workflowstore.ReadTaskPullHead(t.Context(), database.Pool, repo, number)
+	repositoryID, pullID := testPullIDs(repo, number)
+	if err != nil || observed.Repository != repo || observed.RepositoryID != repositoryID || observed.PullRequestID != pullID {
+		t.Fatalf("observed pull %s#%d holds GitHub IDs %d/%d, want %d/%d: %v",
+			repo, number, observed.RepositoryID, observed.PullRequestID, repositoryID, pullID, err)
+	}
+}
+
+func TestNativeJoinedTesterCarryKeepsPullScope(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		testB    bool
+		bVerdict string
+		bReason  string
+		want     []string
+	}{
+		{name: "only_a_tested", bVerdict: "no", bReason: "no_result", want: []string{"independent_pass:component-b"}},
+		{name: "both_pulls_tested", testB: true, bVerdict: "yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+			const (
+				repo     = settlementRepo
+				joinPull = settlementPull
+				pullA    = joinPull + 1
+				pullB    = joinPull + 2
+				branchA  = "part-a"
+				branchB  = "part-b"
+				joined   = "joined"
+				proofA   = "proof-a"
+				proofB   = "proof-b"
+			)
+			for _, number := range []int{pullA, pullB, joinPull} {
+				f.serveTaskPullIdentity(repo, number)
+			}
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			origin := mergewindowtest.NewOrigin(t)
+			work := origin.Clone(t)
+			base := origin.SHA("main")
+			head := origin.Commit(t, work, base, "Implement the shared component revision", map[string]string{"part.txt": "component\n"})
+			joinHead := origin.Commit(t, work, head, "Join the component tasks", map[string]string{"joined.txt": "joined\n"})
+			if len(head) != 40 || head == joinHead || origin.Git(t, work, "merge-base", head, joinHead) != head {
+				t.Fatalf("want a 40-character component head contained in a distinct joined head, got component=%s joined=%s", head, joinHead)
+			}
+			seedExec(t, f.database, "record the protected main base",
+				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, base)
+			for _, pull := range []struct {
+				number       int
+				branch, head string
+			}{{pullA, branchA, head}, {pullB, branchB, head}, {joinPull, joined, joinHead}} {
+				ref := "refs/heads/" + pull.branch
+				origin.Git(t, work, "push", "--quiet", "origin", pull.head+":"+ref)
+				if got := origin.Git(t, origin.Repository(), "rev-parse", ref); got != pull.head {
+					t.Fatalf("fixture ref %s = %s, want %s", ref, got, pull.head)
+				}
+				writeHead(t, f.database, repo, pull.number, pull.head, "open", f.issue.Key)
+				verifyFixturePullRepository(t, f.database, repo, pull.number)
+				seedExec(t, f.database, "record the pull branch and its exact observed base",
+					`update pull_request_heads set head_ref = $3, attribution_complete = true,
+						base_sha = $4, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, repo, pull.number, pull.branch, base)
+			}
+			document := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "verification.md",
+				checkStatesBlock(proofA, ciCheckOrdinary+` branches="`+branchA+`"`, "Verify the work on pull A.")+"\n"+
+					checkStatesBlock(proofB, ciCheckOrdinary+` branches="`+branchB+`"`, "Verify the work on pull B."))
+			awaitSettled(t, f.database, document.Artifact.ID)
+			tasks := []map[string]any{
+				{"id": "component-a", "role": "implementer", "merges": false},
+				{"id": "component-b", "role": "implementer", "merges": false},
+				{"id": "component-test", "role": "tester", "attests": []string{"component-a", "component-b"}},
+				withFields(joinedTask(), map[string]any{"needs": []string{"component-a", "component-b"}}),
+				reviewOfJoin("final-review"),
+				{"id": "accept", "role": "acceptance", "needs": []string{"final-review"}},
+			}
+			if tc.testB {
+				tasks = append(tasks, map[string]any{"id": "test-b", "role": "tester", "attests": []string{"component-b"}})
+			}
+			f.setPlan(t, tasks...)
+			run := func(task string, worker tourCaller, number int, revision string, facts report.Facts) report.Receipt {
+				t.Helper()
+				attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), task))
+				binding := uuid.NewString()
+				confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "bind "+task,
+					f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, report.Binding{
+						TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+						Repository: repo, PullRequest: number, Revision: revision, ReadinessRevision: f.launchRevision(t, attempt),
+					}), http.StatusOK))
+				p := confirmation.Placement
+				if p == nil || p.Repository != repo || p.PullRequest != number || p.Revision != revision ||
+					confirmation.ReviewBase != base || confirmation.ReportWriteRoute != report.DurableWriteRoute {
+					t.Fatalf("%s confirmation = %+v with placement %+v, want %s#%d at %s, base %s and the durable route",
+						task, confirmation, p, repo, number, revision, base)
+				}
+				if facts.PullRequest != nil {
+					repositoryID, pullID := testPullIDs(repo, number)
+					if p.RepositoryID != repositoryID || p.PullID != pullID {
+						t.Fatalf("%s confirmation has GitHub IDs %d/%d, want %d/%d for %s#%d",
+							task, p.RepositoryID, p.PullID, repositoryID, pullID, repo, number)
+					}
+				}
+				return f.reportFor(t, attempt, binding, worker, facts)
+			}
+			produce := func(task string, number int, revision, body string) report.Receipt {
+				t.Helper()
+				return run(task, f.worker(t, "session-"+task), number, revision, report.Facts{
+					Summary: "Finished " + task, Commit: revision, Body: body,
+					PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
+				})
+			}
+			a := produce("component-a", pullA, head, "{}")
+			b := produce("component-b", pullB, head, "{}")
+			sink := produce("join", joinPull, joinHead, "")
+			run("final-review", f.worker(t, "session-final-review"), joinPull, joinHead,
+				report.Facts{Summary: "Reviewed the joined change", Verdict: "pass", Commit: joinHead, Body: "{}"})
+			owner := f.worker(t, "session-architect")
+			wantStatus(t, "name the architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+			run("accept", owner, joinPull, joinHead, report.Facts{Summary: "Accepted the joined change", Verdict: "pass", Commit: joinHead})
+
+			version := document.Version.Number
+			scopes := []workflowstore.PullCheckScope{
+				{Repository: repo, Number: pullA, Branch: branchA, Checks: []string{proofA}},
+				{Repository: repo, Number: pullB, Branch: branchB, Checks: []string{proofB}},
+			}
+			set := headStates{repo: repo, head: head, verificationVersion: version, pullRequests: []int{pullA, pullB},
+				checks: []string{proofA, proofB}, pullChecks: scopes, states: []checkStateAt{
+					{check: proofA, version: version, state: "yes"},
+					{check: proofB, version: version, state: tc.bVerdict, reason: tc.bReason},
+				}}
+			settler := newCheckStatesSettler(f.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+			computed := checkStatesComputed{
+				artifact: &document.Artifact.ID, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set},
+			}
+			if err := f.database.Pool.QueryRow(t.Context(), `select s.basis_owed::text, s.parent_verification_owed::text
+				from issues i left join check_state_serials s on s.issue_key = i.key where i.key = $1`, f.issue.Key).
+				Scan(&computed.basisOwed, &computed.parentBasisOwed); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := settler.publish(t.Context(), f.issue.Key, nil, 0, computed); err != nil {
+				t.Fatal(err)
+			}
+			var published *workflowstore.PublishedPullChecks
+			var eventSeq int64
+			if err := f.database.Pool.QueryRow(t.Context(), `select pull_checks, event_seq from check_state_sets
+				where issue_key = $1 and repo = $2 and head_sha = $3`, f.issue.Key, repo, head).Scan(&published, &eventSeq); err != nil {
+				t.Fatal(err)
+			}
+			if published == nil || published.VerificationVersion != version || eventSeq == 0 || published.EventSeq != eventSeq ||
+				!slices.EqualFunc(published.Pulls, scopes, func(got, want workflowstore.PullCheckScope) bool {
+					return got.Repository == want.Repository && got.Number == want.Number &&
+						got.Branch == want.Branch && slices.Equal(got.Checks, want.Checks)
+				}) {
+				t.Fatalf("published scopes for %s at %s = %+v, want %+v at v%d and event %d", repo, head, published, scopes, version, eventSeq)
+			}
+			for _, state := range set.states {
+				got, ok := publishedRow(t, f.database, f.issue.Key, repo, head, state.check)
+				if !ok || got.state != state.state || got.reason != state.reason {
+					t.Fatalf("published %s at %s = %+v (found=%t), want %s/%s", state.check, head, got, ok, state.state, state.reason)
+				}
+			}
+			testPull := func(task string, number int) report.Receipt {
+				t.Helper()
+				receipt := run(task, f.worker(t, "session-"+task), number, head,
+					report.Facts{Summary: fmt.Sprintf("Verified pull %d", number), Body: "{}"})
+				f.requireStoredDecision(t, receipt.ID, "pass")
+				var tested string
+				if err := f.database.Pool.QueryRow(t.Context(), `select tested_head from workflow_run_reports
+					where issue_key = $1 and id = $2`, f.issue.Key, receipt.ID).Scan(&tested); err != nil || tested != head || receipt.Commit != "" {
+					t.Fatalf("tester receipt %s stored tested head %q and submitted commit %q, want tested head %s and an empty submitted commit: %v",
+						receipt.ID, tested, receipt.Commit, head, err)
+				}
+				return receipt
+			}
+			testedA := testPull("component-test", pullA)
+			var testedB report.Receipt
+			if tc.testB {
+				testedB = testPull("test-b", pullB)
+			}
+
+			standing := f.workflow(t)
+			for _, work := range []struct {
+				receipt report.Receipt
+				number  int
+				head    string
+			}{{a, pullA, head}, {b, pullB, head}, {sink, joinPull, joinHead}} {
+				attempt := taskAttemptIn(t, standing, work.receipt.Run)
+				pull := workflowstore.ResultPullRequest(&attempt)
+				observed := standing.Pull(repo, work.number)
+				if !attempt.PassStands || attempt.Report == nil || attempt.Report.ID != work.receipt.ID ||
+					attempt.Report.Commit != work.head || pull == nil || pull.Repository != repo || pull.Number != work.number ||
+					observed == nil || observed.Head != work.head || observed.State != "open" || observed.Base != "main" ||
+					observed.HeadRepository != repo {
+					t.Fatalf("want standing work %s for open %s#%d at %s, got attempt=%+v pull=%+v", work.receipt.ID, repo, work.number, work.head, attempt, observed)
+				}
+				if observed.BaseCommit != base {
+					t.Fatalf("validated base of the observed pull %s#%d at %s is %q, want %s",
+						repo, work.number, work.head, observed.BaseCommit, base)
+				}
+				requireJoinedPullIdentity(t, f.database, repo, work.number)
+			}
+			inputs := taskAttemptIn(t, standing, sink.Run).Inputs
+			if len(inputs) != 2 || !slices.Contains(inputs, workflowstore.AttemptInput{Attempt: a.Run}) ||
+				!slices.Contains(inputs, workflowstore.AttemptInput{Attempt: b.Run}) {
+				t.Fatalf("joined work %s has inputs %+v, want both component attempts %s and %s", sink.ID, inputs, a.Run, b.Run)
+			}
+			check := taskAttemptIn(t, standing, testedA.Run)
+			launch := check.LatestLaunch()
+			if !check.PassStands || check.Report == nil || check.Report.ID != testedA.ID ||
+				launch == nil || launch.Placement == nil ||
+				launch.Placement.Repository != repo || launch.Placement.PullRequest != pullA || launch.Placement.Revision != head ||
+				len(check.Inputs) != 2 ||
+				!slices.Contains(check.Inputs, workflowstore.AttemptInput{Attempt: a.Run, Attests: true}) ||
+				!slices.Contains(check.Inputs, workflowstore.AttemptInput{Attempt: b.Run, Attests: true}) {
+				t.Fatalf("want the standing A tester receipt %s over both input edges, got %+v", testedA.ID, check)
+			}
+			t.Logf("%s#%d (A) and #%d (B) share %s, with base %s and distinct checks %s/%s. A's native tester receipt is %s",
+				repo, pullA, pullB, head, base, proofA, proofB, testedA.ID)
+
+			const contentsToken = "ghs_joined_scope_contents"
+			repositoryID, _ := testPullIDs(repo, 0)
+			f.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation), func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					IDs []int64 `json:"repository_ids"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+				if len(request.IDs) == 0 {
+					WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": expires})
+					return
+				}
+				if !slices.Equal(request.IDs, []int64{repositoryID}) {
+					http.Error(w, "unexpected repository selection", http.StatusBadRequest)
+					return
+				}
+				WriteJSON(w, http.StatusCreated, map[string]any{"token": contentsToken, "expires_at": expires,
+					"permissions": map[string]string{"contents": "read"}, "repository_selection": "selected",
+					"repositories": []map[string]any{{"id": repositoryID, "full_name": repo}}})
+			})
+			transport := &joinedContentGitTransport{repository: repo, dir: work, env: origin.Environment(),
+				contentsToken: contentsToken, compared: make(map[[2]string]int)}
+			deps := f.served.deps
+			var err error
+			deps.GitHub, err = githubapp.New(&auth.AppConfig{ClientID: "Iv1.tour", PEM: fixtureAppPEM(t)},
+				githubtest.Server(t, githubtest.Spec{Handle: f.github.serve}),
+				githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := NewGateReader(deps, nil)
+			result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, base, joinPull)
+			if err != nil || !result.Read || !result.AcceptanceRequired || !result.AcceptancePassed || result.EvidenceHead != joinHead ||
+				transport.comparisons(base, head) == 0 {
+				t.Fatalf("the joined gate did not read accepted %s#%d at %s with component %s on review base %s: %+v, err=%v",
+					repo, joinPull, joinHead, head, base, result, err)
+			}
+			if !slices.Equal(result.Failing, tc.want) {
+				t.Fatalf("joined carry for %s: failing=%v, want %v", strings.ReplaceAll(tc.name, "_", " "), result.Failing, tc.want)
+			}
+			receipts := []string{testedA.ID}
+			if tc.testB {
+				receipts = append(receipts, testedB.ID)
+			} else if len(result.MissingEvidence) != 1 || result.MissingEvidence[0].Input != taskAttemptIn(t, standing, b.Run).TaskKey ||
+				result.MissingEvidence[0].Expected != head {
+				t.Fatalf("want missing evidence for B's exact input at %s, got %+v", head, result.MissingEvidence)
+			}
+			count := countRows(t, f.database, `select count(*) from workflow_task_carried_heads where issue_key = $1
+				and repository = $2 and pull_request = $3 and base_sha = $4 and head_sha = $5
+				and receipt_id::text = any($6) and not joined_withdrawn`, f.issue.Key, repo, joinPull, base, joinHead, receipts)
+			wantCarries := int64(0)
+			if tc.testB {
+				wantCarries = 2
+			}
+			if count != wantCarries {
+				t.Fatalf("stored %d tester carries for %s#%d at %s, want %d", count, repo, joinPull, joinHead, wantCarries)
+			}
+		})
+	}
 }
 
 func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTiming bool) {
@@ -214,6 +500,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				h.Exec(`update pull_request_heads
 					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
 					where repo = $1 and number = $2`, repo, number, observedBase)
+				requireJoinedPullIdentity(t, f.database, repo, number)
 			}
 			runnerReviewBase := base
 			if tc.advanceBase {
@@ -285,6 +572,16 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				got := confirm()
 				if got.ReportWriteRoute != report.DurableWriteRoute {
 					t.Fatalf("%s's confirmation has report route %q, want %q", task, got.ReportWriteRoute, report.DurableWriteRoute)
+				}
+				switch task {
+				case "api", "runner", "join":
+					repositoryID, pullID := testPullIDs(repo, pull)
+					p := got.Placement
+					if p == nil || p.Repository != repo || p.PullRequest != pull || p.Revision != head ||
+						p.RepositoryID != repositoryID || p.PullID != pullID {
+						t.Fatalf("%s's confirmation placement is %+v, want %s#%d at %s with GitHub IDs %d/%d",
+							task, p, repo, pull, head, repositoryID, pullID)
+					}
 				}
 				if tc.advanceBase && task == runnerCheckTask {
 					if got.ReviewBase != runnerReviewBase {
@@ -509,6 +806,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 						producer.Report.Commit != work.head || target == nil || target.Repository != repo || target.Number != work.pull {
 						t.Fatalf("%s: work receipt %s did not stand for %s#%d at %s: %+v",
 							stage, work.receipt.ID, repo, work.pull, work.head, producer)
+					}
+					repositoryID, pullID := testPullIDs(repo, work.pull)
+					launch := producer.LatestLaunch()
+					if launch == nil || launch.Placement == nil || launch.Placement.RepositoryID != repositoryID ||
+						launch.Placement.PullID != pullID {
+						t.Fatalf("%s: producer %s's launch has placement %+v, want GitHub IDs %d/%d for %s#%d",
+							stage, producer.ID, launch, repositoryID, pullID, repo, work.pull)
 					}
 				}
 			}
@@ -1651,6 +1955,7 @@ func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cie
 }
 
 type joinedContentGitTransport struct {
+	repository    string
 	dir           string
 	env           []string
 	contentsToken string
@@ -1672,7 +1977,11 @@ func (g *joinedContentGitTransport) RoundTrip(request *http.Request) (*http.Resp
 		return nil, fmt.Errorf("joined-content fixture requires a loopback GitHub endpoint")
 	}
 	path := githubtest.Path(request.URL.Path)
-	endpoint, scoped := strings.CutPrefix(path, "/repos/"+mergewindowtest.Repo+"/")
+	repository := g.repository
+	if repository == "" {
+		repository = mergewindowtest.Repo
+	}
+	endpoint, scoped := strings.CutPrefix(path, "/repos/"+repository+"/")
 	if request.Method != http.MethodGet || path == request.URL.Path || !scoped {
 		return http.DefaultTransport.RoundTrip(request)
 	}

@@ -12,4 +12,5 @@ PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 \
 
 Keep the two files with the record of the rollback.
 
-After the roll forward, follow [A pod no reader can read](../kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read) for notices and confirmations.
+After rolling forward, run `legion version --contracts`.
+Use that release's notices and confirmation routes only if it lists `workspace-release-confirmation` (entry `20261207043452`) and omits `round-and-close-read-nothing` (entry `20261228072956`). See [the historical contract](../../packages/daemon/internal/api/contract_20261207043452_workspace-release-confirmation.go).

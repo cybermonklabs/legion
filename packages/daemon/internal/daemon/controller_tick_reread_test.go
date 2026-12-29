@@ -111,6 +111,59 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}
 }
 
+func TestThePeriodicListingOwesACurrentReadOfTheRankedNativeRoot(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	const project, parent, child, blocker, root = "CAPTURE", "CAPTURE-10", "CAPTURE-11", "CAPTURE-12", "CAPTURE-13"
+	client := &tickDispatch{summaries: []dispatch.IssueSummary{
+		{Key: parent, Status: "in_progress", LastSeq: 6},
+		{Key: child, Parent: new(parent), Status: "todo", LastSeq: 4},
+		{Key: blocker, Status: "done", LastSeq: 5},
+		{Key: root, Status: "todo", LastSeq: 3, HandedOver: true, Labels: []string{dispatch.LegionLabel}, BlockedBy: []string{blocker}},
+	}}
+	w := tickRuntime(t, pool, client)
+	waited := time.Now()
+	seedTickIssue(t, pool, record.Issue{
+		Key: parent, Project: project, Tree: parent, Title: parent, Phase: phase.AwaitingChildren,
+		Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, HandedOver: true, LastDispatchSeq: 6,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", ChildrenWaitedAt: &waited,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Implementing, Task: "Finish the parent.", Reason: child + " is open", Since: waited},
+	})
+	seedTickIssue(t, pool, record.Issue{
+		Key: root, Project: project, Tree: root, Title: root, Phase: phase.Admitted,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Status: "todo", DispatchStatus: "todo", Generation: 1, HandedOver: true, LastDispatchSeq: 2, Rank: "A",
+	})
+	seedTickMirror(t, pool, root, "todo", 2)
+	seedTickMirror(t, pool, blocker, "in_progress", 4)
+	seedFixtureRank(t, pool, project, nil, []string{root}, []string{root})
+	w.admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+		t.Fatal("the scheduled admission transaction made an inline workflow call")
+		return dispatch.WorkflowSnapshot{}, nil
+	}, w.wakeIssueReconcile)
+
+	w.applyControllerTick(t.Context(), time.Now())
+
+	if client.listings() != 1 || len(client.asked()) != 0 || tickProcessed(t, pool) != 1 {
+		t.Fatalf("the periodic pass made %d listings and requested %v individually, with %d ticks applied; want one listing and one applied tick", client.listings(), client.asked(), tickProcessed(t, pool))
+	}
+	mirror := tickMirrored(t, pool)
+	if got := mirror[child]; got.Seq != 4 || got.Parent != parent {
+		t.Fatalf("the periodic pass did not apply its listing: child at %d with parent %q", got.Seq, got.Parent)
+	}
+	if got, found := mirror[root]; !found || len(got.Blockers) != 0 {
+		t.Fatalf("the native root's mirror = %+v (found %t), want it recorded without blocker edges", got, found)
+	}
+	if slots := tickSlotted(t, pool); len(slots) != 0 {
+		t.Fatalf("the daemon admitted %v from the listing without checking Dispatch", slots)
+	}
+	owed := w.issueReconcileOwed.issues
+	if !owed[root] || w.issueReconcileOwed.all {
+		t.Fatalf("periodic native admission owed issues %v (relist %t) after listing %s at todo revision 3 and %s at done revision 5; want an exact read of %s (mirror revisions %d and %d)",
+			owed, w.issueReconcileOwed.all, root, blocker, root, mirror[root].Seq, mirror[blocker].Seq)
+	}
+}
+
 func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	state, err := store.ReadOnly(t.Context(), pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {

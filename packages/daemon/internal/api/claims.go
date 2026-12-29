@@ -502,7 +502,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	ctx := r.Context()
+	known, err := m.RecordSessionActivity(ctx, held.Generation, held.Session, held.CapabilityHash, func() (bool, error) {
+		return s.claimActivity.PutRegisteredClaimActivity(ctx, req.ClaimToken, held.Generation, held.Session, held.CapabilityHash, req.Activity)
+	})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
 			"session", req.SessionID)

@@ -33,12 +33,33 @@ func (o StartObligation) Valid() bool {
 		strings.TrimSpace(o.Kind) != "" && strings.TrimSpace(o.Subject) != "" && o.Episode > 0
 }
 
+// StartRetro identifies the held delivery that authorizes a retrospective start.
+type StartRetro struct {
+	Run        RetroRun `json:"run"`
+	PlanTask   string   `json:"plan_task,omitempty"`
+	DeliveryID string   `json:"delivery_id"`
+}
+
+// Matches reports whether the claim still has the exact retrospective delivery.
+func (r StartRetro) Matches(p *Delivery) bool {
+	return r.Run != 0 && r.DeliveryID != "" && p != nil && p.RetroRun == r.Run && p.PlanTask == r.PlanTask && p.ID == r.DeliveryID
+}
+
+type AcceptingResume struct {
+	Session        string `json:"session"`
+	PlanGeneration uint64 `json:"planGeneration"`
+	Task           string `json:"task"`
+	Position       int    `json:"position"`
+}
+
 type StartWork struct {
-	Phase      phase.Phase
-	Generation uint64
-	PlanTask   string
-	Agent      plan.AgentID
-	Obligation StartObligation
+	Phase           phase.Phase
+	Generation      uint64
+	PlanTask        string
+	Agent           plan.AgentID
+	Obligation      StartObligation
+	AcceptingResume AcceptingResume
+	Retro           StartRetro
 }
 
 func (start StartWork) kept() StartWork {
@@ -49,12 +70,44 @@ func (start StartWork) kept() StartWork {
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	if start.Retro != (StartRetro{}) {
+		return m.startRetroHolds(ctx, start.Retro)
+	}
+	if start.AcceptingResume.Session != "" {
+		standing := m.claim
+		standing.Start = start
+		return m.checkAcceptingResume(ctx, standing)
+	}
 	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}
 	if !holds {
 		return fmt.Errorf("start of %s for phase %s of run %d: %w", m.claim.Token, start.Phase, start.Generation, ErrStartLeft)
+	}
+	return nil
+}
+
+func (m *Machine) startRetroHolds(ctx context.Context, retro StartRetro) error {
+	left := fmt.Errorf("start of %s for retro run %d task %q delivery %s: %w", m.claim.Token, retro.Run, retro.PlanTask, retro.DeliveryID, ErrStartLeft)
+	if !retro.Matches(m.claim.Pending) {
+		return left
+	}
+	if m.deps.TaskClaim != nil {
+		native, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if err != nil {
+			return err
+		}
+		if native {
+			return left
+		}
+	}
+	open, err := m.retroAfterCloseHolds(ctx, *m.claim.Pending)
+	if err != nil {
+		return err
+	}
+	if !open {
+		return left
 	}
 	return nil
 }

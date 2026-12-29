@@ -216,23 +216,7 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, c supervise.
 }
 
 func readTaskRetro(ctx context.Context, tx pgx.Tx, records record.Store, key record.TaskRetroKey, agent claim.Token) (*record.RunRetro, error) {
-	if key.Task == "" {
-		retro, err := records.RetroOfAgent(ctx, tx, key.Issue, key.Generation, agent)
-		if err != nil || retro != nil {
-			return retro, err
-		}
-		retros, err := records.RetrosOfRun(ctx, tx, key.Issue, key.Generation)
-		if err != nil || len(retros) != 1 || !retros[0].Legacy {
-			return nil, err
-		}
-		return &retros[0], nil
-	}
-	retro, err := records.RetroOfTask(ctx, tx, key)
-	if err != nil || retro != nil {
-		return retro, err
-	}
-	key.Task = ""
-	return records.RetroOfTask(ctx, tx, key)
+	return workflow.ReadTaskRetro(ctx, tx, records, key, agent)
 }
 
 func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {

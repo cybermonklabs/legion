@@ -293,6 +293,20 @@ A fresh database and a deployed one end with the same access, except where a mig
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 
+**Restore task testing columns and their reader grants together.**
+For a manual rollback that removes these columns, run the down files in order `20261228193441_testing_notice_due_index`, `20261229030753_workflow_task_failure_evidence`, then `20261228183839_testing_report_basis`.
+For a manual restore, run the up files in order `20261228183839_testing_report_basis`, `20261229030753_workflow_task_failure_evidence`, `20261228193441_testing_notice_due_index`, then `20261229112210_dispatch_reader_task_testing_columns`.
+Run the index files outside a transaction and each other file in a single transaction, using the commands under [Migration guardrails](#migration-guardrails).
+Dropping the columns removes their grants. Keep the recorded migration versions and replay the grant file explicitly after the column producers.
+
+After the restore, connect as the read-only login that inherits `dispatch_reader` and check that both queries succeed.
+
+```sql
+select tested_head, failed_checks, failed_input_attempts, testing_notice_due_at
+from public.workflow_run_reports limit 1;
+select observed_ci from public.workflow_task_failure_rounds limit 1;
+```
+
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.

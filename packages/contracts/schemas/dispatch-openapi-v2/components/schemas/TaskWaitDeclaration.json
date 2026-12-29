@@ -28,6 +28,9 @@
     "wake_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "wake_on": {
+      "$ref": "#/components/schemas/TaskWaitSignal"
     }
   },
   "required": [

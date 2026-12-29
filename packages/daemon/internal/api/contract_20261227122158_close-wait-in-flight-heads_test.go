@@ -14,7 +14,16 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  closeWaitInFlightHeadsContract,
 		states: func(*testing.T) []State { return []State{inFlightHeadsState()} },
-		carry:  withInFlightHeads,
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			state := inFlightHeadsState()
+			issue := withPullRequestFields(state.Issues["HEADS-1"])
+			state.Issues[issue.Key] = issue
+			return map[AnswerID]answerFixture{
+				AnswerState:       {bodies: []any{state}},
+				AnswerIssueRecord: {bodies: []any{issue}},
+			}
+		},
+		carry: withInFlightHeads,
 	})
 }
 

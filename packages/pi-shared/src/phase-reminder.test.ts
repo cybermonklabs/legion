@@ -1530,6 +1530,28 @@ test("text-shaped calls during a declared wait receive only the correction and i
   expect(published).toHaveLength(1);
 });
 
+test("an architect keeps a check wait until Dispatch records its wake receipt", async () => {
+  const wait = { ...DECLARED_WAIT, kind: "issue" };
+  let received = false;
+  const { reminder, entries } = rig({
+    claim: () => architect,
+    owed: async () => (received ? OWES : { ...OWES, wait }),
+    reportNews: async () => (received ? { ended: true } : { ended: false, pending: true }),
+  });
+  reminder.waitDeclared(wait.id);
+  await reminder.news("unrelated");
+  expect(reminder.waitId()).toBe(wait.id);
+  expect(entries.at(-1)?.waitId).toBe(wait.id);
+
+  await reminder.news("matching-wake-before-receipt");
+  expect(reminder.waitId()).toBe(wait.id);
+  received = true;
+  reminder.turnStarted();
+  await reminder.settle(said("Dispatch recorded the check result."));
+  expect(reminder.waitId()).toBeUndefined();
+  expect(entries.at(-1)?.waitId).toBeUndefined();
+});
+
 test("a failed wait news report activates reminders and survives a plugin relaunch", async () => {
   let owed: LegionOwed = { ...OWES, wait: DECLARED_WAIT };
   const first = rig({
@@ -1585,6 +1607,49 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   expect(await reminder.settle(said("The replacement still waits."))).toBeUndefined();
   expect(entries.at(-1)?.waitId).toBe(replacement.id);
   expect(timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
+});
+
+test("native wait news matches the recorded topic, event time, and attempt before local registration", async () => {
+  const topic = "notifications.github.owner.repo.workflow.ci_yml.completed";
+  const wait = {
+    ...DECLARED_WAIT,
+    kind: "task",
+    taskAttempt: "209db86a-35ed-4f17-a283-25dc38cccd76",
+    taskLaunch: 1,
+    declaredAt: new Date(DECLARED_NOW).toISOString(),
+    wakeOn: { topic, run_id: 18, run_attempt: 2 },
+  };
+  const signal = { ...wait.wakeOn, issuedAt: DECLARED_NOW + 1 };
+  let current: LegionOwed = { ...OWES, wait };
+  const sent: WaitNewsInput[] = [];
+  const { reminder } = rig({
+    owed: async () => current,
+    reportNews: async (input) => {
+      sent.push(input);
+      current = OWES;
+      return { ended: true };
+    },
+    now: () => DECLARED_NOW,
+  });
+
+  await reminder.news("old-event", undefined, {
+    signal: { ...signal, issuedAt: DECLARED_NOW - 1 },
+  });
+  await reminder.news();
+  await reminder.news("another-topic", undefined, {
+    signal: { ...signal, topic: "notifications.dispatch.issue.INFRA-4.comment.created" },
+  });
+  await reminder.news("old-attempt", undefined, { signal: { ...signal, run_attempt: 1 } });
+  expect(sent).toEqual([]);
+  expect(reminder.waitId()).toBe(wait.id);
+
+  await reminder.news("matching-event", undefined, { signal });
+  reminder.waitDeclared(wait.id, { view: wait });
+  await reminder.news("matching-event", undefined, { signal });
+  expect(sent.map((input) => [input.waitId, input.deliveryKey, input.signal])).toEqual([
+    [wait.id, "matching-event", signal],
+  ]);
+  expect(reminder.waitId()).toBeUndefined();
 });
 
 test("only the adopted owed reply records wait authority", async () => {
@@ -1744,6 +1809,35 @@ test("an empty task answer sends today's reminder text", async () => {
   expect(sent).toEqual([reminderText("", WORK)]);
 });
 
+test("a native worker is not reminded about a launch retired before an empty task reply", async () => {
+  const owed = {
+    ...OWES,
+    work: "task check of LEGION-208",
+    workId: "task:LEGION-208:attempt-a:1:1:check",
+  };
+  let current: LegionOwed = owed;
+  const reads: string[] = [];
+  const { reminder, timers, sent, published } = rig({
+    owed: async () => {
+      reads.push(current.work);
+      return current;
+    },
+    task: async () => {
+      reads.push("task");
+      current = OWES_NOTHING;
+      return NO_TASK;
+    },
+    restore: { state: "active", count: 1, reported: false },
+  });
+
+  await reminder.armResumeReminder();
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(published).toEqual([]);
+  expect(reads).toEqual([owed.work, "task", ""]);
+});
+
 test("a task read that fails or passes its bound sends today's reminder text, and logs its cause", async () => {
   const handed: AbortSignal[] = [];
   const failures: Record<
@@ -1833,10 +1927,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
       sent.filter((text) => text === recordedTask(TASK)),
       label
     ).toEqual([]);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
   }
 });
 
@@ -1853,10 +1944,7 @@ test("a failed send of a pending delivery's task names it back to the daemon to 
     });
     await reminder.armResumeReminder();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2361,10 +2449,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (seen) await reminder.inputStarted(recordedTask(TASK));
     if (turnStarts) reminder.turnStarted();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2378,10 +2463,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (!turnStarts) {
       reminder.turnStarted();
       await drained();
-      expect(
-        listed(taskReads.map(carriedOf)),
-        label
-      ).toEqual(seen ? ["outbox:42"] : []);
+      expect(listed(taskReads.map(carriedOf)), label).toEqual(seen ? ["outbox:42"] : []);
     }
   }
 });

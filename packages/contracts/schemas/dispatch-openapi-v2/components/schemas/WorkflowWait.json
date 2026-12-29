@@ -72,6 +72,9 @@
     "id": {
       "type": "string"
     },
+    "issue_check_wait": {
+      "$ref": "#/components/schemas/IssueCheckWait"
+    },
     "link": {
       "type": "string"
     },

@@ -479,10 +479,15 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var held bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
-		return held, err
+		return TaskClaimHeldIn(ctx, tx, token)
 	})
+}
+
+// TaskClaimHeldIn reads task custody of a claim in the caller's transaction.
+func TaskClaimHeldIn(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
+	return held, err
 }
 
 // TaskClaimsHeld reads which of tokens hold task custody, as HasTaskClaim reads one.
@@ -598,9 +603,18 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 	})
 }
 
+// The first reservation can precede creation of the claim and has no launch row to lock.
+func lockTaskLaunchClaim(ctx context.Context, tx pgx.Tx, token claim.Token) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(1208007, hashtext($1::text))`, string(token))
+	return err
+}
+
 func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskLaunchClaim(ctx, tx, worker); err != nil {
+			return err
+		}
 		var known bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from task_issue_custody where team_run = $1::uuid)`, team).Scan(&known); err != nil {
 			return err

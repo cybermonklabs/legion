@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Project release uses recorded turns and background activity up to the configured
+  bound. It sends no request for workers to save, push, or reply, and it never
+  inspects a worker checkout. The numbered API entry is 20261229091934. New
+  release results report the deletion and stop outcomes. Saved releases keep the
+  historical outcome and details already recorded.
+time: 2026-12-29T09:39:25Z
+custom:
+  Issue: INFRA-3570

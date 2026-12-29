@@ -74,8 +74,16 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 		Attributes: map[string]string{"role": "implementer"},
 	})
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
-	if result := registerPlan(h, architect.grant(t), issue, planDoc, 1); result.Code != http.StatusOK {
+	result := registerPlan(h, architect.grant(t), issue, planDoc, 1)
+	if result.Code != http.StatusOK {
 		t.Fatalf("register the authored plan: HTTP %d %s", result.Code, result.Body)
+	}
+	var reply struct {
+		Plan map[string]json.RawMessage `json:"plan"`
+	}
+	decodeInto(t, result, &reply)
+	if attempts, present := reply.Plan["attempts"]; present {
+		t.Errorf("registration without attempts returned plan.attempts = %s", attempts)
 	}
 	select {
 	case got := <-writes:
@@ -90,13 +98,121 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	}
 }
 
+func TestRegisterTaskPlanReturnsSelectedRunningAndWaitingAttempts(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const holder = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
+	const buildKey = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
+	const measureKey = "7fd36a4a-2b4e-4cb0-910e-70f4d0820fd6"
+	const followupKey = "41984685-2853-48f3-b424-e21032918d89"
+	const running = "c6c135c5-36d1-4fdc-b786-6d56212393a1"
+	const waiting = "07cb0e30-ffdd-4212-9f2f-762b70fe1b5b"
+	const historical = "7a0d88f4-8bab-43f7-afef-b3d7d78ab9e9"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {
+			Issue: issue, Project: "LEGION", Open: true,
+			Plan: &dispatch.WorkflowPlan{
+				ID: selected, Generation: 1, Source: "owner", Group: "owner",
+				ArtifactID: new(planDoc), Version: new(1),
+				Tasks: []dispatch.WorkflowTask{
+					{ID: "build", BlockID: buildKey, Role: "implementer"},
+					{ID: "measure", BlockID: measureKey, Role: "implementer"},
+				},
+			},
+			PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: holder},
+			Tasks: []dispatch.WorkflowTaskSlot{
+				{ID: "build", Key: buildKey, Role: "implementer", Attempt: running},
+				{ID: "measure", Key: measureKey, Role: "implementer", Attempt: waiting},
+			},
+			Attempts: []dispatch.WorkflowAttempt{
+				{ID: historical, Task: "build", TaskKey: buildKey, PlanID: selected, PlanVersion: 1},
+				{ID: running, Task: "build", TaskKey: buildKey, PlanID: selected, PlanVersion: 1, Current: true},
+				{ID: waiting, Task: "measure", TaskKey: measureKey, PlanID: selected, PlanVersion: 1, Current: true},
+				{ID: holder, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue},
+			},
+		},
+	}, "", json.RawMessage(`[
+		{"task":"build","task_key":"`+buildKey+`","attempt":"`+running+`","state":"running"},
+		{"task":"measure","task_key":"`+measureKey+`","attempt":"`+waiting+`","state":"waiting"}
+	]`))
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
+	documents.givePlan(planDoc, 2,
+		dispatch.DocumentBlock{ID: "build", BlockID: buildKey, Type: plan.TaskBlockType, Text: "Build the revised input.",
+			Attributes: map[string]string{"role": "implementer", "agent": "builder", "model": "opus"}},
+		dispatch.DocumentBlock{ID: "measure", BlockID: measureKey, Type: plan.TaskBlockType, Text: "Take the measurements.",
+			Attributes: map[string]string{"role": "implementer"}},
+		dispatch.DocumentBlock{ID: "followup", BlockID: followupKey, Type: plan.TaskBlockType, Text: "Use the built input.",
+			Attributes: map[string]string{"role": "implementer", "needs": "build"}},
+	)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	for _, tc := range []struct {
+		name     string
+		contract int
+		want     []map[string]string
+	}{
+		{"before attempts were added to the contract", entryNumber(planRegisterAttemptsContract) - 1, nil},
+		{"current contract", DaemonAPIVersion(), []map[string]string{
+			{"task": "build", "task_key": buildKey, "attempt": running, "state": "running"},
+			{"task": "measure", "task_key": measureKey, "attempt": waiting, "state": "waiting"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+				GrantID: architect.grant(t), Issue: issue, ArtifactID: planDoc, Version: 2,
+			}, stating(tc.contract))
+			if reply.Code != http.StatusOK {
+				t.Fatalf("register the native edit: HTTP %d %s", reply.Code, reply.Body)
+			}
+			write := requireTaskPlanWrite(t, writes)
+			if write.path != "/api/v2/issues/"+issue+"/plans/"+selected || write.ArtifactID != planDoc || write.Version != 2 ||
+				write.PlanAttempt != holder || write.ArchitectSession != architect.session {
+				t.Fatalf("Dispatch received the wrong selection or plan custody: %s %s", write.path, write.body)
+			}
+			var body struct {
+				Plan struct {
+					RegisteredPlan
+					Attempts json.RawMessage `json:"attempts"`
+				} `json:"plan"`
+			}
+			decodeInto(t, reply, &body)
+			got := body.Plan.RegisteredPlan
+			if got.Version != 2 || got.Added == nil || !slices.Equal(*got.Added, []string{"followup"}) {
+				t.Fatalf("selection reply version = %d, added = %v, want version 2 with followup added", got.Version, got.Added)
+			}
+			if len(got.Tasks) != 3 || got.Tasks[0].ID != "build" || got.Tasks[0].Role != "implementer" ||
+				got.Tasks[0].Agent != "builder" || got.Tasks[0].Model != "opus" || !reflect.DeepEqual(got.Tasks[0].Steps, []string{}) ||
+				got.Tasks[1].ID != "measure" || got.Tasks[2].ID != "followup" ||
+				got.Tasks[2].Needs == nil || !slices.Equal(*got.Tasks[2].Needs, []string{"build"}) {
+				t.Fatalf("selection reply tasks = %+v, want both retained tasks and their new dependent", got.Tasks)
+			}
+			rows := body.Plan.Attempts
+			if tc.want == nil {
+				if rows != nil {
+					t.Fatalf("historical contract returned plan.attempts = %s", rows)
+				}
+				return
+			}
+			var attempts []map[string]string
+			if rows == nil {
+				t.Fatal("selection reply omitted plan.attempts")
+			}
+			if err := json.Unmarshal(rows, &attempts); err != nil || !reflect.DeepEqual(attempts, tc.want) {
+				t.Fatalf("selection reply plan.attempts = %s (%v), want %+v", rows, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRegisterTaskPlanRelaysDocumentReferences(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
 	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
 		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner"}},
-	}, "")
+	}, "", nil)
 	seedTree(t, h, issue, "LEGION-209")
 	documents.documents[planDoc] = issue
 	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 4}
@@ -227,7 +343,7 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 		}
 		snapshots[tc.issue] = snapshot
 	}
-	h, documents, writes := newPlanWireHarness(t, snapshots, losesCustody)
+	h, documents, writes := newPlanWireHarness(t, snapshots, losesCustody, nil)
 	seedTree(t, h, team)
 	seedTree(t, h, "LEGION-209")
 	architect := newLiveClaim(t, h, team, claim.RoleArchitect)
@@ -290,7 +406,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner",
 				Source: "owner", ArtifactID: &artifact, Version: &positionalVersion},
 		},
-	}, "")
+	}, "", nil)
 	seedTree(t, h, issue)
 	documents.documents[planDoc] = issue
 	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
@@ -371,7 +487,7 @@ type taskPlanWireWrite struct {
 	body  json.RawMessage
 }
 
-func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
+func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string, attempts json.RawMessage) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
 	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -409,8 +525,14 @@ func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnap
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
-				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+			_ = json.NewEncoder(w).Encode(struct {
+				dispatch.WorkflowPlan
+				Attempts json.RawMessage `json:"attempts,omitempty"`
+			}{
+				WorkflowPlan: dispatch.WorkflowPlan{
+					ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+				},
+				Attempts: attempts,
 			})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)

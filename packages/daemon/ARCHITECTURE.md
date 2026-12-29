@@ -395,7 +395,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  While its tree runs on, a separate cleanup pass can delete such a pod if it is still standing, every live claim is idle and has reported no background work, and no delivery is waiting.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
@@ -438,9 +438,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, or to give a fresh session.
-  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
+  The controller's `replace_pod` opens an ordinary update round, which asks eligible claims to push their work and acknowledge.
+  The round can replace the pod when those claims finish or when its wait bound expires, without inspecting the workspace.
   A replacement check that finds the project paused holds the round.
-  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
   An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.

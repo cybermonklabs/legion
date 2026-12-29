@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -264,5 +265,44 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	if served := keysOf(t, body)["projectRelease"]; !bytes.Equal(served, want) {
 		t.Errorf("a caller at the entry's number %d was served projectRelease %s, want the release with the "+
 			"checker's ask and claim %s", at, served, want)
+	}
+}
+
+func TestStoredProjectReleaseRetainsHistoricalInspectionResults(t *testing.T) {
+	t.Parallel()
+	historical, current := entryNumber(projectReleaseContract), entryNumber(releaseWithoutWorkspaceInspectionContract)
+	if historical >= current {
+		t.Fatalf("release contract numbers are %d and %d, want the historical number to come first", historical, current)
+	}
+	for _, legacy := range []string{"deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused"} {
+		original := json.RawMessage(`{"sandboxes":[{"name":"old-sandbox","kind":"issue","issue":"LEGION-208","outcome":` +
+			strconv.Quote(legacy) + `,"reason":"old checkout result","commits":2,"workingCopyChanged":true,"refusal":"old reader refused","otherImage":true,"asked":[{"token":"legion-legion-legion-208-implementer","role":"implementer","bound":true}]}],"claims":[]}`)
+		saved := append(json.RawMessage(nil), original...)
+		view, err := ProjectReleaseResponseOf(store.ProjectRelease{ID: 42, Result: original})
+		if err != nil || view.ID != 42 || len(view.Result.Sandboxes) != 1 {
+			t.Fatalf("legacy %s: release %+v, error %v", legacy, view, err)
+		}
+		line := view.Result.Sandboxes[0]
+		if line.Name != "old-sandbox" || line.Issue != "LEGION-208" || !line.Deleted() || string(line.Outcome) != legacy || line.Reason != "old checkout result" || !line.OtherImage || len(line.Asked) != 1 || !line.Asked[0].Bound {
+			t.Fatalf("legacy %s: historical Sandbox %+v", legacy, line)
+		}
+		if line.Commits == nil || *line.Commits != 2 || line.WorkingCopyChanged == nil || !*line.WorkingCopyChanged || line.Refusal != "old reader refused" {
+			t.Fatalf("legacy %s: historical Sandbox lost checkout findings: %+v", legacy, line)
+		}
+		wireRelease, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := carriedState(t)
+		state.ProjectRelease = &view
+		for _, contract := range []int{historical, current} {
+			body, _ := stateNarrowedStating(t, state, "192.0.2.1:41000", nil, contract)
+			if got := keysOf(t, body)["projectRelease"]; !bytes.Equal(got, wireRelease) {
+				t.Errorf("legacy %s at contract %d: projectRelease %s, want %s", legacy, contract, got, wireRelease)
+			}
+		}
+		if !bytes.Equal(original, saved) {
+			t.Fatal("reading a historical release changed the stored bytes")
+		}
 	}
 }

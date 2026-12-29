@@ -293,6 +293,10 @@ Claude Code includes a capped list when the session starts, resumes or compacts,
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
+Dispatch refuses ask blocks (`:::ask`) in comments, messages, and handoff fields rendered as
+Markdown with `400 DECISION_BLOCK_IN_BODY`. Put an answerable question in the issue's own document
+or open it with `dispatch ask`. Put an example in a fenced code block.
+
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
@@ -301,11 +305,7 @@ the write exceeded. `dispatch limits` prints the limits of the server you write 
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
 - a comment or message body is bounded block by block: each block — a paragraph, list, quote,
-  table or code block — is at most 32,000 characters, and one body holds at most 32,768 blocks.
-  A body holding an ask block (`:::ask`) is refused whatever its length, `400
-  DECISION_BLOCK_IN_BODY`: nobody can answer a question there, so it belongs in the issue's own
-  document, as an ask block, or in an ask opened with `dispatch ask`. To show one as an example,
-  put it in a fenced code block;
+  table or code block — is at most 32,000 characters, and one body holds at most 32,768 blocks;
 - a comment anchored to a document is also projected into that document's margin, which is bounded
   in bytes and not by that character limit: 256 KiB per thread, and 1 MiB per document margin. A
   few long anchored comments therefore fill a thread or a margin where many short ones used to

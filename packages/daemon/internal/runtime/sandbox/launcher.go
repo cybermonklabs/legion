@@ -3,16 +3,13 @@ package sandbox
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net"
 	"os"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -62,8 +59,9 @@ type launcherSession struct {
 	id               string
 	podUID           string
 	resumesBySession bool
-	readsWorkspace   bool
 	credentialWait   bool
+
+	frameSlot chan struct{}
 
 	mu                 sync.Mutex
 	conn               net.Conn
@@ -84,9 +82,9 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
-		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
+		frameSlot: make(chan struct{}, 1), ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -140,8 +138,6 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherRefreshGitHubResult:
-			s.deliver(value.ID, value)
-		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
@@ -227,128 +223,6 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession, silent []claim.Token) {
-	d.mu.Lock()
-	candidates := make([]*launcherSession, 0, len(d.sessions))
-	for _, session := range d.sessions {
-		if session.issue == issue && session.podUID == podUID {
-			candidates = append(candidates, session)
-		}
-	}
-	d.mu.Unlock()
-	slices.SortFunc(candidates, func(a, b *launcherSession) int { return strings.Compare(string(a.token), string(b.token)) })
-	for _, session := range candidates {
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			continue
-		}
-		select {
-		case <-session.ready:
-		default:
-			continue
-		}
-		switch {
-		case !session.readsWorkspace:
-			silent = append(silent, session.token)
-		case reader == nil:
-			reader = session
-		}
-	}
-	return reader, silent
-}
-
-var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
-
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	pod, read := r.IssuePod(issue)
-	switch {
-	case !read:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime cannot say which pod holds it", issue)
-	case pod == "":
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
-	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
-}
-
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
-	}), nil
-}
-
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	session, silent := r.launchers.podLaunchers(issue, pod)
-	if session == nil {
-		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
-	}
-	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
-}
-
-func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
-	switch {
-	case len(silent) == 0:
-		err := fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
-		if len(shims) > 0 {
-			err = fmt.Errorf("%w: %s", err, strings.Join(shims, "; "))
-		}
-		return err
-	case len(shims) == 0 && len(unasked) > 0:
-		names := make([]string, 0, len(unasked))
-		for _, token := range unasked {
-			names = append(names, string(token))
-		}
-		return fmt.Errorf("read %s's workspace: no launcher of pod %s reads a workspace, and the shim of %s in that pod could not be asked, so the daemon cannot tell yet if the pod has a reader",
-			issue, pod, strings.Join(names, ", "))
-	}
-	evidence := slices.Clone(shims)
-	for _, token := range silent {
-		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
-	}
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
-}
-
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	id := rand.Text()
-	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	bounded, cancel := context.WithTimeout(ctx, budget+apiTimeout)
-	defer cancel()
-	answer, _, err := r.launchers.requestSession(bounded, session, frame, id)
-	if err != nil {
-		return none, fmt.Errorf("read %s's workspace through launcher %s of pod %s: %w", issue, session.token, pod, err)
-	}
-	result, ok := answer.(shimwire.WorkspaceWorkResult)
-	if !ok {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
-	}
-	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
-	}
-	work, refused, err := runtime.WorkspaceWorkOf(result)
-	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
-	case err != nil:
-		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
-	case refused != "" && !allHeads && refusedSideHeadWidth(refused):
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
-	case refused != "":
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
-	}
-	work.PodUID = pod
-	return work, nil
-}
-
 func (d *launchers) await(ctx context.Context, token claim.Token, podUID string) (*launcherSession, error) {
 	for {
 		d.mu.Lock()
@@ -384,37 +258,19 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 }
 
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
+	return d.requestSessionChecked(ctx, session, frame, id, nil)
+}
+
+func (d *launchers) requestSessionChecked(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string, check func(context.Context) error) (shimwire.Frame, *launcherSession, error) {
 	waiter := make(chan shimwire.Frame, 1)
-	session.mu.Lock()
-	if session.closed || session.write == nil {
-		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+	if err := d.writeRequest(ctx, session, frame, id, waiter, check); err != nil {
+		return nil, nil, err
 	}
-	session.waiters[id] = waiter
-	deadline := time.Now().Add(apiTimeout)
-	ctxBound := false
-	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
-		deadline, ctxBound = until, true
-	}
-	err := session.conn.SetWriteDeadline(deadline)
-	if err == nil {
-		err = d.writeFrame(ctx, session, frame)
-		_ = session.conn.SetWriteDeadline(time.Time{})
-	}
-	session.mu.Unlock()
 	defer func() {
 		session.mu.Lock()
 		delete(session.waiters, id)
 		session.mu.Unlock()
 	}()
-	if err != nil {
-		session.close()
-		if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
-			<-ctx.Done()
-			return nil, nil, fmt.Errorf("%w: %w", ctx.Err(), err)
-		}
-		return nil, nil, err
-	}
 	select {
 	case answer, ok := <-waiter:
 		if !ok {
@@ -432,13 +288,74 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 	}
 }
 
+func (d *launchers) writeRequest(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string, waiter chan shimwire.Frame, check func(context.Context) error) error {
+	beforeFrame := func(err error) error {
+		if check != nil {
+			return fmt.Errorf("%w: %w", runtime.ErrProjectStopNotSent, err)
+		}
+		return err
+	}
+	select {
+	case session.frameSlot <- struct{}{}:
+		defer func() { <-session.frameSlot }()
+	case <-ctx.Done():
+		return beforeFrame(ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return beforeFrame(err)
+	}
+	if check != nil {
+		if err := check(ctx); err != nil {
+			return beforeFrame(err)
+		}
+		if err := ctx.Err(); err != nil {
+			return beforeFrame(err)
+		}
+	}
+	session.mu.Lock()
+	if session.closed || session.write == nil {
+		session.mu.Unlock()
+		return beforeFrame(errors.New("launcher connection closed"))
+	}
+	session.waiters[id] = waiter
+	session.mu.Unlock()
+
+	deadline := time.Now().Add(apiTimeout)
+	ctxBound := false
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline, ctxBound = until, true
+	}
+	if err := session.conn.SetWriteDeadline(deadline); err != nil {
+		session.close()
+		return beforeFrame(err)
+	}
+	if check != nil && !runtime.ProjectStopFrameFrom(ctx).Begin() {
+		_ = session.conn.SetWriteDeadline(time.Time{})
+		session.mu.Lock()
+		delete(session.waiters, id)
+		session.mu.Unlock()
+		return errors.Join(runtime.ErrProjectStopNotSent, context.Cause(ctx))
+	}
+	err := d.writeFrame(ctx, session, frame)
+	_ = session.conn.SetWriteDeadline(time.Time{})
+	if err == nil {
+		return nil
+	}
+	session.close()
+	if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
+		<-ctx.Done()
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
+}
+
 func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, frame shimwire.Frame) error {
 	cut := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
 		_ = session.conn.SetWriteDeadline(time.Now())
 	})
-	err := session.write.WriteFrame(frame)
+	err := session.write.WriteFrameContext(ctx, frame)
 	if !stop() {
 		<-cut
 	}
@@ -643,7 +560,35 @@ func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherV
 func sliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
-	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
+	return d.stopChecked(ctx, token, podUID, command, nil)
+}
+
+func (d *launchers) stopChecked(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop, check func(context.Context) error) error {
+	if check != nil {
+		runtime.ProjectStopFrameFrom(ctx).Arm()
+	}
+	session, err := d.await(ctx, token, podUID)
+	if err != nil {
+		if check != nil {
+			err = fmt.Errorf("%w: %w", runtime.ErrProjectStopNotSent, err)
+		}
+		return fmt.Errorf("launcher %s did not connect: %w", token, err)
+	}
+	var checkWorker func(context.Context) error
+	if check != nil {
+		checkWorker = func(ctx context.Context) error {
+			if err := check(ctx); err != nil {
+				return err
+			}
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			if child := session.state.Child; child == nil || child.Generation != command.Generation {
+				return fmt.Errorf("the launcher of %s no longer has the release's selected generation %d", token, command.Generation)
+			}
+			return nil
+		}
+	}
+	answer, session, err := d.requestSessionChecked(ctx, session, command, command.ID, checkWorker)
 	if err != nil {
 		return err
 	}
@@ -671,8 +616,18 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []claim.Role, uid string) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
-		name := roleSecretName(s.Name, role)
+		name := roleSecretName(podSecretBase(s.Name, s.Spec.PodTemplate.Spec), role)
 		read := func() (*corev1.Secret, error) {
+			if s.roundTarget() != "" {
+				pod, err := r.apiPod(ctx, s.Name)
+				if err != nil {
+					return nil, err
+				}
+				if !r.roundOwnsPod(s, pod) || string(pod.UID) != uid || pod.DeletionTimestamp != nil ||
+					podSecretBase(s.Name, pod.Spec) != podSecretBase(s.Name, s.Spec.PodTemplate.Spec) {
+					return nil, fmt.Errorf("pod %s no longer holds the expected launcher Secret of sandbox %s", uid, s.Name)
+				}
+			}
 			secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				return nil, fmt.Errorf("bind launcher secret %s: %w", name, err)
@@ -718,7 +673,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		return unboundTemplate, nil
 	}
 	for _, role := range roles {
-		name := roleSecretName(s.Name, role)
+		name := roleSecretName(podSecretBase(s.Name, pod.Spec), role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:

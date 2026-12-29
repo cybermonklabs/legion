@@ -556,6 +556,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"select archive, cancel_reason, closed_at, merges, result_attempt from public.workflow_task_slots limit 1",
 				"select agent_key, placement, review_comparison, scope_end from public.workflow_run_launches limit 1",
 				"select historical_body, protected_test_evidence, task_decision from public.workflow_run_reports limit 1",
+				"select failed_checks, failed_input_attempts, tested_head, testing_notice_due_at from public.workflow_run_reports limit 1",
+				"select observed_ci from public.workflow_task_failure_rounds limit 1",
 				"select answer, request_body from public.workflow_plan_cancellation_answers limit 1",
 				"select id, issue_key, seq, stops_work from public.workflow_task_issue_lifecycle limit 1",
 			} {
@@ -599,6 +601,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			for _, name := range []string{
 				"workflow_run_launches.placement",
+				"workflow_run_reports.failed_checks",
+				"workflow_run_reports.failed_input_attempts",
+				"workflow_run_reports.tested_head",
+				"workflow_run_reports.testing_notice_due_at",
+				"workflow_task_failure_rounds.observed_ci",
 				"workflow_run_report_refusals.submitter_session",
 				"workflow_task_pull_requests.original_repository_id",
 				"workflow_task_pull_requests.original_pull_request_id",

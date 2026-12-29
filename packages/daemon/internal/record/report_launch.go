@@ -126,10 +126,11 @@ func KeepReportReturn(ctx context.Context, tx pgx.Tx, issue, receipt string) (bo
 }
 
 type RunReportRead struct {
-	Run     string `json:"run"`
-	Receipt string `json:"receipt,omitempty"`
-	Launch  uint64 `json:"launch,omitempty"`
-	Cancel  bool   `json:"cancel,omitempty"`
+	Run      string `json:"run"`
+	Receipt  string `json:"receipt,omitempty"`
+	Launch   uint64 `json:"launch,omitempty"`
+	Cancel   bool   `json:"cancel,omitempty"`
+	Returned bool   `json:"returned,omitempty"`
 }
 
 func (RunReportRead) OutboxKind() OutboxKind { return OutboxKindReportRead }
@@ -142,6 +143,7 @@ type ReturnedReport struct {
 	Launch  uint64      `json:"launch"`
 	Receipt string      `json:"receipt"`
 	Reason  string      `json:"reason"`
+	Native  bool        `json:"native,omitempty"`
 }
 
 func (ReturnedReport) OutboxKind() OutboxKind { return OutboxKindReportReturn }

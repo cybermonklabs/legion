@@ -63,6 +63,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	query := r.URL.Query()
+	if !atCut && query.Get("coverage") == "1" && query.Has("after") &&
+		!options.descending && len(options.ids) == 0 && len(options.excludeTypes) == 0 &&
+		s.answerCoveredIssueEvents(w, r, who, key, options, trees) {
+		return
+	}
 	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
@@ -114,6 +120,69 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, issueHeld)
+}
+
+func (s *server) answerCoveredIssueEvents(w http.ResponseWriter, r *http.Request, who model.Actor, key string, options eventListOptions, trees bool) bool {
+	daemonProject, broker, err := s.callerProject(r)
+	if err != nil || !broker {
+		return false
+	}
+	writer := issueWriter{actor: who, credential: who.Credential, callerProject: daemonProject}
+	if !writer.provesProjectDaemon(daemonProject) {
+		return false
+	}
+	ctx := r.Context()
+	var ownIssue bool
+	var covered int64
+	var events []model.Event
+	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		project, _, err := issueProject(ctx, tx, key)
+		if err != nil || project != daemonProject {
+			return err
+		}
+		ownIssue = true
+		covered, err = issueEventCoveredThrough(ctx, tx, key, options.after, options.limit)
+		if err != nil {
+			return err
+		}
+		visible, args := childEventVisibility(ctx, []any{key, options.after, covered})
+		args = append(args, refs.VisibilityArg(who))
+		events, err = loadEventPage(ctx, tx, true, eventScopedSelect.at(len(args))+`
+			where e.issue_key = $1 and e.seq > $2 and e.seq <= $3`+visible+`
+			order by e.seq asc`, args...)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !ownIssue {
+		return false
+	}
+	if err := s.prepareEventPage(ctx, who, events); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	attachEventTrees(events, reader)
+	reader.resolve()
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Dispatch-Events-Covered-Through", strconv.FormatInt(covered, 10))
+	WriteJSON(w, http.StatusOK, scopedEvents(events))
+	return true
+}
+
+func issueEventCoveredThrough(ctx context.Context, tx pgx.Tx, key string, after int64, limit int) (int64, error) {
+	var through int64
+	err := tx.QueryRow(ctx, `
+		with bounded as (
+			select seq from events where issue_key = $1 and seq > $2::bigint order by seq limit $3
+		), numbered as (
+			select seq, $2 + row_number() over (order by seq) as expected from bounded
+		)
+		select coalesce(min(expected - 1) filter (where seq <> expected), max(seq), $2)
+		from numbered`, key, after, limit).Scan(&through)
+	return through, err
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options eventListOptions, sight string, trees bool) string {
@@ -507,7 +576,18 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 }
 
 func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+	events, err := loadEventPage(ctx, s.deps.Store.Pool, scoped, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.prepareEventPage(ctx, who, events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func loadEventPage(ctx context.Context, source store.Queryer, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+	rows, err := source.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -556,21 +636,23 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
+	return events, nil
+}
+
+func (s *server) prepareEventPage(ctx context.Context, who model.Actor, events []model.Event) error {
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
-		return nil, err
+		return err
 	}
 	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
-		if err := s.projectEventPage(ctx, events, viewer); err != nil {
-			return nil, err
-		}
+		return s.projectEventPage(ctx, events, viewer)
 	}
-	return events, nil
+	return nil
 }
 
 type scopedEvent struct {

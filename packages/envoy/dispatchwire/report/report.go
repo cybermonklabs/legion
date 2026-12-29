@@ -18,6 +18,7 @@ const (
 	Returned         = "returned"
 	Historical       = "historical"
 	Event            = "workflow.report.accepted"
+	ReturnEvent      = "workflow.report.returned"
 	TaskChangedEvent = "workflow.task.changed"
 )
 
@@ -214,7 +215,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,stopped"`
 	Retired bool     `json:"retired,omitempty"`
 }
 

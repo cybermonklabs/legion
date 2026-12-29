@@ -42,8 +42,10 @@ import (
 type composedWorkerInput struct {
 	Stream, Daemon, Dispatch, Broker string
 	Boot, Session, SessionFile       string
+	Resumed                          bool
 	Claim                            claim.Token
 	Generation                       uint64
+	CaptureReviewEvidence            bool
 }
 
 type composedWorkerStart struct {
@@ -59,15 +61,18 @@ type composedWorkerStart struct {
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
+	Prompt              string      `json:"prompt,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
+	ReviewEvidence      []string    `json:"review_evidence,omitempty"`
 }
 
 type composedWorker struct {
-	start      composedWorkerStart
-	input      *json.Encoder
-	output     *json.Decoder
-	stdoutPath string
-	reused     bool
+	start       composedWorkerStart
+	input       *json.Encoder
+	output      *json.Decoder
+	stdoutPath  string
+	reused      bool
+	reconnected bool
 }
 
 type composedWorkerOutput struct {
@@ -85,15 +90,23 @@ type composedWorkerReportInput struct {
 	Facts                                   report.Facts
 	Replay                                  bool
 	AwaitNextTask                           bool
+	ReconnectBeforeNextTask                 bool
 	ExpectClosedStream                      bool
+	ExpectedReportStatus                    int
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
+}
+
+type composedWorkerConnection struct {
+	Stream string
+	Daemon string
 }
 
 type composedWorkerRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`
 	Session string `json:"session"`
+	Body    string `json:"body,omitempty"`
 }
 
 type composedWorkerMessage struct {
@@ -103,6 +116,7 @@ type composedWorkerMessage struct {
 	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
 	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
 	Review        *api.ReviewSubmitResponse `json:"review,omitempty"`
+	TurnEndAck    uint64                    `json:"turn_end_ack,omitempty"`
 	Error         string                    `json:"error,omitempty"`
 }
 
@@ -281,6 +295,15 @@ func (r *composedWorkerRuntime) Probe(ctx context.Context, loc runtime.Locator) 
 		switch {
 		case p.stopped:
 			observed.Kind = runtime.Gone
+		case p.child != nil && strings.HasPrefix(os.Getenv("LEGION_E2E_COMPOSED_JOB"), "native-joined-"):
+			select {
+			case <-p.child.done:
+				observed.Kind = runtime.Gone
+			default:
+				if observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess {
+					observed.Kind = runtime.Uncertain
+				}
+			}
 		case p.child != nil && (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess):
 			observed.Kind = runtime.Uncertain
 		}
@@ -445,8 +468,23 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 
 func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch) composedWorker {
 	f.t.Helper()
-	session := "composed-" + uuid.NewString()
+	session := launch.ResumeSessionID
+	if session == "" {
+		session = launch.ResumeSession
+	}
+	resumed := session != ""
+	if !resumed {
+		session = "composed-" + uuid.NewString()
+	}
 	role := f.registerRole(r, session, launch.Generation)
+	sessionFile := launch.ResumeSessionFile
+	if sessionFile == "" {
+		sessionFile = filepath.Join(role.home, session+".jsonl")
+	}
+	evidenceSession := session
+	if resumed {
+		evidenceSession += "-generation-" + strconv.FormatUint(launch.Generation, 10)
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		f.t.Fatal(err)
@@ -456,8 +494,8 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	command.Env = append(os.Environ(), "LEGION_E2E_COMPOSED_WORKER=1", "HOME="+role.home,
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
-	command.Stderr = evidenceFile(f.t, filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".log"))
-	stdoutPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".stdout")
+	command.Stderr = evidenceFile(f.t, filepath.Join(composedEvidence(f.t), f.name+"-worker-"+evidenceSession+".log"))
+	stdoutPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+evidenceSession+".stdout")
 	rawStdout := evidenceFile(f.t, stdoutPath)
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -503,10 +541,11 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	stream := f.streams[r].address
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath}
+	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath, reused: resumed}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
-		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
+		Session: session, SessionFile: sessionFile, Claim: launch.Claim, Generation: launch.Generation, Resumed: resumed,
+		CaptureReviewEvidence: launch.Role == claim.RoleReviewer,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -528,11 +567,16 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
 	}
 	worker.start.StartTicks = ticks
-	composedCapture(f.t, f.name+"-start-"+session+".json", worker.start)
+	composedCapture(f.t, f.name+"-start-"+evidenceSession+".json", worker.start)
 	return worker
 }
 
 func (w composedWorker) read(t *testing.T) composedWorkerMessage {
+	t.Helper()
+	return w.readWithin(t, time.Minute)
+}
+
+func (w composedWorker) readWithin(t *testing.T, wait time.Duration) composedWorkerMessage {
 	t.Helper()
 	read := make(chan struct {
 		message composedWorkerMessage
@@ -552,7 +596,7 @@ func (w composedWorker) read(t *testing.T) composedWorkerMessage {
 			t.Fatalf("UNKNOWN: worker observation: %s (%v). Raw stdout is in %s", result.message.Error, result.err, w.stdoutPath)
 		}
 		return result.message
-	case <-time.After(time.Minute):
+	case <-time.After(wait):
 		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. Raw stdout is in %s", w.stdoutPath)
 	}
 	return composedWorkerMessage{}
@@ -698,7 +742,8 @@ func composedWorkerProcess(t *testing.T) error {
 	}, nil, http.StatusNoContent); err != nil {
 		return err
 	}
-	var next bool
+	var next, sawRelaunch bool
+	var turnEnds, awaitingTurnEnd uint64
 	runTask := func() error {
 		next = false
 		client := &http.Client{Timeout: 20 * time.Second}
@@ -709,7 +754,26 @@ func composedWorkerProcess(t *testing.T) error {
 				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 			case shimwire.GetState:
 				stream.answerState(frame.ID, false)
+			case shimwire.TurnEndAck:
+				if awaitingTurnEnd != 0 {
+					if frame.TurnEnd != awaitingTurnEnd {
+						return fmt.Errorf("reconnected worker %s got turn end acknowledgement %d, want %d", setup.Session, frame.TurnEnd, awaitingTurnEnd)
+					}
+					awaitingTurnEnd = 0
+					if err := output.Encode(composedWorkerMessage{TurnEndAck: frame.TurnEnd}); err != nil {
+						return err
+					}
+				}
 			case shimwire.Prompt:
+				if setup.Resumed && !sawRelaunch && frame.TaskLaunch == nil && strings.HasPrefix(frame.DeliveryID, "relaunch:") {
+					sawRelaunch = true
+					stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+					stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
+					stream.send(shimwire.AgentEnd{})
+					stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
+					fmt.Fprintf(os.Stderr, "worker %s generation %d completed standalone notice %s before a task\n", setup.Session, setup.Generation, frame.DeliveryID)
+					continue
+				}
 				prompt = frame
 			}
 		}
@@ -735,11 +799,22 @@ func composedWorkerProcess(t *testing.T) error {
 			Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
 			ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
 		}
+		if os.Getenv("LEGION_E2E_CAPTURE_TASK_PROMPT") == "1" {
+			start.Prompt = prompt.Message
+		}
 		binding, err := composedReportBinding(prompt.Message, start)
 		if err != nil {
 			return err
 		}
 		start.BindingID = binding
+		if setup.CaptureReviewEvidence {
+			for line := range strings.SplitSeq(prompt.Message, "\n") {
+				if strings.HasPrefix(line, "Assigned pull request: ") || strings.HasPrefix(line, "Input report ") ||
+					strings.HasPrefix(line, "Use ") && strings.Contains(line, " at revision ") {
+					start.ReviewEvidence = append(start.ReviewEvidence, line)
+				}
+			}
+		}
 		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
 			return err
 		}
@@ -828,6 +903,14 @@ func composedWorkerProcess(t *testing.T) error {
 		if err != nil {
 			return err
 		}
+		if submission.ExpectedReportStatus != 0 {
+			refused := composedWorkerRefusal{Status: status, Session: setup.Session, Body: string(answer)}
+			if status != submission.ExpectedReportStatus || json.Unmarshal(answer, &refused) != nil || refused.Code == "" {
+				return fmt.Errorf("worker's direct Dispatch report for %s/%s got HTTP %d, want HTTP %d and a refusal: %s",
+					start.Issue, start.Task, status, submission.ExpectedReportStatus, answer)
+			}
+			return output.Encode(composedWorkerMessage{Refusal: &refused})
+		}
 		if status != http.StatusOK {
 			return fmt.Errorf("worker's direct Dispatch report for %s/%s at %s got HTTP %d: %s", start.Issue, start.Task, strconv.FormatUint(start.Launch, 10), status, answer)
 		}
@@ -857,7 +940,13 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 			replayed = &repeated
 		}
-		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
+		turnEnds++
+		end := shimwire.AgentEnd{}
+		if submission.ExpectClosedStream && submission.ReconnectBeforeNextTask {
+			end.TurnEnd = turnEnds
+		}
+		result := shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true, Status: "completed"}
+		endErr := stream.writer.WriteFrame(end)
 		if submission.ExpectClosedStream {
 			if !errors.Is(endErr, syscall.EPIPE) {
 				return fmt.Errorf("the stopped daemon's old worker stream must refuse AgentEnd: %v", endErr)
@@ -865,8 +954,40 @@ func composedWorkerProcess(t *testing.T) error {
 		} else if endErr != nil {
 			return endErr
 		}
+		if !submission.ExpectClosedStream {
+			if err := stream.writer.WriteFrame(result); err != nil {
+				return err
+			}
+		}
 		next = submission.AwaitNextTask
-		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
+		if err := output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key}); err != nil {
+			return err
+		}
+		if next && submission.ReconnectBeforeNextTask {
+			var connection composedWorkerConnection
+			if err := input.Decode(&connection); errors.Is(err, io.EOF) {
+				next = false
+				return nil
+			} else if err != nil {
+				return err
+			}
+			_ = stream.conn.Close()
+			if end.TurnEnd == 0 {
+				stream = dialShim(t, connection.Stream, setup.Boot)
+			} else {
+				stream = dialHelloUntilAcked(t, connection.Stream, shimwire.Hello2{BootToken: setup.Boot, TurnEnds: true})
+				// The installed shim retains the failed socket write and sends the end and result after hello.
+				awaitingTurnEnd = end.TurnEnd
+				if err := stream.writer.WriteFrame(end); err != nil {
+					return err
+				}
+				if err := stream.writer.WriteFrame(result); err != nil {
+					return err
+				}
+			}
+			setup.Daemon = connection.Daemon
+		}
+		return nil
 	}
 	for {
 		if err := runTask(); err != nil || !next {

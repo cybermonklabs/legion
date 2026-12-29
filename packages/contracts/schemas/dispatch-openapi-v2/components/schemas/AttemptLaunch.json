@@ -39,7 +39,8 @@
     },
     "result": {
       "enum": [
-        "checkout_mismatch"
+        "checkout_mismatch",
+        "stopped"
       ],
       "type": "string"
     },

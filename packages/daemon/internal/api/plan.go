@@ -329,11 +329,18 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return true
 		}
-		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
+		stopper, ok := client.(dispatch.TaskStopClient)
+		if !ok {
+			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot record a direct task stop")
+			return true
+		}
+		closed, err := stopper.StopTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
 		})
 		var refusal *dispatch.Error
 		switch {
+		case dispatch.NoRouteAtV2(err):
+			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot record a direct task stop")
 		case dispatch.Missing(err):
 			s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
 		case errors.As(err, &refusal) && (refusal.Status == http.StatusForbidden || refusal.Status == http.StatusConflict):

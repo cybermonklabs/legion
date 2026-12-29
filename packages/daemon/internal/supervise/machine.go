@@ -321,6 +321,8 @@ type ClaimView struct {
 	Claim
 	Stopping    bool
 	WakeWaiting *WakeWaiting
+
+	sessionActivity *sessionActivityRevision
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -336,7 +338,7 @@ type Store interface {
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error)
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
-	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
+	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold, activity ...PodReplacementActivity) (bool, error)
 	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
@@ -556,6 +558,11 @@ type Machine struct {
 	evicted         atomic.Bool
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
+
+	releaseAdmission   *projectReleaseAdmission
+	releaseEndActivity chan struct{}
+	sessionActivityMu  sync.Mutex
+	sessionActivity    atomic.Pointer[sessionActivityRevision]
 
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
@@ -926,7 +933,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.mu.Unlock()
 		return ErrEvicted
 	}
-	defer m.unlock()
+	endActivity, err := m.waitForReleaseAdmission(ctx, ev)
+	defer m.unlockAfterReleaseEnd(endActivity)
+	if err != nil {
+		return err
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1269,6 +1280,31 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	return m.stopTaskProcess(ctx, expected.Generation)
 }
 
+// ObserveStoppedTaskProcess records the exact process end supplied by the task's scope proof.
+func (m *Machine) ObserveStoppedTaskProcess(ctx context.Context, generation uint64, session string, observed runtime.Observation) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != generation || c.Session != session || c.Locator == nil ||
+		observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || !confirmsTaskProcessEnd(*c.Locator, observed) {
+		return errors.New("the stopped task scope does not name this claim's recorded process")
+	}
+	if !c.ProcessEndedAt().IsZero() && RunsNothingState(c.State) {
+		if m.owedWrite != nil {
+			return m.persist(ctx)
+		}
+		return nil
+	}
+	m.markObservedProcessEnd(observed)
+	return m.finishStoppedTaskProcess(ctx)
+}
+
 func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
@@ -1290,6 +1326,10 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		}
 		m.markObservedProcessEnd(observed)
 	}
+	return m.finishStoppedTaskProcess(ctx)
+}
+
+func (m *Machine) finishStoppedTaskProcess(ctx context.Context) error {
 	m.finishTaskProcessEnd()
 	if m.claim.State == StateFailed {
 		return m.persist(ctx)
@@ -1605,6 +1645,36 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	return m.releaseHeld(ctx, row, task)
 }
 
+// StartedByReleaseStoppedRetro records only the start row. The claim is queued and already holds its delivery.
+func (m *Machine) StartedByReleaseStoppedRetro(ctx context.Context, row int64, kept StartRetro,
+	recordStart func(context.Context, claim.Token) (int64, error),
+) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "StartedByReleaseStoppedRetro"
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if !m.claim.ProjectReleased() || !kept.Matches(m.claim.Pending) || row <= m.claim.StoppedStartRow {
+		return false, nil
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	var lastStartRow int64
+	if err := m.write(ctx, func(ctx context.Context) (err error) {
+		lastStartRow, err = recordStart(ctx, m.claim.Token)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if lastStartRow == 0 {
+		return false, nil
+	}
+	m.claim.LastStartRow = max(m.claim.LastStartRow, lastStartRow)
+	return true, nil
+}
+
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
 	if p := m.claim.Pending; p != nil && task != nil && m.supersedes(*p, *task) {
 		m.log.Info("supervise: the start's own task supersedes the held task; installing the replacement before releasing the claim lock",
@@ -1717,8 +1787,8 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
-// SendReportReturn tells only the session still working under the report's process launch.
-func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
+// SendToHeldSession tells only the live session holding the named claim generation.
+func (m *Machine) SendToHeldSession(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
 		return ErrMachineBusy
 	}
@@ -1729,7 +1799,7 @@ func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation
 		return nil
 	}
 	if m.rereadOwed != "" {
-		return wait.Errorf("the report return waits for the record of claim %s to be read again", c.Token)
+		return wait.Errorf("the session send waits for the record of claim %s to be read again", c.Token)
 	}
 	if err := m.HoldsItsSession(ctx); err != nil {
 		var refusal claim.Refusal
@@ -1745,6 +1815,7 @@ func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
 	v.Claim = copyClaim(v.Claim)
+	v.sessionActivity = m.sessionActivity.Load()
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
@@ -1875,7 +1946,12 @@ func (m *Machine) stoppingProcess() func() {
 }
 
 func (m *Machine) unlock() {
+	m.unlockAfterReleaseEnd(nil)
+}
+
+func (m *Machine) unlockAfterReleaseEnd(endActivity chan struct{}) {
 	if m.evicted.Load() {
+		m.finishReleaseEndActivity(endActivity)
 		m.section = ""
 		m.mu.Unlock()
 		return
@@ -1892,6 +1968,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	m.finishReleaseEndActivity(endActivity)
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
@@ -2407,7 +2484,7 @@ func (m *Machine) launchWorkStands(ctx context.Context, start StartWork, require
 	if !requireWork || start != (StartWork{}) {
 		err = m.startHolds(ctx, start)
 	}
-	if !errors.Is(err, ErrStartLeft) {
+	if !errors.Is(err, ErrStartLeft) || start.Retro != (StartRetro{}) || start.AcceptingResume.Session != "" {
 		return err
 	}
 	holds, readErr := m.pendingWorkHolds(ctx)
@@ -2596,6 +2673,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if m.claim.Start.AcceptingResume.Session != "" && errors.Is(err, ErrStartLeft) {
+			return m.startLeft(starting, err)
 		}
 		if errors.Is(err, errForgetUnwritten) {
 			return m.tryUnwritten(starting, l, err)
@@ -3010,6 +3090,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	if m.claim.Start.AcceptingResume.Session != "" && spec.TaskScope {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, ErrStartLeft
+	}
 	if spec.TaskScope && (m.claim.Session != "" || m.claim.SessionFile != "") {
 		m.forgetSession("the outside task requires a new session in its own workspace")
 		if err := m.persist(ctx); err != nil {
@@ -3176,6 +3259,9 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 var errForgetUnwritten = errors.New("the session forget was not written before its replacement")
 
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	if m.claim.Start.AcceptingResume.Session != "" {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("the retained acceptance requires its original session: %w", ErrStartLeft)
+	}
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
@@ -3310,10 +3396,25 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 }
 
 func (m *Machine) checkProcessStart(ctx context.Context) error {
+	if m.claim.Start.AcceptingResume.Session != "" {
+		return m.checkAcceptingResume(ctx, m.claim)
+	}
 	if m.deps.CheckProcessStart != nil {
 		return m.deps.CheckProcessStart(ctx, m.claim)
 	}
 	return nil
+}
+
+func (m *Machine) checkAcceptingResume(ctx context.Context, c Claim) error {
+	resume := c.Start.AcceptingResume
+	if c.Session != resume.Session || c.StopHolds() || c.Over || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) ||
+		c.Pending != nil && c.Pending.TaskLaunch != nil {
+		return ErrStartLeft
+	}
+	if m.deps.CheckProcessStart == nil {
+		return fmt.Errorf("the retained acceptance of %s has no process-start check: %w", c.Issue, ErrStartLeft)
+	}
+	return m.deps.CheckProcessStart(ctx, c)
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {

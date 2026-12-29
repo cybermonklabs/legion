@@ -190,6 +190,19 @@ const legionPendingTaskView = z.object({
   lastSendError: optionalNonEmptyString,
 });
 
+export const LegionWaitSignal = z.strictObject({
+  topic: nonEmptyString,
+  run_id: z.number().int().positive().optional(),
+  run_attempt: z.number().int().positive().optional(),
+  sha: nonEmptyString.optional(),
+});
+
+export const LegionWaitSignalDelivery = LegionWaitSignal.extend({
+  issuedAt: z.number().int().positive(),
+});
+
+export type LegionWaitEvent = z.output<typeof LegionWaitSignalDelivery>;
+
 const legionWaitView = z.object({
   id: nonEmptyString,
   issue: issueKey.optional(),
@@ -206,7 +219,10 @@ const legionWaitView = z.object({
   takenDelivery: nonEmptyString.optional(),
   taskAttempt: nonEmptyString.optional(),
   taskLaunch: z.number().int().positive().optional(),
+  wakeOn: z.object(LegionWaitSignal.shape).optional(),
 });
+
+export type LegionWaitView = z.output<typeof legionWaitView>;
 
 const legionClaimView = z.object({
   session: optionalString,
@@ -1569,6 +1585,9 @@ export const LegionWaitRequest = /* @__PURE__ */ lazySchema("LegionWaitRequest",
     secret: nonEmptyString,
     waitingOn: z.string(),
     wakeAt: LegionInstant,
+    check: nonEmptyString.optional(),
+    head: nonEmptyString.optional(),
+    wakeOn: LegionWaitSignal.optional(),
   })
 );
 
@@ -1583,6 +1602,7 @@ export const LegionWaitNewsRequest = /* @__PURE__ */ lazySchema("LegionWaitNewsR
     secret: nonEmptyString,
     waitId: nonEmptyString,
     deliveryKey: nonEmptyString.optional(),
+    signal: LegionWaitSignalDelivery.optional(),
   })
 );
 
@@ -1590,6 +1610,7 @@ export const LegionWaitNewsResponse = /* @__PURE__ */ lazySchema("LegionWaitNews
   z.object({
     ended: z.boolean(),
     updateAsk: z.boolean().optional(),
+    pending: z.boolean().optional(),
   })
 );
 

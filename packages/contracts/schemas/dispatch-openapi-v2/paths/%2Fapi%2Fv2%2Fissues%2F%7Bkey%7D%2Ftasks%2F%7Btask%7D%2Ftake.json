@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
+    "description": "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. To retry an attempt, name the exact attempt and report evidence, and send the request ID as its Idempotency-Key. An exact retry request replays its original answer.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskTake",
     "parameters": [
       {
@@ -82,6 +82,7 @@
       "no_command": "program-only:task-workflow"
     },
     "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -99,6 +100,10 @@
       "INVALID_UTF8": 400,
       "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

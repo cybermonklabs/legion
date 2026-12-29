@@ -3,6 +3,7 @@ package projection
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -334,6 +335,23 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if open := checks[issue.Key]; len(open) > 0 {
 			view.ProductionChecks = open
 			view.Check = &open[len(open)-1]
+		}
+		if len(issue.CloseWait) > 0 && record.StandsAt(issue) == phase.Verifying {
+			var retained record.StoredWait
+			if err := json.Unmarshal(issue.CloseWait, &retained); err != nil {
+				return api.State{}, fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
+			}
+			if len(retained.InFlight) > 0 {
+				view.CloseWait = &api.CloseWaitView{NextChanges: issue.NextChanges}
+				if issue.CloseWaitSince != nil {
+					view.CloseWait.Since = new(issue.CloseWaitSince.UTC())
+				}
+				for _, head := range retained.InFlight {
+					view.CloseWait.InFlight = append(view.CloseWait.InFlight, api.CloseWaitHeadView{
+						Task: head.Task, Head: head.Head, Since: head.Since,
+					})
+				}
+			}
 		}
 		projected.Issues[issue.Key] = view
 	}

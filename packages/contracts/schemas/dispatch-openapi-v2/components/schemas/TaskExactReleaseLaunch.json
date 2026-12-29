@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "retired_without_end": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "attempt",
+    "number",
+    "binding_id"
+  ],
+  "type": "object"
+}

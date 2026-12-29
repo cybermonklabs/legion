@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "ci": {
+      "$ref": "#/components/schemas/TaskCIRetry"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/components/schemas/AttemptInput"
+      },
+      "type": "array"
+    },
+    "reports": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "round": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "attempt",
+    "expected_revision",
+    "inputs"
+  ],
+  "type": "object"
+}

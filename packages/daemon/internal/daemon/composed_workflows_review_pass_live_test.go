@@ -591,6 +591,26 @@ func composedPersonReview(head, state string, id int64) githubReviewAnswer {
 
 func (f *composedOutside) reviewPassGitHubReview(listener *statesListener, pull composedPull, action string, review githubReviewAnswer) {
 	f.t.Helper()
+	delivery := f.postComposedGitHubReview(listener, pull, action, review)
+	testwait.WithinPolling(f.t, 20*time.Second, testwait.Poll, "the daemon's exact GitHub review receipt "+delivery, func() bool {
+		var applied bool
+		if err := f.home.pool.QueryRow(f.t.Context(), `select exists (select 1 from processed_events
+			where source='github' and event_id in ($1, 'github.' || $1))`, delivery).Scan(&applied); err != nil {
+			f.t.Fatal(err)
+		}
+		return applied
+	})
+	var observed bool
+	if err := f.home.pool.QueryRow(f.t.Context(), `select exists (
+		select 1 from pull_requests where lower(repo) = $1 and number = $2
+			and (case when $3 then $4 = any(dismissed_review_ids) else review_seen = $4 end)
+	)`, composedSourceRepo, pull.number, action == "dismissed", review.ID).Scan(&observed); err != nil || !observed {
+		f.t.Fatalf("daemon receipt %s did not store the exact GitHub review %d: %v", delivery, review.ID, err)
+	}
+}
+
+func (f *composedOutside) postComposedGitHubReview(listener *statesListener, pull composedPull, action string, review githubReviewAnswer) string {
+	f.t.Helper()
 	actor := map[string]any{"login": review.User.Login, "type": "User", "id": 43}
 	if review.User.Login == reviewAppLogin {
 		actor["type"], actor["id"] = "Bot", 1
@@ -605,22 +625,8 @@ func (f *composedOutside) reviewPassGitHubReview(listener *statesListener, pull 
 			"user": actor, "author_association": "COLLABORATOR", "body": review.Body},
 	}
 	listener.postAs("pull_request_review", delivery, envelope, statesHookTarget{kind: "integration", id: 1})
-	testwait.WithinPolling(f.t, 20*time.Second, testwait.Poll, "the daemon's exact GitHub review receipt "+delivery, func() bool {
-		var applied bool
-		if err := f.home.pool.QueryRow(f.t.Context(), `select exists (select 1 from processed_events
-			where source='github' and event_id in ($1, 'github.' || $1))`, delivery).Scan(&applied); err != nil {
-			f.t.Fatal(err)
-		}
-		return applied
-	})
 	composedCapture(f.t, delivery+".json", envelope)
-	var observed bool
-	if err := f.home.pool.QueryRow(f.t.Context(), `select exists (
-		select 1 from pull_requests where lower(repo) = $1 and number = $2
-			and (case when $3 then $4 = any(dismissed_review_ids) else review_seen = $4 end)
-	)`, composedSourceRepo, pull.number, action == "dismissed", review.ID).Scan(&observed); err != nil || !observed {
-		f.t.Fatalf("daemon receipt %s did not store the exact GitHub review %d: %v", delivery, review.ID, err)
-	}
+	return delivery
 }
 
 // awaitCIApplied waits until Dispatch's CI intake has applied each delivery, and fails the test

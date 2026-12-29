@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -24,15 +25,23 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
-	for _, waits := range []bool{true, false} {
-		name := "a current task is unfinished and another waits"
-		if !waits {
-			name = "control: every current task finished"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name                             string
+		waiting, openRetro, releaseRetro bool
+		correctiveLaunch                 string
+	}{
+		{name: "a current task is unfinished and another waits", waiting: true},
+		{name: "only the generated retro is unfinished", openRetro: true},
+		{name: "the retro is releasing its original launch", openRetro: true, releaseRetro: true},
+		{name: "a later retro keeps an already-bound correction eligible", correctiveLaunch: "bound"},
+		{name: "a later retro holds retry of a retired correction", correctiveLaunch: "retired"},
+		{name: "a later retro holds registration of an unbound correction", correctiveLaunch: "unbound"},
+		{name: "control: every current task finished"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			const repo = mergewindowtest.Repo
 			current := []map[string]any{joinedTask(), reviewOfJoin("review")}
-			if waits {
+			if test.waiting {
 				current = append(current,
 					map[string]any{"id": "c", "role": "reviewer"},
 					map[string]any{"id": "w", "role": "reviewer", "needs": []string{"c"}})
@@ -54,26 +63,133 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 			if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
 				t.Fatalf("UNKNOWN: setup did not deliver the join: %+v", got)
 			}
+			var retro, retroBinding string
+			var retroWorker tourCaller
+			startRetro := func() {
+				t.Helper()
+				generated := generatedRoleSlots(f.workflow(t), "join", "review")
+				index := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+				if index < 0 || !generated[index].Ready {
+					t.Fatalf("the delivered work must have a ready retro: %+v", generated)
+				}
+				retro = takeGeneratedRolesTask(t, f, generated[index])
+				retroWorker = f.worker(t, "session-next-change-retro")
+				retroBinding = f.confirm(t, retro, f.team, retroWorker)
+			}
+			if test.openRetro {
+				startRetro()
+			}
 			late := f.reportReview(t, review, binding, reviewer, "fail")
 			closeReportedTask(t, f, "review", review)
 			recorded := f.workflow(t)
 			if !slices.ContainsFunc(recorded.Defects, func(d report.TaskDefect) bool { return d.Attempt == joined && d.Receipt == late.ID }) {
 				t.Fatalf("UNKNOWN: the failed review of delivered work recorded no defect: %+v", recorded.Defects)
 			}
-			if waits {
+			if test.waiting {
 				if c, w := taskSlotIn(t, recorded, "c"), taskSlotIn(t, recorded, "w"); c.Attempt != "" || w.Ready || w.Attempt != "" {
 					t.Fatalf("UNKNOWN: setup wants c unfinished and w waiting, got c %+v, w %+v", c, w)
+				}
+			}
+			if test.openRetro {
+				held := taskAttemptIn(t, recorded, retro)
+				if !held.Current || held.Report != nil || len(held.Launches) != 1 || held.Launches[0].Retired ||
+					held.Launches[0].Session != retroWorker.Token {
+					t.Fatalf("the defect must leave the original retro running: %+v", held)
+				}
+				if reviewSlot := taskSlotIn(t, recorded, "review"); reviewSlot.ClosedAt == nil {
+					t.Fatalf("the reported review must be closed before measuring the retro: %+v", reviewSlot)
 				}
 			}
 			f.setPlan(t, append(slices.Clone(current), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": late.ID})...)
 			x := taskSlotIn(t, f.workflow(t), "x")
 			t.Logf("after the next change: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
-			if waits && (x.Ready || x.LaunchReady || x.Attempt != "") {
-				t.Errorf("the next change's x is ready %t, launch-ready %t, attempt %q while c is unfinished and w waits; want it held until the current tasks finish (R22)",
-					x.Ready, x.LaunchReady, x.Attempt)
+			if test.waiting || test.openRetro {
+				if x.Ready || x.LaunchReady || x.Attempt != "" {
+					t.Errorf("the next change became ready before the current task finished: %+v", x)
+				}
+			} else if !x.Ready {
+				t.Errorf("control: with every current task finished the next change is not ready: %+v", x)
 			}
-			if !waits && !x.Ready {
-				t.Errorf("control: with every current task finished the next change's x is not ready: %+v", x)
+			if test.correctiveLaunch != "" {
+				correction := f.take(t, "x", f.team)
+				worker := f.worker(t, "session-corrective-worker")
+				binding := uuid.NewString()
+				path := "/runs/" + correction + "/launches/1"
+				launch := report.Binding{TeamRun: f.team, Session: worker.Token, BindingID: binding,
+					ReadinessRevision: f.launchRevision(t, correction)}
+				if test.correctiveLaunch == "unbound" {
+					launch.Session = ""
+				}
+				wantStatus(t, "confirm the correction before taking retro",
+					f.call(t, http.MethodPut, path+durableReportBind, f.daemon, launch), http.StatusOK)
+				startRetro()
+				if test.correctiveLaunch != "bound" {
+					if test.correctiveLaunch == "retired" {
+						wantStatus(t, "retire the original corrective launch",
+							f.call(t, http.MethodDelete, path+"?cancel=true", f.daemon, nil), http.StatusOK)
+						path = "/runs/" + correction + "/launches/2"
+						launch.BindingID = uuid.NewString()
+					}
+					launch.Session = worker.Token
+					launch.ReadinessRevision = f.launchRevision(t, correction)
+					wantStatus(t, "retro holds a corrective launch without a running worker",
+						f.call(t, http.MethodPut, path+durableReportBind, f.daemon, launch), http.StatusConflict)
+					saved := taskAttemptIn(t, f.workflow(t), correction)
+					if len(saved.Launches) != 1 || saved.Launches[0].Number != 1 ||
+						(saved.Launches[0].Session == "") != (test.correctiveLaunch == "unbound") ||
+						saved.Launches[0].Retired != (test.correctiveLaunch == "retired") {
+						t.Fatalf("the refused confirmation changed the corrective launch: %+v", saved.Launches)
+					}
+					f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+					launch.ReadinessRevision = f.launchRevision(t, correction)
+					wantStatus(t, "confirm the corrective worker after retro reports",
+						f.call(t, http.MethodPut, path+durableReportBind, f.daemon, launch), http.StatusOK)
+					return
+				}
+				omitted := launch
+				omitted.Session = ""
+				omittedReply := f.call(t, http.MethodPut, path+durableReportBind, f.daemon, omitted)
+				wantStatus(t, "replay the exact bound correction while retro runs",
+					f.call(t, http.MethodPut, path+durableReportBind, f.daemon, launch), http.StatusOK)
+				request := f.requestFor(t, http.MethodGet, path+"?task=x", f.daemon, nil)
+				request.Header.Set("X-Dispatch-Task-Session", worker.Token)
+				request.Header.Set("X-Dispatch-Task-Team", f.team)
+				request.Header.Set("X-Dispatch-Task-Binding", binding)
+				wantStatus(t, "the daemon can still deliver work to its original corrective launch",
+					f.serve(request), http.StatusOK)
+				wantStatus(t, "refuse corrective preparation that omits the running worker session while the earlier retro holds",
+					omittedReply, http.StatusConflict)
+				return
+			}
+			if test.openRetro {
+				wantStatus(t, "refuse a corrective take while the current retro owes a report",
+					f.call(t, http.MethodPost, "/tasks/x/take", f.daemon,
+						takeTaskBody(f.team, uuid.NewString(), x.ReadinessRevision)), http.StatusConflict)
+				if test.releaseRetro {
+					key := taskAttemptIn(t, f.workflow(t), retro).TaskKey
+					task := url.PathEscape(key)
+					closed := closeReportedTask(t, f, task, retro)
+					releasing := taskSlotIn(t, f.workflow(t), "x")
+					wantStatus(t, "refuse a corrective take before the retro's launch-end proof",
+						f.call(t, http.MethodPost, "/tasks/x/take", f.daemon,
+							takeTaskBody(f.team, uuid.NewString(), releasing.ReadinessRevision)), http.StatusConflict)
+					ended := slices.Clone(closed.Launches)
+					ended[0].BindingID = retroBinding
+					wantStatus(t, "release retro with its exact launch-end proof",
+						f.call(t, http.MethodPost, "/tasks/"+task+"/release/open", f.daemon, map[string]any{
+							"team_run": f.team, "release_id": closed.ReleaseID, "ended": ended,
+						}), http.StatusOK)
+				} else {
+					f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+				}
+				ready := taskSlotIn(t, f.workflow(t), "x")
+				if !ready.Ready || ready.Attempt != "" {
+					t.Errorf("finishing the retro must make the next change ready: %+v", ready)
+				}
+				correction := f.take(t, "x", f.team)
+				if a := taskAttemptIn(t, f.workflow(t), correction); a.TaskKey != x.Key || a.TeamRun != f.team {
+					t.Fatalf("the corrective take granted the wrong work after retro: %+v", a)
+				}
 			}
 		})
 	}

@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -41,10 +45,10 @@ func (r *idleWakeRig) awaitReportsSinceLastTurn() {
 	var unreported []claim.Token
 	defer func() {
 		if r.t.Failed() {
-			r.t.Logf("the claims a project release reads that have sent no activity report since their last turn started: %v", unreported)
+			r.t.Logf("the claims with no activity report since their last turn started: %v", unreported)
 		}
 	}()
-	idleRigEventually(r.t, "an activity report since its last turn started from each role of a pod a project release reads", func() bool {
+	idleRigEventually(r.t, "an activity report since each claim's last turn started on pods with running roles", func() bool {
 		claims := r.api.claims()
 		read := map[string]bool{}
 		for _, c := range claims {
@@ -162,10 +166,12 @@ func releaseLine(t *testing.T, release api.ProjectReleaseResponse, name string) 
 	return line
 }
 
+var releaseAskText = regexp.MustCompile(`release:[0-9]+`)
+
 func (r *idleWakeRig) releaseAsks(key string, role claim.Role) []idleRigMessage {
 	var asks []idleRigMessage
 	for _, message := range r.agents.role(key, string(role)).Messages {
-		if idleRigReleaseAsk.MatchString(message.Text) {
+		if releaseAskText.MatchString(message.Text) {
 			asks = append(asks, message)
 		}
 	}
@@ -174,72 +180,50 @@ func (r *idleWakeRig) releaseAsks(key string, role claim.Role) []idleRigMessage 
 
 func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
-		"unpushed": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1, WorkingCopyChanged: true}, AnswerRelease: true},
-	}, "clean", "unpushed", "unread")
-	clean, unpushed, unread := rig.issue("clean"), rig.issue("unpushed"), rig.issue("unread")
-	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token(unread))+"/stop", nil, true); status != http.StatusOK {
-		t.Fatalf("stop %s = %d; body %s", rig.token(unread), status, body)
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory},
+		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{TakeTurn: true, WithholdRole: true}},
+		idleRigSeed{name: "another", roles: []claim.Role{claim.RoleImplementer}},
+		idleRigSeed{name: "stopped", roles: []claim.Role{claim.RoleImplementer}})
+	clean, another, stopped := rig.issue("clean"), rig.issue("another"), rig.issue("stopped")
+	rig.launchReleaseFixtureIssues(clean, another, stopped)
+	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token(stopped))+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("stop %s = %d; body %s", rig.token(stopped), status, body)
 	}
 	idleRigEventually(t, "the stopped claim queued with no process", func() bool {
-		c := rig.api.claim(rig.token(unread))
+		c := rig.api.claim(rig.token(stopped))
 		return c.State == string(api.ClaimQueued) && c.Locator == nil
 	})
 
+	rig.rejectReleaseAsks(clean)
 	started := rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
 	if release.ID != started.ID {
 		t.Fatalf("the release finished as %d, want the one started, %d", release.ID, started.ID)
 	}
 
-	t.Run("the clean pod is deleted with nothing unpushed and asked nothing", func(t *testing.T) {
-		line := releaseLine(t, release, clean.pod)
-		if line.Outcome != api.ReleaseDeletedClean || line.Commits == nil || *line.Commits != 0 || len(line.Asked) != 0 {
-			t.Fatalf("the clean pod's line is %+v, want deleted_clean, no commit and no ask", line)
+	t.Run("idle pods are deleted without worker consent", func(t *testing.T) {
+		if caught := rig.writesCaught(idleRigRejectAnyReleaseAsk); caught != 1 {
+			t.Errorf("the ask trigger caught %d writes, want just the control", caught)
 		}
-		if asks := rig.releaseAsks(clean.key, clean.role); len(asks) != 0 {
-			t.Fatalf("the clean pod's role was asked %d times, want never", len(asks))
+		if !release.FinishedAt.Before(release.BoundAt) {
+			t.Errorf("the release finished at %s, want it to delete idle pods before %s without a reply", release.FinishedAt, release.BoundAt)
 		}
-	})
-
-	t.Run("the pod with unpushed work is asked once and deleted after its answer with the work lost", func(t *testing.T) {
-		line := releaseLine(t, release, unpushed.pod)
-		if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != 1 ||
-			line.WorkingCopyChanged == nil || !*line.WorkingCopyChanged {
-			t.Fatalf("the unpushed pod's line is %+v, want deleted_lost with 1 commit and a changed working copy", line)
-		}
-		asks := rig.releaseAsks(unpushed.key, unpushed.role)
-		if len(asks) != 1 {
-			t.Fatalf("the unpushed pod's role was asked %d times, want once; its messages: %+v", len(asks),
-				rig.agents.role(unpushed.key, string(unpushed.role)).Messages)
-		}
-		var text string
-		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
-			t.Fatalf("decode the release's ask %q: %v", asks[0].Text, err)
-		}
-		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("the ask %q does not say %q", asks[0].Text, want)
+		for _, issue := range []idleRigIssue{clean, another} {
+			line := releaseLine(t, release, issue.pod)
+			if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 || len(rig.releaseAsks(issue.key, issue.role)) != 0 {
+				t.Errorf("the idle pod's line is %s, want it deleted without a worker request", lineJSON(line))
 			}
 		}
-		if len(line.Asked) != 1 || line.Asked[0].Role != unpushed.role || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-			t.Fatalf("the unpushed pod's asked roles are %+v, want its implementer answered before the bound; the role processes said:\n%s",
-				line.Asked, idleRigProcessLines(rig.pods.log()))
-		}
-		if line.Asked[0].AnsweredAt.After(release.BoundAt) {
-			t.Fatalf("the answer at %s came after the bound %s", line.Asked[0].AnsweredAt, release.BoundAt)
-		}
 	})
 
-	t.Run("the pod no role process runs in is read through its launcher and deleted with nothing unpushed", func(t *testing.T) {
-		if line := releaseLine(t, release, unread.pod); line.Outcome != api.ReleaseDeletedClean || line.Commits == nil || *line.Commits != 0 ||
-			line.Refusal != "" || line.Reason != releaseLauncherRead || len(line.Asked) != 0 {
-			t.Fatalf("the unread pod's line is %s, want deleted_clean with no commit its launcher read, that read as its reason, and nobody asked", lineJSON(line))
+	t.Run("the pod with no running role is deleted without an ask", func(t *testing.T) {
+		if line := releaseLine(t, release, stopped.pod); line.Outcome != api.ReleaseDeleted || line.Reason != "" || len(line.Asked) != 0 {
+			t.Fatalf("the stopped pod's line is %s, want it deleted without an ask", lineJSON(line))
 		}
 	})
 
 	t.Run("each deleted pod's Sandbox is gone", func(t *testing.T) {
-		for _, issue := range []idleRigIssue{clean, unpushed, unread} {
+		for _, issue := range []idleRigIssue{clean, another, stopped} {
 			if rig.kube.sandbox(issue.pod) != nil {
 				t.Errorf("the Sandbox %s of %s is still there", issue.pod, issue.key)
 			}
@@ -250,8 +234,8 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		if len(release.Result.Claims) != 2 {
 			t.Fatalf("the release names the claims %+v, want the two it stopped", release.Result.Claims)
 		}
-		for i, issue := range []idleRigIssue{clean, unpushed} {
-			line, stored := release.Result.Claims[i], rig.api.claim(rig.token(issue))
+		for _, issue := range []idleRigIssue{clean, another} {
+			line, stored := releaseClaimLine(t, release, rig.token(issue)), rig.api.claim(rig.token(issue))
 			if line.Token != rig.token(issue) || line.Issue != issue.key || line.Role != issue.role || line.Session == "" ||
 				line.Session != stored.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 				t.Errorf("the claim line %+v, want %s's implementer on session %q, ended project_release, which the boot starts", line, issue.key, stored.Session)
@@ -274,12 +258,18 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 
 func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"waiting": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}}}, "waiting")
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory},
+		idleRigSeed{name: "waiting", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{StayInTurn: true, WithholdRole: true}})
 	waiting := rig.issue("waiting")
+	rig.launchReleaseFixtureIssues(waiting)
 	if served := rig.stateRelease(); served != nil {
 		t.Fatalf("the state before any release carries %v, want no projectRelease", served)
 	}
 
+	idleRigEventually(t, "the role to begin the turn the release will hold", func() bool {
+		return rig.api.claim(rig.token(waiting)).InTurn
+	})
+	rig.rejectReleaseAsks(waiting)
 	started := rig.startRelease("10s")
 	t.Run("while it runs", func(t *testing.T) {
 		served, ok := rig.stateRelease().(map[string]any)
@@ -304,9 +294,15 @@ func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
 		if !reflect.DeepEqual(served, read) {
 			t.Fatalf("the state carries the release\n%v\nwant the release its GET answers\n%v", served, read)
 		}
+		if release.FinishedAt.Before(started.BoundAt) || rig.writesCaught(idleRigRejectAnyReleaseAsk) != 1 {
+			t.Fatal("the release must wait for the bound without writing a worker request")
+		}
 		line := releaseLine(t, release, waiting.pod)
-		if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != 2 || len(line.Asked) != 1 || !line.Asked[0].Bound {
-			t.Fatalf("the release's line is %+v, want deleted_lost with 2 commits, its role asked and the bound passed", line)
+		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Fatalf("the release's line is %+v, want it deleted at the bound without a worker request", line)
+		}
+		if line.Commits != nil || line.WorkingCopyChanged != nil || line.Refusal != "" {
+			t.Fatalf("a new release served checkout inspection evidence: %s", lineJSON(line))
 		}
 	})
 
@@ -377,6 +373,7 @@ func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 	t.Parallel()
 	_, timing := releaseStopTiming()
 	rig := newIdleRigWith(t, idleRigOptions{
+		BeforeBoot: seedReleaseDispatchHistory,
 		configure: func(cfg *config.Config) {
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon
 			cfg.WorkerStopTimeout = releaseTestStopGrace
@@ -385,7 +382,7 @@ func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 		releaseTiming:  timing,
 	}, idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}})
 	clean := rig.issue("clean")
-	rig.launchAll()
+	rig.launchReleaseFixtureIssues(clean)
 	controller := claim.ControllerToken(rig.project)
 	idleRigEventually(t, "the daemon's controller in the turn its start message began", func() bool {
 		c, ok := rig.claimsByToken()[controller]
@@ -401,17 +398,16 @@ func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 		line, listed := releaseLineNow(release, clean.pod)
 		return listed && line.Outcome != api.ReleaseWaiting
 	})
-	if release, _ := rig.readRelease(); len(releaseLine(t, release, clean.pod).Asked) != 0 {
-		t.Fatalf("the clean pod's line is %s, want it ended with no role asked: the controller's stop is asked as it ends, "+
-			"and this test needs that well before the bound", lineJSON(releaseLine(t, release, clean.pod)))
+	if release, _ := rig.readRelease(); releaseLine(t, release, clean.pod).Outcome != api.ReleaseDeleted {
+		t.Fatalf("the issue pod's line is %s, want it deleted before the controller's stop and before the bound", lineJSON(releaseLine(t, release, clean.pod)))
 	}
 	release, _ := rig.awaitReleaseFinished()
 	if rig.logged("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing",
 		map[string]string{"claim": string(controller), "reason": "the project release stops it to delete its pod"}) > 0 {
 		t.Fatalf("the project release's end left the controller's turn running, want the turn cut at once")
 	}
-	if line := releaseLine(t, release, clean.pod); line.Outcome != api.ReleaseDeletedClean {
-		t.Errorf("the clean pod's line is %+v, want deleted_clean", line)
+	if line := releaseLine(t, release, clean.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+		t.Errorf("the issue pod's line is %s, want it deleted without a worker request", lineJSON(line))
 	}
 	var line api.ReleasedSandbox
 	for _, l := range release.Result.Sandboxes {
@@ -464,13 +460,15 @@ func (r *idleWakeRig) refuseReleaseStops(token claim.Token) {
 func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	t.Parallel()
 	bound, timing := releaseStopTiming()
-	rig := newIdleWakeRigWith(t, idleRigOptions{
+	rig := newIdleRigWith(t, idleRigOptions{
+		BeforeBoot:    seedReleaseDispatchHistory,
 		releaseTiming: timing,
 		configure: func(cfg *config.Config) {
 			cfg.WorkerStopTimeout = releaseTestStopGrace
 		},
-	}, nil, "refused")
+	}, idleRigSeed{name: "refused", roles: []claim.Role{claim.RoleImplementer}})
 	refused := rig.issue("refused")
+	rig.launchReleaseFixtureIssues(refused)
 	idleRigEventually(t, "the end of the start task's turn of "+refused.key+"'s role", func() bool {
 		return rig.api.claim(rig.token(refused)).LastTurnEnd != nil
 	})
@@ -543,11 +541,11 @@ func (r *idleWakeRig) awaitReleaseFinishedFrom(want time.Time) api.ProjectReleas
 func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token, bound *countedReleaseClock) {
 	t.Helper()
 	bound, timing := countedReleaseStopTiming()
-	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing,
+	rig = newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory, orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing,
 		configure: func(cfg *config.Config) { cfg.PodUpdateGrace = 30 * time.Minute }},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")
-	rig.launchAll()
+	rig.launchReleaseFixtureIssues(held)
 	implementer, planner = rig.roleToken(held, claim.RoleImplementer), rig.roleToken(held, claim.RolePlanner)
 	idleRigEventually(t, "the implementer's first turn over, with neither role in a turn", func() bool {
 		claims := rig.claimsByToken()
@@ -669,13 +667,18 @@ func (a *issueSandboxAPI) putSandbox(name string, labels map[string]string) {
 
 func TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"waiting": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}}}, "waiting")
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory},
+		idleRigSeed{name: "waiting", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{StayInTurn: true, WithholdRole: true}})
 	waiting := rig.issue("waiting")
+	rig.launchReleaseFixtureIssues(waiting)
 	project := rig.kube.label(waiting.pod, "legion.dev/project")
 	lateIssue := rig.cfg.Project + "-99"
 	lateToken := rig.roleToken(idleRigIssue{key: lateIssue}, claim.RoleImplementer)
 	late, cache, stray := sandbox.SandboxName(lateToken), "legion-"+project+"-cache-late", "legion-"+project+"-stray"
 
+	idleRigEventually(t, "the first pod to be in an active turn", func() bool {
+		return rig.api.claim(rig.token(waiting)).InTurn
+	})
 	rig.startRelease("20s")
 	idleRigEventually(t, "the release's first list of the project", func() bool {
 		release, _ := rig.readRelease()
@@ -690,11 +693,11 @@ func TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold(t *testing.T) {
 	}
 
 	release, _ := rig.awaitReleaseFinished()
-	if line := releaseLine(t, release, waiting.pod); line.Outcome != api.ReleaseDeletedLost {
-		t.Errorf("the first list's pod's line is %+v, want deleted_lost", line)
+	if line := releaseLine(t, release, waiting.pod); line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the first list's pod's line is %+v, want it deleted", line)
 	}
-	if line := releaseLine(t, release, late); line.Kind != runtime.ProjectSandboxIssue || line.Issue != lateIssue || line.Outcome != api.ReleaseDeletedUnread {
-		t.Errorf("the late issue pod's line is %+v, want %s's pod deleted_unread", line, lateIssue)
+	if line := releaseLine(t, release, late); line.Kind != runtime.ProjectSandboxIssue || line.Issue != lateIssue || line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+		t.Errorf("the late issue pod's line is %+v, want %s's pod deleted without an ask", line, lateIssue)
 	}
 	if line := releaseLine(t, release, cache); line.Kind != runtime.ProjectSandboxCache || line.Outcome != api.ReleaseDeleted {
 		t.Errorf("the late cache's line is %+v, want a cache deleted", line)
@@ -709,94 +712,32 @@ func TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *testing.T) {
-	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
-		"ended": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2, WorkingCopyChanged: true}},
-	}, "ended")
-	ended := rig.issue("ended")
+const idleRigRejectAnyReleaseAsk = "idle_rig_reject_release_asks"
 
-	rig.startRelease("15s")
-	idleRigEventually(t, "the release's ask to the pod's role", func() bool {
-		return len(rig.releaseAsks(ended.key, ended.role)) == 1
-	})
-	rig.stopRole(ended)
-	release, _ := rig.awaitReleaseFinished()
-	line := releaseLine(t, release, ended.pod)
-	if line.Outcome != api.ReleaseDeletedReadRefused || line.Commits == nil || *line.Commits != 2 ||
-		line.WorkingCopyChanged == nil || !*line.WorkingCopyChanged || line.Reason != releaseNoRoleAtLastRead {
-		t.Fatalf("the pod's line is %s, want deleted_read_refused with the first read's 2 commits and changed working copy, and the reason %q",
-			lineJSON(line), releaseNoRoleAtLastRead)
-	}
-	if len(line.Asked) != 1 || line.Asked[0].Role != ended.role || !line.Asked[0].Bound {
-		t.Errorf("the pod's asked roles are %+v, want its implementer, which did not answer by the bound", line.Asked)
-	}
-	if rig.kube.sandbox(ended.pod) != nil {
-		t.Error("the pod's Sandbox is still there")
-	}
-}
-
-func (r *idleWakeRig) refuseAsks() {
+func (r *idleWakeRig) rejectReleaseAsks(issue idleRigIssue) {
 	r.t.Helper()
-	r.refuseWrites("idle_rig_refuse_ask", "before insert on outbox",
-		`new.kind = '`+string(record.OutboxKindUpdateAsk)+`'`, "the store refused the ask", "")
-}
-
-func TestProjectReleaseLeavesAPodWhoseAskItCouldNotWrite(t *testing.T) {
-	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"unasked": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}}}, "unasked")
-	unasked := rig.issue("unasked")
-	rig.refuseAsks()
-
-	rig.startRelease("15s")
-	release, _ := rig.awaitReleaseFinished()
-	line := releaseLine(t, release, unasked.pod)
-	if line.Outcome != api.ReleaseLeft || !strings.HasPrefix(line.Reason, releaseAskUnwritten+": ") || !strings.Contains(line.Reason, "the store refused the ask") {
-		t.Fatalf("the pod's line is %s, want it left because its ask could not be written, with the store's refusal", lineJSON(line))
-	}
-	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
-		t.Errorf("the pod's line is %s, want no asked role, since no ask was written, and its 1 commit", lineJSON(line))
-	}
-	rig.assertLeftStoppedByDaemon(release, unasked)
-	if release.FinishedAt.Before(release.BoundAt) {
-		t.Errorf("the release finished at %s, before the bound %s: it gave the ask up before the bound", release.FinishedAt, release.BoundAt)
-	}
-	if asks := rig.releaseAsks(unasked.key, unasked.role); len(asks) != 0 {
-		t.Errorf("the pod's role was given %d asks, want none", len(asks))
-	}
-}
-
-const idleRigRefuseFirstAsk = "idle_rig_refuse_first_ask"
-
-func (r *idleWakeRig) refuseFirstAsk() {
-	r.t.Helper()
-	r.refuseReleaseAsksWhile(idleRigRefuseFirstAsk, "caught = 1")
-}
-
-const idleRigRefuseAsksBeforeTheBound = "idle_rig_refuse_asks_before_the_bound"
-
-func (r *idleWakeRig) refuseAsksBeforeTheBound() {
-	r.t.Helper()
-	r.refuseReleaseAsksWhile(idleRigRefuseAsksBeforeTheBound,
-		"clock_timestamp() < (select bound_at from project_releases order by id desc limit 1)")
-}
-
-func (r *idleWakeRig) refuseReleaseAsksWhile(name, refuse string) {
-	r.t.Helper()
+	const refused = "the test refused a project release ask"
+	name := idleRigRejectAnyReleaseAsk
+	ctx := r.t.Context()
 	for _, statement := range []string{
 		`create sequence ` + name,
 		`create function ` + name + `() returns trigger language plpgsql as $$
-			declare caught bigint := nextval('` + name + `');
 			begin
-				if ` + refuse + ` then raise exception 'the store refused the ask'; end if;
-				return new;
+				perform nextval('` + name + `');
+				raise exception '` + refused + `';
 			end $$`,
 		`create trigger ` + name + ` before insert on outbox for each row
 			when (new.kind = '` + string(record.OutboxKindUpdateAsk) + `' and new.payload::jsonb->>'round' like 'release:%') execute function ` + name + `()`,
 	} {
-		if _, err := r.pool.Exec(context.Background(), statement); err != nil {
-			r.t.Fatalf("make the store refuse writes with the trigger %s: %v", name, err)
+		if _, err := r.pool.Exec(ctx, statement); err != nil {
+			r.t.Fatalf("set up the release ask trigger: %v", err)
 		}
+	}
+	row := mustOutboxRow(r.t, issue.key, record.UpdateAsk{Role: issue.role, Round: "release:1", Pod: issue.pod, Text: "Control"}, time.Now())
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Enqueue(ctx, tx, row)
+	}); err == nil || !strings.Contains(err.Error(), refused) || r.writesCaught(name) != 1 {
+		r.t.Fatalf("the control ask returned %v and was caught %d times, want the outbox trigger to refuse it once", err, r.writesCaught(name))
 	}
 }
 
@@ -813,112 +754,6 @@ func (r *idleWakeRig) writesCaught(name string) int64 {
 	return caught
 }
 
-func TestProjectReleaseWritesAgainAnAskItCouldNotWrite(t *testing.T) {
-	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
-		"asked": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true},
-	}, "asked")
-	asked := rig.issue("asked")
-	rig.refuseFirstAsk()
-
-	rig.startRelease("60s")
-	release, _ := rig.awaitReleaseFinished()
-	if caught := rig.writesCaught(idleRigRefuseFirstAsk); caught != 2 {
-		t.Fatalf("the store caught %d writes of the release's ask, want two: the one it refused and the one written again", caught)
-	}
-	line := releaseLine(t, release, asked.pod)
-	if len(line.Asked) != 1 || line.Asked[0].Role != asked.role || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-		t.Fatalf("the pod's asked roles are %+v, want its implementer answered before the bound; the role processes said:\n%s",
-			line.Asked, idleRigProcessLines(rig.pods.log()))
-	}
-	if line.Outcome != api.ReleaseDeletedLost || line.Reason != "" || line.Commits == nil || *line.Commits != 1 {
-		t.Errorf("the pod's line is %s, want deleted_lost with its 1 commit and no reason", lineJSON(line))
-	}
-	if asks := rig.releaseAsks(asked.key, asked.role); len(asks) != 1 {
-		t.Errorf("the pod's role was given %d asks, want one", len(asks))
-	}
-	if release.FinishedAt.After(release.BoundAt) {
-		t.Errorf("the release finished at %s, after the bound %s: the pod waited out the bound rather than for its answer", release.FinishedAt, release.BoundAt)
-	}
-}
-
-func TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound(t *testing.T) {
-	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"late": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}}}, "late")
-	late := rig.issue("late")
-	rig.refuseAsksBeforeTheBound()
-
-	rig.startRelease("15s")
-	release, _ := rig.awaitReleaseFinished()
-	if caught := rig.writesCaught(idleRigRefuseAsksBeforeTheBound); caught < 2 {
-		t.Fatalf("the store caught %d writes of the release's ask, want at least two: one refused before the bound and the one at it", caught)
-	}
-	line := releaseLine(t, release, late.pod)
-	if line.Outcome != api.ReleaseLeft || line.Reason != releaseAskAtBound {
-		t.Fatalf("the pod's line is %s, want it left because its ask was written only at the bound: %q", lineJSON(line), releaseAskAtBound)
-	}
-	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
-		t.Errorf("the pod's line is %s, want no asked role, since the ask reached no session by the bound, and its 1 commit", lineJSON(line))
-	}
-	rig.assertLeftStoppedByDaemon(release, late)
-}
-
-const releaseAskWaitsLine = "outbox update ask of the running project release waits: no live session holds the role yet"
-
-func TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate(t *testing.T) {
-	t.Parallel()
-	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true, WithholdRole: true}
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"slow": plan}, "slow")
-	slow := rig.issue("slow")
-
-	rig.startRelease("60s")
-	idleRigEventually(t, "the release's ask finding no session on the role's topic", func() bool {
-		return rig.logged(releaseAskWaitsLine, map[string]string{"issue": slow.key}) > 0
-	})
-	plan.WithholdRole = false
-	rig.agents.setPlan(slow.key, string(slow.role), plan)
-	release, _ := rig.awaitReleaseFinished()
-	line := releaseLine(t, release, slow.pod)
-	if len(line.Asked) != 1 || line.Asked[0].Role != slow.role || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-		t.Fatalf("the pod's line is %s, want its implementer asked and answered before the bound; the role processes said:\n%s",
-			lineJSON(line), idleRigProcessLines(rig.pods.log()))
-	}
-	if line.Outcome != api.ReleaseDeletedLost || line.Reason != "" || line.Commits == nil || *line.Commits != 1 {
-		t.Errorf("the pod's line is %s, want deleted_lost with its 1 commit and no reason", lineJSON(line))
-	}
-	if asks := rig.releaseAsks(slow.key, slow.role); len(asks) != 1 {
-		t.Errorf("the pod's role was given %d asks, want one", len(asks))
-	}
-	if release.FinishedAt.After(release.BoundAt) {
-		t.Errorf("the release finished at %s, after the bound %s: the pod waited out the bound rather than for its answer", release.FinishedAt, release.BoundAt)
-	}
-}
-
-func TestProjectReleaseLeavesAPodWhoseAskReachedNoSession(t *testing.T) {
-	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
-		"unheld": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true, WithholdRole: true},
-	}, "unheld")
-	unheld := rig.issue("unheld")
-
-	rig.startRelease("15s")
-	release, _ := rig.awaitReleaseFinished()
-	line := releaseLine(t, release, unheld.pod)
-	if line.Outcome != api.ReleaseLeft || line.Reason != releaseAskUnreached {
-		t.Fatalf("the pod's line is %s, want it left because its ask reached no session by the bound: %q", lineJSON(line), releaseAskUnreached)
-	}
-	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
-		t.Errorf("the pod's line is %s, want no asked role, since the ask reached no session, and its 1 commit", lineJSON(line))
-	}
-	rig.assertLeftStoppedByDaemon(release, unheld)
-	if waited := rig.logged(releaseAskWaitsLine, map[string]string{"issue": unheld.key}); waited < 2 {
-		t.Errorf("the outbox published the release's ask to a topic no session held %d times before the bound, want it published again while the bound had not passed", waited)
-	}
-	if asks := rig.releaseAsks(unheld.key, unheld.role); len(asks) != 0 {
-		t.Errorf("the pod's role was given %d asks, want none", len(asks))
-	}
-}
-
 func idleRigProcessLines(log string) string {
 	var said []string
 	for _, line := range strings.Split(log, "\n") {
@@ -927,4 +762,168 @@ func idleRigProcessLines(log string) string {
 		}
 	}
 	return strings.Join(said, "\n")
+}
+
+func seedReleaseDispatchHistory(rig *idleWakeRig) {
+	for _, issue := range rig.issues {
+		rig.board.mu.Lock()
+		payload := rig.board.issueBody(issue.key)
+		rig.board.mu.Unlock()
+		rig.board.feed(issue.key, 1)
+		rig.board.storeNext(map[string]any{
+			"issue_key": issue.key, "project": rig.cfg.Project, "seq": 1, "type": "issue.created",
+			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
+		})
+	}
+}
+
+func (r *idleWakeRig) requestReleaseFixtureStart(issue idleRigIssue, role claim.Role, task string) api.OperatorClaim {
+	r.t.Helper()
+	token := r.roleToken(issue, role)
+	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims",
+		api.SpawnRequest{Issue: issue.key, Tree: issue.tree, Role: role, Task: task}, true)
+	var spawned api.OperatorClaim
+	if err := json.Unmarshal(body, &spawned); err != nil || status != http.StatusOK && status != http.StatusCreated || spawned.Token != token {
+		r.t.Fatalf("operator spawn of %s returned %d %s (%v), want the same claim started", token, status, body, err)
+	}
+	return spawned
+}
+
+func (r *idleWakeRig) launchReleaseFixtureIssues(issues ...idleRigIssue) {
+	r.t.Helper()
+	defer func() {
+		if r.t.Failed() {
+			r.t.Log(r.diagnose())
+		}
+	}()
+	for _, issue := range issues {
+		for _, role := range issue.roles {
+			task := ""
+			if role == issue.role {
+				task = "Start the first turn of this release fixture."
+			}
+			spawned := r.requestReleaseFixtureStart(issue, role, task)
+			idleRigEventually(r.t, "the operator-started worker "+string(spawned.Token)+" registered and ready in its pod", func() bool {
+				current := r.api.claim(spawned.Token)
+				worker := r.agents.role(issue.key, string(role))
+				pod, present := r.aimed().controllerSandboxPodOf(issue.pod)
+				return idleRigWorking(current) && current.Generation == spawned.Generation &&
+					current.Session != "" && worker.Registered > 0 && worker.Session == current.Session &&
+					current.Locator != nil && current.Locator.Claim == spawned.Token && current.Locator.Sandbox != nil &&
+					present && pod.uid != "" && current.Locator.Sandbox.PodUID == pod.uid
+			})
+		}
+	}
+}
+
+func launchReleaseControlWorker(t *testing.T, timing projectReleaseTiming, plan idleRigPlan) (*idleWakeRig, idleRigIssue, api.OperatorClaim) {
+	t.Helper()
+	rig := newIdleRigWith(t, idleRigOptions{
+		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle,
+		BeforeBoot: seedReleaseDispatchHistory, releaseTiming: timing,
+	}, idleRigSeed{name: "unheld", roles: []claim.Role{claim.RoleImplementer}, plan: &plan})
+	issue := rig.issue("unheld")
+	token := rig.token(issue)
+	const task = "Start the turn that the project release waits for."
+	spawned := rig.requestReleaseFixtureStart(issue, issue.role, task)
+
+	var current api.OperatorClaim
+	idleRigEventually(t, "the operator-started worker registered and in its task's turn", func() bool {
+		current = rig.api.claim(token)
+		worker := rig.agents.role(issue.key, string(issue.role))
+		if !current.InTurn || !idleRigWorking(current) || worker.Registered == 0 || worker.Session != current.Session {
+			return false
+		}
+		for _, prompt := range worker.Prompts {
+			if strings.Contains(prompt.Text, task) {
+				return true
+			}
+		}
+		return false
+	})
+	pod, present := rig.kube.controllerSandboxPodOf(issue.pod)
+	if current.Token != token || current.Session == "" || current.Generation != spawned.Generation ||
+		current.Locator == nil || current.Locator.Claim != token || current.Locator.Sandbox == nil ||
+		!present || pod.uid == "" || current.Locator.Sandbox.PodUID != pod.uid || current.LastTurnStart == nil {
+		t.Fatalf("claim %s is %+v and pod UID is %q; want the operator-started worker in its original pod and turn", token, current, pod.uid)
+	}
+
+	// Make the same worker report after this turn starts, then clear its background work.
+	plan.Background = []string{"subagent"}
+	rig.agents.setPlan(issue.key, string(issue.role), plan)
+	idleRigEventually(t, "the worker's activity report after it starts the turn", func() bool {
+		report := rig.activityReports()[token]
+		return report.generation == current.Generation && report.at.After(*current.LastTurnStart) && report.background
+	})
+	plan.Background = nil
+	rig.agents.setPlan(issue.key, string(issue.role), plan)
+	idleRigEventually(t, "the same worker's report that clears its background work", func() bool {
+		report := rig.activityReports()[token]
+		return report.generation == current.Generation && report.at.After(*current.LastTurnStart) && !report.background
+	})
+	rig.requireReleaseControlWorker(current)
+	return rig, issue, current
+}
+
+func (r *idleWakeRig) requireReleaseControlWorker(original api.OperatorClaim) {
+	r.t.Helper()
+	now := r.api.claim(original.Token)
+	if now.Token != original.Token || !now.InTurn || now.Generation != original.Generation || now.Session != original.Session ||
+		!reflect.DeepEqual(now.Locator, original.Locator) || !reflect.DeepEqual(now.LastTurnStart, original.LastTurnStart) {
+		r.t.Fatalf("claim %s changed during the held turn: started with %+v, now %+v", original.Token, original, now)
+	}
+	holder, err := notify.New(r.listener.url, "").RoleHolder(r.t.Context(), string(original.Token))
+	if err != nil || holder.Session != "" {
+		r.t.Fatalf("role holder of %s = %+v, %v; want the listener to report no holder", original.Token, holder, err)
+	}
+}
+
+func TestAnAuthorizedReleaseDeletesAtTheBoundEvenWithoutAWorkerReply(t *testing.T) {
+	t.Parallel()
+	bound, timing := releaseStopTiming()
+	rig, unheld, original := launchReleaseControlWorker(t, timing, idleRigPlan{StayInTurn: true, WithholdRole: true})
+	token, originalPodUID := original.Token, original.Locator.Sandbox.PodUID
+	rig.rejectReleaseAsks(unheld)
+
+	started := rig.startRelease("15s")
+	bound.AwaitArmedAt(t, "the active worker's release timer", started.BoundAt)
+	bound.Set(started.BoundAt.Add(-time.Nanosecond))
+	idleRigEventually(t, "the active worker's pod listed as waiting before the authorized bound", func() bool {
+		before, _ := rig.readRelease()
+		line, listed := releaseLineNow(before, unheld.pod)
+		pod, present := rig.kube.controllerSandboxPodOf(unheld.pod)
+		if before.FinishedAt != nil || !present || pod.uid != originalPodUID || listed && line.Outcome != api.ReleaseWaiting {
+			t.Fatalf("before the authorized bound the pod UID is %q and the release reads %+v; want the original pod %q waiting with its worker still in turn",
+				pod.uid, before, originalPodUID)
+		}
+		return listed
+	})
+	rig.requireReleaseControlWorker(original)
+	bound.Set(started.BoundAt)
+	release, raw := rig.awaitReleaseFinished()
+	line := releaseLine(t, release, unheld.pod)
+	if release.FinishedAt.Before(started.BoundAt) || line.Outcome != api.ReleaseDeleted || rig.kube.sandbox(unheld.pod) != nil {
+		t.Fatalf("authorized release %d finished at %s with Sandbox present=%t and line %s; want deletion at bound %s without a worker reply",
+			release.ID, release.FinishedAt, rig.kube.sandbox(unheld.pod) != nil, lineJSON(line), started.BoundAt)
+	}
+	idleRigEventually(t, "the original pod gone from the Kubernetes API", func() bool {
+		return !rig.kube.pod(unheld.pod)
+	})
+	ended := releaseClaimLine(t, release, token)
+	if !rig.claimReleaseStopped(token) || ended.Ended != api.ReleasedClaimStopped || !ended.BootStarts || ended.Session != original.Session {
+		t.Fatalf("the release claim line is %+v; want a recorded project release stop that boots again", ended)
+	}
+	fields := map[string]string{"issue": unheld.key, "round": fmt.Sprintf("release:%d", started.ID)}
+	if attempts := rig.logged("outbox update ask of the running project release waits: no live session holds the role yet", fields); attempts != 0 {
+		t.Errorf("the passive release attempted %d publishes to the unheld worker", attempts)
+	}
+	if caught := rig.writesCaught(idleRigRejectAnyReleaseAsk); caught != 1 || len(line.Asked) != 0 || len(rig.releaseAsks(unheld.key, unheld.role)) != 0 {
+		t.Errorf("the release line is %s and the outbox trigger saw %d writes; want no worker request and only the synthetic control write", lineJSON(line), caught)
+	}
+	for _, field := range []string{"commits", "workingCopyChanged", "refusal"} {
+		if strings.Contains(string(raw), `"`+field+`":`) {
+			t.Errorf("the new release served checkout inspection evidence in %s: %s", field, raw)
+		}
+	}
 }

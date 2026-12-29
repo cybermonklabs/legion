@@ -222,7 +222,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
+		holds, seq := fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact)
+		if !holds && stopsWork(fact.Status) {
+			stop, _ := ctx.Value(taskStopMarksKey{}).(taskStopMarks)
+			if stop.hint.Lifecycle && stop.hint.Issue == fact.Key && stop.hint.Revision == fact.Seq && fact.Seq > 0 && !fact.Observed {
+				switch {
+				case stop.hint.Event > 0 && stop.hint.Kind == fact.Type && fact.Type == "issue.updated" && fact.StatusChanged && !fact.Listed:
+					holds, seq = true, fact.Seq
+				case stop.hint.Event == 0:
+					ctx = context.WithValue(ctx, taskStopReadKey{}, struct{}{})
+					in := record.StopInput{Issue: left.Key, By: left.Key, Cause: record.StopBacklog}
+					return intake.Result{}, e.stopLeaving(ctx, tx, left, fact.Status, movedBy(fact), in)
+				}
+			}
+		}
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, seq, kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)

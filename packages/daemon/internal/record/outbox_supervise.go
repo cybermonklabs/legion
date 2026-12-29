@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type SuperviseOp string
@@ -64,6 +65,8 @@ type SuperviseRequest struct {
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
+
+	AcceptingResume supervise.AcceptingResume `json:"acceptingResume,omitzero"`
 }
 
 func (r SuperviseRequest) validateObligation() error {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -35,6 +36,8 @@ func taskWorkflowTourSteps() []tourStep {
 		}})
 	for _, operation := range []struct{ method, path string }{
 		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
+		{http.MethodPost, task + "/release/close-exact"},
+		{http.MethodPost, task + "/release/abort"},
 		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
 		{http.MethodPut, launch + "/execution"},
 	} {
@@ -69,6 +72,24 @@ func taskWorkflowTourSteps() []tourStep {
 				body := map[string]string{"team_run": team, "attempt": attempt}
 				if operation.path == task+"/release/close" {
 					request.Body = body
+					return request
+				}
+				if operation.path == task+"/release/close-exact" {
+					request.Body = map[string]any{"team_run": team, "attempt": attempt, "release_id": uuid.NewString(), "expected_launches": []any{}}
+					return request
+				}
+				if operation.path == task+"/release/abort" {
+					worker := rig.worker(t, "session-"+uuid.NewString())
+					binding := rig.confirm(t, attempt, team, worker)
+					id := report.ProjectTaskReleaseIdentity{Operation: 1, TeamRun: team, Attempt: attempt}
+					release := id.ReleaseID(issue.Key, taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work").Key)
+					wantStatus(t, "close the toured task with its exact census",
+						rig.call(t, http.MethodPost, "/tasks/work/release/close-exact", rig.daemon, report.TaskExactCloseInput{
+							TeamRun: team, Attempt: attempt, ReleaseID: release,
+							ExpectedLaunches: []report.TaskExactReleaseLaunch{{Attempt: attempt, Number: 1, BindingID: binding}},
+						}), http.StatusOK)
+					request.Body = map[string]any{"operation": id.Operation, "team_run": team, "attempt": attempt, "release_id": release,
+						"launches": []report.ProjectTaskReleaseLaunch{{Attempt: attempt, Number: 1, BindingID: binding, Session: worker.Token}}}
 					return request
 				}
 				closed := decodeBody[struct {

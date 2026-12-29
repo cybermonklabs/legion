@@ -37,9 +37,21 @@
       },
       "type": "array"
     },
+    "ci_observations": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCIObservation"
+      },
+      "type": "array"
+    },
     "defects": {
       "items": {
         "$ref": "#/components/schemas/TaskDefect"
+      },
+      "type": "array"
+    },
+    "dormant_generated": {
+      "items": {
+        "$ref": "#/components/schemas/TaskSlot"
       },
       "type": "array"
     },

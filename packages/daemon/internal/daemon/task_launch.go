@@ -11,20 +11,23 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
+func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, decision ...taskgraph.Action) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
 		return errors.New("the daemon cannot take or confirm a task in Dispatch")
@@ -36,7 +39,11 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if pending || slot.Ready {
+	take, launch := slot.Ready, slot.LaunchReady
+	if slot.Scheduling != nil && len(decision) != 0 {
+		take, launch = decision[0].Take, !decision[0].Take
+	}
+	if pending || take {
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -80,7 +87,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		}
 		return nil
 	}
-	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
+	if !launch || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
 		return nil
 	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
@@ -167,7 +174,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	taskRole := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskRole
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
@@ -312,7 +320,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
-		if outsideTask && !c.ProcessEndedAt().IsZero() {
+		if outsideTask && c.Locator != nil {
 			if err := w.settleRetiredOutsideTaskProcess(ctx, m, c, snapshot, slot.Key); err != nil {
 				return err
 			}
@@ -350,16 +358,26 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
 				ended := found && *p.TaskLaunch == launch.TaskLaunch && launch.EndedAt != nil
 				reported := recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session)
-				if !ended && (!reported || c.State == supervise.StateWorking) {
+				if !ended && !reported {
 					return nil
 				}
-				// A reported task's drop waits for its turn's result, as settleTaskDelivery's does.
-				drop := m.DropTaskDelivery
-				if !ended {
-					drop = m.DropSettledTaskDelivery
-				}
-				if err := drop(ctx, *p.TaskLaunch); err != nil {
-					return err
+				if !ended && c.State == supervise.StateWorking {
+					if previous.Current || p.TaskLaunch.Task != slot.Key || p.TaskLaunchProof.TeamRun != attempt.TeamRun {
+						return nil
+					}
+					settled, err := w.settleStoppedReportedTask(ctx, m, c, *p)
+					if err != nil || !settled {
+						return err
+					}
+				} else {
+					// A reported task's drop waits for the result of a live turn.
+					drop := m.DropSettledTaskDelivery
+					if ended {
+						drop = m.DropTaskDelivery
+					}
+					if err := drop(ctx, *p.TaskLaunch); err != nil {
+						return err
+					}
 				}
 				if held := m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
 					return nil
@@ -510,6 +528,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	if attempt.Definition.Type == "" {
+		binding.RoleType = string(stepplan.BuiltinRoles()[string(taskRole)].Type)
+	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		return nil
 	}
@@ -561,7 +582,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
-			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+			binding.RoleType = cmp.Or(binding.RoleType, reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
@@ -666,7 +687,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
-		actual.RoleType = roleType
+		actual.RoleType = cmp.Or(binding.RoleType, roleType)
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, actual)
 		if err != nil {
 			return err
@@ -979,6 +1000,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if b.PullRequest != 0 {
 		return b
 	}
+	if revision, joined := joinedCheckRevision(snapshot, attempt.Inputs, b.Repository); joined {
+		b.Revision = revision
+		return b
+	}
 	for _, input := range slices.Backward(attempt.Inputs) {
 		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
 			b.Revision = a.Report.Commit
@@ -986,6 +1011,55 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	return b
+}
+
+func joinedCheckRevision(snapshot dispatch.WorkflowSnapshot, inputs []dispatch.WorkflowInput, repository string) (string, bool) {
+	var attested []string
+	for _, edge := range inputs {
+		if edge.Attests {
+			attested = append(attested, edge.Attempt)
+		}
+	}
+	if len(attested) == 0 {
+		return "", false
+	}
+	revision := ""
+	for _, input := range inputs {
+		joined, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || joined.Report == nil || !preparedCommit(joined.Report.Commit) ||
+			joined.Definition.Role != "joiner" && joined.Definition.Type != "joining" {
+			continue
+		}
+		repo := joined.Definition.Repository
+		if pull := joined.Report.PullRequest; pull != nil {
+			repo = cmp.Or(repo, pull.Repository)
+		}
+		if repo != "" && !strings.EqualFold(repo, repository) {
+			continue
+		}
+		included := make(map[string]bool)
+		var visit func(dispatch.WorkflowAttempt)
+		visit = func(a dispatch.WorkflowAttempt) {
+			if included[a.ID] {
+				return
+			}
+			included[a.ID] = true
+			for _, edge := range a.Inputs {
+				if prior, found := taskAttemptOf(snapshot, edge.Attempt); found {
+					visit(prior)
+				}
+			}
+		}
+		visit(joined)
+		if slices.ContainsFunc(attested, func(id string) bool { return !included[id] }) {
+			continue
+		}
+		if revision != "" && revision != joined.Report.Commit {
+			return "", true
+		}
+		revision = joined.Report.Commit
+	}
+	return revision, revision != ""
 }
 
 // importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
@@ -1160,6 +1234,10 @@ func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.
 		if closed.ClosedAt == nil {
 			return fmt.Errorf("Dispatch did not close task %s of %s", slot.Key, snapshot.Issue)
 		}
+		slot.ReleaseID, slot.ClosedAt = closed.ReleaseID, closed.ClosedAt
+	}
+	if projectClose, err := w.isProjectTaskClose(ctx, snapshot.Issue, slot); err != nil || projectClose {
+		return err
 	}
 	_, err := w.endTaskGrant(ctx, snapshot.Issue, slot.Key, team)
 	return err
@@ -1309,18 +1387,25 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 }
 
 func outsideScopeEndedInSnapshot(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch) bool {
+	return outsideScopeEndAt(snapshot, saved) != nil
+}
+
+func outsideScopeEndAt(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch) *time.Time {
 	if snapshot.Issue != saved.Issue || saved.BindingID == "" {
-		return false
+		return nil
 	}
 	team, ok := saved.Claim.Issue()
 	prior, found := taskAttemptOf(snapshot, saved.Attempt)
 	if !ok || !found || prior.Current || prior.TaskKey != saved.Task || prior.TeamIssue != team || prior.TeamRun != saved.TeamRun {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(prior.Launches, func(remote dispatch.WorkflowLaunch) bool {
-		return remote.Number == saved.Launch && remote.Retired && remote.BindingID == saved.BindingID &&
-			remote.ScopeEndedAt != nil && (saved.Session == "" || saved.Session == remote.Session)
-	})
+	for _, remote := range prior.Launches {
+		if remote.Number == saved.Launch && remote.Retired && remote.BindingID == saved.BindingID &&
+			remote.ScopeEndedAt != nil && (saved.Session == "" || saved.Session == remote.Session) {
+			return remote.ScopeEndedAt
+		}
+	}
+	return nil
 }
 
 func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
@@ -1419,18 +1504,36 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 		return err
 	}
 	for _, launch := range launches {
-		if launch.Issue != snapshot.Issue || launch.Task != task || launch.Session == "" ||
+		if !isOutsideTaskLaunch(launch) || launch.Session != "" && launch.Session != c.Session ||
 			launch.ProcessLocator == nil || !reflect.DeepEqual(launch.ProcessLocator, c.Locator) {
 			continue
 		}
-		prior, found := taskAttemptOf(snapshot, launch.Attempt)
-		if !found || prior.Current || prior.TaskKey != task || prior.TeamIssue != c.Issue || prior.TeamRun != launch.TeamRun ||
-			!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return l.Number == launch.Launch && l.Retired && l.Session == launch.Session
-			}) {
-			continue
+		var ended *time.Time
+		if proof := launch.ScopeEnd; proof != nil && proof.Kind == report.TaskScopeStopped &&
+			launch.BindingID != "" && proof.Generation == c.Generation &&
+			(proof.Session == "" || proof.Session == c.Session) {
+			ended = &proof.At
+		} else {
+			prior, found := taskAttemptOf(snapshot, launch.Attempt)
+			if c.Session == "" || launch.Issue != snapshot.Issue || launch.Task != task || !found || prior.Current ||
+				prior.TaskKey != task || prior.TeamIssue != c.Issue || prior.TeamRun != launch.TeamRun ||
+				!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
+					return l.Number == launch.Launch && l.Retired && l.Session == c.Session &&
+						(!c.ProcessEndedAt().IsZero() && launch.Session != "" || launch.BindingID != "" && l.BindingID == launch.BindingID)
+				}) {
+				continue
+			}
+			ended = outsideScopeEndAt(snapshot, launch)
 		}
-		if launch.ScopeEnd == nil && !outsideScopeEndedInSnapshot(snapshot, launch) {
+		if c.ProcessEndedAt().IsZero() {
+			if ended == nil {
+				continue
+			}
+			observed := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: *ended}
+			if err := m.ObserveStoppedTaskProcess(ctx, launch.ProcessGeneration, c.Session, observed); err != nil {
+				return err
+			}
+		} else if ended == nil {
 			if err := w.endOutsideTaskScope(ctx, launch, nil); err != nil {
 				return err
 			}
@@ -1469,6 +1572,38 @@ func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, laun
 		return w.endOutsideTaskScope(ctx, launch, &observed)
 	}
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+}
+
+// A worker can report directly while the daemon is down and exit before its
+// prompt result reaches the daemon. A new attempt must wait if that exact
+// process still runs. Once its exit is observed, that turn cannot answer.
+func (w *workflowRuntime) settleStoppedReportedTask(ctx context.Context, m *supervise.Machine, c supervise.Claim, pending supervise.Delivery) (bool, error) {
+	proof := pending.TaskLaunchProof
+	if c.Locator == nil || c.Session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return false, nil
+	}
+	launch, err := w.bootStore.ReadTaskLaunch(ctx, *pending.TaskLaunch, proof.TeamRun)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if launch.Claim != c.Token || launch.TaskLaunchProof != proof || launch.ProcessGeneration != c.Generation ||
+		launch.Session != c.Session || launch.ProcessLocator == nil || !reflect.DeepEqual(launch.ProcessLocator, c.Locator) {
+		return false, nil
+	}
+	observed, err := w.outbox.supervisor.deps.Runtime.Probe(ctx, *launch.ProcessLocator)
+	if err != nil || observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() {
+		return false, err
+	}
+	if err := m.ObserveStoppedTaskProcess(ctx, launch.ProcessGeneration, launch.Session, observed); err != nil {
+		return false, err
+	}
+	if err := w.bootStore.RecordObservedTaskExit(ctx, launch, observed); err != nil {
+		return false, err
+	}
+	return true, m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, proof)
 }
 
 func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {

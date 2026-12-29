@@ -215,7 +215,7 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold, _ ...supervise.PodReplacementActivity) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := &s.current

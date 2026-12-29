@@ -328,6 +328,20 @@ const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 
 const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
 
+const schedulableTestingNotices = `
+	from workflow_run_reports r
+	join issues i on i.key = r.issue_key and i.closed_at is null
+	join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
+	join workflow_task_slots slot on slot.issue_key = a.issue_key and slot.task_key = a.task_key
+		and slot.attempt = a.id and slot.closed_at is null and not slot.cancelled
+	join workflow_run_launches launch on launch.issue_key = r.issue_key and launch.run_id = r.run_id
+		and launch.launch = r.launch and not launch.retired and launch.placement is not null
+	where r.testing_notice_due_at is not null and r.task_decision = 'waiting' and r.state in ('accepted', 'applied')
+	and not exists (select from workflow_run_launches newer where newer.issue_key = r.issue_key
+		and newer.run_id = r.run_id and newer.launch > r.launch)
+	and (select daemon_proven from issue_role_session_holders
+		where issue_key = r.issue_key and role = 'architect' ` + taskArchitectOrder + `)`
+
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -350,6 +364,9 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from workflow_review_checks_owed where not issue_key = any($2)
 			union all
 			select issue_key, null from workflow_task_github_readiness_owed where pending and not issue_key = any($2)
+			union all
+			select r.issue_key, null `+schedulableTestingNotices+`
+			and r.testing_notice_due_at <= statement_timestamp() and not r.issue_key = any($2)
 		) owed
 		group by issue_key
 		having min(first) is not null or not exists (select 1 from check_states_owed retry
@@ -368,7 +385,11 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, error) {
 	var seconds *float64
 	if err := c.pool.QueryRow(ctx, `
-		select extract(epoch from min(due_at) - now())::float8 from check_states_owed`).Scan(&seconds); err != nil {
+		select extract(epoch from min(due_at) - statement_timestamp())::float8 from (
+			select due_at from check_states_owed
+			union all
+			select r.testing_notice_due_at `+schedulableTestingNotices+` and not r.issue_key = any($1)
+		) due`, c.refused.list()).Scan(&seconds); err != nil {
 		return 0, false, fmt.Errorf("read the next due check states mark: %w", err)
 	}
 	if seconds == nil {
@@ -510,7 +531,8 @@ func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (boo
 	if err := c.pool.QueryRow(ctx, `
 		select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())
 			or exists (select 1 from workflow_task_github_readiness_owed where issue_key = $1 and pending)
-			or exists (select 1 from check_state_pull_scope_owed where issue_key = $1)`,
+			or exists (select 1 from check_state_pull_scope_owed where issue_key = $1)
+			or exists (select 1 `+schedulableTestingNotices+` and r.issue_key = $1 and r.testing_notice_due_at <= statement_timestamp())`,
 		issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
@@ -541,7 +563,9 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 			or exists (select 1 from workflow_task_github_readiness_owed where issue_key = $1 and pending)
 			or exists (select 1 from check_state_serials where issue_key = $1 and
 				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))
-			or exists (select 1 from workflow_review_checks_owed where issue_key = $1))`, issue).Scan(&held); err != nil {
+			or exists (select 1 from workflow_review_checks_owed where issue_key = $1)
+			or exists (select 1 `+schedulableTestingNotices+` and r.issue_key = $1 and r.testing_notice_due_at <= statement_timestamp()))`,
+		issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -1501,6 +1525,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return settled, err
 		}
 		if workflow.Plan.TaskForm() {
+			nonFailingReports := make(map[string]bool)
+			if len(workflow.CIFailures) != 0 {
+				for _, attempt := range workflow.Attempts {
+					if attempt.Report != nil && attempt.Decision != report.TaskFail {
+						nonFailingReports[attempt.ID] = true
+					}
+				}
+			}
 			changed, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
 			})
@@ -1530,12 +1562,25 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					part = append(part, wake)
 				}
 			}
-			notices, err := appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			var findings []taskFixNoticeSource
+			for _, attempt := range workflow.Attempts {
+				if nonFailingReports[attempt.ID] && attempt.Report != nil && attempt.Decision == report.TaskFail {
+					findings = append(findings, taskFixNoticeSource{receipt: *attempt.Report})
+				}
+			}
+			notices, err := appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis, findings...)
 			if err != nil {
 				return settled, err
 			}
 			part = append(part, notices...)
 		}
+	}
+	if taskWorkflow {
+		notices, err := appendDueTestingNotices(ctx, tx, c.events, issue)
+		if err != nil {
+			return settled, err
+		}
+		part = append(part, notices...)
 	}
 	for _, payload := range windowWakes {
 		wake, err := c.events.Append(ctx, tx, owner.event(report.TaskGitHubReadinessChangedEvent, model.CheckStatesActor, payload))

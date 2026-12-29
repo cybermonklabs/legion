@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
+import type {
+  LegionClaimTask,
+  LegionOwed,
+  LegionWaitEvent,
+  LegionWaitNews,
+  LegionWaitView,
+} from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
   ActivityInput,
@@ -87,8 +93,8 @@ export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
-  readonly news: (deliveryKey?: string) => Promise<void>
-  readonly waitDeclared: (id: string) => void
+  readonly news: (deliveryKey?: string, event?: LegionWaitEvent) => Promise<void>
+  readonly waitDeclared: (id: string, view: LegionWaitView) => void
   readonly stop: () => void
 }
 
@@ -475,8 +481,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
     },
     updateAnswered: () => reminder.apply({ kind: "update-answered" }),
-    news: (deliveryKey) => reminder.news(deliveryKey),
-    waitDeclared: (id) => reminder.waitDeclared(id),
+    news: (deliveryKey, signal) =>
+      reminder.news(deliveryKey, undefined, signal === undefined ? undefined : { signal }),
+    waitDeclared: (id, view) => reminder.waitDeclared(id, { view }),
     stop() {
       closed = true
       dropTimer()

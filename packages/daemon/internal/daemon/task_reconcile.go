@@ -271,6 +271,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if err := q.work.scheduleIssueCheckWaits(ctx, snapshot); err != nil {
+			return err
+		}
 	}
 	outside, err := q.rememberOutsideTeams(ctx, snapshot)
 	if err != nil {
@@ -514,6 +517,7 @@ func outsideTaskGrantsIn(project string, snapshot dispatch.WorkflowSnapshot) []s
 func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
 	filtered := source
 	filtered.PlanTask, filtered.Tasks, filtered.Attempts = nil, nil, nil
+	filtered.DormantGenerated = nil
 	needed := make(map[string]bool)
 	var keepAttempt func(string)
 	keepAttempt = func(id string) {
@@ -534,10 +538,38 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 			continue
 		}
 		keepAttempt(attempt.ID)
+		if facts := slot.Scheduling; facts != nil {
+			keepAttempt(facts.ResultAttempt)
+			keepAttempt(facts.ReleasedAttempt)
+			for _, edge := range facts.Inputs {
+				keepAttempt(edge.Attempt)
+			}
+		}
 		if slot.Key == "@plan" {
 			filtered.PlanTask = &slot
 		} else {
 			filtered.Tasks = append(filtered.Tasks, slot)
+		}
+	}
+	filtered.FailureRounds = nil
+	for _, round := range source.FailureRounds {
+		if !slices.ContainsFunc(round.Failed, func(id string) bool { return needed[id] }) &&
+			!slices.ContainsFunc(round.Members, func(id string) bool { return needed[id] }) &&
+			!slices.ContainsFunc(round.Inputs, func(id string) bool { return needed[id] }) {
+			continue
+		}
+		filtered.FailureRounds = append(filtered.FailureRounds, round)
+		for _, id := range round.Members {
+			keepAttempt(id)
+		}
+		for _, id := range round.Failed {
+			keepAttempt(id)
+		}
+		for _, id := range round.Inputs {
+			keepAttempt(id)
+		}
+		for _, id := range round.Released {
+			keepAttempt(id)
 		}
 	}
 	for _, attempt := range source.Attempts {
@@ -549,10 +581,14 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 }
 
 func taskSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
-	if snapshot.PlanTask == nil {
-		return snapshot.Tasks
+	slots := snapshot.Tasks
+	if len(snapshot.DormantGenerated) != 0 {
+		slots = append(slices.Clone(slots), snapshot.DormantGenerated...)
 	}
-	return append(slices.Clone(snapshot.Tasks), *snapshot.PlanTask)
+	if snapshot.PlanTask != nil {
+		slots = append(slices.Clone(slots), *snapshot.PlanTask)
+	}
+	return slots
 }
 
 func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
@@ -1132,6 +1168,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		stop = !closed
 	}
+	stopAt := fact.Seq
+	if stop && hint.Event == 0 {
+		stopAt = 0
+		if change.Parked {
+			if move := stopStatusSource(snapshot); move != nil {
+				stopAt = move.Sequence
+			}
+		}
+	}
 	if stop {
 		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, hint.Event)
 		if err != nil {
@@ -1190,7 +1235,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return errTaskStopOutdated
 			}
 			var marking []string
-			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
+			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, stopAt); err != nil {
 				return err
 			}
 			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
@@ -1248,7 +1293,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	applyCtx := ctx
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
-		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+		applyCtx = workflow.WithTaskStopMarks(ctx, hint, func(key string) bool { return slices.Contains(changed, key) })
 		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
 		// children read, so an intermediate this daemon does not record hides none of them. It leaves
 		// out each descendant that has already taken this stop from its own notice (stopNotTakenYet):
@@ -1258,7 +1303,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		var seeds []string
 		if seeds, err = store.ReadOnly(ctx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
 			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-				notTaken, spared, err := stopNotTakenYet(ctx, tx, walked, hint.Issue, fact.Seq)
+				notTaken, spared, err := stopNotTakenYet(ctx, tx, walked, hint.Issue, stopAt)
 				return append(notTaken, spared...), err
 			}); err != nil {
 			return false, err
@@ -1425,22 +1470,31 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	return true, nil
 }
 
+func stopStatusSource(snapshot dispatch.WorkflowSnapshot) *dispatch.WorkflowPeopleSource {
+	if snapshot.People == nil {
+		return nil
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.Sequence <= 0 || source.Sequence > snapshot.Revision {
+		return nil
+	}
+	return source
+}
+
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
 // status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
 // actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
 // the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
 // weaken a person's or the controller's stop (R35, R36).
 func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
-	if snapshot.People == nil {
+	source := stopStatusSource(snapshot)
+	if source == nil || source.Sequence <= local.LastDispatchSeq {
 		return record.StopActorDispatch
 	}
-	status := snapshot.People.Status
-	source := status.Changed
-	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
-		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
-		return record.StopActorDispatch
-	}
-	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
+	role := snapshot.People.Status.WriterRole
+	controller := role != nil && *role == record.StopActorController
 	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
 }
 
@@ -1618,6 +1672,7 @@ func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, mar
 // took the stop from its notice and has run again since on its own authorized move is new work, so
 // source's move arriving after it must not mark it. This only reads the fence: the workflow's stop
 // in the same transaction may still claim it. source itself is never fenced: its own move marks it.
+// An unidentified stop from a listing leaves any existing receipt for its source standing.
 func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source string, seq int64) (marking, spared []string, err error) {
 	records := record.NewStore()
 	marking = make([]string, 0, len(targets))
@@ -1631,14 +1686,12 @@ func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source st
 				spared = append(spared, key)
 				continue
 			}
-			if seq > 0 {
-				seen, err := records.StopsSeen(ctx, tx, key)
-				if err != nil {
-					return nil, nil, err
-				}
-				if took, found := seen[source]; found && took.BySeq >= seq {
-					continue
-				}
+			seen, err := records.StopsSeen(ctx, tx, key)
+			if err != nil {
+				return nil, nil, err
+			}
+			if took, found := seen[source]; found && took.BySeq >= seq {
+				continue
 			}
 		}
 		marking = append(marking, key)
@@ -2036,7 +2089,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}
-	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -2075,9 +2127,13 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task], action)
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
+		case taskgraph.Retry:
+			err = w.applyTaskRetry(ctx, snapshot, slots[action.Task], action)
+		case taskgraph.NotifyCI:
+			err = w.applyTaskCINotice(ctx, snapshot, action)
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -2086,80 +2142,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}
 	}
 	return errors.Join(outsideErr, errors.Join(failures...))
-}
-
-func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if !snapshot.Open || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot) {
-		return nil
-	}
-	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" {
-			continue
-		}
-		for _, set := range snapshot.Checks {
-			if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
-				continue
-			}
-			for _, check := range set.Checks {
-				if !workflow.CIFailed(check.State, check.Reason, check.CI) {
-					continue
-				}
-				if err := w.tellTaskCheckFailure(ctx, snapshot, pull, check.ID); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot) bool {
-	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		role := claim.Role(attempt.Definition.Role)
-		return attempt.Current && attempt.Report == nil && len(attempt.Launches) > 0 && (role == claim.RoleMerger || role == claim.RoleRetro)
-	})
-}
-
-func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot) (claim.Role, []dispatch.WorkflowTaskSlot) {
-	definitions := make(map[string]string, len(snapshot.Plan.Tasks))
-	for _, task := range snapshot.Plan.Tasks {
-		definitions[task.ID] = task.Role
-	}
-	held := make(map[claim.Role][]dispatch.WorkflowTaskSlot)
-	for _, slot := range snapshot.Tasks {
-		if !slot.Cancelled {
-			role := claim.Role(cmp.Or(slot.Role, definitions[slot.ID]))
-			held[role] = append(held[role], slot)
-		}
-	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		if len(held[role]) > 0 {
-			return role, held[role]
-		}
-	}
-	return claim.RoleArchitect, nil
-}
-
-func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (claim.Token, error) {
-	if w.bootStore == nil {
-		return "", nil
-	}
-	for _, slot := range slots {
-		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
-			attempt := snapshot.Attempts[i]
-			if attempt.TaskKey != slot.Key {
-				continue
-			}
-			launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
-			if err != nil {
-				return "", err
-			}
-			if found && launch.Claim != "" {
-				return launch.Claim, nil
-			}
-		}
-	}
-	return "", nil
 }
 
 func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
@@ -2174,25 +2156,11 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 	return workflow.RoleWorker(project, issue.Key, role, runs)
 }
 
-func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	role, slots := taskCheckFailureRecipient(snapshot)
-	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
-	if err != nil {
-		return err
-	}
-	queued := false
-	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err = w.queueTaskCheckFailure(ctx, tx, snapshot.Issue, pull, check, role, launched)
-		return err
-	})
-	if err == nil && queued {
-		w.log.Info("workflow: told a CI failure", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
-		w.wakeOutbox(snapshot.Issue, record.OutboxKindRoleMessage)
-	}
-	return err
+func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
+	return w.queueTaskCheckFailureFor(ctx, tx, key, key, pull, check, role, launched)
 }
 
-func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
+func (w *workflowRuntime) queueTaskCheckFailureFor(ctx context.Context, tx pgx.Tx, key, source string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
 	issue, err := w.records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
 		return false, err
@@ -2217,7 +2185,7 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 		return false, err
 	}
 	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
-		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+		Body: workflow.CheckFailureMessage(source, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
 	if err != nil {
 		return false, err
 	}
@@ -2263,6 +2231,9 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 				return slot.Cancelled && slot.CancelReason != nil
 			}),
 	}
+	setReturnFacts(&facts, snapshot)
+	setSchedulingAttempts(&facts, snapshot)
+	setIssueCINotices(&facts, snapshot)
 	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
 	definitions := make(map[string]dispatch.WorkflowTask)
 	if snapshot.Plan != nil {
@@ -2275,12 +2246,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
-		task := definitions[slot.ID]
-		facts.Slots = append(facts.Slots, taskgraph.Slot{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
-			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
-		})
+		facts.Slots = append(facts.Slots, taskSchedulingSlot(slot, definitions[slot.ID], waitingAttempts[slot.Attempt]))
 		slots[slot.Key] = slot
 	}
 	return facts, slots, waitingOn
@@ -2298,7 +2264,7 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 	local.admitted = true
 	facts, _, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
-		return action.Kind == taskgraph.Launch
+		return action.Kind == taskgraph.Launch || action.Kind == taskgraph.Retry
 	}), nil
 }
 
@@ -2355,7 +2321,12 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		if slot.DeliveryReady != nil {
 			deliveryReady = *slot.DeliveryReady
 		}
-		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
+		done := attempt != nil && deliveryReady
+		if slot.Scheduling == nil {
+			done = done && !slot.Ready && !slot.LaunchReady
+		} else {
+			done = done && attempt != nil && attempt.ID == slot.Scheduling.ResultAttempt
+		}
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
@@ -2559,7 +2530,12 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
 	for _, pull := range snapshot.PullRequests {
 		if pull.Protected {
-			pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
+			pr := record.PullRequest{Repo: pull.Repository, Number: pull.Number, MergeSHA: pull.Merge,
+				RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+			if pull.MergedAt != nil {
+				pr.MergedAt = *pull.MergedAt
+			}
+			pulls = append(pulls, pr)
 		}
 	}
 	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

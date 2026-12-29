@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "claim": {
+      "type": "string"
+    },
+    "deadline_event": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "declaration_event": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "generation": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "result_event": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "claim",
+    "generation",
+    "declaration_event"
+  ],
+  "type": "object"
+}

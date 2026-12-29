@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -74,29 +76,57 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	var grantLocks issuelock.Locks
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
-		check := func() (int64, error) {
-			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
+		if !r.MoveToActive {
+			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
 		}
-		if !r.MoveToActive || r.LocalRevision > r.Revision {
-			return check()
-		}
-		var revision int64
-		var cleanupErr error
-		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
-			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
-				Operation: "legion:admission:" + r.ID},
-			RetakesSameWrite: true,
-			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
-				var err error
-				revision, err = check()
-				return revision == 0 && err == nil, err
-			},
-			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
-		})
-		return revision, errors.Join(err, cleanupErr)
+		defer grantLocks.Lock(r.ID)()
+		return w.checkTaskAdmissionGrant(ctx, client, r)
 	})
 	return nil
+}
+
+func (w *workflowRuntime) checkTaskAdmissionGrant(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	pending, err := store.ReadOnly(ctx, w.pool, "read the checked admission reservation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return w.records.AdmissionReservationMaySend(ctx, tx, r)
+	})
+	if err != nil || !pending {
+		return 0, err
+	}
+	var revision int64
+	check := func(asker *record.OwnWriteAsker) error {
+		var err error
+		revision, err = client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
+		if err != nil || revision != 0 {
+			return err
+		}
+		return store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			// Match the lifecycle handler's lock order: the own write before admission capacity.
+			if asker != nil {
+				if err := w.records.DropOwnWriteAsker(ctx, tx, *asker); err != nil {
+					return err
+				}
+			}
+			if err := store.LockAdmission(ctx, tx); err != nil {
+				return fmt.Errorf("lock admission capacity: %w", err)
+			}
+			return w.records.RefuseAdmissionReservation(ctx, tx, r)
+		})
+	}
+	if r.LocalRevision > r.Revision {
+		err := check(nil)
+		return revision, err
+	}
+	err = intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+			Operation: "legion:admission:" + r.ID},
+		RetakesSameWrite: true,
+		Send: func(row record.OwnWriteAsker, _ bool) (bool, error) {
+			return false, check(&row)
+		},
+	})
+	return revision, err
 }
 
 func (w *workflowRuntime) useRankWake() {

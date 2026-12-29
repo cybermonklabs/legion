@@ -5,6 +5,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "continuing_failures": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "current": {
       "type": "boolean"
     },
@@ -19,6 +25,21 @@
     },
     "delivered": {
       "type": "boolean"
+    },
+    "failed_checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "failed_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "findings": {
       "items": {
@@ -43,6 +64,9 @@
         "$ref": "#/components/schemas/AttemptInput"
       },
       "type": "array"
+    },
+    "inputs_superseded": {
+      "type": "boolean"
     },
     "launches": {
       "items": {
@@ -69,6 +93,12 @@
     "previous_attempt": {
       "type": "string"
     },
+    "prior_merge_urls": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "report": {
       "$ref": "#/components/schemas/Receipt"
     },
@@ -78,8 +108,14 @@
       },
       "type": "array"
     },
+    "review_head_left": {
+      "type": "boolean"
+    },
     "role_type": {
       "type": "string"
+    },
+    "slot_cancelled": {
+      "type": "boolean"
     },
     "started_at": {
       "format": "date-time",
@@ -111,6 +147,7 @@
     "definition",
     "inputs",
     "launches",
+    "failed_inputs",
     "current",
     "pass_stands",
     "delivered",

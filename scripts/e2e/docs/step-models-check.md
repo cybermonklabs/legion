@@ -11,7 +11,7 @@
   A deployed Dispatch, the operator's credential, the daemon's JSON log and each agent's transcript, and it starts nothing
 
 ```sh
-scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--lower-one]     # → "c-real: PASS", exit 0
+scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> … --verdicts <file>] [--lower-one]     # → "c-real: PASS", exit 0
 ```
 
 The check `c-real` after the release, and a second comparison beside it, `live-at-both-reads`.
@@ -33,6 +33,40 @@ Each item below names an input, then what it means.
   Read it from those settings, never from a record, and keep a copy of the settings as evidence.
   Each record that names a model needs its agent in the file.
   A record names a model where its set model, an answering model or its last model is not `-`.
+  For a run of the task engine, each claim also gives its `transcripts`, one file per session, and its `sessions`, the session of each file in the same order.
+  Each transcript must name exactly one session on its own lines (`sessionId` in Claude Code, the `session` header in Oh My Pi), and it must be the session the file gives it.
+  The check refuses a claim without `sessions`, a session given twice or to two claims, a session no record of the claim ran in, and a record whose session no transcript of its claim is of.
+
+- `--observations` and `--receipts` name the two files of a run of the task engine, and are given together or not at all.
+  With them the check judges the task records of that run, and without them it judges the step records of a positional run, as the rest of this page gives them.
+  A run of the task engine writes no read line, because the daemon takes no read of a task worker's calls: the task launch carries the worker's model.
+  Its records carry no counts, so the check reads `answered unknown` on each of them and judges them against the two files instead.
+  Where the files are given and a record carries counts, the verdict is `UNKNOWN`: a positional run is judged with the read lines, not with them.
+
+- `--observations` names a JSON array of the observations the run took while it ran.
+  An observation of the kind `launch` names the issue, the task, the claim, the attempt and its ordinal, the launch's number and session, whether Dispatch holds it ended and whether it holds it retired, and the times the reader asked and was answered.
+  No observation may be asked after it was answered.
+  An observation of the kind `stop` names the issue, the task, the claim, the HTTP status of the architect's `stop_task`, and those two times.
+  Each is taken from Dispatch while the run ran, so each is evidence of what stood at its own time, not of what stands at the end.
+
+- `--workflow` names an issue and a file of the workflow Dispatch gave for it, and is given once for each issue of a run of the task engine.
+  The check reads the attempt of each task record from it: its id, its session, its models, its times and its result, and the launch that produced the record.
+  It takes the launch the attempt's report names, by that report's launch number and session, and the attempt's last launch where it has no report, as Dispatch's own projection of a task record does.
+  The record's session, agent and model must be that launch's, its set model its task's, and its result must follow its report's decision, or its launch's retirement where it has no report: a stopped record needs a retired launch, and its end must be that launch's end.
+  A report must name its own attempt and issue, and a launch the attempt holds.
+  It refuses a second workflow of one issue, a workflow of an issue it does not judge, an issue with no workflow, an attempt whose outer id or task differs from its record's, a record whose session differs from its last launch's, and a workflow and a steps answer that hold different records or disagree on one.
+  Every observation of a stopped record's ordinal must name that attempt, that session and that launch, so the reads of one attempt cannot stand for another.
+
+- `--verdicts` names a file this check writes: the refusal, if it refused; the two verdicts; one entry for each record it judged, with the comparison, the claim, the issue, the task, the attempt's ordinal and id, the verdict and the reasons as codes; and one entry for each harness whose records it did not find.
+  The codes are `set-model-mismatch`, `count-mismatch`, `model-not-counted`, `model-unheld`, `no-window`, `zero-responses`, `no-repeat-model`, `attempt-mismatch`, `session-mismatch`, `launch-mismatch`, `too-few-live-reads`, `out-of-window`, `no-stop`, `not-retired`, `retired-read-before-stop`, `ended-before-stop`, and for a harness `no-ended-record` or `no-stopped-record`.
+  A negative control reads this file to require its own failure, with its own reason, on its own record, the run's own verdict on every other record, and PASS on each record it changes before it changes it.
+
+- `--receipts` names a JSON array of the conversation receipts of the run, collected independently of this check and of Dispatch.
+  Each receipt names the claim it answered for, the model it served, the response's id and the times it started and ended.
+  No receipt may end before it started, and no claim may hold one response id twice.
+  A receipt whose `subagent` or `side` is true is no part of the agent's own conversation, and the check drops it.
+  The receipts are the independent observation that the records' models are compared with: they are written where the models were served, not where the records were written.
+  A model is compared by its identifier, the part after the last `/`, since a transcript names a model `<provider>/<model>` and a plan names the model alone.
 
 - `--lower-one` lowers the first count of each taken step of both comparisons by 1, and keeps its set model.
   It is the negative control of `c-real`: each verdict whose comparison took a step must then be `FAIL`, and a `c-real` of `FAIL` exits 1.
@@ -100,6 +134,27 @@ Each item below names a comparison, then what it takes and judges.
   Where the check looked for the completion's response, the line names it and how far before or after the end read it ended.
   Where no response holds the completion call, it says so.
   A harness with no such step prints `GAP: harness <harness>: saw no step that its agent ended`.
+
+Each item below names a comparison of a run of the task engine, then what it takes and judges.
+
+- `c-real` takes each task record of each harness whose result is `passed` or `failed`, which its own agent's report ended.
+  Its set model must be the agent's `setModel`, which is the model the plan gave its task.
+  The counted responses of the transcript of its session, between the record's start and its end, must equal, model by model, the receipts of that claim in the same window.
+  Its model, the one the launch recorded from the worker's own answer, must be among them.
+  No record may name a set, answering or last model that its agent's transcripts do not hold.
+  A harness with no such record prints `c-real: UNKNOWN: took no task record of harness <harness> that its agent ended`.
+
+- `live-at-both-reads` takes each task record whose result is `stopped`, which an architect's `stop_task` ended.
+  Every launch observation of its ordinal must name the attempt, the session and the launch number that the workflow gives its record, or the record fails.
+  It needs two of them live, neither ended nor retired, inside the run its record gives.
+  Between them the transcript of that session must hold a counted response and the receipts an answer of their own.
+  After the second, the architect's `stop_task` must have been answered 200, and an observation asked after that answer must hold the launch retired.
+  The record must end at or after the stop was asked, and its set model must be the agent's `setModel`.
+  A response before a stop alone establishes nothing: the two observations of one session, with a counted response between them, are what show the launch was live at both.
+
+- `--lower-one` lowers one of several receipts of one model, on the receipts side alone, for each taken record of either comparison.
+  Each comparison that took a record must then be `FAIL`.
+  Where no model of a record answered twice, that record is `UNKNOWN`, since the control cannot lower one of them.
 
 | exit | printed | when |
 | :--- | :--- | :--- |

@@ -2964,7 +2964,6 @@ const (
 	askExemption     = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
 	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
 	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
-	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 )
 
 func capExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {

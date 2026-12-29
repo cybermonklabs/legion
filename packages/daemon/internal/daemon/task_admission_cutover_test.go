@@ -3,23 +3,33 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestTaskAdmissionBootDoesNotResendLegacyWorkerEntry(t *testing.T) {
@@ -84,7 +94,13 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 		if !cutoverSnapshot(req, issue) {
 			return false
 		}
+		r.board.mu.Lock()
+		status, revision := r.board.issues[issue].status, r.board.lastSeq(issue)
+		r.board.mu.Unlock()
 		if taskAdmissionSlot(req.Context(), t, r, issue) {
+			if revision <= 2 || status != "in_progress" {
+				t.Errorf("the post-grant read saw %s at revision %d, want the committed active status after revision 2", status, revision)
+			}
 			select {
 			case woken <- struct{}{}:
 			default:
@@ -92,8 +108,8 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
-			"open": true, "status": "todo", "labeled": true,
+			"issue": issue, "project": r.cfg.Project, "revision": max(2, revision), "repository": liveRepo,
+			"open": true, "status": status, "labeled": true,
 			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
 		}); err != nil {
 			t.Errorf("write workflow snapshot for %s: %v", issue, err)
@@ -112,8 +128,191 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	r.store(changed)
 	r.publish(changed)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the post-grant workflow read", "the grant must wake the current issue after its slot commits", woken)
+	if !r.board.wrote(issue, "in_progress") {
+		t.Fatalf("the target %s held a slot without the Dispatch promotion", issue)
+	}
 	if taskAdmissionSlot(t.Context(), t, r, unlabelled) {
 		t.Fatalf("unlabelled issue %s received an admission slot", unlabelled)
+	}
+}
+
+func TestTaskAdmissionDoesNotResendAReceivedRefusal(t *testing.T) {
+	t.Parallel()
+	checkThatAdmissionDoesNotResendAReceivedRefusal(t, false)
+}
+
+func TestAReceivedAdmissionRefusalDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) {
+	t.Parallel()
+	checkThatAdmissionDoesNotResendAReceivedRefusal(t, true)
+}
+
+func checkThatAdmissionDoesNotResendAReceivedRefusal(t *testing.T, holdLegacyBarrier bool) {
+	t.Helper()
+	const (
+		project  = testpg.Project
+		issue    = project + "-1"
+		revision = 2
+	)
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	cfg := config.Config{Project: project, AdmissionCap: 1}
+	var logs syncBuffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	engine, admission, handlers := composeWorkflow(records, cfg, workflow.Config{Project: project}, workflowtest.Core, time.Now, log)
+	runtime := &workflowRuntime{
+		pool: pool, records: records, engine: engine, admission: admission, handlers: handlers,
+		dispatchProject: project, life: ctx, log: log,
+	}
+	if _, err := runtime.applyAdmissionFact(ctx, "test", "preceding-admission-pass", intake.ControllerTick{}); err != nil {
+		t.Fatalf("apply the preceding admission pass: %v", err)
+	}
+	var reservation record.SlotReservation
+	if err := store.TransactScoped(ctx, pool, "seed the admission reservation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		queued, err := seedIssueAt(ctx, tx, records, record.Issue{
+			Key: issue, Project: project, Tree: issue, Title: issue, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
+			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: revision,
+		}, phase.Admitted)
+		if err != nil {
+			return err
+		}
+		reservation, err = records.ReserveAdmissionSlot(ctx, tx, queued, record.Slot{Issue: issue, AdmittedAt: time.Now()}, revision, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.applyAdmissionFact(ctx, "test", "new-admission-debt", intake.TaskConfirmed{Issue: issue, Role: claim.RoleArchitect, Generation: 1}); err != nil {
+		t.Fatalf("record new admission debt: %v", err)
+	}
+	owed, paid, preceding := admission.OwedPasses()
+	stale := intake.OwedPass{}
+	if !preceding.Began.After(stale.Since) || owed <= paid {
+		t.Fatalf("the owed pass is not stale with debt outstanding: preceding=%+v owed=%d paid=%d", preceding, owed, paid)
+	}
+
+	var patches atomic.Int32
+	var readWorkflow atomic.Bool
+	key := "legion:admission:" + reservation.ID
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if cutoverSnapshot(req, issue) {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+				Issue: issue, Project: project, Revision: revision + 1, Open: true, Status: "todo", Labeled: true,
+			}); err != nil {
+				t.Errorf("write the workflow after the refusal: %v", err)
+			}
+			readWorkflow.Store(true)
+			return
+		}
+		if req.Method != http.MethodPatch || req.URL.Path != "/api/v1/issues/"+issue || req.Header.Get(dispatch.IdempotencyKeyHeader) != key {
+			t.Errorf("unexpected Dispatch request %s %s with key %q", req.Method, req.URL.Path, req.Header.Get(dispatch.IdempotencyKeyHeader))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var grant struct {
+			Expected int64  `json:"expected_sequence"`
+			Check    bool   `json:"check_admission"`
+			Status   string `json:"status"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&grant); err != nil || grant.Expected != revision || !grant.Check || grant.Status != "in_progress" {
+			t.Errorf("unexpected Dispatch admission write %+v: %v", grant, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+		if patches.Add(1) > 1 {
+			w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		}
+		w.WriteHeader(http.StatusConflict)
+		if _, err := w.Write([]byte(`{"code":"ISSUE_CHANGED","error":"the issue changed since the sequence you read"}`)); err != nil {
+			t.Errorf("write the admission refusal: %v", err)
+		}
+	}))
+	defer server.Close()
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+	runtime.dispatch = client
+	if err := runtime.configureTaskWorkflow(cfg, client); err != nil {
+		t.Fatal(err)
+	}
+
+	if holdLegacyBarrier {
+		checkRefusalWhileLegacyBarrierIsHeld(t, runtime)
+	} else if _, err := runtime.readTaskGrantChecks(ctx); err != nil {
+		t.Fatalf("first grant check: %v", err)
+	}
+	if got := patches.Load(); got != 1 || readWorkflow.Load() || strings.Contains(logs.String(), "could not check the Dispatch revision of a reserved slot") {
+		t.Fatalf("the first grant check did not return a handled refusal: patches=%d workflow_read=%t log=%s", got, readWorkflow.Load(), logs.String())
+	}
+	readReservation := func() bool {
+		t.Helper()
+		rows, err := store.ReadOnly(ctx, pool, "read the original admission reservation", records.SlotReservations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			return false
+		}
+		if len(rows) != 1 || rows[0].ID != reservation.ID || rows[0].Issue != issue ||
+			rows[0].Revision != revision || rows[0].LocalRevision != revision || !rows[0].MoveToActive {
+			t.Fatalf("unexpected reservations %+v, want the original reservation %+v or its retirement", rows, reservation)
+		}
+		return true
+	}
+	standing := readReservation()
+
+	result, err := runtime.applyOwedAdmissionPass(ctx, "stale-after-admission-refusal", stale)
+	if err != nil || result.Duplicate || !readWorkflow.Load() {
+		t.Fatalf("the stale owed pass did not make its workflow read and apply: result=%+v read=%t error=%v", result, readWorkflow.Load(), err)
+	}
+	stillStanding := readReservation()
+	afterOwed, afterPaid, afterPass := admission.OwedPasses()
+	t.Logf("received the first HTTP 409 before the stale owed pass. Original reservation standing before=%t after=%t, debt before=%d/%d after=%d/%d, preceding pass retained=%t.",
+		standing, stillStanding, owed, paid, afterOwed, afterPaid, preceding == afterPass)
+	if got := patches.Load(); got != 1 {
+		t.Fatalf("the stale owed pass sent the refused admission key again: %d PATCH requests for revision 2, want 1", got)
+	}
+}
+
+func checkRefusalWhileLegacyBarrierIsHeld(t *testing.T, work *workflowRuntime) {
+	t.Helper()
+	ctx := t.Context()
+	holder, err := work.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(ctx, holder, work.dispatchProject); err != nil {
+		t.Fatal(err)
+	}
+	var lockPID int32
+	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&lockPID); err != nil {
+		t.Fatal(err)
+	}
+	checked := make(chan error, 1)
+	go func() {
+		_, err := work.readTaskGrantChecks(ctx)
+		checked <- err
+	}()
+	timer := time.NewTimer(taskCutoverObservation)
+	defer timer.Stop()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatalf("read the grant while holding the legacy barrier: %v", err)
+		}
+		t.Log("the refusal settled while the unrelated legacy barrier was held")
+	case <-timer.C:
+		var waiters int
+		if err := work.pool.QueryRow(ctx, `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, lockPID).Scan(&waiters); err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		err := testwait.ReceiveWithin(t, taskCutoverObservation, "the refusal after releasing the barrier", "the held job must finish for the control", checked)
+		t.Fatalf("the refusal waited on the unrelated legacy barrier: advisory waiters=%d, read error after release=%v", waiters, err)
 	}
 }
 

@@ -58,6 +58,26 @@ func (s *Postgres) ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, r
 	return nil
 }
 
+func (s *Postgres) AdmissionReservationMaySend(ctx context.Context, tx pgx.Tx, r SlotReservation) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from admission_slot_reservations
+		where issue = $1 and id = $2::uuid and not refused)`, r.Issue, r.ID).Scan(&pending)
+	return pending, err
+}
+
+func (s *Postgres) RefuseAdmissionReservation(ctx context.Context, tx pgx.Tx, r SlotReservation) error {
+	tag, err := tx.Exec(ctx, `update admission_slot_reservations set refused = true
+		where issue = $1 and id = $2::uuid and not refused`, r.Issue, r.ID)
+	if err != nil {
+		return fmt.Errorf("refuse admission reservation for %s: %w", r.Issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err

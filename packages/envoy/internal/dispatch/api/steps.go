@@ -397,15 +397,20 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		return model.IssueSteps{}, err
 	}
 	read := issueStepTasks(key, plans[key].Versions, steps)
-	tasks, recorded := make(map[string]int), make(map[string]bool)
+	type stepIndex struct{ task, step int }
+	tasks, recorded := make(map[string]int), make(map[string]stepIndex)
 	for index, task := range read.Tasks {
 		tasks[task.Task] = index
-		for _, step := range task.Steps {
-			recorded[step.ID] = true
+		for position, step := range task.Steps {
+			recorded[step.ID] = stepIndex{task: index, step: position}
 		}
 	}
 	for _, step := range native {
-		if recorded[step.ID] {
+		if position, duplicate := recorded[step.ID]; duplicate {
+			prior := &read.Tasks[position.task].Steps[position.step]
+			if step.DirectStop && prior.Result == "" && (prior.Session == "" || prior.Session == step.Session) {
+				prior.Result, prior.EndedAt = step.Result, step.EndedAt
+			}
 			continue
 		}
 		index, known := tasks[step.Task]
@@ -414,7 +419,7 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.StepRecord)
 	}
 	return read, nil
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -16,14 +17,28 @@ import (
 func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemonsContract(t *testing.T) {
 	t.Parallel()
 	pinned := config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-	rig := newIdleWakeRigWith(t, idleRigOptions{
+	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &pinned
 			cfg.ProbeInterval = time.Second
 		},
 		Clock:       supervise.RealClock{},
 		orphanSweep: time.Hour,
-	}, nil, "older")
+		BeforeBoot: func(r *idleWakeRig) {
+			issue := r.issue("older")
+			r.board.mu.Lock()
+			status, revision := r.board.issues[issue.key].status, r.board.lastSeq(issue.key)
+			r.board.mu.Unlock()
+			if status != "in_progress" || revision < 1 {
+				t.Fatalf("the seeded active issue %s holds status %q at revision %d", issue.key, status, revision)
+			}
+			changed, err := r.pool.Exec(t.Context(), `update issues set dispatch_status = $2, last_dispatch_seq = $3
+				where key = $1 and status = $2 and last_dispatch_seq = 0`, issue.key, status, revision)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("record the initial Dispatch observation for %s at revision %d: %v, %v", issue.key, revision, changed, err)
+			}
+		},
+	}, idleRigSeed{name: "older", roles: []claim.Role{claim.RoleArchitect}})
 	issue := rig.issue("older")
 	token := rig.token(issue)
 	defer func() {
@@ -32,8 +47,17 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		}
 	}()
 
+	issue = rig.startArchitect(issue)
+	deliver := func(task string) {
+		t.Helper()
+		if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+			api.DeliverRequest{Task: task}, true); status != http.StatusOK {
+			t.Fatalf("the operator's deliver to %s answered %d %s, want 200", token, status, body)
+		}
+	}
+	deliver("Confirm the original architect can finish a turn.")
 	var registered api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding no task", func() bool {
+	idleRigEventually(t, "the architect of "+issue.key+" idle on this daemon's contract, holding no task", func() bool {
 		registered = rig.api.claim(token)
 		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && registered.Pending == nil &&
 			registered.PluginContract == api.DaemonAPIVersion()
@@ -44,10 +68,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		t.Fatalf("the API holds no Sandbox %s with a pod to make an older release's", issue.pod)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{ImageContract: older})
-	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: "Carry on with the plan."}, true); status != http.StatusOK {
-		t.Fatalf("the operator's deliver to %s answered %d %s, want 200", token, status, body)
-	}
+	deliver("Carry on with the plan.")
 
 	var relaunched idleRigRegistration
 	idleRigEventually(t, "a process of "+string(token)+" after generation "+strconv.FormatUint(registered.Generation, 10)+" to register", func() bool {

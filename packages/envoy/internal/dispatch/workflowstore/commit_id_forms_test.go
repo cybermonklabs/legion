@@ -291,7 +291,7 @@ func TestCommitIDFormsReadLegacyTaskPulls(t *testing.T) {
 			stateAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 			merge := strings.Repeat("c", len(tc.head))
 			q := &commitIDFormsQueryer{rows: [][]any{{commitIDFormsRepo, 7, tc.head, merge, "merged", "main", true,
-				"", "", true, []string{}, int64(91), int64(92), &stateAt}}}
+				"", "", true, []string{}, int64(91), int64(92), &stateAt, &stateAt}}}
 			w := &TaskWorkflow{Plan: &Plan{}}
 			w.Issue = "ACME-1"
 			if err := w.readLegacyTaskPulls(t.Context(), q); err != nil {
@@ -299,6 +299,9 @@ func TestCommitIDFormsReadLegacyTaskPulls(t *testing.T) {
 			}
 			if len(w.PullRequests) != 1 || w.PullRequests[0].Head != tc.head || w.PullRequests[0].Protected != tc.known {
 				t.Fatalf("readLegacyTaskPulls(head %d digits %q) = %+v, want the head kept whole and protected=%t", len(tc.head), tc.head, w.PullRequests, tc.known)
+			}
+			if got := w.PullRequests[0].MergedAt; got == nil || !got.Equal(stateAt) {
+				t.Fatalf("readLegacyTaskPulls merged_at = %v, want %s", got, stateAt)
 			}
 		})
 	}

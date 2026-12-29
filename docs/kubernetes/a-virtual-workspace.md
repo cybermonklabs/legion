@@ -43,7 +43,7 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - The clone it belongs to is on the issue volume, at `/legion/repos/github.com/<owner>/<repo>`, filled from GitHub, with no git worktree entry for the workspace.
   It holds no blob, and every commit of the default branches and the issue's family of branches but the trees of only the commits the workspace reads:
-  the provision fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`), since the release's read of the workspace's work walks every commit `origin`'s refs reach in Git and fails on a clone that lacks one.
+  the provision fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`).
 
 - The provision's fetches name the repository by its URL, and so does the fetch of a checkout on such a clone.
   For a fetch with a filter git registers the URL as a promisor remote, and it would write the URL into the clone's configuration as a remote with no URL of its own, in which `legion gh` can read no repository.
@@ -129,15 +129,10 @@ A retry on a clone an earlier attempt left takes the refs a first provision take
 If no local issue bookmark or origin branch exists, a fresh workspace starts at the default branch without creating an issue bookmark; retrying an already registered workspace creates none either.
 A registered workspace whose creation record was interrupted keeps its working copy and receives the missing record.
 A partial `.jj` directory with no registration in the shared clone is removed before registering the workspace again.
-A branch deleted before the first registration does not become the retry's start or unpublished work: commits proven to have come from origin in the clone's initial Git import remain recoverable in the clone, but the ordinary workspace read leaves them out.
-Initial-import attribution also requires the recorded `jj git init --colocate` command, since pruning operation history can give a later import the same parent shape.
-Without that provenance, the ordinary read conservatively counts the retained commits as work.
-Locally created side heads still count as unpublished work in both release reads, including after their creating operations are pruned; the all-head read of a paused disk still counts deleted fetched history.
+A branch deleted before the first registration does not become the retry's start.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
-So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
-The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
-A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+For its Git lock sweep, the launcher follows a virtual workspace link only when it points to a checkout of the same repository and issue on the issue volume (`fallbackCheckout`, `internal/launcher/virtual.go`).
 
 ## File monitor
 

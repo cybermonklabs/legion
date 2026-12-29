@@ -78,6 +78,17 @@ func CheckDecisionBlocks(field, body string) error {
 	return checkDecisionBlocks(field, body, doc)
 }
 
+// CheckDisplayedDecisionBlocks refuses an ask in the Markdown tree that the reader will see.
+func CheckDisplayedDecisionBlocks(field, body string, mode pmdoc.DisplayMode) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
+	if card, holds := decisionCard(body, pmdoc.ReadForDisplay(body, mode)); holds {
+		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
+	}
+	return nil
+}
+
 func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
 	if !strings.Contains(body, ":::") {
 		return nil

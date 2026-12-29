@@ -1,0 +1,100 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "check_artifact": {
+      "type": "string"
+    },
+    "check_version": {
+      "type": "integer"
+    },
+    "claim": {
+      "type": "string"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "current_claim": {
+      "type": "string"
+    },
+    "current_session": {
+      "type": "string"
+    },
+    "deadline_receipt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "declaration_event": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "declared_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "generation": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "merge": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "result_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "result_event": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "result_receipt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "waiting_on": {
+      "type": "string"
+    },
+    "wake_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "claim",
+    "generation",
+    "waiting_on",
+    "wake_at",
+    "id",
+    "issue",
+    "check_artifact",
+    "check_version",
+    "repository",
+    "pull_request",
+    "declared_at",
+    "declaration_event",
+    "current"
+  ],
+  "type": "object"
+}

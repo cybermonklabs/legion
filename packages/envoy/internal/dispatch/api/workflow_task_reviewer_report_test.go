@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,196 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 				dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
 			if handoff.ID != receipt.HandoffID || handoff.Phase != "review" || handoff.Author.Kind != "session" || handoff.Author.ID != reviewer.Token || handoff.Body != facts.Body {
 				t.Fatalf("handoff = %+v, want the original note from %s on receipt %s", handoff, reviewer.Token, receipt.ID)
+			}
+		})
+	}
+}
+
+func TestTaskReviewerReportRequiresNamedFailedInputs(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}})
+	implementer := f.worker(t, "session-implementer")
+	left := f.take(t, "left", f.team)
+	f.reportFor(t, left, f.confirmRevision(t, left, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Left input", Commit: taskWorkflowHead, Body: "{}"})
+	right := f.take(t, "right", f.team)
+	f.reportFor(t, right, f.confirmRevision(t, right, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Right input", Commit: taskWorkflowHead, Body: "{}"})
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-reviewer")
+	binding := f.confirmRevision(t, review, reviewer, taskWorkflowHead)
+
+	before := f.workflow(t)
+	attempt := taskAttemptIn(t, before, review)
+	launch := attempt.LatestLaunch()
+	if launch == nil || launch.Placement == nil || launch.Placement.PullRequest != 0 || launch.Placement.Revision != taskWorkflowHead {
+		t.Fatalf("the reviewer was not bound to the two contributions at revision %s: %+v", taskWorkflowHead, launch)
+	}
+	if !attempt.Current || attempt.Report != nil || len(attempt.Inputs) != 2 ||
+		!slices.Contains(attempt.Inputs, workflowstore.AttemptInput{Attempt: left, Attests: true}) ||
+		!slices.Contains(attempt.Inputs, workflowstore.AttemptInput{Attempt: right, Attests: true}) ||
+		!taskAttemptIn(t, before, left).PassStands || !taskAttemptIn(t, before, right).PassStands {
+		t.Fatalf("fixture needs an undecided review attesting both passing inputs: %+v", before)
+	}
+
+	facts := report.Facts{Summary: "The left contribution needs work", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}"}
+	refusal := decodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, wantStatus(t, "refuse the failed review without named inputs",
+		f.submit(t, review, binding, reviewer, facts), http.StatusBadRequest))
+	if refusal.Code != "RUN_REPORT_INPUT" || refusal.Error != "the failing task must name the attested tasks it failed" {
+		t.Fatalf("unexpected refusal: %+v", refusal)
+	}
+	badTarget := facts
+	badTarget.FailedTasks = []string{"review"}
+	requireRefused(t, f.submit(t, review, binding, reviewer, badTarget), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	if after := f.workflow(t); !reflect.DeepEqual(after.TaskWorkflow, before.TaskWorkflow) {
+		t.Fatalf("the refused report changed the task workflow: before %+v, after %+v", before.TaskWorkflow, after.TaskWorkflow)
+	}
+	reportStored := func() bool {
+		t.Helper()
+		var stored bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select exists (
+			select 1 from workflow_run_reports where issue_key = $1 and run_id = $2::uuid
+		)`, f.issue.Key, review).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	if reportStored() {
+		t.Fatal("the refused report was persisted")
+	}
+
+	facts.FailedTasks = []string{"left"}
+	receipt := f.reportFor(t, review, binding, reviewer, facts)
+	if !reportStored() {
+		t.Fatalf("the accepted report %s was not persisted", receipt.ID)
+	}
+	after := f.workflow(t)
+	next := taskAttemptIn(t, after, taskSlotIn(t, after, "left").Attempt)
+	if next.Previous != left || !slices.Equal(next.Findings, []string{receipt.ID}) ||
+		taskSlotIn(t, after, "right").Attempt != right || !taskAttemptIn(t, after, right).PassStands {
+		t.Fatalf("the named failure did not reopen only the left input with report %s: %+v", receipt.ID, after)
+	}
+}
+
+func TestAssignedReviewerReportKeepsItsLaunchSubject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		retire  bool
+	}{
+		{name: "head_moved"},
+		{name: "pull_replaced", replace: true},
+		{name: "retired_after_replacement", replace: true, retire: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const repo, original, replacement, branch = settlementRepo, 73, 74, "deps/x"
+			f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+			f.serveRepositoryRead(repo)
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			serveOriginalPull(t, f.taskWorkflowRig, http.StatusOK, repo)
+			f.setPlan(t, map[string]any{"id": "review", "role": "reviewer", "pull_request": original})
+
+			attempt := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-assigned-reviewer")
+			path := "/runs/" + attempt
+			binding := report.Binding{
+				TeamRun: f.team, Session: reviewer.Token, BindingID: uuid.NewString(),
+				Revision: taskWorkflowHead, ReadinessRevision: f.launchRevision(t, attempt),
+			}
+			confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the assigned review",
+				f.call(t, http.MethodPut, path+"/launches/1"+durableReportBind, f.daemon, binding), http.StatusOK))
+			repoID, pullID := testPullIDs(repo, original)
+			placement := confirmation.Placement
+			if placement == nil || placement.Repository != repo || placement.PullRequest != original ||
+				placement.Revision != taskWorkflowHead || placement.RepositoryID != repoID || placement.PullID != pullID ||
+				confirmation.PrecedingReview != nil {
+				t.Fatalf("first review confirmed placement %+v with preceding report %+v, want %s#%d at %s and no preceding report",
+					placement, confirmation.PrecedingReview, repo, original, taskWorkflowHead)
+			}
+
+			observe := func(number int, head, state string) {
+				t.Helper()
+				writeHead(t, f.database, repo, number, head, state, f.issue.Key)
+				verifyFixturePullRepository(t, f.database, repo, number)
+				seedExec(t, f.database, "attribute the observed pull on the original branch", `
+					update pull_request_heads set head_ref = $3, attribution_complete = true
+					where repo = $1 and number = $2`, repo, number, branch)
+				got, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, repo, number)
+				if err != nil || got.Head != head || got.State != state || got.Branch != branch || got.Issue != f.issue.Key || !got.AttributionComplete {
+					t.Fatalf("observation of %s#%d = %+v, error %v, want %s at %s on %s", repo, number, got, err, state, head, branch)
+				}
+			}
+			if tc.replace {
+				observe(original, taskWorkflowHead, "closed")
+				observe(replacement, lifecycleNextHead, "open")
+			} else {
+				observe(original, lifecycleNextHead, "open")
+			}
+
+			facts := report.Facts{Summary: "Reviewed the assigned revision", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"}
+			wrong := facts
+			wrong.Commit = lifecycleNextHead
+			assertRankRouteRefusal(t, f.submit(t, attempt, binding.BindingID, reviewer, wrong), http.StatusBadRequest, "RUN_REPORT_INPUT")
+			submissionStatus, storedStatus, applicationStatus := report.Accepted, report.Applied, http.StatusOK
+			if tc.retire {
+				wantStatus(t, "retire the original reviewer before it reports",
+					f.call(t, http.MethodDelete, path+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
+				facts.Verdict = "fail"
+				submissionStatus, storedStatus, applicationStatus = report.Historical, report.Historical, http.StatusConflict
+			}
+
+			receipt := decodeBody[report.Receipt](t, wantStatus(t, "keep the review of the original revision",
+				f.submit(t, attempt, binding.BindingID, reviewer, facts), http.StatusOK))
+			if receipt.ID == "" || receipt.Status != submissionStatus || !receipt.ForLaunch(f.issue.Key, attempt, 1, reviewer.Token) ||
+				!receipt.Facts.SameAs(facts) {
+				t.Fatalf("submission returned %+v, want %s receipt for the original reviewer at %s", receipt, submissionStatus, taskWorkflowHead)
+			}
+			wantStatus(t, "apply the review receipt only if accepted",
+				f.call(t, http.MethodPut, path+"/report-applications/"+receipt.ID, f.daemon, nil), applicationStatus)
+			stored := decodeBody[report.Receipt](t, wantStatus(t, "read the exact review receipt",
+				f.call(t, http.MethodGet, path+"/reports/"+receipt.ID, reviewer, nil), http.StatusOK))
+			if stored.ID != receipt.ID || stored.Status != storedStatus || !stored.ForLaunch(f.issue.Key, attempt, 1, reviewer.Token) ||
+				!stored.Facts.SameAs(facts) {
+				t.Fatalf("stored review = %+v, want %s receipt %s at %s", stored, storedStatus, receipt.ID, taskWorkflowHead)
+			}
+
+			workflow := f.workflow(t)
+			review := taskAttemptIn(t, workflow, attempt)
+			if launch := review.LatestLaunch(); launch == nil || launch.Number != 1 || launch.Retired != tc.retire ||
+				launch.Placement == nil || *launch.Placement != *placement {
+				t.Fatalf("review launch changed after the pull moved: %+v, want the original placement %+v", launch, placement)
+			}
+			if review.PassStands || len(workflow.FailureRounds) != 0 || len(workflow.Defects) != 0 {
+				t.Fatalf("the review of %s changed current work: attempt=%+v rounds=%+v defects=%+v",
+					taskWorkflowHead, review, workflow.FailureRounds, workflow.Defects)
+			}
+			if tc.retire {
+				if review.Report != nil || review.Decision != "" {
+					t.Fatalf("historical receipt %s entered the current workflow: %+v", receipt.ID, review)
+				}
+				return
+			}
+			if review.Report == nil || review.Report.ID != receipt.ID || review.Decision != report.TaskWaiting {
+				t.Fatalf("current review = %+v, want receipt %s waiting on the reviewed subject", review, receipt.ID)
+			}
+			if checks := review.ReviewChecks; len(checks) != 1 || checks[0].Repository != repo ||
+				checks[0].Number != original || checks[0].Head != taskWorkflowHead || checks[0].Reason != "pull_not_current" {
+				t.Fatalf("review checks = %+v, want %s#%d at %s to show that the reviewed subject is no longer current",
+					checks, repo, original, taskWorkflowHead)
+			}
+			var storedRepoID, storedPullID int64
+			err := f.database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
+				from workflow_run_reports where issue_key = $1 and id = $2`, f.issue.Key, receipt.ID).Scan(&storedRepoID, &storedPullID)
+			if err != nil || storedRepoID != repoID || storedPullID != pullID {
+				t.Fatalf("receipt %s bound GitHub IDs (%d, %d), error %v, want the original (%d, %d)",
+					receipt.ID, storedRepoID, storedPullID, err, repoID, pullID)
 			}
 		})
 	}

@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "attests": {
+      "type": "boolean"
+    },
+    "delegated": {
+      "type": "boolean"
+    },
+    "delegated_stands": {
+      "type": "boolean"
+    },
+    "independent": {
+      "type": "boolean"
+    },
+    "requires_delivery": {
+      "type": "boolean"
+    },
+    "review_owed": {
+      "type": "boolean"
+    },
+    "without_commit": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

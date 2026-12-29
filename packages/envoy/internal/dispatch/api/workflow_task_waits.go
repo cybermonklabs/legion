@@ -13,10 +13,11 @@ import (
 )
 
 type workflowWaitRequest struct {
-	AskID       string                      `json:"ask_id,omitempty" format:"uuid"`
-	AskRevision int                         `json:"ask_revision,omitempty" minimum:"1"`
-	Deadline    *time.Time                  `json:"deadline,omitempty"`
-	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
+	AskID          string                            `json:"ask_id,omitempty" format:"uuid"`
+	AskRevision    int                               `json:"ask_revision,omitempty" minimum:"1"`
+	Deadline       *time.Time                        `json:"deadline,omitempty"`
+	TaskWait       *report.TaskWaitDeclaration       `json:"task_wait,omitempty"`
+	IssueCheckWait *report.IssueCheckWaitDeclaration `json:"issue_check_wait,omitempty"`
 }
 
 func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, proof report.TaskWaitProof, declaration *report.TaskWaitDeclaration) {
@@ -64,6 +65,10 @@ func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
 		if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
 			writeError(w, r, apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
+			return
+		}
+		if declaration.WakeOn != nil && !declaration.WakeOn.Valid() {
+			writeError(w, r, apicode.InvalidAsk, "a task wait signal needs an exact Envoy topic and the identity of the expected workflow attempt or check head")
 			return
 		}
 		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)

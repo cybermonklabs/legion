@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -134,6 +136,54 @@ type composedOutside struct {
 	origin           string
 }
 
+type composedAppRepository struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+}
+
+func writeComposedInstallationToken(t *testing.T, w http.ResponseWriter, req *http.Request, granted map[string]string, repositories []composedAppRepository) {
+	t.Helper()
+	var asked struct {
+		Permissions   map[string]string `json:"permissions"`
+		RepositoryIDs []int64           `json:"repository_ids"`
+		Repositories  []string          `json:"repositories"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil && err != io.EOF {
+		t.Errorf("decode the composed GitHub App's requested token scope: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if len(asked.RepositoryIDs)+len(asked.Repositories) == 0 {
+		w.WriteHeader(http.StatusCreated)
+		mintedToken(w, "composed-workflow-app-token", granted)
+		return
+	}
+	var selected []composedAppRepository
+	for _, repository := range repositories {
+		name := strings.TrimPrefix(repository.FullName, "example-org/")
+		if slices.Contains(asked.RepositoryIDs, repository.ID) || slices.Contains(asked.Repositories, name) {
+			selected = append(selected, repository)
+		}
+	}
+	if len(selected) != 1 || len(asked.Permissions) == 0 {
+		t.Errorf("the composed GitHub App request did not identify one repository and its permissions: %+v", asked)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	for permission, access := range asked.Permissions {
+		if granted[permission] != access {
+			t.Errorf("the composed GitHub App did not grant %s:%s", permission, access)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"token": "composed-workflow-repository-" + uuid.NewString(), "expires_at": time.Now().Add(time.Hour).UTC(),
+		"permissions": asked.Permissions, "repository_selection": "selected", "repositories": selected,
+	})
+}
+
 func newComposedOutside(t *testing.T, name string) *composedOutside {
 	t.Helper()
 	return newComposedOutsideWithGitHub(t, name, nil)
@@ -159,8 +209,9 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
 	otherGit := githubtest.GitRepository(t, "example-org", "contributor", "main")
-	homeGit.Identify(81)
-	otherGit.Identify(82)
+	repositories := []composedAppRepository{{81, composedSourceRepo}, {82, "example-org/contributor"}}
+	homeGit.Identify(repositories[0].ID)
+	otherGit.Identify(repositories[1].ID)
 	sourceAccess := &composedSourceApp{}
 	pullObservations := &sync.Map{}
 	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
@@ -189,6 +240,32 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			return
 		}
 		switch {
+		case req.Method == http.MethodGet && strings.HasPrefix(name, "native-joined-") &&
+			strings.HasPrefix(req.URL.Path, "/repos/"+composedSourceRepo+"/git/commits/"):
+			sha := strings.TrimPrefix(req.URL.Path, "/repos/"+composedSourceRepo+"/git/commits/")
+			if !commitid.Valid(sha) {
+				http.NotFound(w, req)
+				return
+			}
+			reply, err := exec.CommandContext(req.Context(), "git", "-C", homeGit.Dir(),
+				"show", "--no-patch", "--format=%H%n%T%n%P", "--end-of-options", sha).Output()
+			if err != nil {
+				http.NotFound(w, req)
+				return
+			}
+			fields := strings.Split(strings.TrimSuffix(string(reply), "\n"), "\n")
+			if len(fields) != 3 || fields[0] != sha || !commitid.Valid(fields[1]) {
+				t.Errorf("read the exact Git commit and its root tree for %s: %q", sha, reply)
+				http.Error(w, "invalid Git commit and root tree", http.StatusInternalServerError)
+				return
+			}
+			parents := []map[string]string{}
+			for _, parent := range strings.Fields(fields[2]) {
+				parents = append(parents, map[string]string{"sha": parent})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha": sha, "tree": map[string]string{"sha": fields[1]}, "parents": parents,
+			})
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo+"/branches/main":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "main", "commit": map[string]string{"sha": homeGit.Head(t, "main")},
@@ -212,12 +289,21 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				"id": 1, "account": map[string]string{"login": "example-org"}, "permissions": readPermissions,
 			})
 		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
-			w.WriteHeader(http.StatusCreated)
-			mintedToken(w, "composed-workflow-app-token", readPermissions)
+			writeComposedInstallationToken(t, w, req, readPermissions, repositories)
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(repositories), "repositories": repositories})
 		case req.Method == http.MethodGet && (req.URL.Path == "/repos/"+composedSourceRepo+"/actions/workflows" ||
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		case req.Method == http.MethodGet && slices.Contains([]string{
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
@@ -226,6 +312,14 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		}, req.URL.Path):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"state":"active"}`)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
 			rigGitHub(w, req)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":

@@ -3,7 +3,6 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
-        "closeWait",
         "closeWait.inFlight",
         "closeWait.inFlight.*",
         "closeWait.inFlight.*.head",
@@ -14,7 +13,6 @@
     {
       "answer": "state",
       "addKeyPaths": [
-        "issues.*.closeWait",
         "issues.*.closeWait.inFlight",
         "issues.*.closeWait.inFlight.*",
         "issues.*.closeWait.inFlight.*.head",

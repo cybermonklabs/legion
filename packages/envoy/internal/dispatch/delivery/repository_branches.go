@@ -112,7 +112,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 	_, err = tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
 		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
 			union select project_key from issues where lower(repo) = lower($1)) n(project)
-		on conflict (project, repo) do update set repository_id = excluded.repository_id
+		on conflict (project, repo) do update set repository_id = excluded.repository_id, recorded_at = excluded.recorded_at
 		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
 	if err != nil {
 		return fmt.Errorf("record the GitHub id of %s for the projects that name it: %w", repo, err)

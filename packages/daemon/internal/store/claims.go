@@ -29,6 +29,12 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
+type storedStartMetadata struct {
+	supervise.StartObligation
+	Retro           supervise.StartRetro      `json:"retro,omitzero"`
+	AcceptingResume supervise.AcceptingResume `json:"acceptingResume,omitzero"`
+}
+
 const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
@@ -87,7 +93,59 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	return over, nil
 }
 
+// MarkReleaseStoppedRetroStart orders the start row against the claim's first native reservation.
+// The eligibility check must use this transaction's reads.
+// It returns the committed last start row, or zero if the retrospective cannot start.
+func MarkReleaseStoppedRetroStart(ctx context.Context, pool *Pool, token claim.Token, row int64,
+	eligible func(context.Context, pgx.Tx, supervise.Claim) (bool, error),
+) (int64, error) {
+	if pg.CommitScoped(ctx) {
+		return 0, errors.New("record a release-stopped retrospective start in its own transaction")
+	}
+	var lastStartRow int64
+	err := TransactWith(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskLaunchClaim(ctx, tx, token); err != nil {
+			return err
+		}
+		stored, err := scanClaim(tx.QueryRow(ctx, claimSelect+` where c.token = $1 for update of c`, string(token)))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !stored.ProjectReleased() || row <= stored.StoppedStartRow {
+			return nil
+		}
+		held, err := eligible(ctx, tx, stored)
+		if err != nil || !held {
+			return err
+		}
+		lastStartRow = max(row, stored.LastStartRow)
+		if row <= stored.LastStartRow {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `update claims set last_start_row = $2, updated_at = now() where token = $1`, string(token), row)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("record release-stopped retrospective start row %d for %s: %w", row, token, err)
+	}
+	return lastStartRow, nil
+}
+
 func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
+	return s.putClaimActivity(ctx, token, generation, "", nil, a)
+}
+
+func (s *Store) PutRegisteredClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, a claim.SessionActivity) (bool, error) {
+	if session == "" || len(capability) == 0 {
+		return false, nil
+	}
+	return s.putClaimActivity(ctx, token, generation, session, capability, a)
+}
+
+func (s *Store) putClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, a claim.SessionActivity) (bool, error) {
 	if generation > math.MaxInt64 {
 		return false, nil
 	}
@@ -102,6 +160,18 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	}
 	var known bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if capability != nil {
+			var live bool
+			err := tx.QueryRow(ctx, `select true from claims where token = $1 and generation = $2
+				and session = $3 and capability_hash = $4 and locator is not null and not over for no key update`,
+				token, int64(generation), session, capability).Scan(&live)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3,
 				activity_background_since = case when not $3 then null
@@ -418,14 +488,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its answered model: %w", c.Token, err)
 		}
 	}
-	startObligation := []byte("{}")
-	if c.Start.Obligation != (supervise.StartObligation{}) {
-		if !c.Start.Obligation.Valid() {
-			return false, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
-		}
-		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
-			return false, fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
-		}
+	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
+		return false, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+	}
+	startObligation, err := json.Marshal(storedStartMetadata{
+		StartObligation: c.Start.Obligation, Retro: c.Start.Retro, AcceptingResume: c.Start.AcceptingResume,
+	})
+	if err != nil {
+		return false, fmt.Errorf("put claim %s: encode its start metadata: %w", c.Token, err)
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
 	working, workingIncarnation := workingRepositoryColumns(c)
@@ -488,7 +558,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		capability_hash = excluded.capability_hash, uncertain_streak = excluded.uncertain_streak,
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
-		last_start_row = excluded.last_start_row,
+		-- A guarded retrospective start can commit even when the machine never gets the reply.
+		last_start_row = greatest(claims.last_start_row, excluded.last_start_row),
 		-- The workflow can record a stop while the machine still holds an older snapshot, so a write keeps
 		-- the greater mark, and a lift is its own write (LiftClaimStop). A claim that no stop holds (0) takes
 		-- the write's mark, so that -1, the mark of a stop with no outbox row and no start row
@@ -1564,10 +1635,12 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.Step.StartedAt, c.Step.EndedAt = orZero(stepStarted), orZero(stepEnded)
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.ActivityBackgroundSince = orZero(backgroundSince)
-	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
-	if err := json.Unmarshal(startObligation, &c.Start.Obligation); err != nil {
-		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
+	var start storedStartMetadata
+	if err := json.Unmarshal(startObligation, &start); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s start metadata: %w", token, err)
 	}
+	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask,
+		Obligation: start.StartObligation, Retro: start.Retro, AcceptingResume: start.AcceptingResume}
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
 	}

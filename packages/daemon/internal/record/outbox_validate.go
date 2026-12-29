@@ -51,6 +51,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case CorePoint:
 		return value.validate()
 	case RunReportRead:
+		if value.Returned && (value.Receipt == "" || value.Cancel || value.Launch != 0) {
+			return fmt.Errorf("a task return read requires the exact returned receipt")
+		}
 		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
 			return fmt.Errorf("a report read requires a run id and may name a receipt id")
 		}
@@ -60,6 +63,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case WaitDue:
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
+		}
+		if value.IssueCheck && value.DeclarationEvent <= 0 || value.ResultEvent < 0 || value.ResultEvent > 0 && !value.IssueCheck {
+			return fmt.Errorf("an issue-check wake requires its declaration event and may name a result event")
 		}
 	case GoalCheckDue:
 		if value.Opening == "" || value.DueAt.IsZero() {

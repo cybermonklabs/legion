@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "current_pull": {
+      "type": "boolean"
+    },
+    "duty": {
+      "type": "string"
+    },
+    "independent_required": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "joined_carry_owed": {
+      "type": "boolean"
+    },
+    "merge_checks_stand": {
+      "type": "boolean"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "duty",
+    "current_pull",
+    "merge_checks_stand",
+    "joined_carry_owed"
+  ],
+  "type": "object"
+}

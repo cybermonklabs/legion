@@ -653,10 +653,9 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 	t.Parallel()
 	type outcome struct {
 		child record.Issue
-		check *record.ProductionCheck
-		rows  []effect
+		check record.ProductionCheck
 	}
-	move := func(session string) (outcome, []effect) {
+	move := func(session string) outcome {
 		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 			delete(issues, ownerGrandchild)
 			child := issues[ownerChild]
@@ -664,31 +663,75 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
+		preClose := effects(t, rig.pool)
 		rig.write(ownerChild, record.DoneStatus, "")
-		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
+		closed := issue(t, rig.pool, ownerChild)
+		check := rig.check(ownerChild)
+		if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.DispatchStatus != record.DoneStatus || check == nil || !check.Open() || !check.LookOpen {
+			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, Dispatch status %s, check %+v, want done with one open look", ownerChild, closed.Phase, closed.Status, closed.DispatchStatus, check)
 		}
 		before := effects(t, rig.pool)
-		rig.write(ownerChild, "backlog", session)
-		rows := effects(t, rig.pool)
-		check := rig.check(ownerChild)
-		lookID := check.LookID
-		check.LookID = "<look id>"
-		for i, row := range rows {
-			if start, ok := row.payload.(record.SuperviseRequest); ok && start.LookID == lookID {
-				start.LookID, start.Task = "<look id>", strings.ReplaceAll(start.Task, lookID, "<look id>")
-				rows[i].payload = start
+		rows := rowsFor(before[len(preClose):], ownerChild)
+		closes := rolesOf(rows, "issue_close")
+		implementerCloses := 0
+		for _, role := range closes {
+			if role == claim.RoleImplementer {
+				implementerCloses++
 			}
 		}
-		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
+		if implementerCloses != 1 || slices.Contains(closes, claim.RoleTester) {
+			t.Fatalf("Done queued %v close roles for %s, want one implementer close and no tester close", closes, ownerChild)
+		}
+		var tester claim.Token
+		inTx(t, rig.pool, func(tx pgx.Tx) {
+			var err error
+			tester, err = record.CheckWorker(t.Context(), record.NewStore(), tx, ownerChild, testProject, *check)
+			if err != nil {
+				t.Fatalf("read the checking claim: %v", err)
+			}
+		})
+		project, err := claim.ProjectToken(testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		localTester, err := claim.NewToken(project, ownerChild, claim.RoleTester)
+		if err != nil || tester != localTester {
+			t.Fatalf("check %s belongs to %s, want local tester %s (%v)", check.LookID, tester, localTester, err)
+		}
+		starts := 0
+		for _, request := range payloadsOf[record.SuperviseRequest](rows) {
+			if request.Op == "start" && request.Role == claim.RoleTester && request.LookID == check.LookID {
+				starts++
+			}
+		}
+		if starts != 1 {
+			t.Fatalf("Done queued %d tester starts for its original local look %s, want one", starts, check.LookID)
+		}
+
+		seq := closed.LastDispatchSeq + 1
+		fact := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: closed.Repo, Seq: seq, Type: "issue.updated", Status: "backlog",
+			Title: closed.Title, Rank: closed.Rank, Parent: deref(closed.Parent), HandedOver: closed.HandedOver,
+			StatusChanged: true, StatusMoveSeq: seq, ActorSession: session, ManagingParentPark: session != ""}
+		if session == "" {
+			fact.PersonActor = "fixture-person"
+		}
+		rig.applyEvent(fmt.Sprintf("%s-%d-backlog-by-%q", ownerChild, seq, session), fact)
+		after := issue(t, rig.pool, ownerChild)
+		if after.Phase != phase.Done || after.Status != record.DoneStatus || after.DispatchStatus != "backlog" || after.LastDispatchSeq != seq || after.Generation != closed.Generation {
+			t.Fatalf("Backlog did not record its committed status without reopening %s: phase %s, status %s, Dispatch status %s, seq %d, generation %d; want Done, backlog, %d and %d",
+				ownerChild, after.Phase, after.Status, after.DispatchStatus, after.LastDispatchSeq, after.Generation, seq, closed.Generation)
+		}
+		if rows := effects(t, rig.pool); !reflect.DeepEqual(rows, before) {
+			t.Fatalf("Backlog changed the already closed child's queued actions: before %+v, after %+v", before, rows)
+		}
+		if kept := rig.check(ownerChild); !reflect.DeepEqual(kept, check) {
+			t.Fatalf("Backlog changed the check of its merged work: before %+v, after %+v", check, kept)
+		}
+		check.LookID = "<look id>"
+		return outcome{child: withoutMovement(after), check: *check}
 	}
-	person, added := move("")
-	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
-		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
-			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
-	}
-	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
+	person := move("")
+	if parent := move(rootArchitect); !reflect.DeepEqual(parent, person) {
+		t.Fatalf("the managing parent's Backlog on the closed child left %+v, want what the person's left, %+v", parent, person)
 	}
 }

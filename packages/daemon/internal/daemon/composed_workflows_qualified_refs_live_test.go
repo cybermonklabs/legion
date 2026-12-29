@@ -1355,10 +1355,9 @@ func (q *qrefsRun) readEvents() {
 
 // fallbackChecks reads each listing path of the committed edge X -> Z (4(i)'s registered plan of X
 // needs Z) from the fallback build, and the child paths of M -> N (4(iii)'s committed pair) under a
-// parent H it gives M. Each read must return the edge in the fields the readers name: plan_needs,
-// plan_needed_by, the blocker evidence's dependents via plan_needs, and the plan_needs tuples and
-// arrows. Then it requires the fallback build to refuse each parent and blocked_by edge that would
-// complete a cycle through the committed edges. Each check is a subtest of its own.
+// parent H it gives M. Version 2, the selected plan, and the graph views show the stored edge.
+// Version 1 issue detail retains its issue and child rows. The fallback build must refuse every
+// parent or blocked_by edge that would complete a cycle through the committed edges.
 func (q *qrefsRun) fallbackChecks() {
 	x, z := q.committed.issue, q.target.Key
 	m, n := q.stopped[0], q.stopped[1]
@@ -1389,12 +1388,11 @@ func (q *qrefsRun) fallbackChecks() {
 		{"plan-document-blocks", "/api/v1/artifacts/" + q.committedDoc + "/blocks", func(answer any) bool {
 			return qrefsNames([]any{answer}, ref)
 		}},
-		// The issue reads, which named issue links alone before the readers change.
 		{"v1-issue-plan-needs", "/api/v1/issues/" + x, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
+			return qrefsNames(qrefsAt(answer, "key"), x) && len(qrefsAt(answer, "plan_needs")) == 0
 		}},
 		{"v1-target-plan-needed-by", "/api/v1/issues/" + z, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needed_by", "*", "issue"), x)
+			return qrefsNames(qrefsAt(answer, "key"), z) && len(qrefsAt(answer, "plan_needed_by")) == 0
 		}},
 		{"v2-issue-include-plan-needs", "/api/v2/issues/" + x + "?exclude=artifacts&include=plan_needs", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
@@ -1413,7 +1411,8 @@ func (q *qrefsRun) fallbackChecks() {
 		}},
 		// The child reads, on H, whose child M needs N.
 		{"v1-holder-children", "/api/v1/issues/" + h, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
+			return qrefsNames(qrefsAt(answer, "children", "*", "key"), m) &&
+				len(qrefsAt(answer, "children", "*", "plan_needs")) == 0
 		}},
 		{"v2-holder-include-children", "/api/v2/issues/" + h + "?exclude=artifacts&include=children", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)

@@ -32,9 +32,10 @@ import (
 type Fact interface{ namedIssue() (string, bool) }
 
 type DispatchReport struct {
-	Issue   string
-	Run     string
-	Receipt string
+	Issue    string
+	Run      string
+	Receipt  string
+	Returned bool
 }
 
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }

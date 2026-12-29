@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -68,8 +67,8 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	r.history.git("--git-dir="+r.run.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	r.history.git("push", "--quiet", "origin", ":main")
 	ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Fatalf("control: the checkout's read found work %v (%v), want none", work, err)
+	if got := strings.TrimSpace(runSetup(t, ordinary.Clone, "git", "symbolic-ref", "refs/remotes/origin/HEAD")); got != "refs/remotes/origin/trunk" {
+		t.Fatalf("the ordinary clone's origin/HEAD is %q, want origin/trunk", got)
 	}
 	working, err := r.try()
 	if err != nil {
@@ -78,9 +77,6 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	readableVirtual(t, working)
 	if got := runSetup(t, working.Clone, "git", "rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"); strings.TrimSpace(got) != "origin/trunk" {
 		t.Errorf("the virtual clone's origin/HEAD is %q, want origin/trunk, GitHub's HEAD", got)
-	}
-	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
 	}
 }
 
@@ -233,15 +229,10 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			}
 			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
 			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
-			if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
-				t.Fatalf("control: the checkout's read found work %v (%v), want no %s", work, err, at)
-			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if slices.Contains(work, at) {
-				t.Errorf("the virtual workspace's read found work %v, which holds %s, a commit GitHub's task branch reaches", work, at)
+			for _, ws := range []string{ordinary.Dir, working.Dir} {
+				if got := strings.TrimSpace(runSetup(t, ws, "jj", "log", "-r", "::"+originRow(task)+" & "+byCommitID(at), "--no-graph", "-T", "commit_id", "--ignore-working-copy")); got != at {
+					t.Errorf("the refreshed origin bookmark of %s reaches %q of the published commit, want %s", ws, got, at)
+				}
 			}
 		})
 	}

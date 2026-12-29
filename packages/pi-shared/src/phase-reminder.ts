@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
-import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
+import type {
+  LegionClaimTask,
+  LegionOwed,
+  LegionWaitEvent,
+  LegionWaitNews,
+  LegionWaitView,
+} from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type KeyTakenResult,
@@ -78,12 +84,16 @@ export interface PhaseReminder {
   readonly news: (
     deliveryKey?: string,
     wait?: { readonly id: string | undefined },
-    options?: { readonly deferReport: boolean }
+    options?: { readonly deferReport?: boolean; readonly signal?: LegionWaitEvent }
   ) => Promise<void>;
   readonly waitId: () => string | undefined;
   readonly waitDeclared: (
     id: string,
-    options?: { readonly keepPendingNews: boolean; readonly wakeAt: string }
+    options?: {
+      readonly keepPendingNews?: boolean;
+      readonly wakeAt?: string;
+      readonly view?: LegionWaitView;
+    }
   ) => void;
   readonly inputStarted: (text: string) => Promise<void>;
   readonly turnCarried: () => string | undefined;
@@ -128,7 +138,12 @@ export function readOwedWithin(
 
 type OwedCheck =
   | { readonly reminds: false; readonly unread: boolean }
-  | { readonly reminds: true; readonly work: string; readonly quiet: boolean };
+  | {
+      readonly reminds: true;
+      readonly work: string;
+      readonly workId?: string;
+      readonly quiet: boolean;
+    };
 
 type RemindingCheck = Extract<OwedCheck, { reminds: true }>;
 
@@ -188,6 +203,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let armed: { readonly at: number; readonly generation: number } | undefined;
   let owner: string | undefined;
   let standing: string | undefined;
+  let standingTask = false;
+  let standingView: LegionWaitView | undefined;
+  let pendingReceipt: string | undefined;
   let declaredThisTurn: string | undefined;
   let unsent: readonly WaitNewsReport[] = [];
   let declarations = 0;
@@ -203,6 +221,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     ...(reportKey === undefined ? {} : { reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
     ...(standing === undefined ? {} : { waitId: standing }),
+    ...(standing === undefined || !standingTask ? {} : { taskWait: true }),
     ...(unsent.length === 0 ? {} : { unsentNews: unsent }),
   });
 
@@ -242,14 +261,18 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
                 secret: claim.secret,
                 waitId: report.waitId,
                 ...(report.deliveryKey === undefined ? {} : { deliveryKey: report.deliveryKey }),
+                ...(report.signal === undefined ? {} : { signal: report.signal }),
               },
               signal
             ),
           boundMs
         );
-        if (!result.updateAsk) deps.clearObservedOwedWait?.(report.waitId);
+        if (result.pending && standing === report.waitId) pendingReceipt = report.waitId;
+        const native = report.signal !== undefined || (standing === report.waitId && standingTask);
+        const settled = !result.updateAsk && !result.pending && (!native || result.ended);
+        if (settled) deps.clearObservedOwedWait?.(report.waitId);
         unsent = unsent.filter((pending) => pending !== report);
-        if (!result.updateAsk) {
+        if (settled) {
           answered.add(report.waitId);
           unsent = unsent.filter((pending) => pending.waitId !== report.waitId);
           if (standing === report.waitId) standing = undefined;
@@ -395,6 +418,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         return UNREAD_CHECK;
       }
       standing = answer.wait?.id;
+      standingTask = answer.wait?.kind === "task";
+      standingView = answer.wait;
       const wakeAt =
         answer.wait?.wakeAt === undefined ? Number.NaN : Date.parse(answer.wait.wakeAt);
       standingWake =
@@ -411,7 +436,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       });
       return { reminds: false, unread: false };
     }
-    return { reminds: true, work: answer.work, quiet: waitStands() };
+    return {
+      reminds: true,
+      work: answer.work,
+      ...(answer.workId === undefined ? {} : { workId: answer.workId }),
+      quiet: waitStands(),
+    };
   };
 
   const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
@@ -582,6 +612,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (answer !== undefined && answer.task !== "") {
       return { kind: "send", text: recordedTaskText(answer.task), counted };
     }
+    if (counted?.workId?.startsWith("task:") === true) {
+      if (answer === undefined) return RETRY;
+      const current = await owedCheck();
+      if (generation !== armedAt || turnRunning) return undefined;
+      if (!current.reminds) return current.unread ? RETRY : ASK;
+      if (current.workId !== counted.workId || current.quiet) return ASK;
+      return { kind: "send", text: reminderText(lastText, current.work), counted: current };
+    }
     if (counted !== undefined) {
       return { kind: "send", text: reminderText(lastText, counted.work), counted };
     }
@@ -633,6 +671,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return undefined;
     }
     if (deps.claim()?.role === "architect") {
+      const refreshReceipt = pendingReceipt !== undefined && pendingReceipt === standing;
+      pendingReceipt = undefined;
+      if (refreshReceipt) await owedCheck();
       continued = false;
       if (stall.state !== "awaiting-update") {
         armReminder(turn.lastAssistantText, deps.limits.reminderMs);
@@ -687,6 +728,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       reportKey = entry?.reportKey;
       lastMessage = entry?.lastMessage ?? "";
       standing = entry?.waitId;
+      standingTask = entry?.taskWait === true;
+      standingView = undefined;
+      pendingReceipt = undefined;
       unsent = entry?.unsentNews ?? [];
       recorded = JSON.stringify(entryOf());
     },
@@ -720,22 +764,57 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     },
     news: async (deliveryKey, wait, options) => {
       advance({ kind: "inbound" });
+      const signal = options?.signal;
+      if (signal !== undefined && (standingView === undefined || standingView.id !== standing)) {
+        await owedCheck();
+      }
       const waitId = wait === undefined ? standing : wait.id;
       if (waitId === undefined || answered.has(waitId)) return;
+      if (standingTask) {
+        const wanted = standingView?.wakeOn;
+        const declaredAt = standingView?.declaredAt;
+        if (
+          signal === undefined ||
+          deliveryKey === undefined ||
+          waitId !== standing ||
+          wanted === undefined ||
+          declaredAt === undefined ||
+          signal.issuedAt < Date.parse(declaredAt) ||
+          signal.topic !== wanted.topic ||
+          (wanted.run_id !== undefined && signal.run_id !== wanted.run_id) ||
+          (wanted.run_attempt !== undefined && signal.run_attempt !== wanted.run_attempt) ||
+          (wanted.sha !== undefined && signal.sha !== wanted.sha)
+        )
+          return;
+      }
       if (
         !unsent.some((report) => report.waitId === waitId && report.deliveryKey === deliveryKey)
       ) {
-        unsent = [...unsent, { waitId, ...(deliveryKey === undefined ? {} : { deliveryKey }) }];
+        unsent = [
+          ...unsent,
+          {
+            waitId,
+            ...(deliveryKey === undefined ? {} : { deliveryKey }),
+            ...(signal === undefined || !standingTask ? {} : { signal }),
+          },
+        ];
         writeEntry();
       }
       if (options?.deferReport !== true) await sendNews();
     },
     waitId: () => standing,
     waitDeclared: (id, options) => {
+      if (answered.has(id)) return;
       declarations += 1;
+      if (options?.view !== undefined || standing !== id) {
+        standingView = options?.view;
+        standingTask = options?.view?.kind === "task";
+      }
       standing = id;
-      if (options !== undefined) {
-        const wakeAt = Date.parse(options.wakeAt);
+      pendingReceipt = undefined;
+      const time = options?.view?.wakeAt ?? options?.wakeAt;
+      if (time !== undefined) {
+        const wakeAt = Date.parse(time);
         if (Number.isFinite(wakeAt)) {
           standingWake = { id, at: wakeAt };
           declaredThisTurn = turnRunning ? id : undefined;

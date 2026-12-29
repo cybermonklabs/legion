@@ -17,6 +17,9 @@
       ],
       "type": "string"
     },
+    "issue_check_wait": {
+      "$ref": "#/components/schemas/IssueCheckWaitWake"
+    },
     "task_wait": {
       "$ref": "#/components/schemas/TaskWaitProof"
     }

@@ -764,6 +764,13 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+func applyTaskLaunchClaimSchema(t *testing.T, st *Store) {
+	t.Helper()
+	applyVersion(t, st, 20261228153458) // pending_task_deliveries.task_launch
+	applyVersion(t, st, 20261228153502) // task_agent_launches
+	applyVersion(t, st, 20261228153527) // claims.native_task_start_binding
+}
+
 const claimStartObligationVersion = 20261217084906
 
 const (

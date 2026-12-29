@@ -22,20 +22,21 @@ type WorkflowWaitDeclaration struct {
 // WorkflowWait keeps the original declaration, its matching decision and its exact receipt.
 type WorkflowWait struct {
 	WorkflowWaitDeclaration
-	ID                  string                `json:"id"`
-	Link                string                `json:"link"`
-	Current             bool                  `json:"current"`
-	Deadline            *time.Time            `json:"deadline,omitempty"`
-	Declared            *WorkflowPeopleSource `json:"declared"`
-	Answered            *WorkflowPeopleSource `json:"answered"`
-	Answer              *model.AskAnswer      `json:"answer"`
-	Resolution          *model.AskResolution  `json:"resolution"`
-	Acknowledged        *WorkflowPeopleSource `json:"acknowledged"`
-	AcknowledgedEventID *int64                `json:"acknowledged_event_id,omitempty"`
-	Disposition         string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskKey             *string               `json:"task_key,omitempty"`
-	Attempt             *string               `json:"attempt,omitempty"`
-	TaskWait            *report.TaskWait      `json:"task_wait,omitempty"`
+	ID                  string                 `json:"id"`
+	Link                string                 `json:"link"`
+	Current             bool                   `json:"current"`
+	Deadline            *time.Time             `json:"deadline,omitempty"`
+	Declared            *WorkflowPeopleSource  `json:"declared"`
+	Answered            *WorkflowPeopleSource  `json:"answered"`
+	Answer              *model.AskAnswer       `json:"answer"`
+	Resolution          *model.AskResolution   `json:"resolution"`
+	Acknowledged        *WorkflowPeopleSource  `json:"acknowledged"`
+	AcknowledgedEventID *int64                 `json:"acknowledged_event_id,omitempty"`
+	Disposition         string                 `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskKey             *string                `json:"task_key,omitempty"`
+	Attempt             *string                `json:"attempt,omitempty"`
+	TaskWait            *report.TaskWait       `json:"task_wait,omitempty"`
+	IssueCheckWait      *report.IssueCheckWait `json:"issue_check_wait,omitempty"`
 }
 
 const workflowWaitsSQL = `

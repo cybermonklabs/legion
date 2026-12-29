@@ -457,7 +457,7 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 	}
 	slot := slotOf(role)
 	reading, cancel := call(ctx)
-	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(podSecretBase(pod.Name, pod.Spec), launcherOf(slot)), metav1.GetOptions{})
 	cancel()
 	switch {
 	case err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
@@ -543,7 +543,7 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 }
 
 func slotSecretProjection(pod *corev1.Pod, role claim.Role) *corev1.SecretProjection {
-	name := roleSecretName(pod.Name, role)
+	name := roleSecretName(podSecretBase(pod.Name, pod.Spec), role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != roleSecretsVolume || volume.Projected == nil {
 			continue

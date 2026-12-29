@@ -1,0 +1,15 @@
+-- Before running the way back, let the daemon settle all reservations and then stop every daemon
+-- using the database. The earlier daemon does not remember that Dispatch already refused a reservation.
+--
+-- begin;
+-- lock table admission_slot_reservations in access exclusive mode;
+-- do $way_back$
+-- begin
+--     if exists (select 1 from admission_slot_reservations where refused) then
+--         raise exception 'refused admission slot reservations are still pending';
+--     end if;
+-- end $way_back$;
+-- alter table admission_slot_reservations drop column refused;
+-- delete from schema_version where version = 20261229130300;
+-- commit;
+alter table admission_slot_reservations add column refused boolean not null default false;

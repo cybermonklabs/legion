@@ -169,7 +169,7 @@ func (w *workflowRuntime) reportWake(ctx context.Context, tx pgx.Tx, fact intake
 	if !ok || !claim.KeyOfProject(w.dispatchProject, request.Issue) {
 		return intake.Result{}, nil
 	}
-	row, err := record.NewOutboxRow(request.Issue, record.RunReportRead{Run: request.Run, Receipt: request.Receipt}, w.clockNow())
+	row, err := record.NewOutboxRow(request.Issue, record.RunReportRead{Run: request.Run, Receipt: request.Receipt, Returned: request.Returned}, w.clockNow())
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -243,6 +243,9 @@ func (w *workflowRuntime) readReportRetryStart(ctx context.Context, c supervise.
 }
 
 func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read record.RunReportRead) (err error) {
+	if read.Returned {
+		return w.readNativeReportReturn(ctx, issue, read)
+	}
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok {
 		return nil
@@ -394,6 +397,9 @@ func (w *workflowRuntime) tellReturnedReport(ctx context.Context, launch record.
 }
 
 func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, notice record.ReturnedReport) error {
+	if notice.Native {
+		return r.sendNativeReportReturn(ctx, row.Issue, notice, false)
+	}
 	if r.reportSender == nil {
 		return fmt.Errorf("report return executor has no Envoy sender")
 	}
@@ -404,7 +410,7 @@ func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, not
 	if !found {
 		return nil
 	}
-	err := machine.SendReportReturn(ctx, row.Issue, notice.Launch, notice.Session, func() error {
+	err := machine.SendToHeldSession(ctx, row.Issue, notice.Launch, notice.Session, func() error {
 		return r.sendReportReturnToLaunch(ctx, row, notice)
 	})
 	if errors.Is(err, supervise.ErrMachineBusy) {

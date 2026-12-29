@@ -1,5 +1,47 @@
+import { type LegionWaitEvent, LegionWaitSignalDelivery } from "@legion/contracts/legion-api";
 import { lastCustomEntry } from "./custom-entry";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
+
+function waitRunNumber(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9][0-9]*$/.test(value))) {
+    return undefined;
+  }
+  const valueAsNumber = Number(value);
+  return Number.isSafeInteger(valueAsNumber) && valueAsNumber > 0 ? valueAsNumber : undefined;
+}
+
+export function waitEventFrom(envelope: unknown): LegionWaitEvent | undefined {
+  if (
+    typeof envelope !== "object" ||
+    envelope === null ||
+    !("topic" in envelope) ||
+    typeof envelope.topic !== "string" ||
+    !("issued_at" in envelope)
+  )
+    return undefined;
+  const signal = { topic: envelope.topic, issuedAt: envelope.issued_at };
+  let event: unknown;
+  if (signal.topic.startsWith("notifications.github.") && "payload" in envelope) {
+    try {
+      event =
+        typeof envelope.payload === "string" ? JSON.parse(envelope.payload) : envelope.payload;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof event === "object" && event !== null) {
+    const run = "workflow_run" in event ? event.workflow_run : event;
+    if (typeof run === "object" && run !== null) {
+      Object.assign(signal, {
+        run_id: waitRunNumber("run_id" in run ? run.run_id : "id" in run ? run.id : undefined),
+        run_attempt: waitRunNumber("run_attempt" in run ? run.run_attempt : undefined),
+      });
+    }
+    if ("sha" in event) Object.assign(signal, { sha: event.sha });
+  }
+  const parsed = LegionWaitSignalDelivery.safeParse(signal);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export type PhaseStall = "active" | "waiting" | "awaiting-update";
 
@@ -201,6 +243,7 @@ export const LAST_MESSAGE_LIMIT = 500;
 export interface WaitNewsReport {
   readonly waitId: string;
   readonly deliveryKey?: string;
+  readonly signal?: LegionWaitEvent;
 }
 
 export interface PhaseStallEntry {
@@ -210,6 +253,7 @@ export interface PhaseStallEntry {
   readonly reportKey?: string;
   readonly lastMessage?: string;
   readonly waitId?: string;
+  readonly taskWait?: true;
   readonly unsentNews?: readonly WaitNewsReport[];
 }
 
@@ -251,9 +295,13 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
         "deliveryKey" in report && typeof report.deliveryKey === "string"
           ? report.deliveryKey
           : undefined;
+      const signal = LegionWaitSignalDelivery.safeParse(
+        "signal" in report ? report.signal : undefined
+      );
       unsentNews.push({
         waitId: report.waitId,
         ...(deliveryKey === undefined ? {} : { deliveryKey }),
+        ...(signal.success ? { signal: signal.data } : {}),
       });
     }
   }
@@ -264,6 +312,9 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
     ...(waitId === undefined ? {} : { waitId }),
+    ...(waitId !== undefined && "taskWait" in data && data.taskWait === true
+      ? { taskWait: true }
+      : {}),
     ...(unsentNews.length === 0 ? {} : { unsentNews }),
   };
 }

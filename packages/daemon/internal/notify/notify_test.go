@@ -564,6 +564,44 @@ func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	}
 }
 
+func TestSendRequiresTheExactConnectedReceiver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		recipient string
+		state     string
+		wantErr   bool
+	}{
+		{name: "connected", recipient: "ses_architect", state: "connected"},
+		{name: "wrong recipient", recipient: "ses_other", state: "connected", wantErr: true},
+		{name: "no receiver", recipient: "ses_architect", state: "no_receiver", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.SendRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("read the direct send: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if body.TargetSession != "ses_architect" || !body.ConnectedOnly {
+					t.Errorf("target and connected-only = %q, %t, want ses_architect, true", body.TargetSession, body.ConnectedOnly)
+				}
+				if err := json.NewEncoder(w).Encode(listenerwire.SendResponse{Recipient: tc.recipient, State: tc.state}); err != nil {
+					t.Errorf("write the listener's confirmation: %v", err)
+				}
+			}))
+			defer server.Close()
+			err := New(server.URL, "").Send(t.Context(), Message{
+				Target: "ses_architect", Text: "A check of your issue passed.", LiveOnly: true, ConnectedOnly: true,
+			})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("connected send = %v, want error %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 	const topic = "notifications.role.legion-demo-architect"
 	for _, tc := range []struct {

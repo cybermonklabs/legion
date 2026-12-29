@@ -147,9 +147,26 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				child := rig.issue(waitRoot)
 				child.Tree, child.Parent = root.Key, &root.Key
 				seedIssue(t, rig.pool, child)
-				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2, StatusChanged: true})
-				})
+				todo := intake.DispatchIssue{Key: child.Key, Parent: root.Key, Type: "issue.updated",
+					Status: "todo", Title: child.Title, Rank: child.Rank, Seq: 2, PersonActor: "alice"}
+				apply := func() {
+					factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+						return rig.engine.ReenterChild(ctx, tx, child, todo)
+					})
+				}
+				apply()
+				if got := rig.issue(child.Key); got.Generation != child.Generation {
+					t.Fatalf("a todo without a proven move readmitted the child at generation %d, want %d", got.Generation, child.Generation)
+				}
+				if got := superviseRowsOf(t, rig.pool, child.Key, "retire_look"); len(got) != 0 {
+					t.Fatalf("a todo without a proven move retired check looks: %+v", got)
+				}
+				todo.StatusChanged, todo.StatusMoveSeq = true, todo.Seq
+				apply()
+				if got := rig.issue(child.Key); got.Generation != child.Generation+1 || got.ReadmittedSeq != todo.Seq {
+					t.Fatalf("the child's proven todo left generation %d and readmitted sequence %d, want %d and %d",
+						got.Generation, got.ReadmittedSeq, child.Generation+1, todo.Seq)
+				}
 			}, func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				retired := superviseRowsOf(t, rig.pool, waitRoot, "retire_look")
 				for _, check := range []record.ProductionCheck{first, second} {

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -279,6 +280,9 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 	}
+	if podUID != "" && s.roundTarget() == types.UID(podUID) {
+		return nil, nil
+	}
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
 		drifted = r.shapeDrift(s, shape)
 	}
@@ -400,9 +404,14 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
 	switch act.Takes {
 	case runtime.TakesPod:
 		var pod *corev1.Pod
-		if s.mode() != modeSuspended {
+		if s.mode() != modeSuspended || s.roundTarget() == types.UID(act.Target) {
 			if pod, err = r.apiPod(ctx, name); err != nil {
 				return runtime.ActUncertain, err
+			}
+			if s.roundTarget() == types.UID(act.Target) {
+				if pod != nil && (pod.UID == types.UID(act.Target) || !r.roundOwnsPod(s, pod) || pod.DeletionTimestamp != nil) {
+					return runtime.ActDecided, nil
+				}
 			}
 		}
 		if podTaken(s, pod, act.Target) {
@@ -449,30 +458,42 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 		return fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
 	}
 	defer release()
-	s, err := r.storedSandbox(name)
+	s, err := r.readSandbox(ctx, name)
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
-	v := r.viewOf(name, s)
-	if podTaken(s, v.pod, podUID) {
+	if s == nil || s.DeletionTimestamp != nil || s.mode() != modeRunning {
 		return nil
 	}
-	if err := r.checkScopedDisk(s); err != nil {
+	if err := r.roundSandboxAuthority(s); err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil {
+		return err
+	}
+	if podTaken(s, pod, podUID) || pod.DeletionTimestamp != nil {
+		return nil
 	}
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
+	if err := r.checkScopedDisk(s); err != nil {
+		return fmt.Errorf("replace %s's pod: %w", of, err)
+	}
 	if err := due(ctx); err != nil {
 		return err
 	}
-	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
-		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
+	if s.roundTarget() != pod.UID {
+		s, err = r.markRoundPod(ctx, s, pod)
+		if err != nil {
+			return fmt.Errorf("replace %s's pod: record the decision: %w", of, err)
+		}
 	}
-	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
-		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
+	if err := r.stopRoundRoles(ctx, s, pod); err != nil {
+		return fmt.Errorf("replace %s's pod: stop the roles of pod %s: %w", of, pod.UID, err)
 	}
-	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)
+	r.log.Info("sandbox runtime: an update round recorded the pod to replace on its running Sandbox", "sandbox", name, "pod", pod.UID, key, of)
 	return nil
 }
 

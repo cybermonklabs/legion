@@ -77,11 +77,11 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("the outbox holds %d worker-died notices for the architect, want one", len(notices))
 	}
-	if want := strconv.Quote(budgetRanOut); notices[0].Reason != want {
-		t.Errorf("the tree architect's worker-died reads %q, want the supervisor's sentence quoted, %q", notices[0].Reason, want)
+	if failure := notices[0].Failure; failure == nil || failure.Cause != string(supervise.CauseDied) || failure.Detail != budgetRanOut {
+		t.Fatalf("the tree architect's worker-died carries %+v, want the original death sentence and no pod end", failure)
 	}
-	if notices[0].Failure != nil {
-		t.Errorf("the tree architect's worker-died carries the failure record %+v, want none: its reason is where the sentence goes", notices[0].Failure)
+	if notices[0].Reason != "" {
+		t.Errorf("the tree architect's worker-died also carries a textual reason %q", notices[0].Reason)
 	}
 }
 

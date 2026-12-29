@@ -288,11 +288,11 @@ func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
 	} else if facts.Verdict == "fail" {
 		decision = report.TaskFail
 	}
-	outcome, err := w.taskOutcome(a, facts, decision, serial)
+	outcome, err := w.taskOutcome(a, facts, decision, serial, nil)
 	return TaskReportOutcome{target: target, outcome: outcome}, err
 }
 
-func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64) (taskOutcome, error) {
+func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64, testing *TestingResult) (taskOutcome, error) {
 	outcome := taskOutcome{decision: decision, serial: serial}
 	switch decision {
 	case report.TaskPass:
@@ -303,7 +303,7 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 		}
 	case report.TaskFail:
 		var valid bool
-		outcome.failed, valid = TaskFailureTargets(w, a, facts.FailedTasks)
+		outcome.failed, valid = testing.FailureTargets(w, a, facts.FailedTasks)
 		if !valid {
 			return taskOutcome{}, refusal(ErrTaskReportInput, "the failing task must name the attested tasks it failed")
 		}
@@ -311,17 +311,13 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 	return outcome, nil
 }
 
-// RecordCurrent updates standing, opens any owed failure round, and settles
-// applicable producer CI for the accepted receipt already written in this transaction.
+// RecordCurrent updates standing and records the evidence of a failure round.
 func (d TaskReportOutcome) RecordCurrent(ctx context.Context, tx pgx.Tx, receipt report.Receipt) error {
 	if d.Historical() {
 		return ErrTaskStale
 	}
 	w, a := d.target.workflow, d.target.attempt
-	if err := w.RecordTaskDecision(ctx, tx, a, receipt, d.outcome.decision, d.outcome.serial, d.outcome.failed); err != nil {
-		return err
-	}
-	return w.SettleProducerCI(ctx, tx, a)
+	return w.RecordTaskDecision(ctx, tx, a, receipt, d.outcome.decision, d.outcome.serial, d.outcome.failed)
 }
 
 // RecordHistory keeps authored evidence without changing the workflow's decisions.
@@ -428,8 +424,20 @@ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, aft
 	return id, err
 }
 
+// ReturnTaskRunReport records a return after the caller has checked the current
+// task and launch under the source issue's lock. The original submission and
+// keyed answer stay available.
+func ReturnTaskRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, reason string) error {
+	tag, err := tx.Exec(ctx, `update workflow_run_reports set state = 'returned', reason = $4
+		where issue_key = $1 and run_id = $2 and id = $3 and state = 'accepted'`, receipt.Issue, receipt.Run, receipt.ID, reason)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrTaskStale
+	}
+	return err
+}
+
 // SetRunReportDisposition changes an accepted receipt after the caller checks
-// its authority. A task receipt may be applied, but never returned as a step.
+// its authority. Native returns use the task authority and readiness checks.
 func SetRunReportDisposition(ctx context.Context, tx pgx.Tx, receipt report.Receipt, launch RunLaunch, state, reason string) error {
 	if launch.Placement != nil && (state != report.Applied || launch.Retired) {
 		return ErrTaskStale

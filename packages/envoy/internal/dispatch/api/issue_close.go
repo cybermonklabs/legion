@@ -395,6 +395,19 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	}
 	failed, pending := closeCheckVerdicts(checks)
 	closeProductionChecks(workflow, &failed, &pending)
+	waits, err := workflow.IssueCheckWaits(ctx, q, nil)
+	if err != nil {
+		return nil, err
+	}
+	var owed []string
+	for _, held := range waits {
+		if held.Current && held.ResultEvent > 0 && !slices.Contains(owed, held.Check) &&
+			slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+				return check.BlockID == held.Check && check.ArtifactID == held.CheckArtifact && check.PassStands.Answer == model.PassStandsYes
+			}) {
+			owed = append(owed, held.Check)
+		}
+	}
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -402,6 +415,10 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	if len(pending.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
+	}
+	if len(owed) > 0 {
+		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: owed, count: len(owed),
+			reason: fmt.Sprintf("%s stays open: the architect's notices for %s are due.", before.Key, strings.Join(owed, ", "))})
 	}
 	lateResults, err := retainedCheckDefectIDs(ctx, q, before.Key, nil, false)
 	if err != nil {
@@ -460,6 +477,11 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 						reason = fmt.Sprintf("For task %s, the identity of the reported pull request is not yet known: its launch recorded no GitHub ids of the pull request.", task.ID)
 					}
 					reasons = append(reasons, reason)
+					continue
+				}
+				if attempt.Report != nil && attempt.Report.Commit != "" {
+					reasons = append(reasons, fmt.Sprintf("Task %s reported commit %s and has no delivered pull request merge into the default branch with a merge commit.",
+						task.ID, attempt.Report.Commit))
 					continue
 				}
 			}

@@ -317,13 +317,18 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if task.State != record.TaskRunning || task.Place != was.Place || !task.StepsByDefault || !reflect.DeepEqual(after.plan.Steps, running.plan.Steps) {
 			t.Fatalf("task a after the same block given again = %+v with steps %v, want it running at %+v on the same steps", task, stepsOfTask(after.plan, "a"), was.Place)
 		}
-		if !reflect.DeepEqual(after.issue, running.issue) || after.outbox != running.outbox {
-			t.Fatalf("the same block given again moved %s or queued %d outbox rows, want no move and no rows", root.Key, after.outbox-running.outbox)
-		}
 		node := record.PlanRecord{ID: PlanID(root.Key, root.Generation), Generation: root.Generation, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
 			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
 		assertRetainedPlan(t, pool, root.Key, node)
+		if !reflect.DeepEqual(after.issue, running.issue) || after.outbox != running.outbox {
+			t.Fatalf("the same block given again moved %s or queued %d outbox rows, want the running issue and its outbox unchanged",
+				root.Key, after.outbox-running.outbox)
+		}
+		if after.plan.Version.Version != 2 || after.plan.Version.ArtifactID != planArtifact || task.ID != was.ID {
+			t.Fatalf("the plan given again left version %+v and task %q, want document %s version 2 and the same task %q",
+				after.plan.Version, task.ID, planArtifact, was.ID)
+		}
 	})
 
 	t.Run("a plan given at a generation the issue has left is refused", func(t *testing.T) {

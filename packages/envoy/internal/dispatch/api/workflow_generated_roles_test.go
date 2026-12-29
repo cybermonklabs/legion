@@ -155,6 +155,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 		head   string
 	}{{settlementPull, taskWorkflowHead}, {secondPull, lifecycleNextHead}} {
 		writeHead(t, f.database, settlementRepo, item.number, item.head, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, settlementRepo, item.number)
 	}
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key); err != nil {
@@ -348,6 +349,94 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 	}
 }
 
+func TestFinalizedPullKeepsOnlyTheWorkItsResultAllows(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"merged", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			f := newTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": true},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			if _, err := f.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+				settlementRepo, strings.Repeat("b", 40)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+				where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
+				t.Fatal(err)
+			}
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			work := f.take(t, "work", f.team)
+			implementer := f.worker(t, "session-finalized-work")
+			f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+				report.Facts{Summary: "Work ready", Commit: taskWorkflowHead, Body: "{}"})
+			review := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-finalized-review")
+			f.reportReview(t, review, f.confirmAt(t, review, reviewer, taskWorkflowHead), reviewer, "pass")
+
+			slots := generatedRoleSlots(f.workflow(t), "work", "review")
+			mergerAt := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+			retroAt := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+			if mergerAt < 0 || retroAt < 0 || !slots[mergerAt].Ready || !slots[retroAt].Ready {
+				t.Fatalf("the open pull with a standing review must have both generated tasks ready: %+v", slots)
+			}
+			merger, retro := slots[mergerAt], slots[retroAt]
+			var retroAttempt, retroBinding string
+			var retroWorker tourCaller
+			if state == "merged" {
+				retroAttempt = takeGeneratedRolesTask(t, f, retro)
+				retroWorker = f.worker(t, "session-finalized-retro")
+				retroBinding = f.confirmAt(t, retroAttempt, retroWorker, taskWorkflowHead)
+			}
+			now := time.Now()
+			pull := withTestPullIDs(delivery.PullRequestHead{
+				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
+				BaseRef: "main", IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+				State: state, EventAt: &now, CheckedAt: &now, VerifiedHeadRepository: settlementRepo,
+			})
+			if state == "merged" {
+				pull.MergeCommitSHA, pull.MergedAt = strings.Repeat("a", 40), &now
+			}
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, pull); err != nil {
+				t.Fatal(err)
+			}
+			after := f.workflow(t)
+			heldPull := after.Pull(settlementRepo, settlementPull)
+			if !after.Open || heldPull == nil || heldPull.State != state || heldPull.Merge != pull.MergeCommitSHA {
+				t.Fatalf("finalization left issue open=%t and pull %+v, want the open issue and its %s pull", after.Open, heldPull, state)
+			}
+			if delivered := taskAttemptIn(t, after, work).Delivered; delivered != (state == "merged") {
+				t.Fatalf("%s pull left the work's delivery at %t", state, delivered)
+			}
+			for _, slot := range after.Tasks {
+				if slot.Key == merger.Key && (slot.Ready || slot.Attempt != "") {
+					t.Fatalf("%s pull left a merger ready or taken: %+v", state, slot)
+				}
+			}
+			if state == "closed" {
+				return
+			}
+			held := taskAttemptIn(t, after, retroAttempt)
+			if !held.Current || held.TaskKey != retro.Key || len(held.Launches) != 1 ||
+				held.Launches[0].Retired || held.Launches[0].Session != retroWorker.Token || held.Report != nil {
+				t.Fatalf("the protected merge changed the running retro: %+v", held)
+			}
+			receipt := f.reportFor(t, retroAttempt, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the merged work"})
+			final := f.workflow(t)
+			done := taskAttemptIn(t, final, retroAttempt)
+			if !final.Open || done.Report == nil || done.Report.ID != receipt.ID || len(done.Launches) != 1 {
+				t.Fatalf("open issue=%t after reporting from the original retro: %+v", final.Open, done)
+			}
+			if uses := slices.DeleteFunc(slices.Clone(final.Attempts), func(a workflowstore.TaskAttempt) bool {
+				return a.TaskKey != retro.Key
+			}); len(uses) != 1 {
+				t.Fatalf("protected finalization left %d retro attempts, want the original one: %+v", len(uses), uses)
+			}
+		})
+	}
+}
+
 func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -383,9 +472,11 @@ func TestSeparateDeliveryVerificationControls(t *testing.T) {
 		creditProductionTwice, prematureClose, holdUnrelatedStart,
 	} {
 		t.Run(string(fault), func(t *testing.T) {
-			if found := checkProductionFollowsEachProtectedMerge(t, false, false, fault); found != fault {
+			found := checkProductionFollowsEachProtectedMerge(t, false, false, fault)
+			if found != fault {
 				t.Fatalf("damaged delivery reported %q, want %q", found, fault)
 			}
+			t.Logf("observed delivery fault %q", found)
 		})
 	}
 }
@@ -433,9 +524,12 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 		attempt := f.take(t, m.task, f.team)
 		binding := f.confirm(t, attempt, f.team, implementer)
+		repositoryID, pullID := testPullIDs(settlementRepo, m.number)
 		f.reportFor(t, attempt, binding, implementer, report.Facts{
 			Summary: "Work published", Body: "{}", Commit: m.head,
-			PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: m.number},
+			PullRequest: &report.ResultPullRequest{
+				Repository: settlementRepo, Number: m.number, RepositoryID: repositoryID, PullID: pullID,
+			},
 		})
 		return attempt
 	}

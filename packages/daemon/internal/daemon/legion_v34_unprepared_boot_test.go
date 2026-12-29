@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,6 +414,37 @@ func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t 
 	}
 }
 
+func TestAV34ImplementationKeepsItsArchivedMergedAndUnmergedInputs(t *testing.T) {
+	t.Parallel()
+	begunTaskPreserved(t, joinedCase{db: "mixed_archived", mixedMerged: true, inputPassed: true,
+		pull: pullRow, prepared: true, holds: []string{"a", "c"}})
+}
+
+func TestAV34ImplementationRefusesUnprovedArchivedInputs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []joinedCase{
+		{name: "a changed merged head", db: "mixed_changed", mixedInputChange: "changed"},
+		{name: "a replaced dependency with the same head", db: "mixed_replaced", mixedInputChange: "replaced"},
+		{name: "a foreign archived key", db: "mixed_foreign", mixedInputChange: "foreign"},
+		{name: "a missing required input", db: "mixed_missing", mixedInputChange: "missing"},
+		{name: "a dependency no longer delivered", db: "mixed_unmerged", mixedInputChange: "unmerged"},
+		{name: "the open pull lacks the merged head", db: "mixed_ancestry", holds: []string{"c"}},
+		{name: "the merged head changes during the provider read", db: "mixed_race",
+			holds: []string{"a", "c"}, changedWhileRead: true},
+	} {
+		c.mixedMerged, c.inputPassed, c.pull = true, true, pullRow
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			begunTaskPreserved(t, c)
+		})
+	}
+}
+
+const (
+	inputCHead      = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+	archiveJoinHead = "7925dd4758d77f08a958d85baca5399172dc2cad"
+)
+
 const (
 	joinedPullHead = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
 	closedPullHead = "4040404040404040404040404040404040404040"
@@ -531,9 +563,14 @@ type joinedCase struct {
 	strippedReadback    bool
 	olderCompleted      bool
 	multiStepInput      bool
+	mixedMerged         bool
+	mixedInputChange    string
 }
 
 func (c joinedCase) snapshot() map[string]string {
+	if c.mixedMerged {
+		return map[string]string{"a": inputAHead, "c": inputCHead}
+	}
 	if c.noPassedHead {
 		return map[string]string{}
 	}
@@ -589,6 +626,9 @@ type joinedUpgradeBoard struct {
 	launches   chan joinedLaunchRequest
 	retry      chan struct{}
 	inputReady chan struct{}
+
+	checkRequests atomic.Int64
+	lastRead      atomic.Pointer[joinedWorkflowRead]
 }
 
 func newJoinedUpgradeBoard() *joinedUpgradeBoard {
@@ -689,9 +729,31 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 	var editOnce sync.Once
 	var editErr error
 	issue := project + "-1425"
+	var provider *httptest.Server
+	var providerReads *joinedGitHub
+	if c.mixedMerged {
+		providerReads = &joinedGitHub{t: t, repo: startedAgainRepo, heads: c.snapshot(), holds: c.holds,
+			listing: 1, branchOf: func() string { return claim.TaskBranch(issue, "d") }}
+		provider = githubtest.Serve(t, githubtest.Spec{Token: joinedProviderToken, Handle: providerReads.handle})
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
+		if c.mixedMerged && (r.URL.Path == path+"/workflow/prepared-pull-check" ||
+			r.URL.Path == path+"/workflow/import" || r.URL.Path == path+"/workflow") {
+			caller, ok := sharedScratchBroker().presented(r)
+			if !ok || caller.Session != dispatch.DaemonSession(project) ||
+				!slices.Equal(caller.Projects, []string{project}) || caller.Thumbprint != proofThumbprint(r.Header.Get("DPoP")) {
+				t.Error("the archived join request lacked the proved daemon identity")
+				http.Error(w, "the issue's daemon is required", http.StatusUnauthorized)
+				return
+			}
+			token := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+			requireDPoP(t, "http://"+r.Host, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header}, token)
+		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
 			return
@@ -744,7 +806,9 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 				http.Error(w, "task import is still owed", http.StatusServiceUnavailable)
 				return
 			}
-			writeOutsideTaskTestJSON(t, w, b.workflow(project, issue, *accepted, team, c))
+			view := b.workflow(project, issue, *accepted, team, c)
+			b.lastRead.Store(&view)
+			writeOutsideTaskTestJSON(t, w, view)
 			return
 		case r.Method == http.MethodPost && r.URL.Path == path+"/tasks/"+joinedNativeTaskKey+"/take":
 			var input dispatch.TaskTake
@@ -763,6 +827,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 			attempt, number, launch := strings.Cut(strings.TrimPrefix(r.URL.Path, path+"/runs/"), "/launches/")
 			if !launch {
 				break
+			}
+			if r.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+				t.Errorf("native launch did not request the durable report route: %s", r.URL)
+				http.Error(w, "the durable report route is required", http.StatusBadRequest)
+				return
 			}
 			var binding report.Binding
 			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
@@ -792,7 +861,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)
@@ -802,6 +871,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 			board.ServeHTTP(w, r)
 			return
 		}
+		b.checkRequests.Add(1)
 		var proof dispatch.PreparedPullCheck
 		if err := json.NewDecoder(r.Body).Decode(&proof); err != nil {
 			t.Errorf("decode the prepared pull check: %v", err)
@@ -823,12 +893,32 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 			http.Error(w, "wrong prepared pull check", http.StatusBadRequest)
 			return
 		}
+		answer := dispatch.PreparedPullAnswer{Reason: c.dispatchHold()}
+		if c.mixedMerged {
+			beforePulls, beforeInputs, _ := providerReads.read()
+			var err error
+			answer, err = readV34MixedProvider(r.Context(), provider, proof)
+			if err != nil {
+				t.Errorf("the authenticated prepared check could not read the open pull: %v", err)
+				http.Error(w, "could not read the open pull", http.StatusBadGateway)
+				return
+			}
+			looked, compared, faults := providerReads.read()
+			if len(looked) != len(beforePulls)+1 || !slices.Equal(compared[len(beforeInputs):], []string{"a", "c"}) || len(faults) != 0 {
+				t.Errorf("provider reads for the archived join: open pulls %q, comparisons %q, faults %q", looked, compared, faults)
+			}
+		}
 		if c.changedWhileRead {
 			editOnce.Do(func() {
-				tag, err := pool.Exec(r.Context(), `update plan_tasks set joined_head = $2
-					where issue = $1 and generation = 1 and task = 'r' and joined_head = $3`, issue, inputAHead, inputRWorkHead)
+				query, changed, previous := `update plan_tasks set joined_head = $2
+					where issue = $1 and generation = 1 and task = 'r' and joined_head = $3`, inputAHead, inputRWorkHead
+				if c.mixedMerged {
+					query, changed, previous = `update plan_tasks set passed_head = $2
+						where issue = $1 and generation = 1 and task = 'a' and passed_head = $3`, closedPullHead, inputAHead
+				}
+				tag, err := pool.Exec(r.Context(), query, issue, changed, previous)
 				if err != nil || tag.RowsAffected() != 1 {
-					editErr = fmt.Errorf("change r's saved work while Dispatch is reading: %s, %v", tag, err)
+					editErr = fmt.Errorf("change a saved input while Dispatch is reading: %s, %v", tag, err)
 				}
 			})
 			if editErr != nil {
@@ -837,8 +927,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 				return
 			}
 		}
-		answer := dispatch.PreparedPullAnswer{Reason: c.dispatchHold()}
-		if answer.Reason == "" {
+		if !c.mixedMerged && answer.Reason == "" {
 			answer.Reason = "prepared"
 			answer.Pull = &dispatch.PreparedPull{
 				Repository: startedAgainRepo, Branch: proof.Branch, Number: 47, Head: joinedPullHead, Base: "main",
@@ -872,7 +961,170 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 	return server.URL
 }
 
+func assertV34MixedBeforeBoot(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	var wait, branch, head, passed string
+	var attempt int
+	var inputs map[string]string
+	err := pool.QueryRow(t.Context(), `select step_wait, join_attempt, branch, joined_head, passed_head, joined_inputs
+		from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, issue).
+		Scan(&wait, &attempt, &branch, &head, &passed, &inputs)
+	if err != nil || wait != "join" || attempt != 1 || branch != claim.TaskBranch(issue, "d") || head != "" || passed != "" || len(inputs) != 0 {
+		t.Fatalf("released d: wait %q attempt %d branch %q joined %q passed %q inputs %v (%v)", wait, attempt, branch, head, passed, inputs, err)
+	}
+	if got := textRows(t, pool, `select concat_ws(' ', task, state, running_kind, position, merges::text, passed_head, joined_head)
+		from plan_tasks where issue = $1 and generation = 1 and task in ('a', 'c') order by task`, issue); !slices.Equal(got, []string{
+		"a done merge 0 true " + inputAHead + " " + inputAHead,
+		"c done step 1 false " + inputCHead + " ",
+	}) {
+		t.Fatalf("released dependencies = %q, want merged a at %s and passed step c at %s", got, inputAHead, inputCHead)
+	}
+}
+
+func assertV34MixedArchive(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	project, _, _ := strings.Cut(issue, "-")
+	var exact bool
+	err := pool.QueryRow(t.Context(), `select count(*) = 1 and coalesce(bool_and(payload = jsonb_build_object(
+		'task', 'd', 'attempt', 1, 'generation', 1, 'heads', jsonb_build_object($3::text, $4::text, $5::text, $5::text, $6::text, $6::text))), false)
+		from daemon_task_writes_removed where issue = $1 and project = $2 and kind = 'task_branch'`,
+		issue, project, claim.TaskBranch(issue, "d")+".join", archiveJoinHead, inputAHead, inputCHead).Scan(&exact)
+	if err != nil || !exact {
+		t.Fatalf("archived writer row for %s = exact %t, error %v", issue, exact, err)
+	}
+	var wait, head string
+	var attempt int
+	err = pool.QueryRow(t.Context(), `select step_wait, join_attempt, joined_head from plan_tasks
+		where issue = $1 and generation = 1 and task = 'd'`, issue).Scan(&wait, &attempt, &head)
+	if err != nil || wait != "join" || attempt != 1 || head != "" {
+		t.Fatalf("recovery moved d from its archived join: wait %q attempt %d joined head %q (%v)", wait, attempt, head, err)
+	}
+}
+
+func changeV34MixedAfterArchive(t *testing.T, st *store.Store, issue, change string) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("archive the released checkpoint before changing the live plan: %v", err)
+	}
+	assertV34MixedArchive(t, st.Pool(), issue)
+	var saved map[string]string
+	if err := st.Pool().QueryRow(ctx, `select joined_inputs from plan_tasks
+		where issue = $1 and generation = 1 and task = 'd' and legacy_join_evidence = 'archived'`, issue).Scan(&saved); err != nil ||
+		!maps.Equal(saved, map[string]string{"a": inputAHead, "c": inputCHead}) {
+		t.Fatalf("before the control, recovered inputs = %v (%v), want a and c from the checkpoint", saved, err)
+	}
+	query := map[string]string{
+		"changed": `update plan_tasks set passed_head = $2 where issue = $1 and generation = 1 and task = 'a'`,
+		"foreign": `update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('foreign', $2::text)
+			where issue = $1 and generation = 1 and task = 'd'`,
+		"missing": `update plan_tasks set joined_inputs = joined_inputs - 'c' where issue = $1 and generation = 1 and task = 'd'`,
+		"unmerged": `update plan_tasks set running_kind = 'step',
+			progress = row(2, (progress).join_reported, (progress).join_return_to)::retained_progress
+			where issue = $1 and generation = 1 and task = 'a'`,
+		"replaced": `update plan_tasks set block_id = 'another-block' where issue = $1 and generation = 1 and task = 'a'`,
+	}[change]
+	args := []any{issue}
+	if change == "changed" || change == "foreign" {
+		args = append(args, closedPullHead)
+	}
+	if tag, err := st.Pool().Exec(ctx, query, args...); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the live input for %s control: %s (%v)", change, tag, err)
+	}
+}
+
+func assertV34MixedRefusalKeepsAttempt(t *testing.T, pool *store.Pool, issue string, stage store.TaskWorkflowImportStage) {
+	t.Helper()
+	ctx := t.Context()
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := convertTaskWorkflow(issue, stage, joinedNativeAttempt, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selectedPreparedAttempt(&input, "d") != nil {
+		t.Fatal("released d already had a selected attempt before the control")
+	}
+	input.Attempts = append(input.Attempts, dispatch.TaskImportAttempt{
+		ID: joinedOriginalAttempt, Task: "d", TeamRun: joinedNativeAttempt, Current: true,
+		Launches: []dispatch.TaskImportLaunch{{WorkflowLaunch: dispatch.WorkflowLaunch{
+			Number: 3, Session: joinedOriginalSession, Retired: true,
+		}, BindingID: joinedOriginalAttempt}},
+	})
+	before, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := workflowRuntime{pool: pool}
+	err = w.keepPreparedTaskBranches(ctx, issue, joinedNativeAttempt, &stage, &input)
+	if err == nil || !strings.HasSuffix(err.Error(), ": stale_inputs") {
+		t.Fatalf("the changed basis reached past the local refusal: %v", err)
+	}
+	after, err := json.Marshal(input)
+	if err != nil || !bytes.Equal(before, after) || stage.PreparedBasis != nil {
+		t.Fatalf("stale input changed the selected attempt, its launch or the prepared basis: before %s, after %s, basis %s (%v)",
+			before, after, stage.PreparedBasis, err)
+	}
+}
+
+const joinedProviderToken = "v34-prepared-pull-fixture"
+
+func readV34MixedProvider(ctx context.Context, provider *httptest.Server, proof dispatch.PreparedPullCheck) (dispatch.PreparedPullAnswer, error) {
+	read := func(path string, value any) error {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, provider.URL+path, nil)
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Authorization", "Bearer "+joinedProviderToken)
+		response, err := provider.Client().Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("provider GET %s returned HTTP %d", path, response.StatusCode)
+		}
+		return json.NewDecoder(response.Body).Decode(value)
+	}
+	path := "/repos/" + proof.Repository
+	owner, _, _ := strings.Cut(proof.Repository, "/")
+	query := url.Values{"head": {owner + ":" + proof.Branch}, "state": {"open"}}
+	var pulls []struct {
+		Number int
+		State  string
+		Head   struct{ Ref, SHA string }
+		Base   struct{ Ref string }
+	}
+	if err := read(path+"/pulls?"+query.Encode(), &pulls); err != nil {
+		return dispatch.PreparedPullAnswer{}, err
+	}
+	if len(pulls) != 1 || pulls[0].Number != proof.Number || pulls[0].State != "open" ||
+		pulls[0].Head.Ref != proof.Branch || pulls[0].Head.SHA != proof.Head || pulls[0].Base.Ref != "main" {
+		return dispatch.PreparedPullAnswer{}, fmt.Errorf("provider returned open pulls %+v, want %s#%d at %s", pulls, proof.Repository, proof.Number, proof.Head)
+	}
+	pull := pulls[0]
+	containsAll := true
+	for _, id := range slices.Sorted(maps.Keys(proof.Inputs)) {
+		var comparison struct{ Status string }
+		if err := read(path+"/compare/"+proof.Inputs[id]+"..."+pull.Head.SHA, &comparison); err != nil {
+			return dispatch.PreparedPullAnswer{}, err
+		}
+		containsAll = containsAll && (comparison.Status == "ahead" || comparison.Status == "identical")
+	}
+	if !containsAll {
+		return dispatch.PreparedPullAnswer{Reason: "input_missing"}, nil
+	}
+	return dispatch.PreparedPullAnswer{Reason: "prepared", Pull: &dispatch.PreparedPull{
+		Repository: proof.Repository, Branch: pull.Head.Ref, Number: pull.Number, Head: pull.Head.SHA, Base: pull.Base.Ref,
+	}}, nil
+}
+
 func (c joinedCase) dispatchHold() string {
+	if c.mixedMerged && len(c.holds) == 2 {
+		return ""
+	}
 	switch {
 	case c.unreadable:
 		return "input_unavailable"
@@ -890,7 +1142,7 @@ func (c joinedCase) dispatchHold() string {
 
 func (c joinedCase) wantPreparedHold() string {
 	switch {
-	case c.staleInputs || c.changedWhileRead || c.archive == "stale":
+	case c.staleInputs || c.changedWhileRead || c.archive == "stale" || c.mixedInputChange != "":
 		return "stale_inputs"
 	case c.noPassedHead || c.archive == "wrong_generation":
 		return "legacy_inputs_missing"
@@ -913,11 +1165,11 @@ func (c joinedCase) assertPreparedObservation(t *testing.T, b *joinedUpgradeBoar
 	t.Helper()
 	n := len(b.checks)
 	switch {
-	case c.original || !c.inputPassed || c.noPassedHead || c.staleInputs ||
+	case c.original || !c.inputPassed || c.noPassedHead || c.staleInputs || c.mixedInputChange != "" ||
 		c.pull == pullSeveralRows || c.pull == pullHeadless || c.pull == pullEarlierGeneration ||
-		c.archive != "" && c.archive != "valid":
-		if n != 0 {
-			t.Fatalf("no usable earlier basis: Dispatch received %d prepared checks, want none", n)
+		c.archive != "" && c.archive != "valid" && !c.mixedMerged:
+		if requests := b.checkRequests.Load(); requests != 0 {
+			t.Fatalf("no usable earlier basis: Dispatch received %d prepared checks, want none", requests)
 		}
 		return
 	case n == 0, n != 1 && (!held || c.changedWhileRead):
@@ -973,6 +1225,15 @@ func (c joinedCase) assertPreparedImport(t *testing.T, observed joinedImportRequ
 		}
 		wantInputs := []dispatch.WorkflowInput{
 			{Attempt: joinedInputAReview}, {Attempt: joinedInputAWork, Attests: true},
+		}
+		if c.mixedMerged {
+			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputAReview}, {Attempt: joinedInputCWork}}
+			for id, head := range map[string]string{joinedInputAWork: inputAHead, joinedInputAReview: inputAHead, joinedInputCWork: inputCHead} {
+				source := findImportAttempt(observed.input.Attempts, id)
+				if source == nil || !source.Current || source.Decision != "pass" || source.Report == nil || source.Report.Commit != head {
+					t.Fatalf("imported legacy input %s = %+v, want the current pass at %s", id, source, head)
+				}
+			}
 		}
 		if c.chain {
 			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputRReview}}
@@ -1389,6 +1650,20 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 		}
 		passed := map[string]string{"a": inputAHead}
+		if c.mixedMerged {
+			tasks[0].Place = record.TaskPlace{Kind: record.PlaceMerge}
+			tasks[0].Merges = true
+			tasks[1].BlockText, tasks[1].Needs = "Implement the dependent task.", []string{"a", "c"}
+			tasks = append(tasks, record.PlanTask{Task: "c", BlockText: "Port another part.", State: record.TaskDone,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			steps[2].Role, steps[2].Type, steps[2].Agent = "implementer", "implementation", "implementer-2"
+			steps = append(steps, record.PlanStep{Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"})
+			passed["c"] = inputCHead
+			if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, task_attestations)
+				values ($1, 1, $1, now(), true)`, key); err != nil {
+				return err
+			}
+		}
 		if c.noPassedHead || !c.inputPassed {
 			passed = map[string]string{}
 		}
@@ -1414,9 +1689,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "r", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
 		}
 		for _, row := range tasks {
-			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
-				values ($1, 1, $2, 1, $3, coalesce($4::text[], '{}'), $5, $6, $7)`,
-				key, row.Task, row.BlockText, row.Needs, row.State, row.Place.Kind, row.Place.Position); err != nil {
+			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position, merges)
+				values ($1, 1, $2, 1, $3, coalesce($4::text[], '{}'), $5, $6, $7, $8)`,
+				key, row.Task, row.BlockText, row.Needs, row.State, row.Place.Kind, row.Place.Position, row.Merges); err != nil {
 				return err
 			}
 		}
@@ -1436,6 +1711,14 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				return err
 			}
 		}
+		if c.mixedMerged {
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "a", inputAHead, map[string]string{}); err != nil {
+				return err
+			}
+			if err := seedV34TaskBranch(ctx, tx, key, "a", claim.TaskBranch(key, "a")); err != nil {
+				return err
+			}
+		}
 		if c.chain {
 			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", inputRWorkHead, map[string]string{"i": inputIHead}); err != nil {
 				return err
@@ -1452,7 +1735,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
 			return err
 		}
-		if c.inputPassed && !c.noPassedHead && (c.archive == "" || c.archive == "contradictory") {
+		if c.inputPassed && !c.noPassedHead && !c.mixedMerged && (c.archive == "" || c.archive == "contradictory") {
 			snapshot := c.snapshot()
 			if c.staleInputs {
 				snapshot["work:r"] = inputAHead
@@ -1463,6 +1746,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		saved := record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."}
 		switch {
+		case c.mixedMerged:
+			saved = record.WaitedStart{StepWaitFrom: phase.Implementing, StartFirst: true}
 		case c.first:
 			saved = record.WaitedStart{StepWaitFrom: phase.Reviewing, StartFirst: true}
 		case c.pull == pullRowAndSaved40:
@@ -1487,6 +1772,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		case "wrong_generation":
 			payload["generation"] = 0
 			payload["heads"] = map[string]string{claim.IssueBranch(key): inputAHead}
+		}
+		if c.mixedMerged {
+			payload["heads"] = map[string]string{claim.TaskBranch(key, "d") + ".join": archiveJoinHead, inputAHead: inputAHead, inputCHead: inputCHead}
 		}
 		if err := checkpoint(); err != nil {
 			return err
@@ -1524,6 +1812,15 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			branch := taskBranch
+			if c.mixedMerged {
+				if _, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+					failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha,
+					base, merged_at, merged_as_own)
+					values ($1, $2, 39, $3, $4, now() - interval '1 hour', '[]', 0, 0, '[]', 1, '', '', 'merged', 'MERGEABLE', $5, 'main', now(), true)`,
+					key, startedAgainRepo, claim.TaskBranch(key, "a"), inputAHead, mergedPullHead); err != nil {
+					return err
+				}
+			}
 			if !c.pull.branchless() {
 				for _, row := range c.pull.rowsOf() {
 					var mergedAt *time.Time
@@ -1594,7 +1891,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		wantRows := "1 1 0"
 		switch {
-		case c.original || c.archive == "wrong_generation":
+		case c.mixedMerged || c.original || c.archive == "wrong_generation":
 			wantRows = "1 0 0"
 		case c.archive == "ambiguous":
 			wantRows = "1 2 0"
@@ -1614,6 +1911,14 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			want := map[string]string{}
 			evidence := ""
 			switch {
+			case c.mixedMerged:
+				want, evidence = c.snapshot(), "archived"
+				switch c.mixedInputChange {
+				case "foreign":
+					want["foreign"] = closedPullHead
+				case "missing":
+					delete(want, "c")
+				}
 			case c.archive == "stale":
 				want["a"] = inputIHead
 				evidence = "archived"
@@ -1640,13 +1945,63 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				t.Fatalf("d's migrated checkpoint assessment = %q, want %q", got, evidence)
 			}
 		}
+		if c.mixedMerged {
+			assertV34MixedArchive(t, pool, key)
+			if c.mixedInputChange == "" {
+				basis, err := store.ReadTaskImportPreparedBasis(ctx, pool, key, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var live preparedImportBasis
+				if err := json.Unmarshal(basis, &live); err != nil {
+					t.Fatal(err)
+				}
+				if resolved, ready := live.storedPlan(1).JoinInputs("d"); !ready || !maps.Equal(resolved, map[string]string{"c": inputCHead}) {
+					t.Fatalf("current dependency policy resolved d to %v, ready %t, want only c at %s", resolved, ready, inputCHead)
+				}
+			}
+		}
 		if c.changedWhileRead {
-			if got := textRows(t, pool, `select joined_head from plan_tasks where issue = $1 and generation = 1 and task = 'r'`, key); !slices.Equal(got, []string{inputAHead}) {
-				t.Fatalf("r's durable work head after the raced read = %q, want %s", got, inputAHead)
+			id, column, head := "r", "joined_head", inputAHead
+			if c.mixedMerged {
+				id, column, head = "a", "passed_head", closedPullHead
+			}
+			if got := textRows(t, pool, `select `+column+` from plan_tasks where issue = $1 and generation = 1 and task = $2`, key, id); !slices.Equal(got, []string{head}) {
+				t.Fatalf("%s's durable %s after the raced read = %q, want %s", id, column, got, head)
 			}
 		}
 	}
 	requireV34Store(t, pool)
+	if c.mixedMerged {
+		assertV34MixedBeforeBoot(t, pool, key)
+	}
+	if c.mixedInputChange != "" {
+		changeV34MixedAfterArchive(t, st, key, c.mixedInputChange)
+	}
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		readCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var local json.RawMessage
+		err := pool.QueryRow(readCtx, `select jsonb_build_object(
+			'issue', (select jsonb_build_object('phase', phase, 'generation', generation, 'status', status,
+				'dispatch_status', dispatch_status, 'stopped_by', stopped_by, 'released_for_wait_at', released_for_wait_at,
+				'last_dispatch_seq', last_dispatch_seq) from issues where key = $1),
+			'slots', (select jsonb_agg(to_jsonb(s)) from slots s where issue = $1),
+			'joined_task', (select to_jsonb(t) from plan_tasks t where issue = $1 and task = 'd' and generation = 1),
+			'branch_archive', (select jsonb_agg(to_jsonb(a) order by id) from task_branch_rows_removed a where issue = $1),
+			'known_starts', (select jsonb_agg(to_jsonb(s) order by task, started_at) from retained_runs s where issue = $1),
+			'outbox_writes', (select jsonb_agg(to_jsonb(o) order by id) from outbox_written o where issue = $1),
+			'launches', (select jsonb_agg(jsonb_build_object('task', task_key, 'attempt', attempt, 'launch', launch,
+				'process_generation', process_generation, 'ended_at', ended_at)) from task_agent_launches where issue = $1))`, key).Scan(&local)
+		t.Logf("v34 local admission and launch facts for %s: %s (%v)", key, local, err)
+		if view := board.lastRead.Load(); view != nil {
+			t.Logf("v34 Dispatch readiness for %s at revision %d: admission %+v, tasks %+v, attempts %+v",
+				key, view.Revision, view.Admission, view.Tasks, view.Attempts)
+		}
+	}()
 	logs := &syncBuffer{}
 	daemon := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	const wait = 30 * time.Second
@@ -1655,10 +2010,14 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			return line["issue"] == key && strings.Contains(strings.ToLower(fmt.Sprint(line["error"])), reason)
 		})
 	}
-	reviewerSpawns := func(token claim.Token) int {
+	workerRole := claim.RoleReviewer
+	if c.mixedMerged {
+		workerRole = claim.RoleImplementer
+	}
+	workerSpawns := func(token claim.Token) int {
 		n := 0
 		for _, call := range rt.CallsOf("Spawn") {
-			if call.Spec.Issue == key && call.Spec.Role == claim.RoleReviewer && (token == "" || call.Spec.Claim == token) {
+			if call.Spec.Issue == key && call.Spec.Role == workerRole && (token == "" || call.Spec.Claim == token) {
 				n++
 			}
 		}
@@ -1676,7 +2035,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		daemon.stop()
 		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
 		if err != nil || stage.ID == "" || stage.Imported || stage.Payload != nil ||
-			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || workerSpawns("") != 0 {
 			t.Fatalf("old proof advanced the staged import: id %q, complete %t, payload %s, imports %d, reads %d, launches %d, error %v",
 				stage.ID, stage.Imported, stage.Payload, len(board.imports), len(board.snapshots), len(board.launches), err)
 		}
@@ -1696,7 +2055,14 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			return true
 		default:
 		}
-		return held && queueRefusal(reason)
+		if c.mixedMerged && c.prepared && queueRefusal("stale_inputs") {
+			daemon.stop()
+			assertPreserved()
+			stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+			t.Fatalf("the exact archived join hit stale_inputs; prepared-pull checks %d, import %q payload %s complete %t, launches %d (stage read %v)",
+				board.checkRequests.Load(), stage.ID, stage.Payload, stage.Imported, len(board.launches), err)
+		}
+		return held && queueRefusal(reason) && (!c.mixedMerged || !c.changedWhileRead || len(board.checks) != 0)
 	})
 	if held && observed.raw != nil {
 		t.Fatalf("prepared case should hold for %s, but sent an import: %s", reason, observed.raw)
@@ -1705,12 +2071,20 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		daemon.stop()
 		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
 		if err != nil || stage.ID == "" || stage.Imported || stage.Payload != nil ||
-			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || workerSpawns("") != 0 {
 			t.Fatalf("refused import advanced: id %q, imported %t, payload %s, %d writes, %d launches, error %v",
 				stage.ID, stage.Imported, stage.Payload, len(board.imports), len(board.launches), err)
 		}
 		c.assertPreparedObservation(t, board, true)
 		assertPreserved()
+		if c.mixedMerged {
+			if got := textRows(t, pool, `select launch::text from task_agent_launches where issue = $1 and task_key = $2`, key, joinedNativeTaskKey); len(got) != 0 {
+				t.Fatalf("a refused archive reserved native launches for d: %q", got)
+			}
+		}
+		if c.mixedInputChange != "" {
+			assertV34MixedRefusalKeepsAttempt(t, pool, key, stage)
+		}
 		return
 	}
 
@@ -1721,7 +2095,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stage.Imported || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			if stage.Imported || len(board.launches) != 0 || workerSpawns("") != 0 {
 				t.Fatalf("an import receipt without preserved placement completed locally or launched: complete=%t launches=%d",
 					stage.Imported, len(board.launches))
 			}
@@ -1737,7 +2111,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
 		var frozen bytes.Buffer
 		if err != nil || stage.ID != observed.input.ID || stage.Imported || json.Compact(&frozen, stage.Payload) != nil ||
-			!bytes.Equal(frozen.Bytes(), observed.raw) || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			!bytes.Equal(frozen.Bytes(), observed.raw) || len(board.launches) != 0 || workerSpawns("") != 0 {
 			t.Fatalf("after the incomplete import: id %q, saved %s, complete %t, launch requests %d, error %v",
 				stage.ID, stage.Payload, stage.Imported, len(board.launches), err)
 		}
@@ -1784,8 +2158,12 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("imported plan = %+v, stopped tasks = %v, want the equivalent active task d at generation 1", imported.Plan, imported.Stopped)
 	}
 	task := imported.Plan.Tasks[taskIndex]
-	if task.Role != "reviewer" || task.Type != "review" || !strings.Contains(task.Text, "Review the port.") {
-		t.Fatalf("imported task d = %+v, want the same review task and brief", task)
+	wantRole, wantType, wantBrief := "reviewer", "review", "Review the port."
+	if c.mixedMerged {
+		wantRole, wantType, wantBrief = "implementer", "implementation", "Implement the dependent task."
+	}
+	if task.Role != wantRole || task.Type != wantType || !strings.Contains(task.Text, wantBrief) {
+		t.Fatalf("imported task d = %+v, want %s %s with brief %q", task, wantRole, wantType, wantBrief)
 	}
 	c.assertPreparedImport(t, observed)
 	testwait.ReceiveWithin(t, wait, "the imported workflow snapshot read", "the queue must read the converted issue", board.snapshots)
@@ -1796,6 +2174,16 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return stage.Imported && stage.ID == imported.ID
 	})
+	if c.mixedMerged {
+		view := board.lastRead.Load()
+		if view == nil || !slices.ContainsFunc(view.Attempts, func(a joinedAttemptRead) bool {
+			return a.TaskKey == joinedNativeTaskKey && a.Task == "d" && a.Current &&
+				a.PreparedPlacement != nil && a.PreparedPlacement.PullRequest == 47 && a.PreparedPlacement.Revision == joinedPullHead &&
+				slices.Equal(a.Inputs, []dispatch.WorkflowInput{{Attempt: joinedInputAReview}, {Attempt: joinedInputCWork}})
+		}) {
+			t.Fatalf("prepared open pull and both exact input edges are missing from the authenticated workflow readback: %+v", view)
+		}
+	}
 
 	if c.original {
 		daemon.stop()
@@ -1832,8 +2220,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		})
 		reconcileJoinedPull(t, natsURL, cfg.Project, key)
 		daemon.stop()
-		if len(board.launches) != 0 || reviewerSpawns("") != 0 {
-			t.Fatalf("a contradictory snapshot sent %d native launch requests and started %d reviewers", len(board.launches), reviewerSpawns(""))
+		if len(board.launches) != 0 || workerSpawns("") != 0 {
+			t.Fatalf("a contradictory snapshot sent %d native launch requests and started %d reviewers", len(board.launches), workerSpawns(""))
 		}
 	} else {
 		if !c.inputPassed {
@@ -1870,7 +2258,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		var worker claim.Token
 		if c.prepared && !c.rollback {
-			testwait.WithinPolling(t, wait, testwait.Poll, "the first native prepared reviewer to start", func() bool {
+			testwait.WithinPolling(t, wait, testwait.Poll, "the first native prepared worker to start", func() bool {
 				saved, found, err := st.LatestTaskLaunch(ctx, key, joinedNativeTaskKey, wantAttempt)
 				if err != nil {
 					t.Fatal(err)
@@ -1879,13 +2267,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 					return false
 				}
 				worker = saved.Claim
-				return worker != "" && reviewerSpawns(worker) != 0
+				return worker != "" && workerSpawns(worker) != 0
 			})
 		}
 		daemon.stop()
-		if worker != "" && (reviewerSpawns(worker) != 1 || reviewerSpawns("") != 1) {
+		if worker != "" && (workerSpawns(worker) != 1 || workerSpawns("") != 1) {
 			t.Fatalf("prepared launch %s/1 spawned claim %s %d times with %d total reviewers, want one",
-				wantAttempt, worker, reviewerSpawns(worker), reviewerSpawns(""))
+				wantAttempt, worker, workerSpawns(worker), workerSpawns(""))
 		}
 		if c.rollback {
 			for len(board.launches) > 0 {
@@ -1914,6 +2302,7 @@ const (
 	joinedInputRReview  = "7db243f3-faa3-4e66-8ee4-5cf5c4088e1f"
 	joinedInputRWork    = "17c543e5-215c-4197-8bf3-ea376eb813d8"
 	joinedEarlierReview = "df24abb1-349c-40cb-88ca-1fb706d34e27"
+	joinedInputCWork    = "7fb06e00-185c-4142-a334-7e776dd41336"
 )
 
 func seedJoinedCompletedInputs(ctx context.Context, tx pgx.Tx, issue, project string, c joinedCase) error {
@@ -1926,6 +2315,9 @@ func seedJoinedCompletedInputs(ctx context.Context, tx pgx.Tx, issue, project st
 	steps := []endedStep{
 		{"a", joinedInputAWork, claim.RoleImplementer, 1, branchBaseCommit, inputAHead},
 		{"a", joinedInputAReview, claim.RoleReviewer, 2, inputAHead, inputAHead},
+	}
+	if c.mixedMerged {
+		steps = append(steps, endedStep{"c", joinedInputCWork, claim.RoleImplementer, 1, branchBaseCommit, inputCHead})
 	}
 	if c.chain {
 		steps = []endedStep{
@@ -2008,7 +2400,10 @@ func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) 
 		key, cfg.Project, issue.Status, issue.LastDispatchSeq, startedAgainRepo); err != nil {
 		t.Fatalf("seed the v34 issue %s: %v", key, err)
 	}
-	holdSlot(t, pool, key)
+	if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at)
+		select $1, count(*)::integer, $2 from slots`, key, time.Now().UTC()); err != nil {
+		t.Fatalf("seed the v34 admission slot of %s: %v", key, err)
+	}
 	openTree(t, pool, cfg.Project, key)
 }
 

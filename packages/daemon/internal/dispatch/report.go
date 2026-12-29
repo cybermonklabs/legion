@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type RunReports interface {
@@ -106,6 +107,23 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {
 	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), struct{}{}, nil)
+}
+
+// ReturnTaskRunReport returns a receipt using the original task's binding proof.
+func (c *HTTPClient) ReturnTaskRunReport(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, receipt, reason string) error {
+	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return errors.New("returning a task report requires its exact launch proof")
+	}
+	headers := http.Header{}
+	headers.Set("X-Dispatch-Task-Session", session)
+	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
+	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	body := struct {
+		Reason string `json:"reason"`
+	}{Reason: reason}
+	path := workflowRunPath(launch.Issue, launch.Attempt) + "/report-returns/" + url.PathEscape(receipt)
+	_, err := c.callWithHeaders(ctx, c.httpClient, http.MethodPut, path, "", body, true, headers)
+	return err
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {

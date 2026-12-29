@@ -524,10 +524,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := v2Body[report.Binding](r)
 	id, err := runReportUUID("binding_id", input.BindingID)
@@ -539,7 +539,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.provesProjectDaemon(write.project) {
 		return nil, errReportDaemon
@@ -698,8 +698,7 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-// releaseMergerCI starts the CI fix that a generated merger's launch held, once that launch is
-// retired without a report: no merger is left to handle the failure (R7a).
+// releaseMergerCI wakes the owner of work with a CI failure after its merger retires.
 func (s *server) releaseMergerCI(write *runReportWrite) error {
 	ctx := write.request.Context()
 	var key string
@@ -1163,10 +1162,12 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
-			return nil, taskWriteError(err)
+		if test := taskReport.testing; test != nil {
+			if err := taskReport.workflow.RecordTestingBasis(ctx, write.tx, taskReport.attempt, receipt.ID, test.head, test.result.Failed); err != nil {
+				return nil, err
+			}
 		}
-		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, taskWriteError(err)
 		}
 		joinOwed := taskReport.decision == report.TaskPass && hasJoinedMerge(taskReport.workflow)
@@ -1199,6 +1200,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		if taskReport.testing != nil {
+			notices, err := s.acceptedTestingNotices(ctx, write.tx, taskReport, receipt)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, notices...)
+		}
 	}
 	write.events = events
 	return receipt, nil
@@ -1415,31 +1423,41 @@ func (s *server) putRunReportReturn(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(reason) == "" {
 			return nil, errorf(apicode.RunReportInput, "reason is required")
 		}
-		return write.disposition(report.Returned, reason)
+		return s.disposition(write, report.Returned, reason)
 	})
 }
 
 func (s *server) putRunReportApplication(w http.ResponseWriter, r *http.Request) {
 	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
-		return write.disposition(report.Applied, "")
+		return s.disposition(write, report.Applied, "")
 	})
 }
 
-func (write *runReportWrite) disposition(state, reason string) (report.Receipt, error) {
+func (s *server) disposition(write *runReportWrite, state, reason string) (report.Receipt, error) {
 	ctx := write.request.Context()
 	receipt, err := workflowstore.ReadRunReport(ctx, write.tx, write.issue, write.run, write.receipt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return report.Receipt{}, errReportMissing
 	}
-	if err != nil || (receipt.Status == state && receipt.Reason == reason) {
-		return receipt, err
+	if err != nil {
+		return report.Receipt{}, err
 	}
-	if receipt.Status != report.Accepted {
+	repeated := receipt.Status == state && receipt.Reason == reason
+	if !repeated && receipt.Status != report.Accepted {
 		return report.Receipt{}, errorf(apicode.RunReportConflict, "only an accepted receipt can change disposition")
+	}
+	if repeated && state != report.Returned {
+		return receipt, nil
 	}
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, int64(receipt.Launch))
 	if err != nil {
 		return report.Receipt{}, err
+	}
+	if launch.Placement != nil && state == report.Returned {
+		return s.returnNativeTaskReport(write, launch, receipt, reason, repeated)
+	}
+	if repeated {
+		return receipt, nil
 	}
 	if launch.Placement == nil {
 		run, err := write.projectedRun()
@@ -1454,6 +1472,76 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 		return report.Receipt{}, taskWriteError(err)
 	}
 	receipt.Status, receipt.Reason = state, reason
+	return receipt, nil
+}
+
+func (s *server) returnNativeTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, receipt report.Receipt, reason string, repeated bool) (report.Receipt, error) {
+	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
+	if !write.writer.provesProjectDaemon(write.project) {
+		return report.Receipt{}, errReportDaemon
+	}
+	if err := s.recheckBrokerWriter(write.request, write.tx, write.writer.caller); err != nil {
+		return report.Receipt{}, err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+	if err != nil {
+		return report.Receipt{}, err
+	}
+	attempt := workflow.Attempt(write.run)
+	if attempt == nil || !workflow.Open || !attempt.Current || attempt.Delivered || attempt.Step != nil ||
+		attempt.Definition.Role != "implementer" || launch.Retired || !launch.DurableReports || launch.Session == "" {
+		return report.Receipt{}, errReportStale
+	}
+	slot := workflow.Slot(attempt.TaskKey)
+	latest := attempt.LatestLaunch()
+	if slot == nil || slot.Attempt != attempt.ID || slot.TeamRun != attempt.TeamRun || slot.Cancelled || slot.ClosedAt != nil ||
+		latest == nil || latest.Number != launch.Number || latest.Session != launch.Session || latest.EndedAt != nil {
+		return report.Receipt{}, errReportStale
+	}
+	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, attempt); err != nil {
+		return report.Receipt{}, err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = write.issue
+	}
+	if teamIssue != write.issue {
+		return report.Receipt{}, errReportStale
+	}
+	if err := requireUnstoppedTaskLaunch(ctx, write.tx, write.runReportTarget, launch.Number, teamIssue); err != nil {
+		return report.Receipt{}, err
+	}
+	headers := write.request.Header
+	if headers.Get("X-Dispatch-Task-Session") == "" || headers.Get("X-Dispatch-Task-Team") == "" || headers.Get("X-Dispatch-Task-Binding") == "" {
+		return report.Receipt{}, errReportSession
+	}
+	if err := authorizeTaskLaunchSession(ctx, write.tx, write.runReportTarget, launch.Number, write.writer, attempt, latest, true, headers); err != nil {
+		return report.Receipt{}, err
+	}
+	if repeated {
+		return receipt, nil
+	}
+	if attempt.Report == nil || attempt.Report.ID != receipt.ID || !receipt.ForLaunch(write.issue, attempt.ID, uint64(launch.Number), launch.Session) {
+		return report.Receipt{}, errReportStale
+	}
+	for _, dependent := range workflow.Attempts {
+		if slices.ContainsFunc(dependent.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == attempt.ID }) {
+			return report.Receipt{}, errReportStale
+		}
+	}
+	if err := workflowstore.ReturnTaskRunReport(ctx, write.tx, receipt, reason); err != nil {
+		return report.Receipt{}, taskWriteError(err)
+	}
+	if err := workflowstore.TaskReadinessChanged(ctx, write.tx, workflow.Plan, []string{slot.ID}); err != nil {
+		return report.Receipt{}, err
+	}
+	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(report.ReturnEvent, write.writer.actor,
+		report.Wake{Run: receipt.Run, Receipt: receipt.ID}))
+	if err != nil {
+		return report.Receipt{}, err
+	}
+	write.events = append(write.events, event)
+	receipt.Status, receipt.Reason = report.Returned, reason
 	return receipt, nil
 }
 

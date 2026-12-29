@@ -43,7 +43,9 @@ live_rig_model() {
 }
 
 live_rig_fetch_source() {
-  if git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
+  if [ "${LEGION_E2E_PINNED_USE_UPSTREAM:-}" = 1 ]; then
+    echo "$live_rig_repository"
+  elif git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
     echo checkout
   else
     echo "$live_rig_repository"
@@ -229,10 +231,14 @@ live_rig_proof() {
   else
     repo=$work/pinned
     git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
-    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
+    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") || {
+      cat "$evidence/listener-build.log" >&2
       fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
-    grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
+    }
+    grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") || {
+      cat "$evidence/listener-build.log" >&2
       fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
+    }
     note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
     (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
       >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"

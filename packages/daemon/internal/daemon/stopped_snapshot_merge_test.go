@@ -115,9 +115,8 @@ func seedStoppedMergeIssue(t *testing.T, pool *store.Pool, records *record.Postg
 // TestASnapshotMergeDuringAStopRecordsNoDeliveryAndStartsNoAgent is the Dispatch snapshot route's
 // TestAMergeDuringAStopIsRecordedAndStartsNoAgent (workflow), which went with the retired GitHub merge
 // consumer. A person's backlog stops the issue (R36: backlog "stops local work in an issue and its
-// open descendants"), and the issue's leave ends its flow run (workflow leaveSteps). A run delivery is
-// recorded only on an open run (DeliverRunAtMerge reads OpenFlowRunOf), so the snapshot that then shows
-// the delivered attempt and its protected merge records no delivery at all. Its read writes no claim,
+// open descendants"), and the issue's leave ends its flow run (workflow leaveSteps). The undated
+// snapshot of the protected merge can credit only an open run. Its read writes no claim,
 // start, take or launch of the issue, and the stop stands. The running issue is the control that the
 // same read records the delivery, once.
 func TestASnapshotMergeDuringAStopRecordsNoDeliveryAndStartsNoAgent(t *testing.T) {

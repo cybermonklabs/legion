@@ -411,7 +411,7 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	}
 	volumes := []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  secretName(l.name),
+			SecretName:  secretName(l.secretBase()),
 			Items:       items,
 			DefaultMode: new(int32(0o440)),
 		}}},
@@ -424,7 +424,7 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	disk.VolumeMode = new(corev1.PersistentVolumeBlock)
 	return append(volumes,
 		corev1.Volume{Name: vwsGitCacheVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  secretName(l.name),
+			SecretName:  secretName(l.secretBase()),
 			Items:       []corev1.KeyToPath{{Key: gitCacheCASecretKey, Path: gitCacheCAKey}},
 			DefaultMode: new(int32(0o440)),
 		}}},
@@ -716,8 +716,8 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 		}
 		data = r.provisionData(token, bearer)
 	}
-	if err := r.upsertSecret(ctx, corev1.Secret{
-		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
+	if err := r.writeLaunchSecret(ctx, l, corev1.Secret{
+		ObjectMeta: r.secretMeta(s, *l, secretName(l.secretBase())),
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,
 	}); err != nil {

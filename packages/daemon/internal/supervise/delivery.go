@@ -949,7 +949,7 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 }
 
 func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
-	if !m.askFirst || m.claim.Pending != nil {
+	if m.releaseAdmission != nil || !m.askFirst || m.claim.Pending != nil {
 		return nil
 	}
 	if state := m.claim.State; state != StateReady && state != StateIdle {
@@ -982,12 +982,12 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	m.mu.Lock()
 	defer m.unlock()
 	p := m.claim.Pending
-	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+	if m.releaseAdmission != nil || askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || m.podReplacementHolds() || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}
 	}
-	m.asked = askedTask{delivery: id}
+	m.asked = askedTask{delivery: id, expires: m.deps.Clock.Now().Add(taskTurnStartBound)}
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 

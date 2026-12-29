@@ -69,19 +69,30 @@ func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 type taskStopMarksKey struct{}
+type taskStopReadKey struct{}
 
-// WithTaskStopMarks identifies stops marked by task custody earlier in the same fact.
-// Their legacy claims still need release rows.
-func WithTaskStopMarks(ctx context.Context, marked func(string) bool) context.Context {
-	return context.WithValue(ctx, taskStopMarksKey{}, marked)
+type taskStopMarks struct {
+	hint   intake.IssueHint
+	marked func(string) bool
+}
+
+// WithTaskStopMarks identifies the fact whose custody write marks issues for legacy claim release.
+// The hint names the validated stored lifecycle event, or has event zero for a listing.
+func WithTaskStopMarks(ctx context.Context, hint intake.IssueHint, marked func(string) bool) context.Context {
+	return context.WithValue(ctx, taskStopMarksKey{}, taskStopMarks{hint: hint, marked: marked})
+}
+
+func taskStopMarked(ctx context.Context, key string) bool {
+	stop, ok := ctx.Value(taskStopMarksKey{}).(taskStopMarks)
+	return ok && stop.marked(key)
+}
+
+func taskStopFromRead(ctx context.Context) bool {
+	return ctx.Value(taskStopReadKey{}) != nil
 }
 
 func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
-	if issue.StoppedBy == "" {
-		return true
-	}
-	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
-	return ok && marked(issue.Key)
+	return taskStopMarked(ctx, issue.Key) || !taskStopFromRead(ctx) && issue.StoppedBy == ""
 }
 
 // fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
@@ -1008,7 +1019,7 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 		return nil, err
 	}
 	for _, member := range members {
-		if member.Key != root.Key && member.Readmitted() != nil {
+		if member.Key != root.Key && (member.Readmitted() != nil || taskStopFromRead(ctx) && !taskStopMarked(ctx, member.Key)) {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
@@ -1127,6 +1138,10 @@ func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput,
 	open := make([]record.Issue, 0, len(reached))
 	fenced := stopJoinedKeys(ctx, in.Issue)
 	for _, issue := range reached {
+		if taskStopFromRead(ctx) && !taskStopMarked(ctx, issue.Key) {
+			fenced[issue.Key] = true
+			continue
+		}
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {
 			return nil, nil, err
@@ -1271,9 +1286,12 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	for _, member := range members {
 		keys = append(keys, member.Key)
 	}
-	marked, err := e.store.MarkStopped(ctx, tx, append(keys, below...), in.By)
-	if err != nil {
-		return nil, nil, err
+	keys = slices.DeleteFunc(append(keys, below...), func(key string) bool { return taskStopMarked(ctx, key) })
+	var marked []string
+	if !taskStopFromRead(ctx) && len(keys) > 0 {
+		if marked, err = e.store.MarkStopped(ctx, tx, keys, in.By); err != nil {
+			return nil, nil, err
+		}
 	}
 	if in.By == in.Issue && in.BySeq > 0 {
 		if _, err := e.store.HoldStopSeq(ctx, tx, in.Issue, in.By, in.BySeq); err != nil {
@@ -1304,7 +1322,7 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue,
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
 	for _, below := range roots {
-		if reaches[below.Key] {
+		if reaches[below.Key] && !taskStopFromRead(ctx) {
 			won, err := e.fenceStop(ctx, tx, below.Key, in)
 			if err != nil {
 				return nil, nil, err

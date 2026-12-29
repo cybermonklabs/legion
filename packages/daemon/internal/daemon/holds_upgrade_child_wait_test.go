@@ -70,7 +70,7 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	at, role, work := phase.Retro, claim.RoleImplementer, "Write the retro."
 	if kind == record.PlaceMerge {
 		at, role, work = phase.Merging, claim.RoleMerger, "Merge the change."
@@ -93,9 +93,9 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	}
 	markAt, holdAt := run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
+		if err := putHeldPredecessorIssue(ctx, tx, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
+			Status: status, HandedOver: true, Phase: phase.Admitted, OwnState: record.IssueAdmitted}); err != nil {
 			return err
 		}
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
@@ -130,8 +130,8 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 			where issue=$1 and generation=$2 and task=$3`, key, generation, task); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from=$3, hold_reason='children'
-			where key=$1 and generation=$2`, key, generation, string(at)); err != nil {
+		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from=$3, hold_reason='children', dispatch_status=$4
+			where key=$1 and generation=$2`, key, generation, string(at), status); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, holdAt)
@@ -225,7 +225,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 	const work = "Test task b."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	token := mustClaimToken(t, key, claim.RoleTester)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
@@ -252,9 +252,9 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
+		if err := putHeldPredecessorIssue(ctx, tx, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Admitted, OwnState: record.IssueAdmitted}); err != nil {
 			return err
 		}
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {

@@ -1395,7 +1395,7 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 		return "", false, false
 	}
 	switch event.Type {
-	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, report.ReturnEvent, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		return *event.IssueKey, true, false
 	case "issue.updated":
 		changed := payloadStrings(event.Payload, "changed")

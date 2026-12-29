@@ -66,13 +66,13 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	const check = "E17"
 	turn := &idleRigPlan{TakeTurn: true}
 	implementer := []claim.Role{claim.RoleImplementer}
-	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory, Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: implementer, plan: turn},
 		idleRigSeed{name: "beta", roles: implementer, plan: turn},
 		idleRigSeed{name: "gamma", roles: implementer, plan: turn})
 	legion := buildLegion(t)
-	rig.launchAll()
 	issues := []idleRigIssue{rig.issue("alpha"), rig.issue("beta"), rig.issue("gamma")}
+	rig.launchReleaseFixtureIssues(issues...)
 	idleRigEventually(t, "each role up with no task it has not taken", func() bool {
 		claims := rig.claimsByToken()
 		for _, issue := range issues {
@@ -152,8 +152,9 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
+	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
+		BeforeBoot: seedReleaseDispatchHistory,
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)
 			cfg.WorkerWakeBurst = 2
@@ -162,9 +163,9 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		Clock:         supervise.RealClock{},
 	},
 		idleRigSeed{name: "waiting", roles: implementer, plan: &answers},
-		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
+		idleRigSeed{name: "clean", roles: implementer, plan: &answers})
 	legion := buildLegion(t)
-	rig.launchIssues(rig.issues...)
+	rig.launchReleaseFixtureIssues(rig.issues...)
 	waiting := rig.issue("waiting")
 	token := rig.token(waiting)
 	clean := rig.issue("clean")
@@ -187,7 +188,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		}
 		line, ok := releaseLineNow(running, waiting.pod)
 		cleanLine, listed := releaseLineNow(running, clean.pod)
-		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil && listed && cleanLine.Deleted()
+		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 0 && listed && cleanLine.Deleted()
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()
@@ -253,11 +254,11 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "R13 after the release"
-	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory, Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
-	rig.launchAll()
 	alpha := rig.issue("alpha")
+	rig.launchReleaseFixtureIssues(alpha)
 	idleRigEventually(t, "the role up with no task it has not taken", func() bool {
 		c := rig.claimsByToken()[rig.token(alpha)]
 		return idleRigWorking(c) && c.Pending == nil

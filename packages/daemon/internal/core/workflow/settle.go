@@ -149,7 +149,7 @@ func (st *stepping) resumeLegacyStarts() {
 		return
 	}
 	for ti, t := range st.s.Tasks {
-		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin && !t.AgentHeldByChildren {
+		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin && !t.JoinInTaskImport && !t.AgentHeldByChildren {
 			st.startCarriedTask(ti, t)
 		}
 	}

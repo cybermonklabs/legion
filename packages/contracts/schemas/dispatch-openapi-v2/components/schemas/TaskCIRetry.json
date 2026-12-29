@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "pull_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "serial": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "repository_id",
+    "pull_id",
+    "head",
+    "serial",
+    "checks"
+  ],
+  "type": "object"
+}

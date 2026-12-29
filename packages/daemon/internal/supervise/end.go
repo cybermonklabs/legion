@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -15,7 +16,41 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
+var ErrProjectReleaseTargetChanged = errors.New("the inventoried project-release claim no longer holds the selected process")
+
+// ProjectReleaseTarget is the selected claim and exact process a project release may end.
+type ProjectReleaseTarget struct {
+	Claim      claim.Token
+	Issue      string
+	Tree       string
+	Generation uint64
+	Session    string
+	Locator    *runtime.Locator
+}
+
+// Matches checks the held claim against the selected worker identity.
+func (target ProjectReleaseTarget) Matches(c Claim) bool {
+	return c.Token == target.Claim && c.Issue == target.Issue && c.Tree == target.Tree &&
+		target.Generation != 0 && c.Generation == target.Generation && c.Session == target.Session &&
+		SameProjectReleaseLocator(c.Locator, target.Locator)
+}
+
+// SameProjectReleaseLocator compares the runtime process and its exact worker location.
+func SameProjectReleaseLocator(a, b *runtime.Locator) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Runtime != b.Runtime || a.Claim != b.Claim || a.Incarnation != b.Incarnation ||
+		(a.Sandbox == nil) != (b.Sandbox == nil) || (a.Tmux == nil) != (b.Tmux == nil) {
+		return false
+	}
+	return (a.Sandbox == nil || *a.Sandbox == *b.Sandbox) && (a.Tmux == nil || *a.Tmux == *b.Tmux)
+}
+
 func endFenced(c Claim, request RequestEnd) bool {
+	if request.ProjectTarget != nil && !request.ProjectTarget.Matches(c) {
+		return true
+	}
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
 	}
@@ -25,6 +60,9 @@ func endFenced(c Claim, request RequestEnd) bool {
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
+	if request.ProjectTarget != nil && !request.ProjectTarget.Matches(m.claim) {
+		return ErrProjectReleaseTargetChanged
+	}
 	if endFenced(m.claim, request) {
 		return nil
 	}

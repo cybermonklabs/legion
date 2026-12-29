@@ -156,7 +156,7 @@ func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, t
 		if len(current.JoinedInputs) == 0 {
 			return fmt.Errorf("prepare retained task %s of %s: legacy_inputs_missing", saved.ID, issue)
 		}
-		if !ready || !maps.Equal(resolved, current.JoinedInputs) {
+		if !ready || !preparedJoinInputsMatch(plan, archived, live.retainedTaskPlan, current, resolved) {
 			return fmt.Errorf("prepare retained task %s of %s: stale_inputs", saved.ID, issue)
 		}
 		check, err := live.preparedCheck(issue, current, w.repositories)
@@ -197,6 +197,44 @@ func samePreparedStart(saved, current retainedAncestryTask) bool {
 		slices.Equal(saved.Needs, current.Needs) && saved.Branch == current.Branch && saved.JoinedHead == current.JoinedHead &&
 		saved.StartPullKnown == current.StartPullKnown && saved.StartPullNumber == current.StartPullNumber &&
 		saved.StartPullRepository == current.StartPullRepository
+}
+
+func preparedJoinInputsMatch(plan *record.StoredPlan, archived, live retainedTaskPlan, task retainedAncestryTask, resolved map[string]string) bool {
+	if maps.Equal(resolved, task.JoinedInputs) {
+		return true
+	}
+	if task.LegacyJoinEvidence != "archived" || len(task.JoinedInputs) <= len(resolved) {
+		return false
+	}
+	for id, head := range resolved {
+		if saved, ok := task.JoinedInputs[id]; !ok || saved != head {
+			return false
+		}
+	}
+	for id, head := range task.JoinedInputs {
+		if _, required := resolved[id]; required {
+			continue
+		}
+		dependency, found := plan.TaskOf(id)
+		if !slices.Contains(task.Needs, id) || !found || !plan.RequiresMergedNeed(task.ID, id) ||
+			!plan.TaskDelivered(dependency) || dependency.PassedHead != head ||
+			!sameArchivedPreparedDependency(archived, live, task.Generation, id, head) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameArchivedPreparedDependency(archived, live retainedTaskPlan, generation uint64, id, head string) bool {
+	isDependency := func(task retainedAncestryTask) bool { return task.ID == id && task.Generation == generation }
+	saved, current := slices.IndexFunc(archived.Tasks, isDependency), slices.IndexFunc(live.Tasks, isDependency)
+	if saved < 0 || current < 0 {
+		return false
+	}
+	before, after := archived.Tasks[saved], live.Tasks[current]
+	return before.BlockID == after.BlockID && before.PlanVersion == after.PlanVersion &&
+		before.Branch == after.Branch && before.JoinAttempt == after.JoinAttempt && slices.Equal(before.Needs, after.Needs) &&
+		before.PassedHead == head && before.JoinedHead == after.JoinedHead
 }
 
 func preparedInputsStillOwed(plan *record.StoredPlan, task string) bool {

@@ -14,6 +14,11 @@ import {
 import { lstat, mkdir } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import {
+  LegionWaitResponse,
+  LegionWaitSignal,
+  type LegionWaitView,
+} from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
@@ -147,6 +152,11 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
         sequence INTEGER PRIMARY KEY,
         predecessor INTEGER CHECK (predecessor < sequence)
       );
+      CREATE TABLE IF NOT EXISTS wait_details (
+        sequence INTEGER PRIMARY KEY,
+        wake_on TEXT,
+        view TEXT
+      );
       CREATE TABLE IF NOT EXISTS retired_wait (
         claim_token TEXT NOT NULL,
         wait_id TEXT NOT NULL,
@@ -189,23 +199,36 @@ export interface CodexWaitDeclaration {
   readonly retired: number
   readonly waitingOn: string
   readonly wakeAt: string
+  readonly wakeOn?: LegionWaitView["wakeOn"] | null
+  readonly view?: LegionWaitView
 }
 
 export async function prepareCodexWait(
   source: PhaseSource,
-  wait: { readonly waitingOn: string; readonly wakeAt: string },
+  wait: {
+    readonly waitingOn: string
+    readonly wakeAt: string
+    readonly wakeOn?: LegionWaitView["wakeOn"]
+  },
 ): Promise<number> {
-  const receipt = await withPhaseNews(source, (database) => {
-    return database
-      .query<{ sequence: number }, [string, number, string, string]>(`
+  const sequence = await withPhaseNews(source, (database) =>
+    database.transaction(() => {
+      const receipt = database
+        .query<{ sequence: number }, [string, number, string, string]>(`
       INSERT INTO phase_input (claim_token, generation, waiting_on, wake_at)
       VALUES (?, ?, ?, ?) RETURNING sequence
     `)
-      .get(source.claimToken, source.generation, wait.waitingOn.trim(), wait.wakeAt)
-  })
-  if (receipt === null) throw new Error("The Codex wait declaration receipt was not written")
-  await publishWaitSubmission(source, receipt.sequence)
-  return receipt.sequence
+        .get(source.claimToken, source.generation, wait.waitingOn.trim(), wait.wakeAt)
+      if (receipt === null) throw new Error("The Codex wait declaration receipt was not written")
+      database.run("INSERT INTO wait_details (sequence, wake_on) VALUES (?, ?)", [
+        receipt.sequence,
+        wait.wakeOn === undefined ? null : JSON.stringify(wait.wakeOn),
+      ])
+      return receipt.sequence
+    })(),
+  )
+  await publishWaitSubmission(source, sequence)
+  return sequence
 }
 
 function waitDeclarationFence(source: PhaseSource): string {
@@ -297,16 +320,34 @@ function readWaitDeclaration(
   source: PhaseSource,
   sequence: number,
 ): CodexWaitDeclaration | null {
-  return database
-    .query<CodexWaitDeclaration, [string, number, number]>(`
+  const row = database
+    .query<
+      Omit<CodexWaitDeclaration, "wakeOn" | "view"> & {
+        stored: number
+        wakeOn: string | null
+        view: string | null
+      },
+      [string, number, number]
+    >(`
     SELECT input.sequence, input.wait_id AS id, input.settled AS refused,
-      input.waiting_on AS waitingOn, input.wake_at AS wakeAt, (retired.wait_id IS NOT NULL) AS retired
+      input.waiting_on AS waitingOn, input.wake_at AS wakeAt, (retired.wait_id IS NOT NULL) AS retired,
+      (details.sequence IS NOT NULL) AS stored, details.wake_on AS wakeOn, details.view
     FROM phase_input AS input
     LEFT JOIN retired_wait AS retired ON retired.claim_token = input.claim_token
       AND retired.wait_id = input.wait_id
+    LEFT JOIN wait_details AS details ON details.sequence = input.sequence
     WHERE input.claim_token = ? AND input.generation <= ? AND input.sequence = ? AND input.waiting_on IS NOT NULL
   `)
     .get(source.claimToken, source.generation, sequence)
+  if (row === null) return null
+  const { stored, wakeOn, view, ...declaration } = row
+  return {
+    ...declaration,
+    ...(stored === 0
+      ? {}
+      : { wakeOn: wakeOn === null ? null : LegionWaitSignal.parse(JSON.parse(wakeOn)) }),
+    ...(view === null ? {} : { view: LegionWaitResponse.parse({ wait: JSON.parse(view) }).wait }),
+  }
 }
 
 function readPublishedPredecessor(
@@ -356,30 +397,38 @@ export async function refuseCodexWait(source: PhaseSource, sequence: number): Pr
 export async function confirmCodexWait(
   source: PhaseSource,
   sequence: number,
-  waitId: string,
+  view: LegionWaitView,
   wakeAt: string,
   onlyUnconfirmed = false,
 ): Promise<boolean> {
-  return withPhaseNews(source, (database) => {
-    const result = database.run(
-      `UPDATE phase_input SET wait_id = ?, wake_at = ?
-       WHERE claim_token = ? AND generation <= ? AND sequence = ? AND waiting_on IS NOT NULL AND settled = 0
-         AND (wait_id IS NULL OR (? = 0 AND wait_id = ?))`,
-      [
-        waitId,
-        wakeAt,
-        source.claimToken,
-        source.generation,
-        sequence,
-        Number(onlyUnconfirmed),
-        waitId,
-      ],
-    )
-    if (!onlyUnconfirmed && result.changes !== 1) {
-      throw new Error("The Codex wait declaration receipt is missing")
-    }
-    return result.changes === 1
-  })
+  return withPhaseNews(source, (database) =>
+    database.transaction(() => {
+      const result = database.run(
+        `UPDATE phase_input SET wait_id = ?, wake_at = ?
+         WHERE claim_token = ? AND generation <= ? AND sequence = ? AND waiting_on IS NOT NULL AND settled = 0
+           AND (wait_id IS NULL OR (? = 0 AND wait_id = ?))`,
+        [
+          view.id,
+          wakeAt,
+          source.claimToken,
+          source.generation,
+          sequence,
+          Number(onlyUnconfirmed),
+          view.id,
+        ],
+      )
+      if (result.changes !== 1) {
+        if (onlyUnconfirmed) return false
+        throw new Error("The Codex wait declaration receipt is missing")
+      }
+      database.run(
+        `INSERT INTO wait_details (sequence, view) VALUES (?, ?)
+         ON CONFLICT (sequence) DO UPDATE SET view = excluded.view`,
+        [sequence, JSON.stringify(view)],
+      )
+      return true
+    })(),
+  )
 }
 
 export async function hasCompetingCodexWait(

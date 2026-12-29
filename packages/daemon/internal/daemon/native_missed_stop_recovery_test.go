@@ -408,3 +408,83 @@ func TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty(t *testing.T) {
 			root, got.Phase, got.Status, got.StoppedBy)
 	}
 }
+
+func TestANativeListingOfAStopLeavesItsResumedDescendantRunning(t *testing.T) {
+	t.Parallel()
+	const root, resumed, open = "LEGION-392", "LEGION-393", "LEGION-394"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	for _, key := range []string{root, resumed, open} {
+		issue := record.Issue{Key: key, Tree: root, Project: "LEGION", Title: key, Phase: phase.Implementing,
+			Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		if key == root {
+			issue.HandedOver = true
+		} else {
+			issue.Parent, issue.LastDispatchSeq = new(root), 3
+		}
+		putOutboxIssue(t, pool, records, issue)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_stops_seen (issue, by_key, by_seq, seen_at) values ($1, $2, 2, now())`, resumed, root); err != nil {
+		t.Fatalf("seed the receipt of the stop %s already took: %v", resumed, err)
+	}
+	for _, key := range []string{resumed, open} {
+		worker := mustClaimToken(t, key, claim.RoleImplementer)
+		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session,
+			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'legion', $2, $3, $4, 2, 'ses-' || $3::text, '/sessions/' || $3::text || '.jsonl', 'idle', 0, 0, 0, 0)`,
+			string(worker), root, key, string(claim.RoleImplementer)); err != nil {
+			t.Fatalf("seed the implementer of %s: %v", key, err)
+		}
+	}
+	var flow int64
+	if err := pool.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now(), 'admission')
+		returning id`, resumed).Scan(&flow); err != nil {
+		t.Fatalf("seed the current flow run of %s: %v", resumed, err)
+	}
+	session := dispatch.Actor{Kind: "session", ID: "ses-other"}
+	listed := dispatch.IssueSummary{Key: root, Title: root, Status: "backlog", Rank: "A", HandedOver: true,
+		Labels: []string{dispatch.LegionLabel}, ResolvedRepo: "acme/widgets", LastSeq: 3}
+	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 3}
+	board := &nativeRecoveryBoard{
+		nativeStopBoard: &nativeStopBoard{children: map[string][]dispatch.IssueSummary{root: {
+			{Key: resumed, Status: "in_progress", Parent: new(root)}, {Key: open, Status: "in_progress", Parent: new(root)},
+		}}},
+		log: map[string][]json.RawMessage{root: {
+			nativeStatusMove(root, 1, session, "in_progress", nil),
+			nativeStatusMove(root, 2, session, "backlog", nil),
+			nativeStatusMove(root, 3, session, "backlog", map[string]any{"changed": []string{"title"}}),
+		}},
+		snapshot: &snapshot,
+	}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	queue := nativeStopQueue(t, pool, records, board, engine)
+	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+	queue.work.taskIssues = queue
+	before := readIssue(t, pool, resumed)
+	if before == nil || before.Readmitted() != nil || before.StoppedBy != "" || !record.InWorkflow(*before) {
+		t.Fatalf("premise: %s must be running without a recorded readmission: %+v", resumed, before)
+	}
+
+	if err := queue.work.applyUnseenListedStatus(ctx, intake.ListedIssue(listed)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, pool, root); got.StoppedBy != root || record.InWorkflow(*got) {
+		t.Fatalf("the listing left %s at %+v, want it stopped by its own backlog", root, got)
+	}
+	if got, releases := readIssue(t, pool, open), releasesOf(t, pool, open, claim.RoleImplementer); got.StoppedBy != root ||
+		len(releases) != 1 || releases[0].row != releases[0].fence {
+		t.Fatalf("control: the listing left %s at %+v with releases %+v, want the still-open child held and its claim fenced", open, got, releases)
+	}
+	if got := readIssue(t, pool, resumed); got.StoppedBy != "" || got.Phase != before.Phase || got.Generation != before.Generation ||
+		got.Status != before.Status || got.DispatchStatus != before.DispatchStatus || got.LastDispatchSeq != before.LastDispatchSeq {
+		t.Fatalf("the listing changed the resumed %s from %+v to %+v", resumed, before, got)
+	}
+	var ended bool
+	if err := pool.QueryRow(ctx, `select ended_at is not null from flow_runs where id = $1`, flow).Scan(&ended); err != nil || ended {
+		t.Fatalf("the current flow run of %s ended: %t (%v), want it open", resumed, ended, err)
+	}
+	if releases := releasesOf(t, pool, resumed, claim.RoleImplementer); len(releases) != 0 {
+		t.Fatalf("the listing queued releases %+v for the resumed %s, want none", releases, resumed)
+	}
+}

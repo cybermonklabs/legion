@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -504,12 +506,26 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				"repository": settlementRepo, "pull_request": settlementPull, "revision": taskWorkflowHead,
 				"readiness_revision": source.launchRevision(t, grant.Attempt),
 			}), http.StatusOK)
-			source.reportFor(t, grant.Attempt, binding, worker,
+			first := source.reportFor(t, grant.Attempt, binding, worker,
 				report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: taskWorkflowHead})
 			source.publishAt(t, taskWorkflowHead, nil, failedBuild())
+			beforeRetry := source.workflow(t)
+			if taskSlotIn(t, beforeRetry, "join").Attempt != grant.Attempt || len(beforeRetry.CIFailures) != 0 ||
+				len(beforeRetry.CIObservations) != 1 || beforeRetry.CIObservations[0].Attempt != grant.Attempt ||
+				!slices.Equal(beforeRetry.CIObservations[0].Failure.Checks, []string{"build"}) {
+				t.Fatalf("CI did not keep the outside join and record its exact failed check: %+v", beforeRetry)
+			}
+			observation := beforeRetry.CIObservations[0]
+			retry := report.TaskRetry{Attempt: grant.Attempt, CI: &observation.Failure, Round: observation.Round}
+			if observation.Round != "" {
+				retry.Reports = []string{first.ID}
+			}
+			replacement := takeOutsideAuthorityRetry(t, source.taskWorkflowRig, taker, beforeRetry, team, "join", "joiner", retry)
 			workflow := source.workflow(t)
-			slot := taskSlotIn(t, workflow, "join")
-			fix := taskAttemptIn(t, workflow, slot.Attempt)
+			fix := taskAttemptIn(t, workflow, taskSlotIn(t, workflow, "join").Attempt)
+			if fix.ID != replacement.Attempt {
+				t.Fatalf("the outside CI repair selected %s, want retry %s", fix.ID, replacement.Attempt)
+			}
 			if len(workflow.CIFailures) != 1 || workflow.CIFailures[0].Fix != fix.ID || fix.Previous != grant.Attempt ||
 				fix.TeamIssue != taker.issue.Key || fix.TeamRun != team || fix.FixCheck != "build" || len(fix.Launches) != 0 {
 				t.Fatalf("CI did not replace the original attempt under its held outside grant: %+v, failures %+v", fix, workflow.CIFailures)
@@ -602,17 +618,41 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	source.reportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: taskWorkflowHead, Body: "{}"})
 	review := take("review", "reviewer")
 	reviewer := taker.worker(t, "session-outside-failed-review-reviewer")
-	source.reportFor(t, review, confirm(review, reviewer), reviewer,
+	rejection := source.reportFor(t, review, confirm(review, reviewer), reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}"})
+	held := source.workflow(t)
+	if taskSlotIn(t, held, "work").Attempt != work || len(held.FailureRounds) != 1 ||
+		!slices.Equal(held.FailureRounds[0].Failed, []string{work}) ||
+		!slices.Equal(held.FailureRounds[0].Reports, []string{rejection.ID}) {
+		t.Fatalf("failed review did not keep its outside input with the exact failure basis: %+v", held)
+	}
+	replacement := takeOutsideAuthorityRetry(t, source.taskWorkflowRig, taker, held, team, "work", "implementer",
+		report.TaskRetry{Attempt: work, Round: held.FailureRounds[0].ID, Reports: []string{rejection.ID}})
 	workflow := source.workflow(t)
-	slot := taskSlotIn(t, workflow, "work")
-	next := taskAttemptIn(t, workflow, slot.Attempt)
-	if next.ID == work || next.Previous != work || next.TeamRun != team || next.TeamIssue != taker.issue.Key || next.FixCheck != "" {
-		t.Fatalf("failed review did not create a same-grant replacement without a CI fix: %+v", next)
+	next := taskAttemptIn(t, workflow, taskSlotIn(t, workflow, "work").Attempt)
+	if next.ID == work || next.ID != replacement.Attempt || next.Previous != work ||
+		next.TeamRun != team || next.TeamIssue != taker.issue.Key || next.FixCheck != "" {
+		t.Fatalf("review retry did not select a same-grant replacement without a CI fix: %+v", next)
 	}
 	wantStatus(t, "retire the original outside worker while keeping the report", source.call(t, http.MethodDelete,
 		"/runs/"+work+"/launches/1?cancel=true", taker.daemon, nil), http.StatusOK)
 	requireOutsidePredecessorEnd(t, source.taskWorkflowRig, taker.daemon, team, "/tasks/work", next.ID, work, binding)
+}
+
+func takeOutsideAuthorityRetry(t *testing.T, source, taker taskWorkflowRig, view workflowstore.TaskWorkflow,
+	team, task, role string, basis report.TaskRetry) report.TaskGrant {
+	t.Helper()
+	basis.ExpectedRevision = view.Revision
+	basis.Inputs = append([]report.AttemptInput{}, taskAttemptIn(t, view, basis.Attempt).Inputs...)
+	slot := taskSlotIn(t, view, task)
+	take := report.TaskTake{
+		TeamRun: team, TeamIssue: taker.issue.Key, ArchitectSession: "session-architect",
+		RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision, DependencyInputs: slot.DependencyInputs,
+		Capability: &report.TaskCapability{Repository: settlementRepo, Role: role}, Retry: &basis,
+	}
+	req := source.requestFor(t, http.MethodPost, "/tasks/"+task+"/take", taker.daemon, take)
+	req.Header.Set(contracts.IdempotencyKeyHeader, take.RequestID)
+	return decodeBody[report.TaskGrant](t, wantStatus(t, "take the exact outside retry", source.serve(req), http.StatusOK))
 }
 
 func requireOutsidePredecessorEnd(t *testing.T, source taskWorkflowRig, daemon tourCaller, team, path, current, predecessor, binding string) {

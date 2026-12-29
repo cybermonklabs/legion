@@ -509,7 +509,7 @@ func (s *memStore) moveIssue(issue string, left bool) {
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
 
-func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
+func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold, _ ...PodReplacementActivity) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["HoldPodReplacement"]; err != nil {
