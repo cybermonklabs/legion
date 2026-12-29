@@ -1,0 +1,271 @@
+package googleidentity
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
+	t.Helper()
+	var asked []*http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r)
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv(MetadataHostVar, strings.TrimPrefix(server.URL, "http://"))
+	return &asked
+}
+
+func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
+	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("header.payload.signature\n"))
+	})
+
+	token, err := Token(context.Background(), "example-audience")
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if token != "header.payload.signature" {
+		t.Fatalf("Token = %q, want the metadata server's answer with its trailing newline trimmed", token)
+	}
+	if len(*asked) != 1 {
+		t.Fatalf("the metadata server was asked %d times, want once", len(*asked))
+	}
+	request := (*asked)[0]
+	if request.URL.Path != identityPath {
+		t.Errorf("the reader asked %q, want %q: the identity token of the instance's default service account", request.URL.Path, identityPath)
+	}
+	if got := request.URL.Query().Get("audience"); got != "example-audience" {
+		t.Errorf("audience = %q, want the one the caller named", got)
+	}
+	if got := request.URL.Query().Get("format"); got != "full" {
+		t.Errorf("format = %q, want full: without it Google mints a token carrying no google.compute_engine claims", got)
+	}
+	if got := request.Header.Get("Metadata-Flavor"); got != "Google" {
+		t.Errorf("Metadata-Flavor = %q, want Google: the metadata server refuses a request without it", got)
+	}
+}
+
+func TestTokenIgnoresEveryProxyVariable(t *testing.T) {
+	var proxied atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		w.Write([]byte("the.proxys.token"))
+	}))
+	t.Cleanup(proxy.Close)
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "ALL_PROXY"} {
+		t.Setenv(name, proxy.URL)
+	}
+	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("the.machines.token"))
+	})
+
+	token, err := Token(context.Background(), "example-audience")
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if token != "the.machines.token" {
+		t.Fatalf("Token = %q, want the metadata server's own answer: a proxy may never see a machine's identity token", token)
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Fatalf("the proxy was asked %d times, want none: the metadata server's address is link-local and its token acts as the machine", n)
+	}
+}
+
+func TestTokenRefusesWhatItCannotRead(t *testing.T) {
+	for _, refusal := range []struct {
+		name    string
+		handler http.HandlerFunc
+		says    string
+	}{
+		{
+			name:    "a status that is not a success",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) },
+			says:    "answered HTTP 403",
+		},
+		{
+			name:    "an empty body",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.Write(nil) },
+			says:    "answered an empty identity token",
+		},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
+			stubMetadata(t, refusal.handler)
+			token, err := Token(context.Background(), "example-audience")
+			if err == nil || !strings.Contains(err.Error(), refusal.says) {
+				t.Fatalf("Token = %q, %v; want a refusal carrying %q", token, err, refusal.says)
+			}
+		})
+	}
+}
+
+func TestTokenNamesTheHostItCouldNotReach(t *testing.T) {
+	t.Setenv(MetadataHostVar, testport.Refused(t))
+
+	_, err := Token(context.Background(), "example-audience")
+	if err == nil || !strings.Contains(err.Error(), MetadataHostVar) {
+		t.Fatalf("Token's error = %v, want one naming %s", err, MetadataHostVar)
+	}
+}
+
+func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
+	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		w.Write([]byte("machine@example.iam.gserviceaccount.com\n"))
+	})
+
+	email, err := Probe(context.Background())
+	if err != nil || email != "machine@example.iam.gserviceaccount.com" {
+		t.Fatalf("Probe = %q, %v; want the metadata server's email", email, err)
+	}
+	if len(*asked) != 1 || (*asked)[0].URL.Path != emailPath || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
+		t.Fatalf("the metadata server was asked %d times; want once, at %s, with Metadata-Flavor: Google", len(*asked), emailPath)
+	}
+}
+
+func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
+	t.Run("a closed port", func(t *testing.T) {
+		t.Setenv(MetadataHostVar, testport.Refused(t))
+		email, err := Probe(context.Background())
+		if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("Probe = %q, %v; want ErrNoMetadataServer naming the refused connection", email, err)
+		}
+	})
+	t.Run("a listener that never answers", func(t *testing.T) {
+		t.Setenv(MetadataHostVar, "metadata.test")
+		original := client.Transport
+		t.Cleanup(func() { client.Transport = original })
+		testwait.Bubble(t, func(t testing.TB) {
+			answers, conn := net.Pipe()
+			transport := original.(*http.Transport).Clone()
+			transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+			recorder := &deadlineRecorder{next: transport}
+			client.Transport = recorder
+			before := time.Now()
+			email, err := Probe(context.Background())
+			took := time.Since(before)
+			transport.CloseIdleConnections()
+			_ = answers.Close()
+			if !errors.Is(err, ErrNoMetadataServer) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") || took != ProbeTimeout {
+				t.Fatalf("Probe = %q, %v after %s; want ErrNoMetadataServer ended by the probe's own deadline, %s", email, err, took, ProbeTimeout)
+			}
+			if recorder.calls != 1 || !recorder.hasDeadline {
+				t.Fatalf("the probe sent %d requests, under a deadline: %v; want one, under the probe's own deadline", recorder.calls, recorder.hasDeadline)
+			}
+			if fromCall, fromRequest := recorder.deadline.Sub(before), recorder.deadline.Sub(recorder.entered); fromCall != ProbeTimeout || fromRequest > ProbeTimeout {
+				t.Fatalf("the probe asked under a deadline %s after the call began and %s after the request left; want %s and at most %s", fromCall, fromRequest, ProbeTimeout, ProbeTimeout)
+			}
+		})
+	})
+}
+
+type deadlineRecorder struct {
+	next        http.RoundTripper
+	calls       int
+	entered     time.Time
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func (r *deadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls++
+	r.entered = time.Now()
+	r.deadline, r.hasDeadline = req.Context().Deadline()
+	return r.next.RoundTrip(req)
+}
+
+func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
+	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("someone@example.com"))
+	})
+
+	email, err := Probe(context.Background())
+	if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "not a Google metadata server") {
+		t.Fatalf("Probe = %q, %v; want ErrNoMetadataServer saying the server is not Google's", email, err)
+	}
+}
+
+func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
+	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"metadata-not-a-secret","expires_in":600,"token_type":"Bearer"}`))
+	})
+	started := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	original := expiryClock
+	expiryClock = clocktest.New(started)
+	t.Cleanup(func() { expiryClock = original })
+
+	token, err := AccessTokenSource().Token()
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if token.AccessToken != "metadata-not-a-secret" || token.TokenType != "Bearer" {
+		t.Fatalf("token %q of type %q, want the metadata server's metadata-not-a-secret, Bearer", token.AccessToken, token.TokenType)
+	}
+	if want := started.Add(600 * time.Second); !token.Expiry.Equal(want) {
+		t.Fatalf("the token expires at %s, want %s: the 600s its answer gave, from the moment it was asked", token.Expiry, want)
+	}
+	if len(*asked) != 1 || (*asked)[0].URL.Path != tokenPath || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
+		t.Fatalf("the metadata server was asked %d times; want once, at %s, with Metadata-Flavor: Google", len(*asked), tokenPath)
+	}
+}
+
+func TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				w.Write([]byte(`{"access_token":"elsewhere-not-a-secret","expires_in":600,"token_type":"Bearer"}`))
+			})
+			token, err := AccessTokenSource().Token()
+			if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "not a Google metadata server") {
+				t.Fatalf("Token = %v, %v; want ErrNoMetadataServer saying the server is not Google's", token, err)
+			}
+		})
+	}
+}
+
+func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
+	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	token, err := AccessTokenSource().Token()
+	if err == nil || errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "answered HTTP 503") {
+		t.Fatalf("Token = %v, %v; want a fault naming HTTP 503 that is not ErrNoMetadataServer", token, err)
+	}
+}
+
+func TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout(t *testing.T) {
+	t.Setenv(MetadataHostVar, "192.0.2.1")
+	originalDial, originalTransport := dial, client.Transport
+	t.Cleanup(func() { dial, client.Transport = originalDial, originalTransport })
+	testwait.Bubble(t, func(t testing.TB) {
+		transport := originalTransport.(*http.Transport).Clone()
+		client.Transport = transport
+		dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		started := time.Now()
+		token, err := AccessTokenSource().Token()
+		took := time.Since(started)
+		transport.CloseIdleConnections()
+		if !errors.Is(err, ErrNoMetadataServer) || took != ProbeTimeout {
+			t.Fatalf("Token = %v, %v after %s; want ErrNoMetadataServer at the dial's bound, %s", token, err, took, ProbeTimeout)
+		}
+	})
+}

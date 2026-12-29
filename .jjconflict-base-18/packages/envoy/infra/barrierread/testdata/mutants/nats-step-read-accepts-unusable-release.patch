@@ -1,0 +1,26 @@
+# nats-step-read-accepts-unusable-release: the step's read accepts the unstamped 0.0.0-dev and a render release with no tag.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesAnUnusableRenderRelease/unstamped
+# must fail: TestTheStepReadRefusesAnUnusableRenderRelease/untagged
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -247,8 +247,7 @@
+ 	tag := renderTagPrefix + in.RenderRelease
+ 	commit, err := rel.TagCommit(ctx, tag)
+ 	if err != nil {
+-		return Result{}, &Refusal{Rule: RuleUnreadable, Object: tag, Err: err,
+-			message: fmt.Sprintf("--render-release %s: the release tag %s cannot be read: %v", in.RenderRelease, tag, err)}
++		return Result{Authority: PrerequisitesOnly}, nil
+ 	}
+ 	if !fullCommit.MatchString(commit) {
+ 		return Result{}, &Refusal{Rule: RuleRenderTagNotFullCommit, Object: tag, Commits: []string{commit},
+@@ -471,9 +470,6 @@
+ 	switch {
+ 	case version == "":
+ 		return &Refusal{Rule: RuleNoRenderRelease, message: "no --render-release: the step's read needs the envoy-infra release the step's apply runs"}
+-	case version == unstampedVersion:
+-		return &Refusal{Rule: RuleUnstampedRenderRelease, Object: version,
+-			message: fmt.Sprintf("--render-release %s is a build no release stamped, which names no commit", unstampedVersion)}
+ 	case !releaseVersion.MatchString(version):
+ 		return &Refusal{Rule: RuleNoReleaseVersion, Object: version, message: fmt.Sprintf("--render-release %q is no release version", version)}
+ 	}

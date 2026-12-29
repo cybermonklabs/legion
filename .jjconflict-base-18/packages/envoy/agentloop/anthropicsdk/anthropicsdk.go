@@ -1,0 +1,113 @@
+package anthropicsdk
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	anthropicapi "github.com/anthropics/anthropic-sdk-go"
+	anthropicopt "github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/grafana/ai-sdk/provider"
+	"github.com/grafana/ai-sdk/providers/anthropic"
+	"github.com/grafana/ai-sdk/providers/azure"
+	"github.com/grafana/ai-sdk/providers/azure/foundry"
+)
+
+const placeholderKey = "read-per-call"
+
+type SDK struct{}
+
+// PromptArrayField is the array of grouped turns this adapter emits.
+func (SDK) PromptArrayField() string { return "messages" }
+
+func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
+	return anthropic.New(placeholderKey, modelID, anthropic.WithRequestOptions(
+		anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0), anthropicopt.WithBaseURL(baseURL)))
+}
+
+func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Context) (string, error), client *http.Client) (provider.LanguageModel, error) {
+	config := foundry.Config{BaseURL: baseURL, Credential: func(ctx context.Context) (foundry.Credential, error) {
+		read, err := token(ctx)
+		if err != nil {
+			return foundry.Credential{}, err
+		}
+		return foundry.Credential{AuthToken: read}, nil
+	}}
+	return azure.NewAnthropic(config, modelID, deployment, anthropic.WithRequestOptions(
+		anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0)))
+}
+
+func (SDK) Options(effort string) provider.ProviderOption {
+	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
+	switch effort {
+	case "off":
+		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
+		options.Effort = "low"
+		return options
+	case "thinking-off":
+		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
+		return options
+	}
+	if effort == "minimal" {
+		effort = "low"
+	}
+	options.Effort = effort
+	options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingAdaptive, Display: anthropic.ThinkingDisplaySummarized}
+	return options
+}
+
+func (SDK) CacheMark() provider.ProviderOption {
+	return anthropic.CacheControl("ephemeral")
+}
+
+func (SDK) IsCacheMark(option provider.ProviderOption) bool {
+	_, marked := option.(anthropic.AnthropicCacheControl)
+	return marked
+}
+
+func (SDK) ToolChanges(removed, added []string) provider.ProviderOption {
+	changes := make([]anthropic.ToolChange, 0, len(removed)+len(added))
+	for _, name := range removed {
+		changes = append(changes, anthropic.ToolChange{Type: anthropic.ToolRemoval, ToolName: name})
+	}
+	for _, name := range added {
+		changes = append(changes, anthropic.ToolChange{Type: anthropic.ToolAddition, ToolName: name})
+	}
+	return anthropic.AnthropicSystemMessageOptions{ToolChanges: changes}
+}
+
+// Content reads a stream's content blocks with Anthropic's own SDK, whose Accumulate puts each
+// delta into the wire JSON of the block it belongs to and leaves every other byte of that JSON as
+// the start event carried it.
+func (SDK) Content() interface {
+	Add(event json.RawMessage) error
+	Blocks() []json.RawMessage
+} {
+	return &content{}
+}
+
+type content struct {
+	message anthropicapi.BetaMessage
+	blocks  []json.RawMessage
+	read    bool
+}
+
+func (c *content) Add(event json.RawMessage) error {
+	var e anthropicapi.BetaRawMessageStreamEventUnion
+	if err := e.UnmarshalJSON(event); err != nil {
+		return err
+	}
+	c.read = false
+	return c.message.Accumulate(e)
+}
+
+func (c *content) Blocks() []json.RawMessage {
+	if !c.read {
+		c.blocks = make([]json.RawMessage, len(c.message.Content))
+		for i, block := range c.message.Content {
+			c.blocks[i] = json.RawMessage(block.RawJSON())
+		}
+		c.read = true
+	}
+	return c.blocks
+}
