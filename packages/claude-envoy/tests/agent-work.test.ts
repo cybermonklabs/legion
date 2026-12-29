@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
-import { WorkHold } from "../src/agent-work"
+import { Subagents, WORK_ROWS_MAX, WorkHold } from "../src/agent-work"
 
 function held() {
   const sent: string[] = []
@@ -55,4 +55,30 @@ test("a read from before a restart neither holds the lists nor lets go of a newe
   other()
   hold.publish(plan("free"), [])
   expect(sent).toEqual(["held", "later", "again", "free"])
+})
+
+test("a row from before the host started that leaves with no end comes back with an end its own record dates in the current turn, and an end dated in an earlier turn brings back no row and drops none", () => {
+  const rows = new Subagents(1_000)
+  rows.turnStarted(100)
+  rows.start("early", { at: 110, title: "early" })
+  rows.start("idle", { at: 120, title: "idle" })
+  rows.turnEnded(200)
+  rows.turnStarted(300)
+  expect(rows.list()).toEqual([])
+  expect(rows.unended()).toEqual(["early", "idle"])
+  const ids = Array.from({ length: WORK_ROWS_MAX }, (_, index) => `row-${index}`)
+  for (const [index, id] of ids.entries()) rows.start(id, { at: 310 + index, title: id })
+  expect(rows.end("early", "completed", 150)).toBe(false)
+  expect(rows.list().map(({ id }) => id)).toEqual(ids)
+  expect(rows.unended()).toEqual(["idle"])
+  expect(rows.end("idle", "failed", 250)).toBe(true)
+  expect(rows.list().at(-1)).toEqual({
+    endedAt: 250,
+    id: "idle",
+    startedAt: 120,
+    state: "failed",
+    title: "idle",
+  })
+  expect(rows.list()).toHaveLength(WORK_ROWS_MAX)
+  expect(rows.unended()).toEqual([])
 })

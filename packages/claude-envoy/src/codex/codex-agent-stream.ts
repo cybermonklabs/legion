@@ -3,10 +3,10 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
-import { ChildFollowers } from "../child-followers"
+import { type ChildFollower, ChildFollowers } from "../child-followers"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
-import { followCodexChild } from "./codex-child-rollouts"
+import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
 import {
   attachmentNote,
@@ -35,6 +35,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
 }
 
 const CODEX_PROVIDER = "openai"
@@ -417,7 +418,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         codexHome === undefined
           ? undefined
           : new ChildFollowers((id) =>
-              followCodexChild(id, {
+              (options.followChild ?? followCodexChild)(id, {
                 home: codexHome,
                 hold: () => hold.hold(),
                 turn: childTurn,

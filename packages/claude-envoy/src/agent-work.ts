@@ -203,7 +203,6 @@ export class Subagents {
     if (this.#live(at)) return this.run(id, at)
     const row = this.#rows.get(id)
     if (row === undefined || this.#older(id, at)) return false
-    if (row.state === "incomplete" && row.endedAt === undefined) return false
     const { endedAt: _endedAt, ...rest } = row
     this.#rows.set(id, { ...rest, state: "incomplete" })
     this.#changed(id, at)

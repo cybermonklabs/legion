@@ -14,6 +14,7 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import type { ChildFollower } from "../src/child-followers"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
@@ -652,6 +653,126 @@ test("a Codex host that stops, or that binds another session, sends each subagen
       stream.stop()
       await nats.close()
     }
+  }
+})
+
+function childFollowers() {
+  const opened: string[] = []
+  const open = new Set<string>()
+  return {
+    followChild: (id: string): ChildFollower => {
+      opened.push(id)
+      open.add(id)
+      return { stop: () => void open.delete(id) }
+    },
+    open: () => [...open],
+    opened,
+  }
+}
+
+function codexLine(timestamp: string, payload: object): string {
+  return JSON.stringify({ payload, timestamp, type: "event_msg" })
+}
+
+test("a Codex host follows only the children its first read leaves rows for, then each child a live record adds, and stops them all when it stops, binds another session or follows another rollout", async () => {
+  const shutDown = JSON.stringify({
+    payload: {
+      content: [
+        {
+          text: `<subagent_notification>\n${JSON.stringify({ agent_path: "/root/notes_checker", status: "shutdown" })}\n</subagent_notification>`,
+          type: "input_text",
+        },
+      ],
+      role: "user",
+      type: "message",
+    },
+    timestamp: "2026-12-28T21:29:00.000Z",
+    type: "response_item",
+  })
+  const turn = (started: string, ended: string, id: string): string[] => [
+    codexLine(started, { turn_id: id, type: "task_started" }),
+    codexLine(ended, { last_agent_message: null, turn_id: id, type: "task_complete" }),
+  ]
+  const lines = [
+    ...fixture("codex/work-0.174.0-collaboration.jsonl"),
+    shutDown,
+    ...turn("2026-12-28T21:30:00.000Z", "2026-12-28T21:30:10.000Z", "second"),
+    ...turn("2026-12-28T21:30:20.000Z", "2026-12-28T21:30:30.000Z", "third"),
+  ]
+  const spawned = codexLine("2026-12-28T21:31:00.000Z", {
+    item: {
+      agent_path: "/root/live_child",
+      agent_thread_id: "live-child",
+      kind: "started",
+      type: "SubAgentActivity",
+    },
+    type: "item_completed",
+  })
+  for (const how of ["stops", "binds another session", "follows another rollout"] as const) {
+    const rollout = await codexRollout(lines, new Map())
+    const other = await codexRollout(["{}"], new Map())
+    const children = childFollowers()
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({
+      connection: nats,
+      followChild: children.followChild,
+      now: () => BEFORE_ROWS,
+      sessionId: CODEX_SESSION,
+    })
+    let follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    try {
+      await follower.read()
+      expect(children.opened).toEqual([])
+      await appendFile(rollout.path, `${spawned}\n`)
+      await follower.read()
+      expect(children.opened).toEqual(["live-child"])
+      expect(children.open()).toEqual(["live-child"])
+      if (how === "stops") stream.stop()
+      else if (how === "binds another session") stream.rebind(`${CODEX_SESSION}-moved`)
+      else {
+        follower.stop()
+        follower = followRollout({ ...other, pollMs: 20, stream, warn: () => {} })
+        await follower.read()
+      }
+      expect(children.open()).toEqual([])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
+  }
+
+  const stopped = childFollowers()
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: stopped.followChild,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
+  const rollout = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"), new Map())
+  const follower = followRollout({
+    ...rollout,
+    onEvent: (event) => {
+      if (
+        event.kind === "subagent" &&
+        event.item.type === "activity" &&
+        event.item.activity === "completed"
+      ) {
+        stream.stop()
+      }
+    },
+    pollMs: 20,
+    stream,
+    warn: () => {},
+  })
+  try {
+    await follower.read()
+    expect(stopped.opened).toEqual([])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
   }
 })
 
