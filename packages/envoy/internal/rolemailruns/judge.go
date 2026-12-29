@@ -58,11 +58,11 @@ func (w *world) judgeCall(c call, rights string) {
 		w.judgeCatchup(c)
 	}
 	if asksWho(verb) {
-		beside := r.holdOpen != nil && verb == native.RoleCallVerbRead && r.holdOpen.body == native.RoleCallVerbClaim && r.claimMode == native.RoleClaimModeSoft && now.Sub(r.supersededAt) < firstWait
-		if o := r.holdOpen; o != nil && now.Sub(o.at) < firstWait && !beside {
+		beside, o := w.goesBeside(l, verb), r.holdOpen
+		if o != nil && now.Sub(o.at) < firstWait && !beside {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
 		}
-		if w.up && !beside {
+		if w.up && (!beside || o.body != native.RoleCallVerbClaim) {
 			r.holdOpen = &sent{verb, now, w.conn0()}
 		}
 	}
@@ -73,6 +73,20 @@ func (w *world) judgeCall(c call, rights string) {
 	if r.twiceAt.Equal(now) {
 		w.sentAt[verb+c.body] = going{at: now, used: causes - 1}
 	}
+}
+
+func (w *world) goesBeside(l, verb string) bool {
+	r := w.of[l]
+	o := r.holdOpen
+	switch {
+	case o == nil || verb == native.RoleCallVerbClaim:
+		return false
+	case w.stopping:
+		return true
+	case verb != native.RoleCallVerbRead || time.Since(r.supersededAt) >= firstWait:
+		return false
+	}
+	return o.body == native.RoleCallVerbClaim || o.body == native.RoleCallVerbRead && o.at.Before(r.supersededAt)
 }
 
 func (w *world) copyIn(c call) *stored {
@@ -231,10 +245,19 @@ func (w *world) judgeResent(l string) {
 
 func (w *world) asksStill(l string) bool {
 	return slices.ContainsFunc([]string{native.RoleCallVerbClaim, native.RoleCallVerbRead}, func(verb string) bool {
-		k := key(verb, l, "")
-		_, open := w.of[l].unanswered[k]
-		return open && time.Since(w.lastSent[k]) < longestWait || time.Now().Before(w.mayWait[k])
+		return w.hasNoAnswer(l, verb, longestWait) || time.Now().Before(w.mayWait[key(verb, l, "")])
 	})
+}
+
+func (w *world) hasNoAnswer(l, verb string, atMost time.Duration) bool {
+	k := key(verb, l, "")
+	_, open := w.of[l].unanswered[k]
+	return open && time.Since(w.lastSent[k]) < atMost
+}
+
+func (w *world) releaseWaits(l string) bool {
+	claim := native.RoleCallVerbClaim
+	return w.hasNoAnswer(l, claim, longestWait) || time.Now().Before(w.mayWait[key(claim, l, "")]) || w.hasNoAnswer(l, native.RoleCallVerbRead, firstWait)
 }
 
 func (w *world) endsFirst(l string) bool {
@@ -256,7 +279,7 @@ func (w *world) judgeGoes(l string) {
 		if out != w.out || modeAt != r.modeAt || heard != r.heard || r.wanted || w.stopping || !w.mine(l) || r.lease.epoch != heard || r.goes == heard {
 			return
 		}
-		if !w.up || !w.beaten || w.asksStill(l) || w.endsFirst(l) || time.Now().Before(w.mayWait[key(native.RoleCallVerbRelease, l, "")]) || time.Since(w.upAt) < soonWithin {
+		if !w.up || !w.beaten || w.releaseWaits(l) || w.endsFirst(l) || time.Now().Before(w.mayWait[key(native.RoleCallVerbRelease, l, "")]) || time.Since(w.upAt) < soonWithin {
 			w.later(soonWithin, look)
 			return
 		}

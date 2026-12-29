@@ -1,6 +1,7 @@
 package rolemailruns_test
 
 import (
+	"cmp"
 	"flag"
 	"maps"
 	"os"
@@ -48,7 +49,7 @@ func TestTheRightClientsHoldInTheirShareOfTheRuns(t *testing.T) {
 		share = 1
 	}
 	t.Run(sound, func(t *testing.T) { holdsInEveryRun(t, "", 0, min(share, 3)) })
-	for i, how := range []string{quick, slow} {
+	for i, how := range []string{quick, slow, beside} {
 		t.Run(how, func(t *testing.T) { holdsInEveryRun(t, how, (i+1)%share, share) })
 	}
 }
@@ -122,6 +123,38 @@ func TestARunThatDoesNotReachItsSituationFails(t *testing.T) {
 	}
 }
 
+func TestAReleaseWaitsBehindNoReadWithoutAnAnswer(t *testing.T) {
+	runs := read(t)
+	run := rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "the host gives a role up behind a look", Steps: []rolemailruns.Step{
+		{Do: "start"}, {At: 100, Do: "host_release", Role: "b"},
+	}}}
+	for how, text := range map[string]string{
+		"": "", quick: "", slow: "", beside: "",
+		"lets its release wait behind a read": "the end: role * is still held * after the host gave it up, and no release has gone out",
+	} {
+		t.Run(cmp.Or(how, sound), func(t *testing.T) {
+			t.Parallel()
+			out := rolemailruns.Play(t, runs, run, sampleWaits, start(how))
+			if text == "" && len(out.Broken) > 0 || text != "" && !slices.ContainsFunc(out.Broken, func(b string) bool { return fits(b, text) }) {
+				t.Errorf("the run fails by %q, want %q\n%s", out.Broken, text, strings.Join(out.Log, "\n"))
+			}
+		})
+	}
+}
+
+func TestTheEndAsksAndReleasesBesideAnOpenClaim(t *testing.T) {
+	runs := read(t)
+	lost := runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == "answer_lost" })]
+	run := rolemailruns.Run{Faults: []rolemailruns.At{{Call: "claim b 1", Fault: lost}}, Script: rolemailruns.Script{Name: "the program ends behind a claim", Steps: []rolemailruns.Step{
+		{Do: "start"}, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop"},
+	}}}
+	out := rolemailruns.Play(t, runs, run, sampleWaits, start(beside))
+	log := strings.Join(out.Log, "\n")
+	if len(out.Broken) > 0 || strings.Count(log, "read b") == 0 || strings.Count(log, "release b") == 0 {
+		t.Errorf("the run fails by %q, and a read and a release of b should go out in it\n%s", out.Broken, log)
+	}
+}
+
 func TestTheHostAnswersAsTheFileSays(t *testing.T) {
 	runs := read(t)
 	for _, s := range runs.Scripts {
@@ -187,6 +220,10 @@ var brokenClients = []struct{ how, run, text string }{
 	{"repeats a receipt after the end", "the program ends/receipt b, never answered", "the end: a * of * goes out after the last heartbeat"},
 	{"forgets a release that got no definite answer", "the host gives a role up/claim a 2, request_twice", "one at a time: a * of * goes out while a * has no answer"},
 	{"sends a claim beside another call on the holder", "the host gives a role up/as it stands", "one at a time: a * of * goes out while a * has no answer"},
+	{"asks beside a claim by force that nothing has superseded", "the holder changes/claim b 1, answer_unreadable", "one at a time: a read of * goes out while a claim has no answer"},
+	{"asks once more beside its own read", "start with waiting mail/read a 1, request_lost", "one at a time: a read of * goes out while a read has no answer"},
+	{"asks beside an open call when the host gives the role up", "the host gives a role up/release b 2, request_lost", "one at a time: a read of * goes out while a release has no answer"},
+	{"releases beside its open claim", "the leases are lost/claim b 2, host_lets_go", "one at a time: a release of * goes out while a claim has no answer"},
 	{"asks before a named wait is over", "hidden mail in front/catchup a 14, answer_unavailable", "no spin: a * of * goes again * s before the wait that the service named"},
 	{"repeats a call under the rights of its first try", "the rights change twice/as it stands", "what a call states: a * of * states the rights *, and the present ones are *"},
 	{"claims under the name of another process", "the rights shrink/receipt a, never answered", "what a call states: a claim of * names the process * and the session before it *, and they are * and *"},
