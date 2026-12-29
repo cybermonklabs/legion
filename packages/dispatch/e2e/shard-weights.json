@@ -3872,7 +3872,7 @@
         "an approval whose Verification changed since its request is approved from the Inbox @phone": 3.05,
         "an approval whose document changed after the Inbox drew it stores no review @phone": 3.02,
         "an approval whose spec changed since its request is approved from the Inbox @phone": 2.5,
-        "on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only": 2.23,
+        "on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head @phone @phone-only": 2.23,
         "on a phone the item names a two-digit version whole and the strip keeps a key's first three characters @phone @phone-only": 21.5,
         "on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only": 7.33
       },

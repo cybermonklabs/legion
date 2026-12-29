@@ -346,9 +346,85 @@ test("the note box of a held answer area starts at one line and grows upward fro
     await page.keyboard.type(`More line ${line + 1}.`);
   }
   const full = await boxOf(box, "the note box");
-  expect(full.height, "the box stops at its old height and scrolls").toBeLessThanOrEqual(96);
-  expect(await box.evaluate((field) => field.scrollHeight > field.clientHeight)).toBe(true);
+  expect(full.height, "the box grows no taller than six lines").toBeGreaterThan(typed.height);
+  expect(await shownLines(box), "the box stops at six whole lines and scrolls").toEqual({
+    lines: 6,
+    scrolls: true,
+  });
   expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
+});
+
+async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boolean }> {
+  return box.evaluate((field) => {
+    const style = getComputedStyle(field);
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const room =
+      field.getBoundingClientRect().height -
+      px(style.borderTopWidth) -
+      px(style.borderBottomWidth) -
+      px(style.paddingTop) -
+      px(style.paddingBottom);
+    return {
+      lines: Math.round((room / px(style.lineHeight)) * 10) / 10,
+      scrolls: field.scrollHeight > field.clientHeight + 1,
+    };
+  });
+}
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): one question seeded, then four and six lines typed into its box at 390 px.
+  test("at 390 px the held box shows four typed lines whole, stops at five whole lines, and its buttons stay where they are", async ({
+    page,
+  }) => {
+    const { id } = await seedQuestion();
+    const card = await openCard(page, 390, id);
+    expect(
+      await page.evaluate(() => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches),
+      "the touch floor applies"
+    ).toBe(true);
+    const foot = heldFoot(card);
+    const box = foot.getByRole("textbox").first();
+    const buttonTops = () =>
+      foot
+        .getByRole("button")
+        .evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().top)));
+    const before = await buttonTops();
+    expect(before.length, "the foot draws its buttons").toBeGreaterThan(0);
+    const empty = await boxOf(box, "the box");
+    await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
+    await expect(box).toBeFocused();
+    const lines = [
+      "The mirror keeps the lease.",
+      "It retries for a minute.",
+      "Then it hands it back.",
+      "The ledger reads it first.",
+    ];
+    await page.keyboard.type(lines[0] ?? "");
+    for (const line of lines.slice(1)) {
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(line);
+    }
+    const four = await shownLines(box);
+    expect(four.scrolls, "four lines need no scroll").toBe(false);
+    expect(four.lines, "four lines shown whole").toBeGreaterThanOrEqual(4);
+    const typed = await boxOf(box, "the box");
+    expect(typed.top, "the box's first line is inside the card").toBeGreaterThanOrEqual(
+      (await boxOf(scroller(page), "the reading column")).bottom - 1
+    );
+    expect(Math.abs(typed.bottom - empty.bottom), "the box grows upward").toBeLessThanOrEqual(1);
+    expect(await buttonTops(), "the buttons stay where they are").toEqual(before);
+    for (const line of ["One more line.", "And one more."]) {
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(line);
+    }
+    expect(await shownLines(box), "the box stops at five whole lines and scrolls").toEqual({
+      lines: 5,
+      scrolls: true,
+    });
+    expect(await buttonTops(), "the buttons stay where they are").toEqual(before);
+  });
 });
 
 for (const width of [1440, 390]) {
@@ -495,9 +571,12 @@ function heldFoot(card: Locator): Locator {
 }
 
 async function footGap(page: Page, card: Locator): Promise<number> {
+  const frame = await boxOf(card, "the card");
   const column = await boxOf(scroller(page), "the reading column");
-  return Math.abs(
-    Math.round(column.bottom - (await boxOf(heldFoot(card), "the held foot")).bottom)
+  const foot = await boxOf(heldFoot(card), "the held foot");
+  return Math.max(
+    Math.abs(Math.round(frame.bottom - foot.bottom)),
+    Math.round(column.bottom - foot.top)
   );
 }
 
@@ -505,7 +584,7 @@ async function openType(page: Page, width: number, seeded: Seeded): Promise<Loca
   await page.setViewportSize({ height: 900, width });
   await page.goto(INBOX);
   await selectRow(page, seeded.row);
-  const card = scroller(page).locator(seeded.card).first();
+  const card = inboxPane(page).locator(seeded.card).first();
   await expect(card, "the open card").toBeVisible();
   await expect(heldFoot(card).getByRole("textbox"), "the box in the held foot").toBeVisible();
   return card;
@@ -539,6 +618,7 @@ for (const type of CARD_TYPES) {
           (column) => column.scrollHeight - column.clientHeight
         );
         expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
+        const footTops: number[] = [];
         for (const [where, part] of [
           ["start", 0],
           ["middle", 0.5],
@@ -550,16 +630,22 @@ for (const type of CARD_TYPES) {
               message: `${where}: the foot stands at the column's bottom`,
             })
             .toBeLessThanOrEqual(2);
+          footTops.push((await boxOf(heldFoot(card), "the held foot")).top);
         }
+        expect(
+          footTops.map((top) => Math.round(top - (footTops[0] ?? 0))),
+          "the foot stands at one place at the start, the middle and the end"
+        ).toEqual([0, 0, 0]);
         await expect
           .poll(
             async () => {
               await scrollTo(page, 1);
-              return heldFoot(card).evaluate((foot) => {
-                const above = foot.previousElementSibling;
-                return above === null
+              return card.evaluate((frame) => {
+                const content = frame.querySelector("[data-inbox-pane-content]");
+                const foot = [...frame.querySelectorAll("[data-held-foot]")].at(-1);
+                return content === null || foot === undefined
                   ? Number.NaN
-                  : above.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+                  : content.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
               });
             },
             { message: "at the end the text stands above the foot" }
@@ -590,13 +676,24 @@ for (const type of CARD_TYPES) {
       const read = async () => {
         await twoFrames(page);
         return scroller(page).evaluate((column) => {
-          const box = column.getBoundingClientRect();
-          const at = document.elementFromPoint(box.left + box.width / 2, box.top + 120);
-          if (at === null || at.closest("[data-held-foot]") !== null) return null;
-          return {
-            text: (at.textContent ?? "").trim().slice(0, 120),
-            top: at.getBoundingClientRect().top,
-          };
+          let at = column.querySelector<HTMLElement>("[data-reader-place]");
+          if (at === null) {
+            const line = column.getBoundingClientRect().top + 120;
+            at =
+              [...column.querySelectorAll<HTMLElement>("[data-inbox-pane-content] *")].find(
+                (one) =>
+                  one.childElementCount === 0 &&
+                  (one.textContent ?? "").trim().length >= 20 &&
+                  one.getBoundingClientRect().top >= line
+              ) ?? null;
+            at?.setAttribute("data-reader-place", "");
+          }
+          return at === null
+            ? null
+            : {
+                text: (at.textContent ?? "").trim().slice(0, 120),
+                top: at.getBoundingClientRect().top,
+              };
         });
       };
       const place = await read();

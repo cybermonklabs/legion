@@ -1,19 +1,15 @@
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
-export const PaneHoldsFoot = createContext(false);
+export const HeldFootSlot = createContext<HTMLElement | null>(null);
 
 export function usePaneHoldsFoot(): boolean {
-  return useContext(PaneHoldsFoot);
+  return useContext(HeldFootSlot) !== null;
 }
+
+const NO_HOLD = () => () => {};
+
+export const HoldReadersLine = createContext<() => () => void>(NO_HOLD);
 
 const InHeldFoot = createContext(false);
 
@@ -31,6 +27,8 @@ export function useReplySent(text: string, landedAt: number, held: boolean): boo
 }
 
 export function ReplySent({ className }: { className: string }): ReactNode {
+  const hold = useContext(HoldReadersLine);
+  useLayoutEffect(() => hold(), [hold]);
   return (
     <span className={`min-w-0 flex-1 basis-0 truncate text-sm ${className}`} role="status">
       Reply sent
@@ -39,88 +37,21 @@ export function ReplySent({ className }: { className: string }): ReactNode {
 }
 
 export function HeldFoot({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
-  const foot = useRef<HTMLDivElement>(null);
-  useHeldFoot(foot, held);
-  return (
+  const slot = useContext(HeldFootSlot);
+  if (!held || slot === null) {
+    return (
+      <div>
+        <InHeldFoot value={false}>{children}</InHeldFoot>
+      </div>
+    );
+  }
+  const foot = (
     <div
-      className={
-        held
-          ? "sticky bottom-0 z-10 mt-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-[''] [&_textarea]:max-h-24 touch-floor:[&_textarea]:max-h-[calc(2lh+1rem+2px)]"
-          : undefined
-      }
-      data-held-foot={held ? "" : undefined}
-      ref={foot}
+      className="border-page-hair border-t bg-page-pane px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
+      data-held-foot=""
     >
-      <InHeldFoot value={held}>{children}</InHeldFoot>
+      <InHeldFoot value={true}>{children}</InHeldFoot>
     </div>
   );
-}
-
-function useHeldFoot(foot: RefObject<HTMLElement | null>, held: boolean): void {
-  useLayoutEffect(() => {
-    const node = foot.current;
-    const scroller = node?.closest<HTMLElement>("[data-inbox-pane-scroller]");
-    const content = scroller?.firstElementChild;
-    if (!held || node == null || scroller == null || !(content instanceof HTMLElement)) return;
-    let reach = 0;
-    const fit = () => {
-      const style = getComputedStyle(scroller);
-      const room =
-        scroller.getBoundingClientRect().height -
-        Number.parseFloat(style.paddingTop) -
-        Number.parseFloat(style.paddingBottom) -
-        Number.parseFloat(style.borderTopWidth) -
-        Number.parseFloat(style.borderBottomWidth);
-      const next = Math.max(0, reach + room - content.getBoundingClientRect().height);
-      if (Math.abs(next - reach) >= 0.25) {
-        reach = next;
-        node.style.marginTop = next === 0 ? "" : `calc(0.75rem + ${next}px)`;
-      }
-      scroller.style.scrollPaddingBottom = `${node.offsetHeight}px`;
-    };
-    let place = scroller.scrollTop;
-    let editing = 0;
-    const takePlace = () => {
-      if (editing === 0) place = scroller.scrollTop;
-    };
-    const keepPlace = (event: Event) => {
-      if (event instanceof KeyboardEvent && event.key === "Tab") return;
-      cancelAnimationFrame(editing);
-      editing = requestAnimationFrame(() => {
-        editing = requestAnimationFrame(() => {
-          editing = 0;
-        });
-      });
-      queueMicrotask(() => {
-        if (!theReaderIsScrolling() && scroller.scrollTop !== place) scroller.scrollTop = place;
-      });
-    };
-    const scrolled = () => {
-      if (editing !== 0 && !theReaderIsScrolling() && scroller.scrollTop !== place) {
-        scroller.scrollTop = place;
-        return;
-      }
-      place = scroller.scrollTop;
-    };
-    const edits = ["focusin", "keydown", "beforeinput", "input", "paste", "cut"] as const;
-    for (const type of edits) node.addEventListener(type, keepPlace);
-    window.addEventListener("keydown", takePlace, true);
-    scroller.addEventListener("scroll", scrolled, { passive: true });
-    const releaseReader = watchTheReadersScroll(() => {});
-    fit();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
-    observer?.observe(scroller);
-    observer?.observe(content);
-    observer?.observe(node);
-    return () => {
-      for (const type of edits) node.removeEventListener(type, keepPlace);
-      window.removeEventListener("keydown", takePlace, true);
-      scroller.removeEventListener("scroll", scrolled);
-      releaseReader();
-      cancelAnimationFrame(editing);
-      observer?.disconnect();
-      node.style.marginTop = "";
-      scroller.style.scrollPaddingBottom = "";
-    };
-  }, [foot, held]);
+  return createPortal(foot, slot);
 }

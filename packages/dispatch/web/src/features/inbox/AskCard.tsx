@@ -45,6 +45,7 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import { PANE_CARD_COLUMN, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
@@ -166,7 +167,9 @@ export const AskCard = memo(function AskCard({
   const [article, setArticle] = useState<HTMLElement | null>(null);
   const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
   const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
-  const paneHoldsFoot = usePaneHoldsFoot();
+  const pane = usePaneScroll();
+  const scrolls = pane !== null && head !== undefined && !inBlock;
+  const paneHoldsFoot = usePaneHoldsFoot() || scrolls;
   const keepsAnswer =
     !inBlock && !paneHoldsFoot && article?.closest(PANE_SCROLLER_SELECTOR) != null;
   useEffect(() => {
@@ -380,12 +383,41 @@ export const AskCard = memo(function AskCard({
     </>
   );
 
+  const framedContent = (
+    <>
+      <AskFrameHead
+        ask={{ ...ask, ...currentAsk }}
+        key={displayedAsk.id}
+        head={head}
+        owner={askOwner}
+        reference={reference}
+        snoozeState={snoozeState}
+      />
+      <div
+        className={`px-4 max-md:px-3 ${
+          dense
+            ? "pt-2 pb-3"
+            : variant === "compact"
+              ? "pt-3 pb-3"
+              : "pt-3 pb-4 pointer-coarse:pt-2"
+        }`}
+      >
+        {content}
+      </div>
+    </>
+  );
   return (
     <>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
+        className={
+          inBlock
+            ? "relative mt-3"
+            : scrolls
+              ? `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`
+              : ASK_CARD_FRAME
+        }
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={documentLoading ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
@@ -408,28 +440,10 @@ export const AskCard = memo(function AskCard({
                 )}
             {content}
           </>
+        ) : scrolls && pane !== null ? (
+          <PaneCardColumn pane={pane}>{framedContent}</PaneCardColumn>
         ) : (
-          <>
-            <AskFrameHead
-              ask={{ ...ask, ...currentAsk }}
-              key={displayedAsk.id}
-              head={head}
-              owner={askOwner}
-              reference={reference}
-              snoozeState={snoozeState}
-            />
-            <div
-              className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] has-[[data-held-foot]]:pb-0 ${
-                dense
-                  ? "pt-2 pb-3"
-                  : variant === "compact"
-                    ? "pt-3 pb-3"
-                    : "pt-3 pb-4 pointer-coarse:pt-2"
-              }`}
-            >
-              {content}
-            </div>
-          </>
+          framedContent
         )}
       </article>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}

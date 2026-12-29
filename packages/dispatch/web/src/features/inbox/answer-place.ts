@@ -150,3 +150,143 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
     releaseScroll();
   };
 }
+
+const UNMOVED_POSITIONS: Record<string, true> = { fixed: true, sticky: true };
+
+function lineHolder(content: Element, line: number): Element | null {
+  let found: Element | null = null;
+  let level = [...content.children];
+  while (level.length > 0) {
+    let next: Element | null = null;
+    for (let index = 0; index < level.length && next === null; index += 1) {
+      const child = level[index];
+      if (child.getClientRects().length === 0) {
+        if (getComputedStyle(child).display === "contents") {
+          level.splice(index + 1, 0, ...child.children);
+        }
+      } else if (
+        child.getBoundingClientRect().bottom > line &&
+        UNMOVED_POSITIONS[getComputedStyle(child).position] !== true
+      ) {
+        next = child;
+      }
+    }
+    if (next === null) return found;
+    found = next;
+    level = [...next.children];
+  }
+  return found;
+}
+
+export interface ReadersLine {
+  readonly hold: () => () => void;
+  readonly stop: () => void;
+}
+
+export function keepTheReadersLine(
+  scroller: HTMLElement,
+  content: HTMLElement,
+  foot: HTMLElement
+): ReadersLine {
+  let holds = 0;
+  let writing = foot.contains(document.activeElement);
+  let place: { readonly element: Element; readonly top: number } | undefined;
+  let left: number | undefined;
+  let acting = false;
+  let actingFrame = 0;
+  const held = () => holds > 0 || writing;
+  const anchor = () => {
+    scroller.style.overflowAnchor = held() ? "none" : "";
+  };
+  const take = () => {
+    const port = scrollportTop(scroller);
+    const element = lineHolder(content, port + scrollportHeight(scroller) / 2);
+    place =
+      element === null ? undefined : { element, top: element.getBoundingClientRect().top - port };
+  };
+  const check = () => {
+    if (writing && !foot.contains(document.activeElement)) {
+      writing = false;
+      anchor();
+    }
+    const kept = place;
+    if (!held() || acting || kept === undefined || !content.contains(kept.element)) {
+      take();
+      return;
+    }
+    if (theReaderIsScrolling()) return;
+    const moved = kept.element.getBoundingClientRect().top - scrollportTop(scroller) - kept.top;
+    if (moved === 0) return;
+    moveTheBox(scroller, moved);
+    left = scroller.scrollTop;
+    keeperLeftAt.set(scroller, left);
+  };
+  const scrolled = () => {
+    const ours = left !== undefined && scroller.scrollTop === left;
+    left = undefined;
+    if (!ours) take();
+  };
+  const readerActs = () => {
+    acting = true;
+    cancelAnimationFrame(actingFrame);
+    actingFrame = requestAnimationFrame(() => {
+      acting = false;
+      take();
+    });
+  };
+  const focusIn = () => {
+    writing = true;
+    anchor();
+  };
+  const focusOut = (event: FocusEvent) => {
+    if (event.relatedTarget instanceof Node && foot.contains(event.relatedTarget)) return;
+    writing = false;
+    anchor();
+  };
+  const mutations = new MutationObserver(check);
+  mutations.observe(content, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  const sizes = new ResizeObserver(check);
+  sizes.observe(content);
+  sizes.observe(scroller);
+  scroller.addEventListener("scroll", scrolled, { passive: true });
+  scroller.addEventListener("click", readerActs, true);
+  scroller.addEventListener("keydown", readerActs, true);
+  foot.addEventListener("focusin", focusIn);
+  foot.addEventListener("focusout", focusOut);
+  const releaseScroll = watchTheReadersScroll((itScrolled) => {
+    if (itScrolled) take();
+    else check();
+  });
+  take();
+  anchor();
+  return {
+    hold: () => {
+      holds += 1;
+      anchor();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holds -= 1;
+        anchor();
+      };
+    },
+    stop: () => {
+      mutations.disconnect();
+      sizes.disconnect();
+      scroller.removeEventListener("scroll", scrolled);
+      scroller.removeEventListener("click", readerActs, true);
+      scroller.removeEventListener("keydown", readerActs, true);
+      foot.removeEventListener("focusin", focusIn);
+      foot.removeEventListener("focusout", focusOut);
+      cancelAnimationFrame(actingFrame);
+      releaseScroll();
+      scroller.style.overflowAnchor = "";
+    },
+  };
+}

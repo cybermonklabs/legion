@@ -144,7 +144,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 
 function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame head={null}>
+    <PaneFrame card head={null}>
       <QuestionCard {...flow} />
     </PaneFrame>
   );
@@ -322,7 +322,7 @@ function ApprovalBody({
   const head = columnHead({ ask, onAnswered, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame card content={content} head={null} scroller={scroller}>
       <AskCard
         approvalFoot={
           artifact === undefined && !failed

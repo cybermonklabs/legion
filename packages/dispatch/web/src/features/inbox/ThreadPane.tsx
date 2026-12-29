@@ -13,8 +13,9 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
+import { PANE_CARD_COLUMN, PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
-import { FramedThread, replyAskIssueHead, ThreadBody } from "./ThreadBody";
+import { FramedThread, replyAskIssueHead, ThreadBody, ThreadFrameHead } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
@@ -37,13 +38,31 @@ function ThreadBodyContent({
   textChanged = false,
   thread,
 }: ThreadBodyProps): ReactNode {
+  const pane = usePaneScroll();
   return (
-    <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
-      {body === "ask" ? null : <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
-      {textChanged ? (
-        <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
-      ) : null}
-      <ThreadBody askHead={askHead} openAtFirstUnread quote={quote} thread={thread} />
+    <div
+      className={pane === null ? undefined : PANE_FILL}
+      data-inbox-pane-body={body}
+      data-inbox-pane-fallback={fallback ? "" : undefined}
+    >
+      <ThreadBody
+        askHead={askHead}
+        lead={
+          <>
+            {body === "ask" ? null : (
+              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+            )}
+            {textChanged ? (
+              <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>
+                {CHANGED_TEXT_SENTENCE}
+              </p>
+            ) : null}
+          </>
+        }
+        openAtFirstUnread
+        quote={quote}
+        thread={thread}
+      />
     </div>
   );
 }
@@ -61,11 +80,13 @@ function ThreadPaneCard({
   thread: MyReplyRow;
 }): ReactNode {
   return (
-    <article className={ASK_CARD_FRAME} data-inbox-thread-card={thread.thread_id}>
-      <ThreadPaneHead thread={thread} />
-      <div className="px-4 pt-3 pb-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] has-[[data-held-foot]]:pb-0">
-        <FramedThread value={true}>{children}</FramedThread>
-      </div>
+    <article
+      className={`${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`}
+      data-inbox-thread-card={thread.thread_id}
+    >
+      <FramedThread value={true}>
+        <ThreadFrameHead value={<ThreadPaneHead thread={thread} />}>{children}</ThreadFrameHead>
+      </FramedThread>
     </article>
   );
 }
@@ -75,7 +96,7 @@ function ThreadBodyPane({
   ...pane
 }: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
   return (
-    <PaneFrame head={null} label={frame?.label ?? "Selected thread"}>
+    <PaneFrame after={frame?.after} card head={null} label={frame?.label ?? "Selected thread"}>
       {pane.carded === true ? (
         <ThreadBodyContent {...pane} />
       ) : (
@@ -83,7 +104,6 @@ function ThreadBodyPane({
           <ThreadBodyContent {...pane} />
         </ThreadPaneCard>
       )}
-      {frame?.after}
     </PaneFrame>
   );
 }
@@ -129,6 +149,7 @@ function ThreadDocumentBody({
         )
       }
       around={(document, at) => around(document, at)}
+      aroundScrolls={body === "ask"}
       head={() => null}
       hostedBlockId={hostedBlockId}
       issueKey={issueKey}

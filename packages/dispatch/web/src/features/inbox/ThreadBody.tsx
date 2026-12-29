@@ -88,6 +88,7 @@ import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
@@ -123,6 +124,8 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
 }
 
 export const FramedThread = createContext(false);
+
+export const ThreadFrameHead = createContext<ReactNode>(null);
 
 const ThreadTurnView = memo(function ThreadTurnView({
   first,
@@ -662,6 +665,7 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const pane = usePaneScroll();
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
@@ -672,7 +676,11 @@ function AskThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   return (
-    <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
+    <div
+      className={pane === null ? "mt-2" : `mt-2 ${PANE_FILL}`}
+      data-inbox-thread={thread.thread_id}
+      ref={markNewest}
+    >
       {}
       <AskCard
         approvalState={
@@ -834,6 +842,7 @@ function noReturn(): void {}
 
 export interface ThreadBodyProps {
   askHead?: AskCardHead;
+  lead?: ReactNode;
   openAtFirstUnread?: boolean;
   quote?: boolean;
   thread: MyReplyRow;
@@ -841,6 +850,7 @@ export interface ThreadBodyProps {
 
 export function ThreadBody({
   askHead,
+  lead,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -855,6 +865,8 @@ export function ThreadBody({
   );
   const artifactId = anchor?.artifact_id ?? artifact.data?.id;
   const framed = useContext(FramedThread);
+  const frameHead = useContext(ThreadFrameHead);
+  const pane = usePaneScroll();
   const body = (): ReactNode => {
     if (row.kind === "agent") {
       return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
@@ -888,18 +900,40 @@ export function ThreadBody({
       />
     );
   };
+  const attributes = {
+    "data-inbox-thread-body": thread.kind,
+    "data-testid": `inbox-thread-${thread.kind}`,
+  };
+  if (pane !== null && framed) {
+    return (
+      <div className={PANE_FILL} {...attributes}>
+        <PaneCardColumn pane={pane}>
+          {frameHead}
+          <div className="px-4 pt-3 pb-4 max-md:px-3">
+            {lead}
+            <div className="pt-1">
+              {quote ? <ThreadQuote thread={thread} /> : null}
+              {body()}
+            </div>
+          </div>
+        </PaneCardColumn>
+      </div>
+    );
+  }
   return (
     <div
       className={
-        row.kind === "ask" && askHead !== undefined
-          ? ""
-          : framed
-            ? "pt-1"
-            : `border-t pt-2 ${borderDefault}`
+        pane !== null
+          ? PANE_FILL
+          : row.kind === "ask" && askHead !== undefined
+            ? ""
+            : framed
+              ? "pt-1"
+              : `border-t pt-2 ${borderDefault}`
       }
-      data-inbox-thread-body={thread.kind}
-      data-testid={`inbox-thread-${thread.kind}`}
+      {...attributes}
     >
+      {lead}
       {quote ? <ThreadQuote thread={thread} /> : null}
       {body()}
     </div>

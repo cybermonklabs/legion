@@ -15,10 +15,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { quoteAccentBorder } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { PaneHoldsFoot } from "../ask-body/held-foot";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -30,6 +27,7 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
+import { PANE_FILL, PaneScrollContext, PaneScroller, type SectionBar } from "./pane-scroll";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -38,11 +36,6 @@ export const artifactQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifact(artifactId),
     queryKey: ["artifact", artifactId],
   });
-
-interface SectionBar {
-  height: number;
-  top: number;
-}
 
 function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`);
@@ -111,6 +104,8 @@ export function useSettledOnDocument(artifactId: string): boolean {
 }
 
 export function PaneFrame({
+  after,
+  card = false,
   children,
   content,
   head,
@@ -118,6 +113,8 @@ export function PaneFrame({
   scroller,
   sectionBar,
 }: {
+  after?: ReactNode;
+  card?: boolean;
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
   head: ReactNode;
@@ -125,6 +122,7 @@ export function PaneFrame({
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
+  const pane = { after, content, scroller, sectionBar };
   return (
     <section
       aria-label={label}
@@ -134,35 +132,14 @@ export function PaneFrame({
       {...ARM_ON_PRESS}
     >
       {head}
-      {}
-      <section
-        aria-label="Question body"
-        className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-        data-inbox-pane-scroller=""
-        data-testid="inbox-pane-scroller"
-        ref={scroller}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
-        tabIndex={0}
-      >
-        {}
-        <div className="relative">
-          {sectionBar === undefined ? null : (
-            <div
-              className={`pointer-events-none absolute left-0 border-l-2 ${quoteAccentBorder}`}
-              data-testid="pane-section-bar"
-              style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
-            />
-          )}
-          {}
-          <div
-            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
-            data-inbox-pane-content=""
-            ref={content}
-          >
-            <PaneHoldsFoot value={true}>{children}</PaneHoldsFoot>
-          </div>
-        </div>
-      </section>
+      {card ? (
+        <PaneScrollContext value={pane}>{children}</PaneScrollContext>
+      ) : (
+        <PaneScroller inCard={false} pane={pane}>
+          {children}
+          {after}
+        </PaneScroller>
+      )}
     </section>
   );
 }
@@ -366,6 +343,7 @@ export function DocumentPane({
   after,
   anchoredThread,
   around,
+  aroundScrolls = true,
   artifactId,
   blockId,
   fallback,
@@ -382,6 +360,7 @@ export function DocumentPane({
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
+  aroundScrolls?: boolean;
   artifactId: string;
   blockId: string;
   fallback: ReactNode;
@@ -404,12 +383,13 @@ export function DocumentPane({
     openAt,
   });
   const { artifact, blockFound, failed, user } = document;
+  const fallsBack =
+    failed ||
+    (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
+  const card = fallsBack || aroundScrolls;
 
   const body = (): ReactNode => {
-    if (
-      failed ||
-      (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined))
-    ) {
+    if (fallsBack) {
       return fallback;
     }
     const drawn =
@@ -428,11 +408,19 @@ export function DocumentPane({
         />
       );
     const wrapped = around === undefined ? drawn : around(drawn, document);
-    return paneBody === undefined ? wrapped : <div data-inbox-pane-body={paneBody}>{wrapped}</div>;
+    return paneBody === undefined ? (
+      wrapped
+    ) : (
+      <div className={card ? PANE_FILL : undefined} data-inbox-pane-body={paneBody}>
+        {wrapped}
+      </div>
+    );
   };
 
   return (
     <PaneFrame
+      after={after}
+      card={card}
       content={document.content}
       head={head?.(document) ?? null}
       label={label}
@@ -440,7 +428,6 @@ export function DocumentPane({
       sectionBar={document.sectionBar}
     >
       {body()}
-      {after}
     </PaneFrame>
   );
 }

@@ -12,7 +12,11 @@ export const InboxItemFocusContext = createContext(false);
 
 function focusableAroundCard(form: HTMLElement): HTMLElement | null {
   const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
-  return card.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+  return (
+    card.querySelector<HTMLElement>(`:scope > ${PANE_SCROLLER_SELECTOR}`) ??
+    card.parentElement?.closest<HTMLElement>("[tabindex]") ??
+    null
+  );
 }
 
 export function handOffPlace(form: HTMLElement): HTMLElement | null {
@@ -36,7 +40,11 @@ export function handOffFocus(form: HTMLElement, byReader = false): void {
   const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
   queueMicrotask(() => {
     const stillLost = document.activeElement === lost || focusLost();
-    if (stillLost && place.isConnected && place.querySelector(shown) !== null) {
+    if (
+      stillLost &&
+      place.isConnected &&
+      (place.closest(shown) !== null || place.querySelector(shown) !== null)
+    ) {
       place.focus({ preventScroll: true });
     }
   });

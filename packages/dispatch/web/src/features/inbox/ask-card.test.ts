@@ -48,3 +48,24 @@ test("a key outside every ask card and ask body is the page's", () => {
   focusButtonIn(`${openBody("")}<section>${ANSWER}</section>`);
   expect(outsideAskCard()).toBe(true);
 });
+
+test("a key on the row mark in an ask card's head is the page's, so x and Shift+x reach the list", () => {
+  const box = document.createElement("div");
+  box.innerHTML =
+    '<article data-ask-card="ask-1"><header data-ask-card-head=""><input data-inbox-mark="" type="checkbox"></header>' +
+    `${openBody(ANSWER)}</article>`;
+  document.body.append(box);
+  drawn.push(box);
+  const mark = box.querySelector<HTMLInputElement>("[data-inbox-mark]");
+  mark?.focus();
+  expect(document.activeElement).toBe(mark);
+  expect(outsideAskCard()).toBe(true);
+});
+
+test("a key in the box of a card's held foot, under the card's scroller and outside its ask body, is inside an ask", () => {
+  focusButtonIn(
+    `<article data-ask-card="ask-1"><section data-inbox-pane-scroller="">${openBody("")}</section>` +
+      `<div data-held-foot-slot=""><div data-held-foot="">${ANSWER}</div></div></article>`
+  );
+  expect(outsideAskCard()).toBe(false);
+});

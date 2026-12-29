@@ -1105,7 +1105,7 @@ function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean }
 }
 
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
-test("on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only", async ({
+test("on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head @phone @phone-only", async ({
   browser,
 }) => {
   const project = "SOLODOCS";
@@ -1125,11 +1125,8 @@ test("on a phone an approval of one document draws its chip in the item, which o
     await page.goto(INBOX);
     await selectRow(page, askId);
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const chip = approvalItem(page).locator('button[aria-haspopup="dialog"]');
-    await expect(chip, "at 390 px the item has no approval chip under the question").toBeVisible();
-    await expect(chip, "at 390 px the item's chip does not read Awaiting approval").toHaveText(
-      "Awaiting approval"
-    );
+    const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+    await expect(more, "at 390 px the card head's More is not visible").toBeVisible();
     await expect(
       strip.locator('button[aria-haspopup="dialog"]'),
       "at 390 px the strip holds an approval chip"
@@ -1140,7 +1137,6 @@ test("on a phone an approval of one document draws its chip in the item, which o
     ).toHaveCount(0);
 
     await page.setViewportSize({ height: 664, width: 320 });
-    const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
     await expect(more, "at 320 px the card head's More is not visible").toBeVisible();
     const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
     expect
@@ -1157,10 +1153,13 @@ test("on a phone an approval of one document draws its chip in the item, which o
     expect
       .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
       .toBe(true);
-    await chip.click();
+    await more.click();
+    const reviewsItem = readingView(page).getByRole("menuitem", { name: "Reviews" });
+    await expect(reviewsItem, "More does not list Reviews").toBeVisible();
+    await reviewsItem.click();
     await expect(
       page.getByRole("dialog", { name: "Reviews" }),
-      "the item's approval chip does not open the Reviews dialog"
+      "More's Reviews does not open the Reviews dialog"
     ).toBeVisible();
   } finally {
     await alice.close();
