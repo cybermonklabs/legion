@@ -9,7 +9,7 @@ import type {
   HostRecord,
   RowReference,
 } from "./records";
-import { REPEAT_CASES } from "./repeat-cases";
+import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -429,11 +429,13 @@ export function requireRealRecordsConformance(
 
 export type RepeatLineHarness = {
   readonly binding: Binding;
+  /** Writes what a host leaves behind when it is killed after the line of `identity` and before its record. */
   leave(identity: HandledIdentity, card: string, at: number): Promise<void>;
   open(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
 };
 export type RepeatLineFactory = {
   readonly name: string;
+  /** `typed` is a person's message whose line holds their words and no card. */
   readonly line: "card" | "typed";
   create(): Promise<RepeatLineHarness>;
 };
@@ -444,9 +446,10 @@ function printedCard(identity: HandledIdentity): string {
   const head = `envoy:\n  id: ${identity.eventId}\n  from: ${identity.sender ?? identity.source}`;
   return identity.source === "dispatch"
     ? `${head}\n  dispatch:\n    type: issue.updated`
-    : `${head}\n  summary: ${identity.words ?? "an event"}`;
+    : `${head}\n  summary: ${identity.source === "agent" ? HELD_SUMMARY : "an event"}`;
 }
 
+/** What the line of a message alone says of its second copy, after a kill between the line and its record. */
 export function repeatLineConformance(factory: RepeatLineFactory): void {
   const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => {
     const { person } = identity;
@@ -471,6 +474,23 @@ export function repeatLineConformance(factory: RepeatLineFactory): void {
     }
   };
   const passedOver = { kind: "passed-over", shown: false, reason: "new to the agent" } as const;
+  const shows = async (
+    records: ConfirmedHostRecords,
+    binding: Binding,
+    identity: HandledIdentity,
+    now: number
+  ): Promise<boolean> => {
+    let effects = 0;
+    await createDeliveryCoordinator({ records, now: () => now }).deliver({
+      binding,
+      identity,
+      effect: () => {
+        effects += 1;
+        return { admitted: Promise.resolve(), effect: Promise.resolve(passedOver) };
+      },
+    }).effect;
+    return effects > 0;
+  };
   describe(`a line without its record: ${factory.name}`, () => {
     for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
       if (factory.line === "typed" && held.person === undefined) continue;
@@ -479,17 +499,8 @@ export function repeatLineConformance(factory: RepeatLineFactory): void {
         const { binding } = harness;
         const line = addressed(held, binding);
         await leave(harness, line, Date.now() - hours * HOUR);
-        let effects = 0;
-        const coordinator = createDeliveryCoordinator({ records: await harness.open() });
-        await coordinator.deliver({
-          binding,
-          identity: addressed(next, binding),
-          effect: () => {
-            effects += 1;
-            return { admitted: Promise.resolve(), effect: Promise.resolve(passedOver) };
-          },
-        }).effect;
-        expect(effects).toBe(repeats ? 0 : 1);
+        const records = await harness.open();
+        expect(await shows(records, binding, addressed(next, binding), Date.now())).toBe(!repeats);
       });
     }
 
@@ -514,6 +525,39 @@ export function repeatLineConformance(factory: RepeatLineFactory): void {
       const retry = addressed(retried.next, binding);
       expect(decideDelivery(view, retry, undefined, at + 71 * HOUR).kind).toBe("handled");
       expect(decideDelivery(view, retry, undefined, at + 73 * HOUR).kind).toBe("unseen");
+    });
+
+    test("a line answers for its own message for good, also once a Retry is recorded on it", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [retried] = REPEAT_CASES.filter(({ next }) => next.person?.attempt === 2);
+      const person = retried?.next.person;
+      if (retried === undefined || person === undefined) throw new Error("no case holds a Retry");
+      const attempt = (number: number): HandledIdentity =>
+        addressed(
+          { ...retried.next, eventId: `sent-${number}`, person: { ...person, attempt: number } },
+          binding
+        );
+      const at = Date.now() - 48 * HOUR;
+      await leave(harness, addressed(retried.held, binding), at);
+      const records = await harness.open();
+      expect(await shows(records, binding, attempt(2), at + 71 * HOUR)).toBe(false);
+      expect(await shows(records, binding, attempt(1), at + 73 * HOUR)).toBe(false);
+      expect(await shows(records, binding, attempt(3), at + 73 * HOUR)).toBe(true);
+    });
+
+    test("older words that come after the line of newer ones, and before its record, show once at most", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [post] = REPEAT_CASES.flatMap(({ held }) => (held.person === undefined ? [] : [held]));
+      if (post?.person === undefined) throw new Error("no case holds a person's post");
+      const newer = { ...post, person: { ...post.person, edited_at: "2026-12-27T12:01:00Z" } };
+      const older = addressed({ ...post, eventId: "older-words" }, binding);
+      const at = Date.now() - HOUR;
+      await leave(harness, addressed(newer, binding), at);
+      const records = await harness.open();
+      await shows(records, binding, older, at + 1);
+      expect(await shows(records, binding, older, at + 2)).toBe(false);
     });
   });
 }

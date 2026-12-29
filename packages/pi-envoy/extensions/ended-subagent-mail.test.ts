@@ -13,7 +13,6 @@ import {
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
-import { CONSUMER_STATE_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -34,6 +33,7 @@ import {
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
+import { positionsIn } from "../test/stored-records";
 
 useExtensionHarness();
 useListenerRetryDelay(0);
@@ -302,7 +302,7 @@ async function startParent(
       },
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (state.refusesPlaces && customType === CONSUMER_STATE_ENTRY) {
+      if (state.refusesPlaces && positionsIn([{ type: "custom", customType, data }]).length > 0) {
         throw new Error("the session file takes no entry");
       }
       fixture.pi.appendEntry(customType, data);
