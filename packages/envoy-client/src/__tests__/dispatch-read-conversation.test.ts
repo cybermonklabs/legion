@@ -226,6 +226,8 @@ test("dispatch read --view conversation prints every page as one outline of the 
   expect(run.sent).toEqual(["first", "page-2"]);
   expect(run.output).toContain("Conversation tree of DSP-1: 8 nodes, read in 2 pages.");
   expect(run.output).toContain(OUTLINE.join("\n"));
+  expect(run.output).toContain("accept it in the issue's Conversation tab");
+  expect(run.output).not.toContain("Tree tab");
 });
 
 test("dispatch read --view conversation reads the first page again when the tree changed under its cursor", async () => {
