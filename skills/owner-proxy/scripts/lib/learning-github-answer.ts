@@ -1,0 +1,209 @@
+import { isDeepStrictEqual } from "node:util";
+import { effectiveMode, type ProxyConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { asObject } from "./json.ts";
+import { stopIsCurrent } from "./judge-work.ts";
+import { deploymentAnswerLink, observeDeploymentLearning } from "./learning-deployment.ts";
+import { github } from "./learning-github-api.ts";
+import { hasProxyDisclosure } from "./learning-github-origin.ts";
+import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
+import { decisionAction } from "./learning-types.ts";
+import type { Ledger } from "./ledger.ts";
+
+export { coverHadStopped } from "./learning-times.ts";
+
+export interface GitHubOwnerDecision {
+  kind: "code_owner_reviews" | "deployments";
+  item: string;
+  project: string;
+  revision: NonNullable<ProxyEntry["revision"]>;
+  login: string;
+  action: string;
+  link: string;
+  at: string;
+  body: string;
+  proxyAct: boolean;
+  interval?: DecisionInterval;
+  sourceEntry?: string;
+  auditReceipt?: string;
+  coverCutoffAt?: string;
+}
+
+function actionFor(kind: GitHubOwnerDecision["kind"], action: string): string {
+  const normalized = decisionAction(action);
+  return kind === "deployments" && normalized === "reject" ? "rejected" : normalized;
+}
+
+export async function recordGitHubLearning(
+  config: ProxyConfig,
+  ledger: Ledger,
+  decision: GitHubOwnerDecision
+) {
+  if (decision.proxyAct || decision.login.toLowerCase() !== config.owner.github.toLowerCase())
+    return;
+  if (
+    (decision.kind !== "deployments" ||
+      decision.link !== deploymentAnswerLink(decision.item, decision.revision)) &&
+    !decision.link.startsWith(`${decision.item}#`) &&
+    !decision.link.startsWith(`${decision.item}/`) &&
+    decision.link !== decision.item
+  )
+    return;
+  const records = await ledger.readDays();
+  const mode = effectiveMode(config, records, decision.kind, decision.project);
+  if (mode === "off" || stopIsCurrent(records)) return;
+  const eventAt = Date.parse(decision.at);
+  if (
+    !Number.isFinite(eventAt) ||
+    records.some(
+      (entry) =>
+        (entry.type === "owner_answer" && entry.link === decision.link) ||
+        (entry.type === "principle_update" &&
+          entry.destination === "github" &&
+          typeof entry.link === "string" &&
+          entry.link.toLowerCase() === decision.item.toLowerCase())
+    )
+  )
+    return;
+  if (!coverHadStopped(records, decision)) return;
+  const sameItem = records.filter(
+    (entry) =>
+      entry.kind === decision.kind &&
+      entry.item === decision.item &&
+      isDeepStrictEqual(entry.revision, decision.revision)
+  );
+  const upper = decision.interval?.upper;
+  if (
+    upper !== undefined &&
+    sameItem.some(
+      (entry) =>
+        ["verdict", "sending", "sent", "confirmed", "unknown"].includes(entry.type) &&
+        Date.parse(entry.at) > eventAt &&
+        Date.parse(entry.at) <= Date.parse(upper)
+    )
+  )
+    return;
+  const earlier = sameItem.filter((entry) => Date.parse(entry.at) <= eventAt);
+  const verdict = earlier.findLast((entry) => entry.type === "verdict");
+  const confirmed = earlier.findLast((entry) => entry.type === "confirmed");
+  const proposal =
+    typeof verdict?.action === "string" ? actionFor(decision.kind, verdict.action) : undefined;
+  const action = actionFor(decision.kind, decision.action);
+  const priorLink = confirmed?.link ?? confirmed?.act_link;
+  if (
+    priorLink === decision.link ||
+    (confirmed && typeof priorLink !== "string") ||
+    ((verdict?.sample === true || confirmed) && (!proposal || proposal === action))
+  )
+    return;
+  const trigger =
+    verdict?.sample === true ? "sampled_disagreement" : confirmed ? "correction" : "direct";
+  const session =
+    process.env.OMP_SESSION_ID ??
+    process.env.ENVOY_SESSION_ID ??
+    process.env.CLAUDE_CODE_SESSION_ID;
+  if (!session) throw new Error("GitHub owner attribution needs an observing agent session");
+  return ledger.append(
+    newEntry({
+      type: "owner_answer",
+      kind: decision.kind,
+      item: decision.item,
+      mode,
+      state: "final",
+      project: decision.project,
+      revision: decision.revision,
+      actor: `person:${config.owner.email.toLowerCase()}`,
+      session,
+      source: "github",
+      answered_at: decision.interval ? undefined : new Date(eventAt).toISOString(),
+      observed_at: decision.interval?.upper,
+      decision_interval: decision.interval,
+      source_entry: decision.sourceEntry,
+      audit_receipt: decision.auditReceipt,
+      cover_cutoff_at: decision.coverCutoffAt,
+      link: decision.link,
+      answer: decision.body.trim() || decision.action,
+      trigger,
+      corrects: confirmed?.id ?? (trigger === "sampled_disagreement" ? verdict?.id : undefined),
+    })
+  );
+}
+
+export async function observeGitHubLearning(
+  config: ProxyConfig,
+  ledger: Ledger,
+  records: ProxyEntry[],
+  onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
+) {
+  await observeDeploymentLearning(config, ledger, records, recordGitHubLearning);
+  const found = records.filter(
+    (entry) => entry.type === "decision_observed" && entry.kind === "code_owner_reviews"
+  );
+  if (!found.length) return;
+  for (const entry of found) {
+    const decision = asObject(entry.decision);
+    const receipt = decision?.receipt;
+    const at = decision?.at;
+    const head = entry.revision;
+    if (
+      !entry.project ||
+      !entry.item ||
+      typeof receipt !== "string" ||
+      typeof at !== "string" ||
+      typeof head !== "string"
+    )
+      continue;
+    if (
+      records.some(
+        (row) =>
+          row.link === receipt &&
+          (row.type === "owner_answer" ||
+            (row.type === "confirmed" &&
+              row.kind === "code_owner_reviews" &&
+              row.item === entry.item &&
+              row.revision === head))
+      ) ||
+      effectiveMode(config, records, "code_owner_reviews", entry.project) === "off" ||
+      !coverHadStopped(records, { kind: "code_owner_reviews", project: entry.project, at })
+    )
+      continue;
+    const match =
+      /^https:\/\/github\.com\/([a-z\d_.-]+\/[a-z\d_.-]+)\/pull\/([1-9]\d*)#pullrequestreview-([1-9]\d*)$/i.exec(
+        receipt
+      );
+    if (!match || receipt.split("#")[0] !== entry.item) continue;
+    let review: Record<string, unknown> | null;
+    try {
+      review = asObject(await github(`repos/${match[1]}/pulls/${match[2]}/reviews/${match[3]}`));
+    } catch (error) {
+      if (!onReviewError) throw error;
+      await onReviewError(entry, error);
+      continue;
+    }
+    const login = asObject(review?.user)?.login;
+    const action = review?.state;
+    const body = typeof review?.body === "string" ? review.body : "";
+    if (
+      review?.html_url !== receipt ||
+      review.commit_id !== head ||
+      typeof review.submitted_at !== "string" ||
+      Date.parse(review.submitted_at) !== Date.parse(at) ||
+      typeof login !== "string" ||
+      (action !== "APPROVED" && action !== "CHANGES_REQUESTED")
+    )
+      continue;
+    const answer = await recordGitHubLearning(config, ledger, {
+      kind: "code_owner_reviews",
+      item: entry.item,
+      project: entry.project,
+      revision: head,
+      login,
+      action,
+      link: receipt,
+      at,
+      body,
+      proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
+    });
+    if (answer) records.push(answer);
+  }
+}

@@ -1,8 +1,12 @@
+import { learningReviewAskId } from "./learning-review-ref.ts";
 import type { WakeEntry, WakeState } from "./wake-state.ts";
 
 export function administrativeAskFilter(records: readonly WakeEntry[]) {
   const ids = new Set<string>();
-  for (const { type, state, ask_id } of records) {
+  for (const entry of records) {
+    const reviewId = learningReviewAskId(entry);
+    if (reviewId) ids.add(reviewId);
+    const { type, state, ask_id } = entry;
     if (typeof ask_id !== "string") continue;
     if (
       type === "mode_hold_ask" ||

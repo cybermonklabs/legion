@@ -1,0 +1,54 @@
+import { type ProxyEntry, registerEntryType, utcTime } from "./entry.ts";
+import { decisionInterval } from "./learning-times.ts";
+
+function hasText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function fields(entry: ProxyEntry, names: string[]) {
+  for (const name of names) {
+    if (!hasText(entry[name])) throw new Error(`${entry.type} needs ${name}`);
+  }
+}
+
+registerEntryType("owner_answer", (entry) => {
+  if (entry.trigger === undefined) return;
+  fields(entry, ["answer", "link", "source", "trigger", "project"]);
+  if (entry.decision_interval === undefined) {
+    utcTime(entry.answered_at, "answered_at");
+  } else if (
+    entry.kind !== "deployments" ||
+    entry.answered_at !== undefined ||
+    decisionInterval(entry.decision_interval)?.upper !== utcTime(entry.observed_at, "observed_at")
+  ) {
+    throw new Error("A bounded owner answer needs a deployment interval and its observation time");
+  }
+});
+registerEntryType("principle_line", (entry) => {
+  fields(entry, ["line"]);
+  if (entry.destination !== undefined || entry.answer_id !== undefined) {
+    fields(entry, ["answer_id", "answer_link", "destination"]);
+  }
+  if (/[\r\n]/.test(String(entry.line))) throw new Error("A learned principle needs one line");
+});
+registerEntryType("principle_retired", (entry) => {
+  if (entry.principle_id === undefined && hasText(entry.line_id)) return;
+  fields(entry, ["principle_id", "reason"]);
+});
+registerEntryType("principle_update", (entry) => {
+  fields(entry, ["principle_id", "destination", "link"]);
+});
+registerEntryType("learning_skipped", (entry) => {
+  fields(entry, ["answer_id", "reason"]);
+});
+registerEntryType("principle_target", (entry) => {
+  fields(entry, ["principle_id", "publication_id"]);
+  if (!entry.target || typeof entry.target !== "object" || Array.isArray(entry.target)) {
+    throw new Error("A principle target needs a publication destination");
+  }
+});
+registerEntryType("learning_attribution", (entry) => {
+  fields(entry, ["source_entry", "reason", "link", "project"]);
+  if (!decisionInterval(entry.decision_interval))
+    throw new Error("Learning attribution needs both decision bounds");
+});

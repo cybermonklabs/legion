@@ -71,7 +71,9 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);
   }
-  const remainsWithOwner = administrativeAskFilter(state.records);
+  const administrative = administrativeAskFilter(state.records);
+  const remainsWithOwner = (kind: string, item: string) =>
+    administrative(kind, item) || state.ownerHolds.some((holds) => holds(kind, item));
   await applyOwnerHolds(state, remainsWithOwner);
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
   const work = await listWork(state, eligibleOverdue, remainsWithOwner);

@@ -9,6 +9,8 @@ import {
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
+/*! Load learning payload validators for fresh readers that import the ledger directly. */
+import "./learning-entries.ts";
 
 export type { DispatchLedgerDeps };
 

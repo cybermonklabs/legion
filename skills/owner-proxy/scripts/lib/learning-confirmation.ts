@@ -1,0 +1,67 @@
+import { isDeepStrictEqual } from "node:util";
+import { asObject } from "./json.ts";
+
+function eventNumber(row: Record<string, unknown>) {
+  const id = row.source_event_id;
+  if (
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0 &&
+    row.source_id_kind === "event" &&
+    row.source_id === String(id)
+  ) {
+    return id;
+  }
+}
+
+export function dispatchActTime(row: Record<string, unknown>, recordedAt: string) {
+  if (
+    row.type === "confirmed" &&
+    eventNumber(row) !== undefined &&
+    typeof row.acted_at === "string"
+  ) {
+    return Date.parse(row.acted_at);
+  }
+  return Date.parse(recordedAt);
+}
+
+export function matchesConfirmedDispatchAnswer(
+  confirmed: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  correctionEvent: number
+): boolean {
+  const native = asObject(asObject(confirmed.read_back)?.answer);
+  const priorAct = asObject(previous.act);
+  if (native) {
+    const originalAct = asObject(native.act);
+    const sourceEvent = eventNumber(confirmed);
+    if (
+      sourceEvent === undefined ||
+      sourceEvent >= correctionEvent ||
+      typeof confirmed.judge_session !== "string" ||
+      typeof confirmed.token_id !== "string" ||
+      !confirmed.token_id ||
+      !confirmed.judge_session ||
+      originalAct?.session !== confirmed.judge_session ||
+      originalAct.token_id !== confirmed.token_id ||
+      priorAct?.session !== confirmed.judge_session ||
+      priorAct.token_id !== confirmed.token_id ||
+      native.at !== confirmed.acted_at ||
+      previous.at !== native.at ||
+      previous.user !== native.user
+    )
+      return false;
+    if (native.id && previous.id) return native.id === previous.id;
+    return previous.text === native.text && isDeepStrictEqual(previous.selected, native.selected);
+  }
+  const legacy = asObject(asObject(confirmed.receipt)?.answer) ?? asObject(confirmed.answer);
+  if (typeof legacy?.id === "string" && typeof previous.id === "string") {
+    return legacy.id === previous.id;
+  }
+  return (
+    typeof confirmed.judge_session === "string" &&
+    confirmed.judge_session.length > 0 &&
+    priorAct?.session_proven === true &&
+    priorAct.session === confirmed.judge_session
+  );
+}

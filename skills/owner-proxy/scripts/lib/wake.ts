@@ -153,7 +153,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     beforeWork:
       active && wakeHooks.some(({ beforeWork }) => beforeWork)
         ? async (state) => {
-            for (const hook of wakeHooks) await hook.beforeWork?.(active);
+            for (const hook of wakeHooks) await hook.beforeWork?.(active, state);
             records = await ledger.readDays();
             state.refresh(records);
           }
