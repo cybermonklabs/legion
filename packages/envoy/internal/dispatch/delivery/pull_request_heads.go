@@ -440,10 +440,13 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return headWritten{}, nil
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return headWritten{}, markHeadNotStored(err)
+	locks := &store.LockBatch{}
+	store.QueueLockDeliveryEvidence(locks)
+	store.QueueLockWait(locks, "lock the pull request head", pullRequestHeadWriteLocks, head.Repo, head.Number)
+	if err := store.SendBatch(ctx, tx, locks); err != nil {
+		return headWritten{}, markHeadNotStored(fmt.Errorf("lock the delivery evidence and head of %s#%d: %w", head.Repo, head.Number, err))
 	}
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
+	written, err := upsertPullRequestHeadLocked(ctx, tx, broker, head)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -467,12 +470,16 @@ type headWritten struct {
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
-	seedsBranch := head.seedsBranch()
-	records := broker != nil && head.AttributionComplete && head.keep == nil
-	readIssue, readSource := head.IssueKey, head.AttributionSource
 	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
+	return upsertPullRequestHeadLocked(ctx, tx, broker, head)
+}
+
+func upsertPullRequestHeadLocked(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	seedsBranch := head.seedsBranch()
+	records := broker != nil && head.AttributionComplete && head.keep == nil
+	readIssue, readSource := head.IssueKey, head.AttributionSource
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -556,7 +563,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -714,7 +721,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -736,7 +743,7 @@ func writeHeadAttributionAndLinkRead(
 		if keys := head.commitKeys; keys != nil {
 			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
 		}
-		if head.keep == nil {
+		if upsert && head.keep == nil {
 			batch.Queue("", storeReadInputs, head.Repo, head.Number, head.readInputs)
 		}
 		if recordMove {
