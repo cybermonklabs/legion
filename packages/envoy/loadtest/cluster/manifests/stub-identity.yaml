@@ -2,7 +2,10 @@
 # which cluster.sh up starts in the runner pod on every run, with the run's client secret and the
 # answer time up recorded (a sample of production's sign-ins, or the fallback), since production's
 # people sign in with Google, whom no copy may call. Dispatch pods and the runner resolve
-# accounts.google.com to this Service, so both use the configured issuer without changing it.
+# accounts.google.com to this Service, so both use the configured issuer without changing it. The
+# pods resolve iamcredentials.googleapis.com to it too, where the copy's merge bot mints the identity
+# token of its session at the secrets broker, with the access token of the metadata server that the
+# stand-in serves at 8447 (GCE_METADATA_HOST).
 apiVersion: v1
 kind: Service
 metadata:
@@ -23,3 +26,6 @@ spec:
     - name: stand-in
       port: 8445
       targetPort: 8445
+    - name: metadata
+      port: 8447
+      targetPort: 8447

@@ -2,8 +2,10 @@
 # DISPATCH_AGENT_SECRETS_URL, http://stub-broker.<namespace>.svc:8781): loadgen stub-broker, which
 # cluster.sh up starts in the runner pod on every run, before any Dispatch pod, with the run's
 # throwaway token and the answer time up recorded (a sample of production's request lines of the
-# routes that call the broker, or the fallback). cluster.sh fills every placeholder from validated
-# values.
+# routes that call the broker, or the fallback). The same routes are served over https at 8448
+# (DISPATCH_BROKER_URL), where the merge bot opens its session, and its airlock proxy at 8781
+# (DISPATCH_BROKER_PROXY_URL) carries the bot's reads to the GitHub fake alone. cluster.sh fills
+# every placeholder from validated values.
 apiVersion: v1
 kind: Service
 metadata:
@@ -21,3 +23,6 @@ spec:
     - name: http
       port: 8781
       targetPort: 8781
+    - name: https
+      port: 8448
+      targetPort: 8448

@@ -24,9 +24,6 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":   "the copy's callers reach it at its Service alone, framed by no page",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":    "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":     "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_BROKER_URL":                   "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
-	"DISPATCH_BROKER_PROXY_URL":             "production's secrets broker, which no copy may reach",
-	"DISPATCH_BROKER_CA_FILE":               "production's secrets broker, which no copy may reach",
 	"DISPATCH_AZURE_TENANT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_CLIENT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
@@ -74,7 +71,7 @@ var copyCommandBarSettings = []struct{ name, value, why string }{
 	{"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT", "grok-4.7", "the deployment production answers with, which every call names and the pacer keys the deployment by"},
 	{"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE", "/var/run/secrets/stub-chat/token", "the stand-in's: the run's throwaway token, mounted from the run's Secret, which the stand-in takes as the x-api-key"},
 	{"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", "1000000", "the quota of the deployment production answers with, which its answerer took as its ceiling, so the pacer is no kinder than production's"},
-	{"SSL_CERT_DIR", "/var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store", "the stand-ins' certificates, each its own root: stub-chat's, mounted from ConfigMap stub-chat-cert, the sign-in's, from ConfigMap stub-identity-cert, and the file store's, from ConfigMap stub-file-store-cert"},
+	{"SSL_CERT_DIR", "/var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store:/var/run/stub-broker", "the stand-ins' certificates, each its own root: stub-chat's, mounted from ConfigMap stub-chat-cert, the sign-in's, from ConfigMap stub-identity-cert, the file store's, from ConfigMap stub-file-store-cert, and the secrets broker's, from ConfigMap stub-broker-cert"},
 }
 
 var (
@@ -141,6 +138,7 @@ var copyStandInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_LEGION_STATE_TOKEN_URLS", "__LEGION_STATE_TOKEN_URLS__", "each such project's bearer bound to the stand-in's URL alone, which cluster.sh renders from the sample's projects (and leaves out with no sample); a project's setting that names production's daemon then fails before any request"},
 	{"GOOGLE_CLOUD_UNIVERSE_DOMAIN", "__NAMESPACE__.svc.cluster.local", "the universe the store's Cloud Storage client is of, so its endpoint https://storage.<universe>/ is the Service storage in front of loadgen stub-file-store"},
 	{"GOOGLE_APPLICATION_CREDENTIALS", "/var/run/secrets/stub-file-store/account.json", "the run's throwaway service account of that universe, from Secret stub-file-store-account, with which the client signs its own token and calls no token endpoint"},
+	{"GCE_METADATA_HOST", "stub-identity.__NAMESPACE__.svc:8447", "loadgen stub-identity's metadata server, whose access token the merge bot's identity token at IAM Credentials is minted with, since the copy's pods run as no Google account"},
 }
 
 var manifestFlowValue = regexp.MustCompile(`(?m)^\s+- \{name: ([A-Z][A-Z0-9_]*), value: "([^"]*)"\}$`)
@@ -172,7 +170,10 @@ func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
 			}
 		}
 	}
-	for manifest, port := range map[string]string{"stub-file-store.yaml": "\n      port: 443\n      targetPort: 8446\n", "stub-legion.yaml": "\n      port: 8782\n      targetPort: 8782\n"} {
+	for manifest, port := range map[string]string{
+		"stub-file-store.yaml": "\n      port: 443\n      targetPort: 8446\n", "stub-legion.yaml": "\n      port: 8782\n      targetPort: 8782\n",
+		"stub-identity.yaml": "\n      port: 8447\n      targetPort: 8447\n", "stub-broker.yaml": "\n      port: 8448\n      targetPort: 8448\n",
+	} {
 		service, err := os.ReadFile(filepath.Join("cluster", "manifests", manifest))
 		if err != nil {
 			t.Fatal(err)
@@ -193,16 +194,24 @@ func envNames(body string) map[string]bool {
 	return names
 }
 
-const copyUpShape = "up"
+const (
+	copyUpShape     = "up"
+	copyFakeShape   = "--github-fake"
+	copyBotOffShape = "--merge-bot-mode off"
+)
+
+const copyFakeState = `.github_fake = {latency: "sample", image: $image, client_id: "Iv1.0123456789abcdef", cancel_client_id: "Iv1.fedcba9876543210", repos: "cybermonklabs/legion,theorem-labs/agent-infra",
+	merge_bot_mode: "stage", staging_run: {latency: "10m", why: "a test"},
+	merge_window: {repos: "cybermonklabs/legion,theorem-labs/agent-infra", bot_modes: "cybermonklabs/legion=stage", bot_group_sizes: "cybermonklabs/legion=8"},
+	merge_group_cancels: "cybermonklabs/legion/ci.yaml"}
+	| .secrets.github_app_pem_b64 = $pem | .secrets.cancel_app_pem_b64 = $pem | .secrets.github_webhook_secret = $hex
+	| .stub_merge_window = {answer_time: "fallback", latency: "1s", why: "a test"}`
 
 var copyRunShapes = []struct{ name, change string }{
 	{copyUpShape, "."},
 	{"--database cloudsql", `.database = "cloudsql" | .cloudsql = {host: "10.20.0.5", port: "5432", login_secret: "dispatch-db-login", instance: "dispatch-copy"}`},
-	{"--github-fake", `.github_fake = {latency: "sample", image: $image, client_id: "Iv1.0123456789abcdef", cancel_client_id: "Iv1.fedcba9876543210", repos: "cybermonklabs/legion,theorem-labs/agent-infra",
-		merge_window: {repos: "cybermonklabs/legion,theorem-labs/agent-infra", bot_modes: "cybermonklabs/legion=off", bot_group_sizes: "cybermonklabs/legion=8"},
-		merge_group_cancels: "cybermonklabs/legion/ci.yaml"}
-		| .secrets.github_app_pem_b64 = $pem | .secrets.cancel_app_pem_b64 = $pem | .secrets.github_webhook_secret = $hex
-		| .stub_merge_window = {answer_time: "fallback", latency: "1s", why: "a test"}`},
+	{copyFakeShape, copyFakeState},
+	{copyBotOffShape, copyFakeState + ` | .github_fake.merge_bot_mode = "off" | .github_fake.merge_window.bot_modes = "cybermonklabs/legion=off"`},
 	{"replay-mix", `.stub_embed = {answer_time: "fallback", latency: "300ms", why: "a test"} | .secrets.stub_embed_key = $hex
 		| .stub_embed_host = "stub-embed.\(.namespace).svc" | .stub_embed_deployment = "embed-v-4-0" | .stub_embed_ip = "10.96.0.79"`},
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
@@ -298,11 +307,14 @@ type copyConditional struct {
 
 const (
 	whenFake  = "the copy's GitHub is the fake, which runs only under --github-fake: with its throwaway App and production's merge window for production's repositories the fake serves, read once it serves them (cluster.sh github_fake_start); without it the copy has no GitHub App and calls no GitHub"
+	whenStage = "the merge bot opens its session at the secrets broker only in stage (cmd/dispatch's openMergeBotWriter), production's mode and the default of --github-fake: with no fake, or under --merge-bot-mode off, nothing of the copy's Dispatch takes a token there"
 	whenEmbed = "every replay-mix starts the stub embedder from its own start and rolls Dispatch to it (cluster.sh stub_embed_start), so the window and the pre-window phase embed in production's form; up, seed and copy run with no embedder, so meaning search there reads keywords alone"
 )
 
+var whenFakeShapes = []string{copyFakeShape, copyBotOffShape}
+
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
+	"DATABASE_URL": {[]string{copyUpShape, copyFakeShape, copyBotOffShape, "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
@@ -310,19 +322,23 @@ var copyConditionalSettings = map[string]copyConditional{
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
 	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
 		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
-	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_VERDICT_APP_ID":          {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_GITHUB_API_BASE":         {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_MERGE_WINDOW_REPOS":      {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_MERGE_WINDOW_WORKER_URL": {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_MERGE_BOT_MODES":         {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_MERGE_BOT_GROUP_SIZES":   {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_MERGE_GROUP_CANCELS":     {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_CANCEL_APP_CLIENT_ID":    {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_CANCEL_APP_ID":           {[]string{"--github-fake"}, whenFake},
-	"DISPATCH_CANCEL_APP_PEM_B64":      {[]string{"--github-fake"}, whenFake},
+	"DISPATCH_APP_CLIENT_ID":           {whenFakeShapes, whenFake},
+	"DISPATCH_APP_ID":                  {whenFakeShapes, whenFake},
+	"DISPATCH_APP_PEM_B64":             {whenFakeShapes, whenFake},
+	"DISPATCH_VERDICT_APP_ID":          {whenFakeShapes, whenFake},
+	"DISPATCH_GITHUB_API_BASE":         {whenFakeShapes, whenFake},
+	"DISPATCH_MERGE_WINDOW_REPOS":      {whenFakeShapes, whenFake},
+	"DISPATCH_MERGE_WINDOW_WORKER_URL": {whenFakeShapes, whenFake},
+	"DISPATCH_MERGE_BOT_MODES":         {whenFakeShapes, whenFake},
+	"DISPATCH_MERGE_BOT_GROUP_SIZES":   {whenFakeShapes, whenFake},
+	"DISPATCH_MERGE_GROUP_CANCELS":     {whenFakeShapes, whenFake},
+	"DISPATCH_CANCEL_APP_CLIENT_ID":    {whenFakeShapes, whenFake},
+	"DISPATCH_CANCEL_APP_ID":           {whenFakeShapes, whenFake},
+	"DISPATCH_CANCEL_APP_PEM_B64":      {whenFakeShapes, whenFake},
+	"DISPATCH_BROKER_URL":              {[]string{copyFakeShape}, whenStage},
+	"DISPATCH_BROKER_PROXY_URL":        {[]string{copyFakeShape}, whenStage},
+	"DISPATCH_BROKER_CA_FILE":          {[]string{copyFakeShape}, whenStage},
+	"GCE_METADATA_HOST":                {[]string{copyFakeShape}, whenStage},
 	"DISPATCH_LEGION_STATE_TOKEN_URLS": {[]string{"--legion-sample"},
 		"only a run given --legion-sample has Legion bearers to bind, one for each project of the sample (cluster.sh leaves the line out with no sample); replay-mix refuses a run without one"},
 	"DISPATCH_EMBEDDER":                      {[]string{"replay-mix"}, whenEmbed},
@@ -330,15 +346,15 @@ var copyConditionalSettings = map[string]copyConditional{
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT":        {[]string{"replay-mix"}, whenEmbed},
 	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": {[]string{"replay-mix"}, whenEmbed},
 	"DISPATCH_AZURE_EMBED_KEY":               {[]string{"replay-mix"}, whenEmbed},
-	"ENVOY_WEBHOOKS":                         {[]string{"--github-fake"}, whenFake},
-	"ENVOY_GITHUB_WEBHOOK_SECRET":            {[]string{"--github-fake"}, whenFake},
-	"ENVOY_REVIEWER_APP_ID":                  {[]string{"--github-fake"}, whenFake},
-	"ENVOY_VERDICT_APP_ID":                   {[]string{"--github-fake"}, whenFake},
-	"ENVOY_MERGE_WINDOW_APP_ID":              {[]string{"--github-fake"}, whenFake},
-	"ENVOY_MERGE_BOT_APP_ID":                 {[]string{"--github-fake"}, whenFake},
-	"ENVOY_GITHUB_BODIES":                    {[]string{"--github-fake"}, whenFake},
-	"ENVOY_CI_VERIFY":                        {[]string{"--github-fake"}, whenFake},
-	"ENVOY_CI_LANE":                          {[]string{"--github-fake"}, whenFake},
+	"ENVOY_WEBHOOKS":                         {whenFakeShapes, whenFake},
+	"ENVOY_GITHUB_WEBHOOK_SECRET":            {whenFakeShapes, whenFake},
+	"ENVOY_REVIEWER_APP_ID":                  {whenFakeShapes, whenFake},
+	"ENVOY_VERDICT_APP_ID":                   {whenFakeShapes, whenFake},
+	"ENVOY_MERGE_WINDOW_APP_ID":              {whenFakeShapes, whenFake},
+	"ENVOY_MERGE_BOT_APP_ID":                 {whenFakeShapes, whenFake},
+	"ENVOY_GITHUB_BODIES":                    {whenFakeShapes, whenFake},
+	"ENVOY_CI_VERIFY":                        {whenFakeShapes, whenFake},
+	"ENVOY_CI_LANE":                          {whenFakeShapes, whenFake},
 }
 
 func copyClassifiedValue(value string) string {
@@ -614,7 +630,12 @@ var copyProductionSettings = map[string]otherRendered{
 		"http://stub-merge-window.__NAMESPACE__.svc:8780", "loadgen stub-merge-window, which answers each question clean: production's worker fetches the repositories' commits from GitHub, which the copy cannot reach"},
 	"DISPATCH_MERGE_WINDOW_REPOS": {"cybermonklabs/legion,theorem-labs/agent-infra", agentInfra + "dispatch/Pulumi.prod.yaml:201-203; " + infraGCP + "898-900",
 		"cybermonklabs/legion,theorem-labs/agent-infra", "production's repositories that the fake serves (standins.sh MERGE_WINDOW_REPOS_PRODUCTION), here both"},
-	"DISPATCH_MERGE_BOT_MODES":       {"cybermonklabs/legion=off", agentInfra + "dispatch/Pulumi.prod.yaml:218-219; " + infraGCP + "904-906", "cybermonklabs/legion=off", whyProductions},
+	"DISPATCH_MERGE_BOT_MODES": {"cybermonklabs/legion=stage", "theorem-labs/agent-infra@a2cfc614 dispatch/Pulumi.prod.yaml:163-164; " + infraGCP + "904-906", "cybermonklabs/legion=stage", "production's, which a run may choose off instead (--merge-bot-mode off), and its report then says that production runs stage"},
+	"DISPATCH_BROKER_URL": {"production's secrets broker (URL at source)", "theorem-labs/agent-infra@a2cfc614 dispatch/Pulumi.prod.yaml:53", "https://stub-broker.__NAMESPACE__.svc:8448",
+		"loadgen stub-broker over https, since Dispatch sends its identity token to no plain-http broker of another host"},
+	"DISPATCH_BROKER_PROXY_URL": {"production's airlock proxy (URL at source)", "theorem-labs/agent-infra@a2cfc614 dispatch/Pulumi.prod.yaml:171", "http://stub-broker.__NAMESPACE__.svc:8781",
+		"loadgen stub-broker's own proxy, which carries a granted placeholder's reads to the GitHub fake alone"},
+	"DISPATCH_BROKER_CA_FILE":        {"the airlock proxy's certificate, from a ConfigMap (name at source)", "theorem-labs/agent-infra@a2cfc614 dispatch/Pulumi.prod.yaml:172", "/var/run/stub-broker/cert.pem", "the stand-in's own certificate, from ConfigMap stub-broker-cert"},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES": {"cybermonklabs/legion=8", agentInfra + "dispatch/Pulumi.prod.yaml:220-221; " + infraGCP + "907-909", "cybermonklabs/legion=8", whyProductions},
 	"DISPATCH_EMBEDDER":              {"azure", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1068-1071", "azure", "production's form, against the stub embedder"},
 	"DISPATCH_AZURE_EMBED_ENDPOINT": {"production's Azure AI Foundry endpoint (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1072",

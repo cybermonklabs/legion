@@ -5,16 +5,22 @@ STUB_EMBED_DEPLOYMENT=embed-v-4-0
 COPY_VECTORS_SECONDS=1900
 STUB_EMBED_CERT_TRIES=40
 MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
-MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
+MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=stage)
 MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
 MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
+MERGE_BOT_MODE_DEFAULT=stage
+STAGING_RUN_TIME_DEFAULT=10m
+STAGING_RUN_TIME_WHY="a chosen value, since no record of production's staged runs was read for it"
 STUB_CHAT_PORT=8444
 STUB_CHAT_CERT_TRIES=40
 STUB_IDENTITY_PORT=8445
+STUB_IDENTITY_METADATA_PORT=8447
 SIGN_IN_CLIENT_ID=dispatch-copy
 SIGN_IN_DOMAIN=example.com
 STUB_IDENTITY_DIR=/work/stub-identity
 STUB_BROKER_PORT=8781
+STUB_BROKER_TLS_PORT=8448
+STUB_BROKER_DIR=/work/stub-broker
 STUB_BROKER_TRIES=40
 STUB_LEGION_DIR=/work/stub-legion
 STUB_LEGION_TRIES=40
@@ -25,20 +31,26 @@ STUB_FILE_STORE_CERT_TRIES=40
 STUB_FILE_STORE_DIR=/work/stub-file-store
 STAND_IN_SERVED_ROUTE=/loadgen/served
 
-GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE="" GITHUB_FAKE_GRAPHQL_COSTS=""
+GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE="" GITHUB_FAKE_GRAPHQL_COSTS="" MERGE_BOT_MODE="" STAGING_RUN_TIME=""
 github_fake_opts() {
   GITHUB_FAKE_LATENCY=${OPT[github-fake]:-} GITHUB_FAKE_IMAGE=${OPT[github-fake-image]:-}
   GITHUB_FAKE_GRAPHQL_COSTS=${OPT[github-fake-graphql-costs]:-}
+  MERGE_BOT_MODE=${OPT[merge-bot-mode]-$MERGE_BOT_MODE_DEFAULT} STAGING_RUN_TIME=${OPT[staging-run-time]-$STAGING_RUN_TIME_DEFAULT}
   if [ -z "$GITHUB_FAKE_LATENCY" ]; then
     [ -z "$GITHUB_FAKE_IMAGE" ] ||
       die "up: --github-fake-image is only for a run that names the GitHub fake (--github-fake sample|0)"
     [ -z "${OPT[github-fake-graphql-costs]+set}" ] ||
       die "up: --github-fake-graphql-costs is only for a run that names the GitHub fake (--github-fake sample|0)"
+    [ -z "${OPT[merge-bot-mode]+set}${OPT[staging-run-time]+set}" ] ||
+      die "up: --merge-bot-mode and --staging-run-time are only for a run that names the GitHub fake (--github-fake sample|0), without which the copy has no merge bot"
     return 0
   fi
   valid latency "$GITHUB_FAKE_LATENCY" || die "up: --github-fake '$GITHUB_FAKE_LATENCY' is not sample or 0: the fake's delay"
   [ -n "$GITHUB_FAKE_IMAGE" ] || die "up: --github-fake-image <ref@sha256> is required with --github-fake: the loadtest image whose loadgen github-fake serves the copy's GitHub"
   valid image "$GITHUB_FAKE_IMAGE" || die "up: --github-fake-image '$GITHUB_FAKE_IMAGE' is not registry/repository@sha256:<digest>"
+  merge_bot_mode_ok up "$MERGE_BOT_MODE"
+  valid staging_run_time "$STAGING_RUN_TIME" ||
+    die "up: --staging-run-time '$STAGING_RUN_TIME' is not a whole number of ms, s or m above 0 (default $STAGING_RUN_TIME_DEFAULT): how long the fake's run of ci.yaml on a commit the merge bot staged takes before it passes"
   if [ -n "${OPT[github-fake-graphql-costs]+set}" ]; then
     [ -f "$GITHUB_FAKE_GRAPHQL_COSTS" ] ||
       die "up: --github-fake-graphql-costs '$GITHUB_FAKE_GRAPHQL_COSTS' is not a regular file: the fake's GraphQL cost table, one JSON array"
@@ -48,6 +60,19 @@ github_fake_opts() {
     sample_file_ok up github-fake-graphql-costs
   fi
   command -v openssl >/dev/null || die "up needs openssl on PATH to make the run's throwaway App key for the GitHub fake"
+}
+
+merge_bot_mode_ok() {
+  [[ $2 =~ ^(off|stage)$ ]] ||
+    die "$1: --merge-bot-mode '$2' is not off or stage: the mode of the copy's merge bot, stage as production's, or off; in any other mode the bot asks for what no stand-in answers"
+}
+
+merge_bot_says() {
+  # shellcheck disable=SC2016 # $production is jq's variable
+  jq -r --arg production "$(IFS=,; echo "${MERGE_BOT_MODES_PRODUCTION[*]}")" '.github_fake | (.merge_window.bot_modes // "") as $modes | if $modes == "" then "" else
+      "the copy'"'"'s merge bot runs \($modes) at group sizes \(.merge_window.bot_group_sizes)" +
+      (if $modes == $production then ", production'"'"'s mode; the GitHub fake passes the run of each commit it stages \(.staging_run.latency) after its push, \(.staging_run.why)"
+       else "; production runs \($production), so this run holds none of the load a staging puts on Dispatch" end) end' "$STATE"
 }
 
 stand_in_sample_opts() {
@@ -215,7 +240,8 @@ stub_identity_start() {
   runner_exec mkdir -p "$STUB_IDENTITY_DIR" || die "up: mkdir $STUB_IDENTITY_DIR in the runner failed"
   stand_in_answer_args answer stub_identity "" "$RUN_DIR/tmp/identity-sample.json" "$STUB_IDENTITY_DIR/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" -host 127.0.0.1 \
+  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -metadata-listen "0.0.0.0:$STUB_IDENTITY_METADATA_PORT" \
+    -host "stub-identity.$NS.svc" -host 127.0.0.1 -host iamcredentials.googleapis.com \
     -client-id "$SIGN_IN_CLIENT_ID" -domain "$SIGN_IN_DOMAIN" -cert-out "$STUB_IDENTITY_DIR/cert.pem" "${answer[@]}" \
     -client-secret-file "$secrets/sign-in-client-secret"
   stand_in_cert stub-identity-cert "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
@@ -223,17 +249,19 @@ stub_identity_start() {
 }
 
 stub_broker_start() {
-  local job=stub-broker dir=/work/stub-broker secrets answer=() introspections=()
+  local job=stub-broker dir=$STUB_BROKER_DIR secrets answer=() introspections=() fake=()
   [ -z "${1:-}" ] || introspections=(-introspections "$1")
-  copy_is_ours "the Service stub-broker" ||
+  [ -z "$(state '.github_fake // empty | .latency')" ] || fake=(-github-fake "http://github-fake.$NS.svc:9022")
+  copy_is_ours "the Service stub-broker and ConfigMap stub-broker-cert" ||
     die "up: refusing to start the copy's secrets broker stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-broker.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_broker "" "$RUN_DIR/tmp/broker-sample.json" "$dir/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -b "$secrets" "$job" /work/loadgen stub-broker -listen "0.0.0.0:$STUB_BROKER_PORT" "${answer[@]}" \
-    -token-file "$secrets/stub-broker-token" "${introspections[@]}"
+    -token-file "$secrets/stub-broker-token" -tls-listen "0.0.0.0:$STUB_BROKER_TLS_PORT" -tls-dir "$dir" -host "stub-broker.$NS.svc" "${fake[@]}" "${introspections[@]}"
   stand_in_wait broker http "$STUB_BROKER_TRIES" "$job" "up: the secrets broker's stand-in"
+  stand_in_cert stub-broker-cert "$dir" "$STUB_BROKER_TRIES" "$job" "up: the secrets broker's stand-in"
   note "the copy's Dispatch calls loadgen stub-broker in place of production's secrets broker, its answer time $(stand_in_says "$(state '.stub_broker | tojson')")"
 }
 
@@ -284,7 +312,8 @@ stub_legion_tokens_apply() {
 
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes="" mode
+  mode=$(state .github_fake.merge_bot_mode)
   note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
@@ -331,7 +360,7 @@ github_fake_start() {
     [ -z "$cancels" ] || apply_dispatch
     return 0
   fi
-  for e in "${MERGE_BOT_MODES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || modes+="${modes:+,}$e"; done
+  for e in "${MERGE_BOT_MODES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || modes+="${modes:+,}${e%%=*}=$mode"; done
   for e in "${MERGE_BOT_GROUP_SIZES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || sizes+="${sizes:+,}$e"; done
   # shellcheck disable=SC2016 # $w, $m and $s are jq's variables
   state_set '.github_fake.merge_window = {repos: $w, bot_modes: $m, bot_group_sizes: $s}' --arg w "$window" --arg m "$modes" --arg s "$sizes"
@@ -347,7 +376,8 @@ github_fake_start() {
   kube_for 600 rollout status deployment/stub-merge-window --timeout=540s >/dev/null ||
     die "the merge window's stand-in worker (deployment stub-merge-window) was not ready within 9 min"
   apply_dispatch
-  note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
+  note "merge window: the copy's Dispatch runs production's merge window for $window (no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
+  [ -z "$modes" ] || note "merge bot: $(merge_bot_says)"
 }
 
 replay_stand_ins() {

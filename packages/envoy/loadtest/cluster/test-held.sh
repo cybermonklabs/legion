@@ -121,16 +121,23 @@ run_cluster next --namespace "$ns" -- window low --rate-multiple 1
 wait_for "the window low to end" grep -qF 'HOLD: window low ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window low ended with status 0' "$tmp/held-out" || fail "the window low failed: $(tail -n 5 "$tmp/held-out")"
 { grep '^replay-mix-low ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 1 '; } || fail "the window low did not run at its own rate: $(grep '^replay-mix-low' "$fake/runner-starts")"
-for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-reading a|takes no --db-reading"; do
+for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-reading a|takes no --db-reading" "--merge-bot-mode land|--merge-bot-mode 'land' is not off or stage"; do
   # shellcheck disable=SC2086 # the command's words
   run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
   wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
 done
+grep -qF -- "-report-note the copy's merge bot runs cybermonklabs/legion=stage at" "$fake/judge-input-runs" || fail "the window low does not run the merge bot in production's mode: $(cat "$fake/judge-input-runs")"
+run_cluster next --namespace "$ns" -- window bot-off --merge-bot-mode off
+wait_for "the window bot-off to end" grep -qF 'HOLD: window bot-off ended with status' "$tmp/held-out"
+grep -qF 'HOLD: window bot-off ended with status 0' "$tmp/held-out" || fail "the window bot-off failed: $(tail -n 5 "$tmp/held-out")"
+{ grep -qF -- "-report-note the copy's merge bot runs cybermonklabs/legion=off at" "$fake/judge-input-runs" && [ "$(jq -r .github_fake.merge_window.bot_modes "$run_dir/state.json")" = cybermonklabs/legion=off ]; } ||
+  fail "the window bot-off did not run with the merge bot off: $(jq -c .github_fake "$run_dir/state.json") $(cat "$fake/judge-input-runs")"
 run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role"
 wait_for "the window one-pod to end" grep -qF 'HOLD: window one-pod ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the window one-pod failed: $(tail -n 5 "$tmp/held-out")"
 { [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/one-pod/layout.json")" = "[1,1]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/low/layout.json")" = "[2,2]" ]; } ||
   fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
+[ "$(jq -r .github_fake.merge_window.bot_modes "$run_dir/state.json")" = cybermonklabs/legion=stage ] || fail "the window after bot-off did not return to the run's own mode of the merge bot: $(jq -c .github_fake "$run_dir/state.json")"
 jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
 run_cluster next --namespace "$ns" -- down
 wait_for "the hold to refuse to lose its copy" grep -qF "HOLD: run $run stays: no snapshot holds the finished copy of run $run" "$tmp/held-out"
@@ -143,7 +150,7 @@ held_ended
 [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
 { grep '^replay-mix-tf ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 10 '; } || fail "the run's own window did not run at its rate after the window low: $(grep '^replay-mix-tf' "$fake/runner-starts")"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down after its last window"
-pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role there, and goes on to its own"
+pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate, one with the merge bot off and one with one pod of each role there, and goes on to its own"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end

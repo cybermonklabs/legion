@@ -177,7 +177,7 @@ spec:
             - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
               value: grok-4.7=1000000
             - name: SSL_CERT_DIR
-              value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store
+              value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store:/var/run/stub-broker
             # Rewrite and Define's model group, as dispatch.yaml gives it: the stand-in's Messages
             # route at production's kind, deployment and tokens-per-minute ceiling.
             - name: DISPATCH_REWRITE_DEFINE_MODEL_KIND
@@ -230,8 +230,9 @@ spec:
             - name: DISPATCH_VERDICT_APP_ID
               value: "5341240"
             # Production's merge window for its repositories the fake serves, asking the stand-in
-            # worker (manifests/stub-merge-window.yaml), its bot at production's settings; each line
-            # is left out until cluster.sh has read the repositories from the fake's heads.
+            # worker (manifests/stub-merge-window.yaml), its bot at production's group sizes and in
+            # production's mode, stage, or in the run's --merge-bot-mode off; each line is left out
+            # until cluster.sh has read the repositories from the fake's heads.
             - {name: DISPATCH_MERGE_WINDOW_REPOS, value: "__MERGE_WINDOW_REPOS__"}
             - {name: DISPATCH_MERGE_WINDOW_WORKER_URL, value: "__MERGE_WINDOW_WORKER_URL__"}
             - {name: DISPATCH_MERGE_BOT_MODES, value: "__MERGE_BOT_MODES__"}
@@ -250,6 +251,18 @@ spec:
                   key: DISPATCH_CANCEL_APP_PEM_B64
             - name: DISPATCH_CANCEL_APP_ID
               value: "5341240"
+            # @end
+            # @mergebotstage
+            # The secrets broker of the merge bot in stage, as dispatch.yaml gives it. The migrate step
+            # opens no session there, so this pod has no host alias of IAM Credentials'.
+            - name: DISPATCH_BROKER_URL
+              value: https://stub-broker.__NAMESPACE__.svc:8448
+            - name: DISPATCH_BROKER_PROXY_URL
+              value: http://stub-broker.__NAMESPACE__.svc:8781
+            - name: DISPATCH_BROKER_CA_FILE
+              value: /var/run/stub-broker/cert.pem
+            - name: GCE_METADATA_HOST
+              value: stub-identity.__NAMESPACE__.svc:8447
             # @end
             # @stubembed
             # The run's embedder is loadgen stub-embed in the runner pod, behind the Service
@@ -298,6 +311,9 @@ spec:
               mountPath: /var/run/stub-identity
             - name: stub-broker-token
               mountPath: /var/run/secrets/stub-broker
+            - name: stub-broker-cert
+              mountPath: /var/run/stub-broker
+              readOnly: true
             - name: stub-file-store-cert
               mountPath: /var/run/stub-file-store
               readOnly: true
@@ -340,6 +356,9 @@ spec:
             items:
               - key: STUB_BROKER_KEY
                 path: token
+        - name: stub-broker-cert
+          configMap:
+            name: stub-broker-cert
         - name: stub-file-store-cert
           configMap:
             name: stub-file-store-cert

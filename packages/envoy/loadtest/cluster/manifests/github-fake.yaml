@@ -3,7 +3,8 @@
 # call after the latency sample's time (-latency sample) or at once (-latency 0), serves one
 # installation for each owner of the copy's repositories (-repos, read from the copy's heads),
 # answers each repository's open and merged pull requests from the copy's heads, which it reads
-# from the copy's database once at its start (-pg-file), and serves its counts at
+# from the copy's database once at its start (-pg-file), runs ci.yaml on each commit the merge
+# bot's staging pushes for the run's chosen --staging-run-time, then passes it, and serves its counts at
 # /_githubfake/counts, which loadgen run -github-fake reads at the window's start and end.
 # cluster.sh fills every placeholder from validated values.
 apiVersion: v1
@@ -64,10 +65,10 @@ spec:
               f=$(umask 077; mktemp)
               printf '%s' "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=__DSN_DBNAME__ sslmode=$DSN_SSLMODE" >"$f"
               # @graphqlcosts
-              exec /usr/local/bin/loadgen github-fake -listen :9022 -latency "__GITHUB_FAKE_LATENCY__" -repos "__GITHUB_FAKE_REPOS__" -pg-file "$f" -graphql-costs /etc/github-fake/graphql-costs.json
+              exec /usr/local/bin/loadgen github-fake -listen :9022 -latency "__GITHUB_FAKE_LATENCY__" -repos "__GITHUB_FAKE_REPOS__" -pg-file "$f" -staging-run-time __STAGING_RUN_TIME__ -graphql-costs /etc/github-fake/graphql-costs.json
               # @end
               # @nographqlcosts
-              exec /usr/local/bin/loadgen github-fake -listen :9022 -latency "__GITHUB_FAKE_LATENCY__" -repos "__GITHUB_FAKE_REPOS__" -pg-file "$f"
+              exec /usr/local/bin/loadgen github-fake -listen :9022 -latency "__GITHUB_FAKE_LATENCY__" -repos "__GITHUB_FAKE_REPOS__" -pg-file "$f" -staging-run-time __STAGING_RUN_TIME__
               # @end
           # @graphqlcosts
           volumeMounts:

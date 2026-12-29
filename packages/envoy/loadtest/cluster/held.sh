@@ -359,14 +359,19 @@ held_window_options() {
   OPT[name]=${words[0]}
   for ((i = 1; i < ${#words[@]}; i += 2)); do
     flag=${words[i]#--}
-    [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
-      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
+    [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas merge-bot-mode " == *" $flag "* && $flag != db-reading ]] ||
+      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas, --worker-replicas and --merge-bot-mode, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
       api-replicas | worker-replicas)
         [[ ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] || die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99"
         [ "${OPT[layout]:-all}" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
+        OPT[$flag]=${words[i + 1]}
+        ;;
+      merge-bot-mode)
+        [ -n "${OPT[github-fake]:-}" ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run that names the GitHub fake (--github-fake sample|0)"
+        merge_bot_mode_ok "tenfold: window ${words[0]}" "${words[i + 1]}"
         OPT[$flag]=${words[i + 1]}
         ;;
       *) OPT[$flag]=${words[i + 1]} ;;
@@ -398,6 +403,7 @@ held_step_run() {
       ;;
     window)
       held_replicas
+      held_merge_bot
       held_copy_up
       snapshot_wait_ready
       while [ -e "$RUN_DIR/steps/$name" ]; do name+=-again; done
@@ -422,6 +428,17 @@ held_replicas() {
   # shellcheck disable=SC2016 # $d is jq's variable
   state_set '.deployments = $d' --argjson d "$want"
   note "tenfold: the copy's Dispatch runs in this window as $(dispatch_replicas | tr '\n' ' ')"
+}
+
+held_merge_bot() {
+  local want=${OPT[merge-bot-mode]:-$MERGE_BOT_MODE_DEFAULT}
+  [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
+  [ "$want" != "$(state .github_fake.merge_bot_mode)" ] || return 0
+  state_set 'del(.copy_up)'
+  dispatch_stop
+  # shellcheck disable=SC2016 # $m is jq's variable
+  state_set '.github_fake.merge_bot_mode = $m' --arg m "$want"
+  note "tenfold: the copy's merge bot runs in this window in the mode $want"
 }
 
 held_copy_up() {

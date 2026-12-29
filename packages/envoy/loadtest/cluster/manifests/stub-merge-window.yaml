@@ -6,7 +6,9 @@
 # below and absent with no sample), or after the fallback: STUB_MERGE_WINDOW_ANSWER_TIME is
 # -sample=<the mounted file> or -latency=<the fallback>, and STUB_MERGE_WINDOW_NO_RECORD is the
 # words of --merge-window-no-record beside the fallback, its line left out for a sample, so the
-# stand-in states the reason the report gives. cluster.sh applies it for a run of
+# stand-in states the reason the report gives. It answers the merge bot's stagings clean too, and
+# tells the GitHub fake of each push (-github-fake), which runs ci.yaml on the staged commit; the
+# worker logs no time of a staging, so each takes the questions' time. cluster.sh applies it for a run of
 # --github-fake whose fake serves a repository of production's merge window, since the window runs
 # only with the GitHub App and production's worker fetches from GitHub, which the copy cannot
 # reach. cluster.sh fills every placeholder from validated values.
@@ -63,6 +65,7 @@ spec:
             - -listen=:8780
             - "__STUB_MERGE_WINDOW_ANSWER_TIME__"
             - "-no-record=__STUB_MERGE_WINDOW_NO_RECORD__"
+            - -github-fake=http://github-fake.__NAMESPACE__.svc:9022
           volumeMounts:
             - name: sample
               mountPath: /etc/stub-merge-window

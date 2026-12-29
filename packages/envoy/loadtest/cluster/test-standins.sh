@@ -55,7 +55,7 @@ dispatch=$(doc_of Deployment dispatch)
 for want in '- name: DISPATCH_COMMAND_BAR_MODEL_KIND|  value: anthropic' "- name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444/command-bar" \
   '- name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT|  value: grok-4.7' '- name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
   '- name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE|  value: "1000000"' \
-  '- name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS|  value: grok-4.7=1000000' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store' \
+  '- name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS|  value: grok-4.7=1000000' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store:/var/run/stub-broker' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_KIND|  value: anthropic' "- name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444" \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT|  value: claude-opus-5-5' '- name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE|  value: "200000"'; do
@@ -93,6 +93,13 @@ done
 grep -A5 -- '- name: stub-broker-token' <<<"$dispatch" | grep -q 'key: STUB_BROKER_KEY' || fail "the copy's Dispatch does not mount the run's stub-broker token"
 selects "$(doc_of Service stub-broker)" "$(printf '  template:\n    metadata:\n      labels:\n        dispatch-loadtest/run: %s\n        dispatch-loadtest/role: runner\n' "$run")" ||
   fail "the Service stub-broker does not select the runner pod: $(doc_of Service stub-broker)"
+{ [[ $(grep '^stub-broker ' "$fake/runner-starts") == *"/stub-broker-token -tls-listen 0.0.0.0:8448 -tls-dir /work/stub-broker -host stub-broker.$ns.svc" ]] &&
+  grep -qzF $'      port: 8448\n      targetPort: 8448\n' <<<"$(doc_of Service stub-broker)"; } ||
+  fail "the broker's stand-in does not serve https behind port 8448 of its Service, or names a GitHub fake the run has not: $(grep '^stub-broker ' "$fake/runner-starts")"
+{ grep -A2 -- '- name: stub-broker-cert' <<<"$dispatch" | grep -q 'mountPath: /var/run/stub-broker' &&
+  grep -qF '"name": "stub-broker-cert"' "$fake/applied.yaml" && grep -qF 'YnJva2Vy' "$fake/applied.yaml"; } ||
+  fail "the broker's stand-in's certificate did not go into ConfigMap stub-broker-cert, mounted where SSL_CERT_DIR names"
+! grep -qE 'name: (DISPATCH_BROKER_|GCE_METADATA_HOST)' <<<"$dispatch" || fail "the copy's Dispatch opens a merge bot's session in a run with no GitHub fake: $(grep -A1 -E 'DISPATCH_BROKER_|GCE_METADATA' <<<"$dispatch")"
 ! grep -qF -- "$broker_token" "$fake/kubectl-calls.log" "$tmp/out" 2>/dev/null || fail "the stub-broker token is on a recorded command line or in the output"
 
 FAKE_SERVED_ABANDONED=2 FAKE_SERVED_FAILED_PUBLISHES=3 \
@@ -278,7 +285,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --identity-sample 
 ((RC == 0)) || fail "up with --identity-sample exited $RC: $(cat "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 start=$(grep '^stub-identity ' "$fake/runner-starts") || fail "up started no loadgen stub-identity in the runner"
-[[ $start == *"/work/loadgen stub-identity -listen 0.0.0.0:8445 -host stub-identity.$ns.svc -host 127.0.0.1 -client-id dispatch-copy -domain example.com -cert-out /work/stub-identity/cert.pem -sample /work/stub-identity/sample.json -client-secret-file /work/secrets/stub-identity."*"/sign-in-client-secret"* ]] ||
+[[ $start == *"/work/loadgen stub-identity -listen 0.0.0.0:8445 -metadata-listen 0.0.0.0:8447 -host stub-identity.$ns.svc -host 127.0.0.1 -host iamcredentials.googleapis.com -client-id dispatch-copy -domain example.com -cert-out /work/stub-identity/cert.pem -sample /work/stub-identity/sample.json -client-secret-file /work/secrets/stub-identity."*"/sign-in-client-secret"* ]] ||
   fail "the sign-in stand-in is not loadgen stub-identity on the run's sample, for the copy's client and domain, with its secret by file: $start"
 secret=$(jq -r .secrets.sign_in_client_secret "$run_dir/state.json")
 [[ $secret =~ ^[0-9a-f]{64}$ ]] || fail "state.json holds no throwaway sign-in client secret: $secret"
@@ -291,17 +298,18 @@ jq -e '.stub_identity == {answer_time: "sample", day: "2026-12-01", source: "Clo
 selects "$(doc_of Service stub-identity)" "$(printf '  template:\n    metadata:\n      labels:\n        dispatch-loadtest/run: %s\n        dispatch-loadtest/role: runner\n' "$(jq -r .run "$run_dir/state.json")")" ||
   fail "the Service stub-identity does not select the runner pod: $(doc_of Service stub-identity)"
 { grep -qzF $'      port: 443\n      targetPort: 8445\n' <<<"$(doc_of Service stub-identity)" &&
-  grep -qzF $'      port: 8445\n      targetPort: 8445\n' <<<"$(doc_of Service stub-identity)"; } ||
-  fail "the Service stub-identity does not serve 443 and 8445 on the stand-in's 8445: $(doc_of Service stub-identity)"
+  grep -qzF $'      port: 8445\n      targetPort: 8445\n' <<<"$(doc_of Service stub-identity)" &&
+  grep -qzF $'      port: 8447\n      targetPort: 8447\n' <<<"$(doc_of Service stub-identity)"; } ||
+  fail "the Service stub-identity does not serve 443 and 8445 on the stand-in's 8445, and its metadata server's 8447: $(doc_of Service stub-identity)"
 jq -e '.sign_in_issuer_ip == "10.96.0.77"' "$run_dir/state.json" >/dev/null || fail "state.json does not keep Service stub-identity's cluster IP: $(jq -c .sign_in_issuer_ip "$run_dir/state.json")"
 dispatch=$(doc_of Deployment dispatch)
-grep -qzF $'      hostAliases:\n        - ip: "10.96.0.77"\n          hostnames: [accounts.google.com]\n' <<<"$dispatch" ||
-  fail "the copy's Dispatch pods do not resolve accounts.google.com to the stand-in's cluster IP: $(grep -A2 hostAliases <<<"$dispatch")"
+grep -qzF $'      hostAliases:\n        - ip: "10.96.0.77"\n          hostnames: [accounts.google.com, iamcredentials.googleapis.com]\n' <<<"$dispatch" ||
+  fail "the copy's Dispatch pods do not resolve accounts.google.com and iamcredentials.googleapis.com to the stand-in's cluster IP: $(grep -A2 hostAliases <<<"$dispatch")"
 aliased=$(awk '/^---$/ { if (a && !(d && k)) print n; a = d = k = 0; n = ""; next } /^kind: Deployment$/ { k = 1 } /^  name: / && n == "" { n = $2 }
   /- name: envoy-dispatch$/ { d = 1 } /^ *hostAliases:$/ { a = 1 } END { if (a && !(d && k)) print n }' "$fake/applied.yaml" "$fake/created.yaml" "$fake/jobs.yaml" 2>/dev/null || true)
 [ -z "$aliased" ] || fail "objects other than the Dispatch Deployments carry host aliases: $aliased"
 for want in '- name: DISPATCH_SIGNIN_ISSUER|  value: https://accounts.google.com' '- name: DISPATCH_SIGNIN_CLIENT_ID|  value: dispatch-copy' \
-  '- name: DISPATCH_SIGNIN_DOMAIN|  value: example.com' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store'; do
+  '- name: DISPATCH_SIGNIN_DOMAIN|  value: example.com' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store:/var/run/stub-broker'; do
   grep -A1 -xF -- "            ${want%%|*}" <<<"$dispatch" | grep -qxF -- "            ${want#*|}" ||
     fail "the copy's Dispatch does not sign people in with ${want%%|*} ${want#*|}: $(grep -A1 -E 'DISPATCH_SIGNIN|SSL_CERT' <<<"$dispatch")"
 done
@@ -394,7 +402,7 @@ grep -qF "\"LGA\": \"$(jq -r '.LGA | @base64' <<<"$tokens")\"" "$fake/applied.ya
 dispatch=$(doc_of Deployment dispatch)
 for want in '- name: DISPATCH_FILE_STORE_BUCKET|  value: gs://dispatch-copy-files' "- name: GOOGLE_CLOUD_UNIVERSE_DOMAIN|  value: $ns.svc.cluster.local" \
   '- name: GOOGLE_APPLICATION_CREDENTIALS|  value: /var/run/secrets/stub-file-store/account.json' \
-  '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store' '- name: DISPATCH_LEGION_STATE_TOKEN_DIR|  value: /var/run/secrets/legion-state'; do
+  '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store:/var/run/stub-broker' '- name: DISPATCH_LEGION_STATE_TOKEN_DIR|  value: /var/run/secrets/legion-state'; do
   grep -A1 -xF -- "            ${want%%|*}" <<<"$dispatch" | grep -qxF -- "            ${want#*|}" ||
     fail "the copy's Dispatch does not reach the stand-ins with ${want%%|*} ${want#*|}"
 done

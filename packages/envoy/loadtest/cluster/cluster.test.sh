@@ -1528,9 +1528,9 @@ case $verb in
       # The pre-window phase's lists of the copy's documents (loadgen open-docs-lists -out), one
       # artifact id a line.
       "cat /work/steps/"*"/phase-rooms/"*.txt) printf '%s\n' 00000000-0000-4000-a000-000000000001 00000000-0000-4000-a000-000000000002 ;;
-      # The stub embedder's, the answerer's and the sign-in's stand-ins' certificates, which each
-      # writes once it holds its port, and the secrets broker's stand-in's log line that it serves,
-      # which it writes then too. FAKE_STAND_IN_DOWN names a stand-in that never takes its port, so
+      # The stub embedder's, the answerer's, the sign-in's and the secrets broker's stand-ins'
+      # certificates, which each writes once it holds its port, and the log line that a stand-in
+      # serves, which it writes then too. FAKE_STAND_IN_DOWN names a stand-in that never takes its port, so
       # it writes none.
       "cat /work/stub-embed/"*"/cert.pem")
         [ "${FAKE_STAND_IN_DOWN:-}" != stub-embed ] || exit 1
@@ -1543,6 +1543,10 @@ case $verb in
       "cat /work/stub-identity/cert.pem")
         [ "${FAKE_STAND_IN_DOWN:-}" != stub-identity ] || exit 1
         printf -- '-----BEGIN CERTIFICATE-----\naWRlbnRpdHk=\n-----END CERTIFICATE-----\n'
+        ;;
+      "cat /work/stub-broker/cert.pem")
+        [ "${FAKE_STAND_IN_DOWN:-}" != stub-broker ] || exit 1
+        printf -- '-----BEGIN CERTIFICATE-----\nYnJva2Vy\n-----END CERTIFICATE-----\n'
         ;;
       "grep -qF loadgen stub-"*": serving "*" /work/logs/"*.log)
         serving_name=${cmd[-1]##*/}
@@ -4538,7 +4542,7 @@ part_github_fake_up() {
 
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 local costs=$tmp/github-fake-graphql-costs.json empty_costs=$tmp/github-fake-graphql-costs-empty.json
-local big_costs=$tmp/github-fake-graphql-costs-big.json bad_costs
+local big_costs=$tmp/github-fake-graphql-costs-big.json bad_costs bad
 printf '[]\n' >"$costs"
 : >"$empty_costs"
 head -c 1048577 /dev/zero >"$big_costs"
@@ -4554,6 +4558,20 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 { ((RC != 0)) && grep -qF -- '--github-fake-graphql-costs' "$tmp/out" && grep -qF -- '--github-fake sample|0' "$tmp/out"; } ||
   fail "up took --github-fake-graphql-costs without --github-fake: exit $RC: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing GraphQL costs without the GitHub fake"
+for bad in "--merge-bot-mode stage" "--merge-bot-mode off" "--staging-run-time 10m"; do
+  # shellcheck disable=SC2086 # the flag and its value
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" $bad
+  { ((RC != 0)) && grep -qF -- '--merge-bot-mode and --staging-run-time are only for a run that names the GitHub fake' "$tmp/out"; } ||
+    fail "up took $bad without --github-fake: exit $RC: $(cat "$tmp/out")"
+done
+for bad in "--merge-bot-mode land|--merge-bot-mode 'land' is not off or stage" "--merge-bot-mode Stage|--merge-bot-mode 'Stage' is not off or stage" \
+  "--staging-run-time 0s|--staging-run-time '0s' is not a whole number of ms, s or m above 0 (default 10m)" "--staging-run-time 10|--staging-run-time '10' is not a whole number"; do
+  # shellcheck disable=SC2086 # the flag and its value
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" \
+    --merge-window-no-record "the test's merge window worker has no record of the day" ${bad%%|*}
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "up took ${bad%%|*}, or refused it otherwise: exit $RC: $(cat "$tmp/out")"
+done
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "up created something before refusing a merge bot's mode or a staged run's time"
 for bad_costs in "$tmp/no-such-graphql-costs.json" "$tmp" "$empty_costs" "$big_costs"; do
   reset_fake
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" \
@@ -4586,6 +4604,10 @@ base64 -d <<<"$pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-K
   fail "the run's Secret holds no 2048-bit RSA key as DISPATCH_APP_PEM_B64"
 [ "$(jq -r '.github_fake.latency + " " + .github_fake.image' "$run_dir/state.json")" = "sample $fake_image" ] ||
   fail "state.json does not record the fake: $(jq -c .github_fake "$run_dir/state.json")"
+jq -e '.github_fake | .merge_bot_mode == "stage" and .staging_run == {latency: "10m", why: "a chosen value, since no record of production'"'"'s staged runs was read for it"}' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not name the merge bot's default mode and the staged run's chosen time: $(jq -c .github_fake "$run_dir/state.json")"
+[[ $(grep '^stub-broker ' "$fake/runner-starts") == *" -host stub-broker.$ns.svc -github-fake http://github-fake.$ns.svc:9022" ]] ||
+  fail "the broker's stand-in carries the merge bot's reads to no GitHub fake: $(grep '^stub-broker ' "$fake/runner-starts")"
 listener=$(doc_of Deployment listener)
 for want in 'name: ENVOY_WEBHOOKS' 'value: github' 'name: ENVOY_CI_VERIFY' 'name: ENVOY_CI_LANE' 'key: ENVOY_GITHUB_WEBHOOK_SECRET' 'name: ENVOY_MERGE_WINDOW_APP_ID'; do
   grep -qF -- "$want" <<<"$listener" || fail "the copy's listener under --github-fake lacks '$want': $(grep -n 'ENVOY_' <<<"$listener")"
@@ -4606,7 +4628,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 ! grep -qE '(name|key): (DISPATCH_GITHUB_API_BASE|DISPATCH_APP_|DISPATCH_VERDICT_APP_ID|DISPATCH_MERGE_WINDOW_|DISPATCH_MERGE_BOT_|ENVOY_WEBHOOKS|ENVOY_GITHUB_WEBHOOK_SECRET|ENVOY_CI_VERIFY)|^  ENVOY_GITHUB_WEBHOOK_SECRET:' "$fake/applied.yaml" ||
   fail "a run that names no fake applied a GitHub App, a base, a merge window or a GitHub route, which run only with the fake"
 run_cluster down --namespace "$ns"
-pass "up --github-fake sample names the fake's Service as the copy's DISPATCH_GITHUB_API_BASE with a throwaway 2048-bit App key from the run's Secret and no DISPATCH_DEV_SIGNIN, gives the copy's listener production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway webhook secret kept in the listener's Secret and state.json, records the fake in state.json, keeps the key and the secret off every command line, refuses a bad delay and a missing image, and a run with no fake gets none of them"
+pass "up --github-fake sample names the fake's Service as the copy's DISPATCH_GITHUB_API_BASE with a throwaway 2048-bit App key from the run's Secret and no DISPATCH_DEV_SIGNIN, gives the copy's listener production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway webhook secret kept in the listener's Secret and state.json, records the fake in state.json, keeps the key and the secret off every command line, refuses a bad delay and a missing image, records the merge bot's mode, stage unless the run gives another, and the staged run's chosen time, refuses each of those flags without the fake or at a value it does not name, and a run with no fake gets none of them"
 }
 
 part_cloudsql_broker() {
@@ -6291,7 +6313,7 @@ pass "tenfold refuses production's data without --github-fake before external wo
 
 part_tenfold_github_fake() {
 
-local fake_image change pr_at fake_at scale_at run_at stub_at render_at creds_at settings_at replay_token mw_sample=$tmp/merge-window-sample.json
+local fake_image change pr_at fake_at scale_at run_at stub_at render_at creds_at settings_at replay_token bot_says mw_sample=$tmp/merge-window-sample.json
 local costs=$tmp/tenfold-graphql-costs.json
 printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"synthetic wrapper fixture"}\r\n]\r\n\r\n' 0 >"$costs"
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
@@ -6330,7 +6352,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
   --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" \
   --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery" \
-  --github-fake-graphql-costs "$costs"
+  --github-fake-graphql-costs "$costs" --staging-run-time 90s
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
@@ -6413,13 +6435,24 @@ render_at=$(awk -v s="${stub_at:-0}" 'NR > s && / apply --server-side / { print 
 dispatch=$(doc_of Deployment dispatch)
 for want in '{name: DISPATCH_MERGE_WINDOW_REPOS, value: "cybermonklabs/legion"}' \
   '{name: DISPATCH_MERGE_WINDOW_WORKER_URL, value: "http://stub-merge-window.loadtest-test.svc:8780"}' \
-  '{name: DISPATCH_MERGE_BOT_MODES, value: "cybermonklabs/legion=off"}' '{name: DISPATCH_MERGE_BOT_GROUP_SIZES, value: "cybermonklabs/legion=8"}'; do
+  '{name: DISPATCH_MERGE_BOT_MODES, value: "cybermonklabs/legion=stage"}' '{name: DISPATCH_MERGE_BOT_GROUP_SIZES, value: "cybermonklabs/legion=8"}'; do
   grep -qxF -- "            - $want" <<<"$dispatch" || fail "the copy's Dispatch does not set $want: $(grep -n 'DISPATCH_MERGE' <<<"$dispatch")"
 done
+for want in "DISPATCH_BROKER_URL|https://stub-broker.$ns.svc:8448" "DISPATCH_BROKER_PROXY_URL|http://stub-broker.$ns.svc:8781" \
+  'DISPATCH_BROKER_CA_FILE|/var/run/stub-broker/cert.pem' "GCE_METADATA_HOST|stub-identity.$ns.svc:8447"; do
+  grep -A1 -xF -- "            - name: ${want%%|*}" <<<"$dispatch" | grep -qxF -- "              value: ${want#*|}" ||
+    fail "the copy's Dispatch does not open the merge bot's session with ${want%%|*} ${want#*|}: $(grep -A1 -E 'DISPATCH_BROKER_|GCE_METADATA' <<<"$dispatch")"
+done
+grep -qF -- ' -staging-run-time 90s' "$tmp/github-fake.yaml" || fail "the fake does not run a staged commit's checks for --staging-run-time: $(grep -n loadgen "$tmp/github-fake.yaml")"
+grep -qxF "            - -github-fake=http://github-fake.$ns.svc:9022" "$tmp/stub-merge-window.yaml" ||
+  fail "the worker's stand-in tells the fake of no push: $(grep -n -A12 args: "$tmp/stub-merge-window.yaml")"
+bot_says="the copy's merge bot runs cybermonklabs/legion=stage at group sizes cybermonklabs/legion=8, production's mode; the GitHub fake passes the run of each commit it stages 90s after its push, a chosen value, since no record of production's staged runs was read for it"
+grep -qF -- "merge bot: $bot_says" "$tmp/out" || fail "tenfold does not name the merge bot's mode and staged run: $(grep -F 'merge bot' "$tmp/out")"
+grep -qF -- "-report-note $bot_says" "$fake/judge-input-runs" || fail "the judge's input does not name the merge bot's mode and staged run: $(cat "$fake/judge-input-runs")"
 ! grep -q 'DISPATCH_MERGE_WINDOW_QUEUE_CAPS' <<<"$dispatch" || fail "the copy's Dispatch sets a merge queue cap, which production sets for no repository"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 jq -e '.stub_merge_window == {answer_time: "sample", day: "2026-11-30", source: "Cloud Logging, the worker'"'"'s container", answers: 2, p50_seconds: 1.2, p95_seconds: 3.4}
-  and .github_fake.merge_window == {repos: "cybermonklabs/legion", bot_modes: "cybermonklabs/legion=off", bot_group_sizes: "cybermonklabs/legion=8"}' "$run_dir/state.json" >/dev/null ||
+  and .github_fake.merge_window == {repos: "cybermonklabs/legion", bot_modes: "cybermonklabs/legion=stage", bot_group_sizes: "cybermonklabs/legion=8"}' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not name the stand-in's answer time, loadgen stub-merge-window -describe's of the sample, and the merge window: $(jq -c '{stub_merge_window, github_fake}' "$run_dir/state.json")"
 jq -e --slurpfile st "$run_dir/state.json" '{alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0} as $s | . == {merge_window: ($st[0].stub_merge_window + {served: $s}),
     chat: {answer_time: "fallback", latency: "1s", why: "the test'"'"'s answerer has no record of the day", served: $s},
@@ -6434,6 +6467,23 @@ jq -e --slurpfile st "$run_dir/state.json" '{alive: true, answered: 10, refused:
 grep -q 'job-files .* rollout.json stand-ins.json ' "$fake/kubectl.log" || fail "replay-mix did not ship stand-ins.json with the step's files"
 grep -qF "the copy holds no head of production's merge window repository theorem-labs/agent-infra under that name" "$tmp/out" ||
   fail "tenfold did not name theorem-labs/agent-infra, which the copy holds no head of, as left out of the merge window: $(grep -F 'merge window' "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-bot-off
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --github-fake sample --github-fake-image "$fake_image" --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery" \
+  --merge-bot-mode off --report-note "a note of the run"
+((RC == 0)) || fail "tenfold --merge-bot-mode off exited $RC: $(cat "$tmp/out")"
+dispatch=$(doc_of Deployment dispatch)
+{ grep -qxF -- '            - {name: DISPATCH_MERGE_BOT_MODES, value: "cybermonklabs/legion=off"}' <<<"$dispatch" && ! grep -qE 'name: (DISPATCH_BROKER_|GCE_METADATA_HOST)' <<<"$dispatch"; } ||
+  fail "the copy's Dispatch under --merge-bot-mode off does not turn the bot off, or still opens its session: $(grep -A1 -E 'DISPATCH_(MERGE_BOT|BROKER_)|GCE_METADATA' <<<"$dispatch")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+jq -e '.github_fake.merge_bot_mode == "off" and .report_notes == ["a note of the run"]' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not name the mode the run chose, or keeps the bot's line as a note of the run's: $(jq -c '{github_fake, report_notes}' "$run_dir/state.json")"
+bot_says="the copy's merge bot runs cybermonklabs/legion=off at group sizes cybermonklabs/legion=8; production runs cybermonklabs/legion=stage, so this run holds none of the load a staging puts on Dispatch"
+grep -qF -- "-report-note $bot_says -report-note a note of the run" "$fake/judge-input-runs" ||
+  fail "the judge's input of a run with the bot off does not say that production runs stage: $(cat "$fake/judge-input-runs")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-settings-refused
@@ -6454,7 +6504,7 @@ FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit 
   --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out"; } || fail "tenfold went on with a copy that holds no head: exit $RC"
 ! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
-pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; loadgen delivery-settings gives the copy delivery settings through Dispatch's route as the replay's personal token before the replay, whose merges driver reads its record; a refusal of it, a malformed change and a copy with no head stop it"
+pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts, with the secrets broker's stand-in as the bot's and the bot's mode, group sizes and staged run's time in the judge's input; --merge-bot-mode off leaves the broker's settings out and says there that production runs stage; it replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; loadgen delivery-settings gives the copy delivery settings through Dispatch's route as the replay's personal token before the replay, whose merges driver reads its record; a refusal of it, a malformed change and a copy with no head stop it"
 }
 
 github_fake_reads_the_database() {

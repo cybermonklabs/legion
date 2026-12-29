@@ -177,9 +177,22 @@
 #       report's hub.views line says the copy was given them. A run without
 #       --github-fake has no App, no fake and no heads seed. With the fake, production's merge
 #       window runs for its repositories the copy holds under their names, asking loadgen
-#       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
-#       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
-#       webhook secret.
+#       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, its
+#       merge bot runs in production's mode (--merge-bot-mode, below), and the copy's listener runs
+#       production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway webhook secret.
+#   cluster.sh up ... --github-fake sample|0 [--merge-bot-mode off|stage] [--staging-run-time 10m]
+#       The mode of the copy's merge bot for production's repository of it: stage, the default, as
+#       production runs, or off. In stage the bot builds and pushes each group at loadgen
+#       stub-merge-window, which makes the commits' ids from the request, merges every group clean and
+#       tells the fake of each push; the fake then runs ci.yaml on the staged commit for
+#       --staging-run-time (a whole number of ms, s or m) and passes it, so a staging reaches a verdict
+#       and the next one starts. That time is chosen, since no record of production's staged runs was
+#       read for it. The bot takes its GitHub profiles from the secrets broker's stand-in, over https
+#       (ConfigMap stub-broker-cert), with an identity token that loadgen stub-identity mints. No
+#       staging fails or conflicts on the copy, and the fake sends no webhook of a staged run. state.json
+#       keeps both (github_fake.merge_bot_mode, github_fake.staging_run); the report of each
+#       replay-mix states the bot's mode, group sizes and staged run's time, and, of a run in off, that
+#       production runs stage. tenfold takes both flags too.
 #   cluster.sh up ... --github-fake sample|0 --github-fake-graphql-costs FILE
 #       Carries FILE unchanged in ConfigMap github-fake-graphql-costs, mounted read-only at
 #       /etc/github-fake/graphql-costs.json, and starts the fake with -graphql-costs at that path.
@@ -817,8 +830,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window,
-#                  --merge-window-sample, --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --github-fake-graphql-costs, --merge-bot-mode, --staging-run-time,
+#                  --bus-allow-batched, --outbox-lane-window, --merge-window-sample, --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -945,8 +958,8 @@
 #                   | restore ... | copy ... | snapshot ... | start ... | replay-mix ...
 #       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
 #       go-on passes over it (or ends --hold-before-window), window NAME runs a window of the run's own
-#       flags with the given ones in their place, and under --layout split also --api-replicas and
-#       --worker-replicas for that window alone (with --hold-before-window the hub's claim counts the
+#       flags with the given ones in their place, with --github-fake also --merge-bot-mode, and under
+#       --layout split also --api-replicas and --worker-replicas, for that window alone (with --hold-before-window the hub's claim counts the
 #       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
 #       it; any other is that command of cluster.sh on the run. The Job's log holds its output.
 #   cluster.sh snapshot --namespace NS [--snapshot-class CLASS] [--name NAME]
@@ -1241,7 +1254,10 @@
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
 # secrets broker's stand-in's, for --broker-sample or --broker-no-record), stub_merge_window (the
-# merge window's stand-in's, under --github-fake, likewise), stub_identity (the sign-in stand-in's,
+# merge window's stand-in's, under --github-fake, likewise), github_fake (under --github-fake: the
+# fake's latency and image, the throwaway Apps' client ids, merge_bot_mode, staging_run (the staged
+# run's chosen latency and why) and, once the fake serves, repos, merge_window (its repos, bot_modes
+# and bot_group_sizes) and merge_group_cancels), stub_identity (the sign-in stand-in's,
 # for --identity-sample or --identity-no-record), named_days (each sample flag up was given and its
 # named day, "FROM TO"), sign_in_issuer_ip (the cluster IP of Service
 # stub-identity, which each Dispatch pod resolves accounts.google.com to),
@@ -1879,6 +1895,7 @@ valid() {
     seconds) re='^(0|[1-9][0-9]{0,3})$' ;;
     migrate_deadline) re='^[1-9][0-9]{1,4}$' ;;
     embed_latency) re='^[1-9][0-9]{0,4}(ms|s)$' ;;
+    staging_run_time) re='^[1-9][0-9]{0,4}(ms|s|m)$' ;;
     answer_time) [[ $2 == "-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" || $2 =~ ^-latency=[1-9][0-9]{0,4}(ms|s)$ ]]; return ;;
     words) re='^[^[:space:]"\\|&[:cntrl:]][^"\\|&[:cntrl:]]{0,199}$' ;;
     worker_url) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://stub-merge-window.$NS.svc:$STUB_MERGE_WINDOW_PORT" ]]; return ;;
@@ -2115,7 +2132,7 @@ declare -A PLACEHOLDER_KIND=(
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [RUNNER_CPU]=cpu [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
-  [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
+  [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos [STAGING_RUN_TIME]=staging_run_time
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
   [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [DISPATCH_OUTBOX_LANE_WINDOW]=lane_window [READY_PATH]=ready_path
@@ -2138,37 +2155,38 @@ BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|mergebotstage|stubembed|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" values v
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" bot_modes="" values v
   local billing_key="" session=""
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
       (if .stub_embed then .stub_embed | tojson else "" end),
-      (.github_fake.graphql_costs.sha256 // "")' "$STATE") ||
-      die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
+      (.github_fake.graphql_costs.sha256 // ""), (.github_fake.merge_window.bot_modes // "")' "$STATE") ||
+      die "render: reading the run's database, GitHub fake, merge bot and stub embedder from state.json failed"
     mapfile -t v <<<"$values"
-    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
+    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-} bot_modes=${v[4]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @mergebotstage/# @stubembed/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
   [ -n "$fake_latency" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ $bot_modes == *=stage* ]] || script+='/^[[:space:]]*# @mergebotstage$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts|end)$/d'$'\n'
+  script+='/^[[:space:]]*# @(incluster|cloudsql|githubfake|mergebotstage|stubembed|graphqlcosts|nographqlcosts|end)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -2277,7 +2295,7 @@ manifest_values() {
        "DSN_SSLMODE=disable", "DSN_INSTANCE=postgres"
      end),
     (if .github_fake != null then
-       "GITHUB_FAKE_IMAGE=\(.github_fake.image)", "GITHUB_FAKE_LATENCY=\(.github_fake.latency)",
+       "GITHUB_FAKE_IMAGE=\(.github_fake.image)", "GITHUB_FAKE_LATENCY=\(.github_fake.latency)", "STAGING_RUN_TIME=\(.github_fake.staging_run.latency)",
        "GITHUB_APP_CLIENT_ID=\(.github_fake.client_id)", "GITHUB_APP_PEM_B64=\(.secrets.github_app_pem_b64)",
        "GITHUB_WEBHOOK_SECRET=\(.secrets.github_webhook_secret)",
        (if .github_fake.repos != null then "GITHUB_FAKE_REPOS=\(.github_fake.repos)" else empty end),
@@ -6400,7 +6418,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs merge-bot-mode staging-run-time chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 
@@ -6735,8 +6753,8 @@ up_run() {
   run_samples_put
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
     # shellcheck disable=SC2016 # $l, $i, $c, $k and $w are jq's variables
-    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
-      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg cc "Iv1.$(random_hex 8)" \
+    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, repos: null, merge_bot_mode: $bm, staging_run: {latency: $sr, why: $sw}} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
+      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg bm "$MERGE_BOT_MODE" --arg sr "$STAGING_RUN_TIME" --arg sw "$STAGING_RUN_TIME_WHY" --arg c "Iv1.$(random_hex 8)" --arg cc "Iv1.$(random_hex 8)" \
       --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) \
       --rawfile ck <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
     [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] && [ "$(state '.secrets.cancel_app_pem_b64 | length')" -gt 100 ] ||
@@ -7894,6 +7912,8 @@ replay_collect() {
 
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 notes=() note_text
+  note_text=$(merge_bot_says) || die "replay-mix $name: reading the copy's merge bot from $STATE failed"
+  [ -z "$note_text" ] || notes+=(-report-note "$note_text")
   for note_text in ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"}; do notes+=(-report-note "$note_text"); done
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
   runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${notes[@]+"${notes[@]}"} ||

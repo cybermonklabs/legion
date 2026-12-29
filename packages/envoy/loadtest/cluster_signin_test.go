@@ -24,8 +24,9 @@ var manifestHostAlias = regexp.MustCompile(`(?m)^\s+- ip: (\S+)\n\s+hostnames: \
 
 // TestTheCopySignsPeopleInWithGoogleAtTheStandIn: the copy's Dispatch and its migrate Job set
 // production's sign-in settings (copySignInSettings) and no header identity; the Dispatch pods
-// alone, of every manifest of the copy, resolve the host of the issuer to the stand-in's Service,
-// whose port 443 is the issuer URL's and reaches the stand-in, and the one other host alias, on
+// alone, of every manifest of the copy, resolve the host of the issuer, and the host at which the
+// merge bot's session mints its identity token, to the stand-in's Service, whose port 443 is the
+// issuer URL's and reaches the stand-in, and the one other host alias, on
 // the Dispatch pods and the migrate Job, is the stub embedder's; and the runner and the drive,
 // whose people sign in there, name the stand-in at its own port and trust the certificate it
 // writes.
@@ -53,7 +54,7 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuerAlias := [2]string{`"__SIGN_IN_ISSUER_IP__"`, issuer.Hostname()}
+	issuerAlias := [2]string{`"__SIGN_IN_ISSUER_IP__"`, issuer.Hostname() + ", iamcredentials.googleapis.com"}
 	stubEmbedAlias := [2]string{`"__STUB_EMBED_IP__"`, `"__STUB_EMBED_ALIAS__"`}
 	want := map[string][][2]string{"dispatch.yaml": {issuerAlias, stubEmbedAlias}, "dispatch-migrate.yaml": {stubEmbedAlias}}
 	aliases := map[string][][2]string{}
@@ -72,7 +73,7 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 		}
 	}
 	if !maps.EqualFunc(aliases, want, slices.Equal) {
-		t.Errorf("the manifests' host aliases are %q, want %q: the issuer's host resolved to the stand-in's cluster IP on dispatch.yaml's Dispatch pods alone, and the stub embedder's host to Service stub-embed's on the Dispatch pods and the migrate Job", aliases, want)
+		t.Errorf("the manifests' host aliases are %q, want %q: the issuer's host and IAM Credentials' resolved to the stand-in's cluster IP on dispatch.yaml's Dispatch pods alone, and the stub embedder's host to Service stub-embed's on the Dispatch pods and the migrate Job", aliases, want)
 	}
 
 	service, err := os.ReadFile(filepath.Join("cluster", "manifests", "stub-identity.yaml"))
