@@ -177,6 +177,22 @@ func TestAStopCarryingNoSourceSequenceIsRefused(t *testing.T) {
 	}
 }
 
+// TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence: Dispatch leaves out both fields
+// where the daemon may not know the stopped issue. The cause is checked as before.
+func TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence(t *testing.T) {
+	t.Parallel()
+	fact, err := decodeStopEvent(t, map[string]any{"cause": "backlog"})
+	if err != nil {
+		t.Fatalf("decode a stop with no source: %v", err)
+	}
+	if want := (StopReached{Issue: stopRecipient, By: record.HiddenAncestor, Cause: record.StopBacklog, BySeq: 3, Seq: 3}); fact != Fact(want) {
+		t.Fatalf("a stop with no source decoded as %#v, want %#v", fact, want)
+	}
+	if fact, err := decodeStopEvent(t, map[string]any{"cause": "ancestor"}); err == nil {
+		t.Fatalf("a stop with no source and a cause no producer sends decoded as %#v, want a refusal", fact)
+	}
+}
+
 // TestTheStopFactIsRegisteredAsADispatchFact is the gate before any refusal above means anything
 // in production: a decoder that is never reached refuses nothing. decodeDispatchEvent answers
 // (nil, nil) for a type it does not list, which is indistinguishable from a decoder that ran and

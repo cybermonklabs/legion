@@ -1675,7 +1675,7 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source stri
 		if err != nil {
 			return err
 		}
-		if issue != nil && issue.StoppedBy != source {
+		if issue != nil && (issue.StoppedBy != source || source == record.HiddenAncestor) {
 			q.wakeLifecycleIssue(ctx, member)
 		}
 	}

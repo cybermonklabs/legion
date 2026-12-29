@@ -53,8 +53,13 @@ const (
 	StopCancelled StopCause = "cancelled"
 )
 
+// HiddenAncestor stands for the stopped issue in a stop whose source Dispatch does not show this
+// daemon. It is no issue key, so such a stop acts as the stop of an issue of another project does. The
+// record stores it, and a text that names the source of a stop prints it, so it keeps these words.
+const HiddenAncestor = "an ancestor that Dispatch does not show"
+
 // StopInput names one issue a stop reaches, the issue whose stop it is, and what caused it. By may
-// name an issue of another project, which is why it is a key rather than a record.
+// name an issue of another project, which is why it is a key rather than a record, or HiddenAncestor.
 type StopInput struct {
 	Issue string
 	By    string
