@@ -287,6 +287,9 @@ func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, se
 func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoffTarget) (entry *legionagents.Entry, answers bool, err error) {
 	agents := h.agents.store()
 	if agents == nil {
+		if target.read != nil && !target.read.made {
+			*target.read = legionEntryRead{made: true, err: errLegionRegistryNotOpen}
+		}
 		return nil, false, nil
 	}
 	if target.roleToken != "" {
@@ -354,7 +357,7 @@ func (h *legionHandoff) agentEntry(ctx context.Context, sessionID string, hold *
 	}
 	agents := h.agents.store()
 	if agents == nil {
-		return legionEntryRead{}
+		return legionEntryRead{made: true, err: errLegionRegistryNotOpen}
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()

@@ -173,18 +173,6 @@ func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
 	}
 }
 
-// TestAHiddenTargetIsAnsweredAsAMissingOne asks each route that takes a session's id from its caller for
-// each session the private rule hides, whatever store of the listener does not answer. The status, the
-// body, the headers, the reads and what the sender's limit counts are those of a session no listener
-// has heard of.
-//
-// Two records decide who may see a session, its own and its Legion agent registry entry, and hidden by
-// one means hidden, with three gaps. The agent read judges the entry alone, since the lists of an issue's
-// and a role's agents show the entry to the same caller. A live session is judged by its registration
-// alone, so its caller pays no read of the registry. The lookup of a stopped session, the
-// registration view, the successors, the interests and a send to a task subagent judge the session
-// alone: a read of the registry there would cost each caller who may see the session, and no answer of
-// theirs tells of the entry. Where the registry is not open, no session is hidden by its entry.
 func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	get := func(path string) func(string) (string, string, string) {
@@ -237,11 +225,9 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		faults []fault
 		slow   bool
 		want   statuses
-
-		noRegistry bool
 	}{
-		{"no fault", nil, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}, false},
-		{"the agent registry not open", []fault{registryNotOpen}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}, true},
+		{"no fault", nil, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the agent registry not open", []fault{registryNotOpen}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}},
 		{"the agent registry without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
 			url, relays := h.url, []*testnats.UnansweredRelay(nil)
 			for _, id := range append([]string{noTarget}, hiddenTargets...) {
@@ -256,9 +242,9 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 			for _, relay := range relays {
 				relay.Arm(1000)
 			}
-		}}, true, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}, false},
-		{"the session bucket without an answer", []fault{sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 200, interests: 404, child: 503}, false},
-		{"the known-session store not open", []fault{knownNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 503, interests: 503, child: 503}, false},
+		}}, true, statuses{send: 503, lookup: 404, view: 404, agentRead: 503, successors: 200, interests: 404, child: 404}},
+		{"the session bucket without an answer", []fault{sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 200, interests: 404, child: 503}},
+		{"the known-session store not open", []fault{knownNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 404, successors: 503, interests: 503, child: 503}},
 		{"agent records that do not decode", []fault{func(t *testing.T, h *hiddenTargetRig) {
 			raw, err := h.harness.client.JS().KeyValue(bus.LegionAgentBucket)
 			if err != nil {
@@ -269,11 +255,11 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 					t.Fatalf("break the record of %s: %v", id, err)
 				}
 			}
-		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}, false},
-		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}, false},
-		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}, true},
-		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}, false},
-		{"no list and the known-session store not open", []fault{noList, knownNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}, false},
+		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
+		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
+		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
+		{"no list and the known-session store not open", []fault{noList, knownNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
@@ -323,9 +309,8 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 				}
 				for j, target := range hiddenTargets {
 					got := cells[i][j+1]
-					judgedAlone := target == shownHiddenAgent && state.noRegistry
 					switch {
-					case !slices.Contains(shown[target], route.name) && !judgedAlone:
+					case !slices.Contains(shown[target], route.name):
 						if got.answered != missing.answered || got.counted != missing.counted || !slices.Equal(got.reads, missing.reads) {
 							t.Errorf("%s of %s answers %s (counted %t) after %q\nwant the answer of a missing one, %s (counted %t) after %q",
 								route.name, target, got.answered, got.counted, got.reads, missing.answered, missing.counted, missing.reads)
@@ -1111,53 +1096,167 @@ func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookup
 		return true
 	})
 	probed := h.answerProbes(t, shownHiddenAgent, goneHidden, recordedShown, goneShown)
-	ask := func(path string) *httptest.ResponseRecorder { return h.call(t, http.MethodGet, h.outsider, path, "") }
-	lookup := func(id string) *httptest.ResponseRecorder { return ask("/v1/registry/" + id + "?include=unresponsive") }
+	ask := func(token, path string) *httptest.ResponseRecorder { return h.call(t, http.MethodGet, token, path, "") }
+	lookup := func(id string) *httptest.ResponseRecorder {
+		return ask(h.outsider, "/v1/registry/"+id+"?include=unresponsive")
+	}
 	for _, id := range []string{shownHiddenAgent, goneHidden} {
 		requireAnsweredAs(t, "the lookup of an unresponsive session", id, lookup(id), lookup(noTarget), noTarget)
 	}
-	compare := func(when string) {
+	compare := func(when string, registryAnswers bool) {
 		t.Helper()
-		for _, list := range []struct{ name, path, hidden, shown string }{
-			{"the list with ids", "/v1/sessions?include=unresponsive&ids=" + shownHiddenAgent + "," + recordedShown, shownHiddenAgent, recordedShown},
-			{"the whole list", "/v1/sessions?include=unresponsive", goneHidden, goneShown},
+		for _, list := range []struct {
+			name, path string
+			ids        []string
+		}{
+			{"the list with ids", "/v1/sessions?include=unresponsive&ids=" + shownHiddenAgent + "," + recordedShown, []string{shownHiddenAgent, recordedShown}},
+			{"the whole list", "/v1/sessions?include=unresponsive", []string{goneHidden, goneShown}},
 		} {
-			answered := lookup(list.hidden)
-			before := probed[list.hidden].Load()
-			rows := listed(t, ask(list.path))
-			row, found := rows[list.hidden]
-			if found != (answered.Code == http.StatusOK) {
-				t.Errorf("%s, %s shows %s: %t (state %q), and its lookup answers %d %s", when, list.name, list.hidden, found, row.State, answered.Code, answered.Body.String())
+			answers, before := map[string]*httptest.ResponseRecorder{}, map[string]int64{}
+			for _, id := range list.ids {
+				answers[id], before[id] = lookup(id), probed[id].Load()
 			}
-			if n := probed[list.hidden].Load() - before; answered.Code != http.StatusOK && n != 0 {
-				t.Errorf("%s, %s probed the relay subject of %s %d times, which its lookup answers %d", when, list.name, list.hidden, n, answered.Code)
+			rows := listed(t, ask(h.outsider, list.path))
+			for _, id := range list.ids {
+				row, found := rows[id]
+				if answered := answers[id]; found != (answered.Code == http.StatusOK) {
+					t.Errorf("%s, %s shows %s: %t (state %q), and its lookup answers %d %s", when, list.name, id, found, row.State, answered.Code, answered.Body.String())
+				}
+				if n := probed[id].Load() - before[id]; answers[id].Code != http.StatusOK && n != 0 {
+					t.Errorf("%s, %s probed the relay subject of %s %d times, which its lookup answers %d", when, list.name, id, n, answers[id].Code)
+				}
 			}
-			if _, shown := rows[list.shown]; !shown {
-				t.Errorf("control: %s, %s does not show %s, recorded in INFRA and answering its probe", when, list.name, list.shown)
+			if _, shown := rows[list.ids[1]]; registryAnswers && !shown {
+				t.Errorf("control: %s, %s does not show %s, which has no agent entry, is recorded in INFRA and answers its probe", when, list.name, list.ids[1])
+			}
+			unrestricted := listed(t, ask(h.insider, list.path))
+			for _, id := range list.ids {
+				if _, shown := unrestricted[id]; !shown {
+					t.Errorf("control: %s, %s for a token naming PRIV does not show %s, recorded in INFRA and answering its probe", when, list.name, id)
+				}
 			}
 		}
 	}
-	compare("with the agent read answering")
+	compare("with the agent read answering", true)
 	h.agentReadsUnanswered(t, shownHiddenAgent, goneHidden)
-	compare("with the agent read failing")
+	compare("with the agent read failing", true)
+	h.deps.legionAgents = newLegionAgentRegistry(nil)
+	h.deps.handoff.agents = h.deps.legionAgents
+	h.rebuildRoutes()
+	compare("with the agent registry not open", false)
 }
 
 func TestALookupWhoseAgentReadFailsAnswersARecordedSessionAsAMissingOne(t *testing.T) {
 	t.Parallel()
+	const recordedShown = "ses_infra_recorded"
+	for _, fault := range []struct {
+		name          string
+		set           func(t *testing.T, h *hiddenTargetRig)
+		registryReads bool
+	}{
+		{"the agent read failing", func(t *testing.T, h *hiddenTargetRig) { h.agentReadsUnanswered(t, noTarget, shownHiddenAgent) }, true},
+		{"the agent registry not open", func(_ *testing.T, h *hiddenTargetRig) {
+			h.deps.legionAgents = newLegionAgentRegistry(nil)
+			h.deps.handoff.agents = h.deps.legionAgents
+			h.rebuildRoutes()
+		}, false},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHiddenTargetRig(t)
+			registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown)
+			fault.set(t, h)
+			probed := h.answerProbes(t, noTarget, shownHiddenAgent, recordedShown)
+			ask := func(token, id string) *httptest.ResponseRecorder {
+				return h.call(t, http.MethodGet, token, "/v1/registry/"+id+"?include=unresponsive", "")
+			}
+			missing := ask(h.outsider, noTarget)
+			requireStatus(t, missing, http.StatusNotFound, "the lookup of a missing session, "+fault.name)
+			requireAnsweredAs(t, "the lookup of an unresponsive session, "+fault.name+",", shownHiddenAgent, ask(h.outsider, shownHiddenAgent), missing, noTarget)
+			noAgent := ask(h.outsider, recordedShown)
+			if fault.registryReads {
+				if noAgent.Code != http.StatusOK || !strings.Contains(noAgent.Body.String(), `"state":"unresponsive"`) {
+					t.Errorf("control: the lookup of %s, which has no agent entry, answers %d %s, want 200 unresponsive", recordedShown, noAgent.Code, noAgent.Body.String())
+				}
+			} else {
+				requireAnsweredAs(t, "the lookup of an unresponsive session, "+fault.name+",", recordedShown, noAgent, missing, noTarget)
+				if n := probed[recordedShown].Load(); n != 0 {
+					t.Errorf("the relay subject of %s was probed %d times, want never", recordedShown, n)
+				}
+			}
+			if n := probed[shownHiddenAgent].Load(); n != 0 {
+				t.Errorf("the relay subject of %s was probed %d times, want never", shownHiddenAgent, n)
+			}
+			for _, id := range []string{shownHiddenAgent, recordedShown} {
+				if seen := ask(h.insider, id); seen.Code != http.StatusOK || !strings.Contains(seen.Body.String(), `"state":"unresponsive"`) {
+					t.Errorf("control: the lookup of %s by a token naming PRIV answers %d %s, want 200 unresponsive", id, seen.Code, seen.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAListOfUnresponsiveSessionsShowsAVisibleOneWhileAnotherAgentReadDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	const recordedShown = "ses_infra_recorded"
 	h := newHiddenTargetRig(t)
-	h.agentReadsUnanswered(t, noTarget, shownHiddenAgent)
-	probed := h.answerProbes(t, noTarget, shownHiddenAgent)
-	ask := func(token, id string) *httptest.ResponseRecorder {
-		return h.call(t, http.MethodGet, token, "/v1/registry/"+id+"?include=unresponsive", "")
+	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown)
+	probed := h.answerProbes(t, noTarget, shownHiddenAgent, recordedShown)
+	h.deps.clock = clock.Real()
+	h.agentReadsUnanswered(t, shownHiddenAgent)
+	started := time.Now()
+	rows := listed(t, h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+shownHiddenAgent+","+recordedShown, ""))
+	took := time.Since(started)
+	if _, shown := rows[recordedShown]; !shown {
+		t.Errorf("the list answered after %s without %s, which has no agent entry, is recorded in INFRA and answers its probe, while the agent read of %s did not answer; want it listed inside the list's bound, %s",
+			took, recordedShown, shownHiddenAgent, sendRequestBound(roleHolderReadTimeout))
 	}
-	missing := ask(h.outsider, noTarget)
-	requireStatus(t, missing, http.StatusNotFound, "the lookup of a missing session with the agent read failing")
-	requireAnsweredAs(t, "the lookup of an unresponsive session with the agent read failing", shownHiddenAgent, ask(h.outsider, shownHiddenAgent), missing, noTarget)
-	if n := probed[shownHiddenAgent].Load(); n != 0 {
-		t.Errorf("the relay subject of %s was probed %d times, want never", shownHiddenAgent, n)
+	if _, found := rows[shownHiddenAgent]; found || probed[shownHiddenAgent].Load() != 0 {
+		t.Errorf("the list shows %s: %t, after %d probes, while its agent read does not answer; want it left out and not probed", shownHiddenAgent, found, probed[shownHiddenAgent].Load())
 	}
-	if seen := ask(h.insider, shownHiddenAgent); seen.Code != http.StatusOK || !strings.Contains(seen.Body.String(), `"state":"unresponsive"`) {
-		t.Errorf("control: the lookup of %s by a token naming PRIV answers %d %s, want 200 unresponsive", shownHiddenAgent, seen.Code, seen.Body.String())
+	lookup := func(id string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=unresponsive", "")
+	}
+	requireAnsweredAs(t, "the lookup of an unresponsive session whose agent read does not answer", shownHiddenAgent, lookup(shownHiddenAgent), lookup(noTarget), noTarget)
+}
+
+func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T) {
+	t.Parallel()
+	const titled, principal, title = "ses_infra_titled_priv_agent", "named:INFRA:fleet@example.com", "the-architects-work"
+	h := newHiddenTargetRig(t)
+	agent := legionAgentEntry(titled, "PRIV-7", "architect")
+	agent.LegionProject, agent.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-7", "architect")
+	putLegionAgent(t, h.agents, agent)
+	admission, err := h.deps.known.AdmitRegistration(testwait.Context(t), titled, principal, nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s: %v", titled, err)
+	}
+	if err := h.deps.known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: titled, Principal: principal, Title: title, Scope: session.NewKnownScope(principal, []string{"INFRA"})}, nil); err != nil {
+		t.Fatalf("record %s: %v", titled, err)
+	}
+	testwait.Eventually(t, "the copy of "+titled+"'s record", func() bool {
+		record, recorded := h.deps.known.Get(titled)
+		return recorded && record.ScopeRecorded() && record.Title == title
+	})
+	h.answerProbes(t, titled)
+	path := func(filter string) string {
+		return "/v1/sessions?include=unresponsive&ids=" + titled + "&title=" + filter
+	}
+	for _, when := range []string{"with the list of private projects", "with no list of private projects"} {
+		if when == "with no list of private projects" {
+			h.offset.Store(int64(privateProjectsStale + time.Minute))
+		}
+		matching, other := h.call(t, http.MethodGet, h.outsider, path("architects"), ""), h.call(t, http.MethodGet, h.outsider, path("no-such-title"), "")
+		if matching.Code != other.Code || matching.Body.String() != other.Body.String() || matching.Header().Get("Retry-After") != other.Header().Get("Retry-After") {
+			t.Errorf("%s, the list filtered by a title %s's record holds answers %d %s (Retry-After %q), and by another title %d %s (Retry-After %q); want one answer",
+				when, titled, matching.Code, matching.Body.String(), matching.Header().Get("Retry-After"), other.Code, other.Body.String(), other.Header().Get("Retry-After"))
+		}
+		if _, found := listed(t, h.callShared(t, http.MethodGet, path("architects"), ""))[titled]; !found {
+			t.Errorf("control: %s, the list for the shared bearer filtered by a title %s's record holds does not show it", when, titled)
+		}
+		if _, found := listed(t, h.callShared(t, http.MethodGet, path("no-such-title"), ""))[titled]; found {
+			t.Errorf("control: %s, the list for the shared bearer filtered by another title shows %s", when, titled)
+		}
 	}
 }
 

@@ -201,16 +201,17 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if err != nil {
 			return nil, err
 		}
-		if !recorded || !filter.matches("", record.Title) {
+		if !recorded {
 			continue
 		}
 		candidates[id] = candidate{entry: entry, record: record}
 		probed = append(probed, id)
 	}
-	probed, err := shownByAgentEntry(ctx, d.handoff, hold, probed)
+	probed, err := shownByAgentEntry(ctx, d, hold, probed)
 	if err != nil {
 		return nil, err
 	}
+	probed = slices.DeleteFunc(probed, func(id string) bool { return !filter.matches("", candidates[id].record.Title) })
 	probeCtx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, id string) (relayProbe, error) {
@@ -255,16 +256,18 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 	return rows, nil
 }
 
-func shownByAgentEntry(ctx context.Context, h *legionHandoff, hold *privateHold, ids []string) ([]string, error) {
+func shownByAgentEntry(ctx context.Context, d *listenerDeps, hold *privateHold, ids []string) ([]string, error) {
 	if !hold.mayHide() {
 		return ids, nil
 	}
+	ctx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
+	defer cancel()
 	reads := make([]legionEntryRead, len(ids))
 	var group errgroup.Group
 	group.SetLimit(listProbeConcurrency)
 	for i, id := range ids {
 		group.Go(func() error {
-			reads[i] = h.agentEntry(ctx, id, hold)
+			reads[i] = d.handoff.agentEntry(ctx, id, hold)
 			return nil
 		})
 	}

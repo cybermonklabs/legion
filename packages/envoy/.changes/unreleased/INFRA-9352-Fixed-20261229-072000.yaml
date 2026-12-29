@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Session lists judge a recorded session's Legion agent entry before probing it, and a registry lookup whose agent entry cannot be read answers it as missing while private-project restrictions apply. Keyed sends do not reveal stored copies or pending publications for hidden or unplaced targets; a visible agent-only hand-off remains a duplicate on retry. Without private-project restrictions, recorded-session lookups probe before reading the agent entry, preserving their request budget.
+  An unopened agent registry is judged as an unanswered read. A slow agent-entry read no longer uses the list's relay-probe budget, and title filters run only after the private-project rule judges the candidate.
 time: 2026-12-29T07:20:00Z
 custom:
   Issue: INFRA-9352
