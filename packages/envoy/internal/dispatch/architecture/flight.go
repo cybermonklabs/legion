@@ -178,9 +178,7 @@ func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo st
 // reader of this process claim the source again at once, so a failure that repeats would ask GitHub
 // again with no bound.
 func (i *Importer) endRead(claim *readClaim, err error) {
-	if err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil {
-		return
-	}
+	_ = err // MUTANT: no read leaves its claim to its lease
 	i.endClaim(claim)
 }
 
