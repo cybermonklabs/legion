@@ -101,7 +101,10 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+    if (
+      keyTarget !== null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
       armAcceptedPress(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
