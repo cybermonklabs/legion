@@ -17,21 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds.
-//
-// The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
-// node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
-// ask the create left without a node.
 func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
@@ -318,6 +303,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
+	"POST /api/v1/artifacts/{id}/_test/compactions":                        noObject,
 	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,

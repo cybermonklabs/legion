@@ -5788,11 +5788,18 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+}
+
+func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
+	t.Helper()
+	owed, named, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
+	}
+	if !owed {
+		return nil
+	}
+	return named
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
@@ -6308,12 +6315,20 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
+func setSettleFailures(service *Service, room string, failures int) {
+	state := service.room(room)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.settleFailures = failures
+}
+
 // A settlement whose room a close retires between its warm-up and its read of the room, a close
 // that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
 // repeated close of a record that already reads closed; the test closes the room through ygo
 // (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
 // to arm its settlement again: the timer that ran it was its only arming. It stops short
-// (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
+// (errRoomReplaced), and its retry warms the room again and settles the document. It counts as no
+// failure of the document, so its room does not fail though two settlements failed before. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
 // (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 // If this test fails because it is brittle, delete it.
@@ -6331,6 +6346,7 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 		if room != artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(service, room, maxSettleFailures-1)
 		if err := service.srv.CloseRoom(room, true); err != nil {
 			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
 		}

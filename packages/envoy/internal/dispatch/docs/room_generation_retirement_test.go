@@ -45,6 +45,9 @@ func TestAnOwnHistoryReplacementEndsTheResidentSocket(t *testing.T) {
 			notes := runCatchUps(t, service)
 			awaitCatchUpLane(t, service)
 			drain(notes.decided)
+			testwait.Eventually(t, "the resident room's ownership to settle before pruning", func() bool {
+				return service.roomOwners.Owns(artifactID)
+			})
 			heard := listenForDocumentChanges(t, database)
 
 			want := base
