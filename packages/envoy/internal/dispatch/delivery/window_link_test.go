@@ -420,6 +420,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 
 type pauseAfterQuery struct {
 	sql     string
+	skip    atomic.Int32
 	once    sync.Once
 	paused  chan struct{}
 	release chan struct{}
@@ -454,6 +455,9 @@ func (p *pauseAfterQuery) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 func (p *pauseAfterQuery) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (p *pauseAfterQuery) pause() {
+	if p.skip.Add(-1) >= 0 {
+		return
+	}
 	p.once.Do(func() {
 		close(p.paused)
 		<-p.release
