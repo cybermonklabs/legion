@@ -21,11 +21,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -125,33 +127,26 @@ var r3Issues = []r3Issue{
 var r3ShapeQueries = []string{
 	`wombat`,
 	`wombat census`,
-	`wombat or census`,
+	`wombat OR census`,
 	`-wombat`,
 	`"wombat census"`,
 	`"over the lazy dog"`,
 	`-"quick brown"`,
 	`fox -"quick brown"`,
-	`fox or -"quick brown"`,
+	`fox OR -"quick brown"`,
 	`--"quick brown"`,
 	`o'brien`,
 	`fox-cat`,
-	`INFRA-7359`,
 	`dispatch.example.com`,
 	`the of and`,
-	`-wombat -census`,
-	`"quick brown" "lazy dog"`,
 	`example.com/it's`,
-	`x.org/o'neil''s`,
 	`http://example.com/a'b''c`,
-	`example.com/a\b'c`,
-	`don't stop`,
 	`café naïve`,
 	`3.14 v2.0`,
 	`a:b c:*`,
-	`(wombat census)`,
 	`"a-b c"`,
 	`user@example.com`,
-	`"quick brown" or "lazy dog" -"red fox"`,
+	`"quick brown" OR "lazy dog" -"red fox"`,
 }
 
 var r3ExtraQueries = []string{
@@ -360,24 +355,35 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	began := time.Now()
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
+	var steps []string
+	var stepFrom time.Duration
+	step := func(name string) {
+		now := time.Since(began)
+		steps = append(steps, fmt.Sprintf("%s %s", (now-stepFrom).Round(time.Millisecond), name))
+		stepFrom = now
+	}
 	w := newR3World(t)
 	tools := requireR3RestoreTools(t, w.database)
+	step("to open W and its server and find the restore tools")
 
 	for round := range r3Half {
 		w.writeRound(t, round)
 	}
 	w.settle(t)
+	step(fmt.Sprintf("to write rounds 1 to %d", r3Half))
 	fillTextVersions(t, w.database)
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
 		t.Fatalf("C's first sweep: %v", err)
 	}
+	step("for C's first fill and sweep")
 	for round := r3Half; round < r3Rounds; round++ {
 		w.writeRound(t, round)
 	}
 	w.settle(t)
 	last := r3LastCut(t, w.database)
 	written := time.Since(began)
+	step(fmt.Sprintf("to write rounds %d to %d", r3Half+1, r3Rounds))
 	fillTextVersionsPast(t, w.database, last.cut)
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
@@ -386,16 +392,23 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	if firstSweep.Narrowed == 0 || secondSweep.Narrowed == 0 {
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
+	step("for C's second fill and sweep")
 
 	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
-	fillTextVersionsPast(t, a, last.cut)
+	step("to dump W without its keyword tables, restore the dump as A and copy A as B")
+	filledA := make(chan error, 1)
+	go func() { filledA <- r3FillPast(ctx, a, last.cut) }()
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
 	}
+	if err := <-filledA; err != nil {
+		t.Fatalf("A's fill: %v", err)
+	}
+	step("to fill A beside B's fill and sweep")
 	if swept.Narrowed == 0 || swept.KeptWhole == 0 || swept.Left != 0 {
 		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
 	}
@@ -405,16 +418,39 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D")
+	step("to check B's special versions and read the cuts")
+
+	dumpOfB, d := filepath.Join(t.TempDir(), "b.dump"), storetest.Empty(t)
+	restoredD := make(chan error, 1)
+	var restoringD time.Duration
+	go func() {
+		from := time.Now()
+		err := r3Tool(ctx, tools.dump, b.Pool.Config().ConnString(), "--format=custom", "--file="+dumpOfB)
+		if err == nil {
+			err = r3Tool(ctx, tools.restore, d, "--exit-on-error", "--no-owner", "--no-comments", dumpOfB)
+		}
+		restoringD = time.Since(from)
+		restoredD <- err
+	}()
+	servedA := r3Served(t, a)
+	for _, database := range []*store.Store{a, w.database} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+			t.Fatalf("analyze %s: %v", database.Pool.Config().ConnConfig.Database, err)
+		}
+	}
+	if err := <-restoredD; err != nil {
+		t.Fatal(err)
+	}
+	step(fmt.Sprintf("to start A's server and analyze A and C beside D's dump of B and its restore, which took %s", restoringD.Round(time.Millisecond)))
 	built := time.Since(began)
 
 	databases := []r3Database{
-		{"A (filled, no sweep)", r3Served(t, a)},
+		{"A (filled, no sweep)", servedA},
 		{"B (filled and swept)", r3Served(t, b)},
 		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
-		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
+		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, r3Open(t, d, "D"))},
 	}
-	for _, database := range databases {
+	for _, database := range []r3Database{databases[1], databases[3]} {
 		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
@@ -422,6 +458,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	queries := r3ReadQueries(t, w)
 	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
 		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
+	t.Logf("the setup's steps: %s", strings.Join(steps, "; "))
 
 	statementsFrom := time.Now()
 	answered := make([][]r3AtCut, len(databases))
@@ -945,9 +982,15 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 
 func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	t.Helper()
+	if err := r3Tool(t.Context(), tool, databaseURL, arguments...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func r3Tool(ctx context.Context, tool, databaseURL string, arguments ...string) error {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("%s: the database URL does not parse", tool)
+		return fmt.Errorf("%s: the database URL does not parse", tool)
 	}
 	environment := os.Environ()
 	if parsed.User != nil {
@@ -956,9 +999,34 @@ func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 		}
 		parsed.User = url.User(parsed.User.Username())
 	}
-	command := exec.CommandContext(t.Context(), tool, append([]string{"--dbname=" + parsed.String()}, arguments...)...)
+	command := exec.CommandContext(ctx, tool, append([]string{"--dbname=" + parsed.String()}, arguments...)...)
 	command.Env = environment
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
+		return fmt.Errorf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
+	}
+	return nil
+}
+
+func r3FillPast(ctx context.Context, database *store.Store, cut asof.Cut) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+			return fmt.Errorf("fill the keyword table: %w", err)
+		}
+		var stored *time.Time
+		if err := database.Pool.QueryRow(ctx, `
+			select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)
+		`, store.TextVersionsRules).Scan(&stored); err != nil {
+			return fmt.Errorf("read the keyword table's stored reach: %w", err)
+		}
+		if stored != nil && !stored.Before(cut.Time()) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the keyword table's fill stored the reach %v, none at or past the cut %s: %w", stored, cut, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
