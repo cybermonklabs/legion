@@ -1866,3 +1866,114 @@ func TestALostGitHubMessageIsToldOnlyWhereTheProjectHoldsItsRepository(t *testin
 		})
 	}
 }
+
+func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
+	t.Parallel()
+	for _, timing := range []string{"same_consumer_control", "consumer_replaced_between_observations", "consumer_replaced_before_first_answer"} {
+		t.Run(timing, func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			first, last := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+			var placeRefused atomic.Bool
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if isWalkPlace(key) {
+						placeRefused.Store(true)
+						return errWalkEnded
+					}
+					return nil
+				}
+			})
+			rig.pass(t, walkedAge)
+			probe.set(func() { probe.beforeSend = nil })
+			cached, cachedPlaced := rig.deps.known.CachedExpiryWalk()
+			if !placeRefused.Load() || rig.readPlace(t).Through != 0 || !cachedPlaced || cached.Through != 0 {
+				t.Fatalf("fixture cursor after refused place write: stored %d, cached %+v placed %t; want both zero", rig.readPlace(t).Through, cached, cachedPlaced)
+			}
+			stop := newExpiryStopCase(t, rig)
+			standIn := rig.attach(t, answerReceived)
+			frames := standIn.receive(t, 2)
+			rig.awaitStartJudged(t)
+			for _, frame := range frames {
+				if frame.seq == last {
+					stop.run = rig.runOf(t, frame)
+				}
+			}
+			if stop.run == nil {
+				t.Fatal("fixture saw no live relay for the second unread message")
+			}
+			awaitAckState(t, rig.consumers, rig.sessionID, 2, 0)
+			ctx := testwait.Context(t)
+			var err error
+			stop.position, err = rig.consumers.Position(ctx, rig.streamID(t), rig.sessionID)
+			if err != nil || stop.position.Floor != 0 {
+				t.Fatalf("original unread consumer: %+v, %v", stop.position, err)
+			}
+			if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, []uint64{first}) {
+				t.Fatalf("fixture owes %v, want unread representative %d", owed, first)
+			}
+			stop.begin(t)
+			consumerName := fixedConsumerName(t, rig.sessionID)
+			firstRead, secondRead := newCausePause(t, consumerName), newCausePause(t, consumerName)
+			var calls atomic.Int32
+			rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
+				if consumer != consumerName {
+					return nil
+				}
+				switch calls.Add(1) {
+				case 1:
+					firstRead.hold(consumer)
+				case 2:
+					secondRead.hold(consumer)
+				}
+				return nil
+			})
+			t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+			stop.before.release()
+			testwait.Receive(t, "first INFO after original relay capture", firstRead.reached)
+			stop.endRelay(t)
+			js := rig.harness.client.JS()
+			original, err := js.ConsumerInfo(bus.Stream, consumerName)
+			if err != nil || !original.Created.Equal(stop.position.Created) || original.AckFloor.Stream != 0 {
+				t.Fatalf("first position did not belong to original unread consumer: %+v, %v", original, err)
+			}
+			replace := func() {
+				if err := js.DeleteConsumer(bus.Stream, consumerName); err != nil {
+					t.Fatal(err)
+				}
+				replacement, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+					Durable: consumerName, DeliverPolicy: natsgo.DeliverByStartSequencePolicy,
+					OptStartSeq: last + 1, AckPolicy: natsgo.AckExplicitPolicy,
+					FilterSubject: original.Config.FilterSubject, FilterSubjects: original.Config.FilterSubjects,
+				})
+				if err != nil || replacement.Created.Equal(original.Created) {
+					t.Fatalf("replacement does not have a distinct incarnation: %+v, %v", replacement, err)
+				}
+				position, err := rig.consumers.Position(ctx, stop.position.StreamID, rig.sessionID)
+				if err != nil || !position.Created.Equal(replacement.Created) || position.Start != last+1 || position.Floor != last {
+					t.Fatalf("replacement position is %+v, %v; want Created %s, start %d and floor %d", position, err, replacement.Created, last+1, last)
+				}
+				t.Logf("original Created=%s floor=0; replacement Created=%s start=%d floor=%d; walk Through=%d owed=%v", original.Created, position.Created, position.Start, position.Floor, rig.readPlace(t).Through, expirySequences(rig.readExpiry(t, rig.sessionID).Owed))
+			}
+			if timing == "consumer_replaced_before_first_answer" {
+				replace()
+			}
+			firstRead.release()
+			testwait.Receive(t, "second INFO after first position observation completed", secondRead.reached)
+			if timing == "consumer_replaced_between_observations" {
+				replace()
+			}
+			secondRead.release()
+			stop.finish(t)
+			rig.deps.consumers.consumers.SetInfoFault(nil)
+			after := rig.readExpiry(t, rig.sessionID)
+			if !slices.Contains(expirySequences(after.Owed), first) {
+				t.Errorf("a stop over an unread consumer lost its original owed message %d with %s: Owed=%v Settled=%+v Open=%+v", first, timing, expirySequences(after.Owed), after.Settled, after.Open)
+			}
+			rig.ageOut(t, last)
+			rig.requireLoss(t, "after original unread mail leaves following the stop observations", expiryReturn{}, first)
+		})
+	}
+}

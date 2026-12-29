@@ -1210,7 +1210,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
   Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
   It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
-  Where the session's relay ends between the read of the position and the judgement, the answers that relay saw go with it and the read proves nothing, so the listener reads the position once more and, where that read answers, judges by it.
+  Where the session's relay ends between the read of the position and the judgement, the answers that relay saw go with it and the read proves nothing, so the listener reads the position once more.
+  It uses that second observation only for the same stream and consumer incarnation; otherwise the first observation stands.
+  The saved floor covers no mail before the accepted proof's start, or before the observed consumer's start when no proof was accepted.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** once no listener of an earlier build runs, each keeps this evidence, read from the bucket's leader and not from the listener's copy.

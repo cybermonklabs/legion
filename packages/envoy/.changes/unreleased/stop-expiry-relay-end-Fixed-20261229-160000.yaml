@@ -5,7 +5,8 @@ body: |-
   The stop reads where the session's consumer stands beside the relay that runs then, and a
   relay that ended before that read was judged took the answers it saw along, so the read
   proved nothing. The stop now reads the consumer's position once more in that case, and
-  judges by that read where it answers.
+  uses that read only for the same stream and consumer incarnation. Its saved floor settles
+  no message before the accepted proof's start, or the consumer's start when no proof was accepted.
 time: 2026-12-29T16:00:00Z
 custom:
   Issue: INFRA-9352

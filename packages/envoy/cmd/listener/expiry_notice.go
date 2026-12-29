@@ -244,7 +244,8 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 	}
 	look, walk, read, gone, err := relays.lookAtStoppingExpiry(ctx, sessionID)
 	if gone {
-		if again, walked, reread, _, failed := relays.lookAtStoppingExpiry(ctx, sessionID); failed == nil && again.answer != nil {
+		if again, walked, reread, _, failed := relays.lookAtStoppingExpiry(ctx, sessionID); failed == nil && again.answer != nil &&
+			again.stream.StreamID == look.stream.StreamID && again.answer.Position.Created.Equal(look.answer.Position.Created) {
 			look, walk, read = again, walked, reread
 		}
 	}
@@ -253,12 +254,16 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 	}
 	if err == nil {
 		stream := look.stream
+		first := look.answer.Position.Start
+		if !read.Proof.At.IsZero() {
+			first = read.Proof.From
+		}
 		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
 			}
 			record.Expiry.Reconcile(relays.writtenExpiry(read))
-			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: stream.StreamID, FirstSequence: max(stream.First, walk.Through+1), Sequence: look.answer.Position.Floor})
+			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: stream.StreamID, FirstSequence: max(stream.First, walk.Through+1, first), Sequence: look.answer.Position.Floor})
 			record.Expiry.Stop()
 			return nil
 		})
