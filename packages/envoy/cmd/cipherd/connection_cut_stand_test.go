@@ -42,7 +42,6 @@ const (
 	cutBound         = 10 * time.Second
 	soon             = 30 * time.Second
 	hubClockAhead    = 6 * time.Second
-	shortLogin       = 5 * time.Second
 	serverThatIsLate = "n3"
 )
 
@@ -257,6 +256,15 @@ type cutStand struct {
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
+const (
+	frozenLogin         = 20 * time.Second
+	frozenLoginAndSpare = 25 * time.Second
+)
+
+func frozenBuild() cmdtest.Command {
+	return timedBuild(frozenLogin.String(), (frozenLoginAndSpare - frozenLogin).String(), frozenLoginAndSpare.String())
+}
+
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
 	return newCutStandOn(t, nativeBuild(""), machines...)
@@ -329,13 +337,32 @@ func (s *cutStand) startAnsweringElsewhere(t *testing.T, settings ...[]string) {
 	t.Fatal("UNKNOWN: in each of 16 starts an auth process answered the sign-ins at n3")
 }
 
+type nativeMail struct{ to, from *mail }
+
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+	t.Helper()
+	subject := "test.native." + p.name
+	return nativeMail{
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+	}
+}
+
+func (m nativeMail) requireFlows(t *testing.T, whose string) {
+	t.Helper()
+	to, from := m.to.sent.Load(), m.from.sent.Load()
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "mail to and from "+whose, func() bool {
+		return m.to.heard.Load() > to && m.from.heard.Load() > from
+	})
+}
+
 func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Time, whose string) {
 	t.Helper()
 	err := conn.FlushTimeout(5 * time.Second)
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= shortLogin {
+	if took := time.Since(signedIn); took >= frozenLogin {
 		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
 	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())
