@@ -354,10 +354,22 @@ page as (
 )`
 
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfQuery(versions, ranksFirst, kinds)
+	}
 	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzBefore:
+		return zzBefore_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	}
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
@@ -376,6 +388,12 @@ const (
 )
 
 func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	}
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, whole, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
@@ -485,6 +503,9 @@ func searchAsOfFewTexts(cut string, kinds searchKinds) string {
 }
 
 func (s *server) searchKindsWithFewTexts(ctx context.Context, tx pgx.Tx, parameters searchParameters) (few searchKinds, err error) {
+	if zzForm.Load() != zzHead {
+		return 0, nil
+	}
 	if parameters.project == "" || parameters.kinds&searchMeaningIndexedKinds == searchMeaningIndexedKinds {
 		return 0, nil
 	}

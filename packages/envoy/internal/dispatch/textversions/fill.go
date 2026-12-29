@@ -51,7 +51,7 @@ const (
 	batchEntries = 50_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.
-	batchStatementBase  = 10 * time.Second
+	batchStatementBase  = 10 * time.Minute
 	batchStatementPerMB = time.Second
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
