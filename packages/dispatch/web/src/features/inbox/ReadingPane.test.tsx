@@ -1884,7 +1884,7 @@ function heldFoot(): HTMLElement {
 }
 
 for (const state of ["awaiting", "approved"] as const) {
-  test(`an approval whose document is ${state} keeps its note box, Reply and Request changes in the foot, with Approve only while a document awaits review`, async () => {
+  test(`an approval whose document is ${state} keeps its note box and Reply in the foot, with Approve and Request changes only while a document awaits review`, async () => {
     await warmMarkdownRenderer();
     const { view } = renderPane({
       ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
@@ -1893,12 +1893,11 @@ for (const state of ["awaiting", "approved"] as const) {
     try {
       await screen.findByLabelText("Document version 4");
       const foot = within(heldFoot());
+      const decides = state === "awaiting" ? 1 : 0;
       expect(foot.getByRole("textbox", { name: "Note (optional)" })).toBeDefined();
       expect(foot.getByRole("button", { name: "Reply" })).toBeDefined();
-      expect(foot.getByRole("button", { name: "Request changes" })).toBeDefined();
-      expect(foot.queryAllByRole("button", { name: "Approve" })).toHaveLength(
-        state === "awaiting" ? 1 : 0
-      );
+      expect(foot.queryAllByRole("button", { name: "Request changes" })).toHaveLength(decides);
+      expect(foot.queryAllByRole("button", { name: "Approve" })).toHaveLength(decides);
     } finally {
       view.unmount();
     }

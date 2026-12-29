@@ -653,7 +653,8 @@ export function AskBody({
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
               {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
-              {!(displayedAsk.options ?? []).some((option) =>
+              {!approvalAwaits ||
+              !(displayedAsk.options ?? []).some((option) =>
                 requiresReason(option.label)
               ) ? null : (
                 <RefusableButton

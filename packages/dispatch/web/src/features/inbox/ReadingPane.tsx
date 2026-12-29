@@ -393,10 +393,12 @@ function ApprovalBody({
     documents.find(({ document }) => document.artifact_id === shownId)?.document.name ??
     approval.name;
   const head = columnHead({ ask, onAnswered, viewer });
+  const awaitsDecision = documents.some(({ state }) => state !== "approved");
 
   return (
     <PaneFrame card content={content} head={null} scroller={scroller}>
       <AskCard
+        approvalAwaits={awaitsDecision}
         approvalFoot={
           artifact === undefined && !failed
             ? () => <HeldApprove />
