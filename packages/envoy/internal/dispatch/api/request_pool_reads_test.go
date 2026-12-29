@@ -37,9 +37,9 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 	who := model.Actor{Kind: "user", ID: brokerTestPerson}
 	viewer := model.Viewer{Person: brokerTestPerson, Sees: []string{brokerTestProject}, AnyPrivate: true}
 	who.Viewer = &viewer
-	requests := rig.deps
-	requests.Store = storetest.Request(t, rig.database)
-	system, request := directServer(rig.deps), directServer(requests)
+	owner, requests := rig.deps, rig.deps
+	owner.Store, requests.Store = rig.database, storetest.Request(t, rig.database)
+	system, request := directServer(owner), directServer(requests)
 	handled := func(handler func(*server) http.HandlerFunc, path, id string) func(context.Context, *server) string {
 		return func(ctx context.Context, served *server) string {
 			asked := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
@@ -83,7 +83,7 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 				continue
 			}
 			t.Run(read.name+" "+when, func(t *testing.T) {
-				ctx := store.WithViewer(withHeldViewer(t.Context(), viewer), store.Viewer{Person: brokerTestPerson, Sees: viewer.Sees})
+				ctx := store.WithViewer(withReadViewer(t.Context(), &lazyViewer{caller: who, viewer: viewer, held: true}), store.Viewer{Person: brokerTestPerson, Sees: viewer.Sees})
 				if cut {
 					ctx = asof.WithCut(ctx, past)
 				}
