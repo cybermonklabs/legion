@@ -315,12 +315,12 @@ policy attachments, the rules, the route table associations, the token and its v
 filters carry none.
 
 The container, `envoy-listener`, runs `/usr/local/bin/envoy-listener` from `image` on port 9020.
-Its health check goes by `/healthz` on the task's own address until `/readyz` has passed once, so a
-start that NATS or a missing bucket refuses is unhealthy and its rollout is rolled back. A task that
-still starts answers `/healthz` with `200`: it waits for the durable that the task before it holds,
-and ECS stops that one only once the new task is healthy. After the first pass of `/readyz` the check
-fetches `/livez`, which needs no NATS: a stop of NATS does not end the task, and the listener sends
-the reports it kept afterwards. Its environment, in this order:
+Its health check goes by `/healthz` on the task's own address until that has passed once with a status
+other than `starting`, so a start that NATS or a missing bucket refuses is unhealthy and its rollout is
+rolled back. A task that still starts answers `200` with `starting`: it waits for the durable that the
+task before it holds, and ECS stops that one only once the new task is healthy. After its first
+`healthy` or `degraded` the check fetches `/livez`, which needs no NATS: a stop of NATS does not end
+the task, and the listener sends the reports it kept afterwards. Its environment, in this order:
 
 | Variable | Value |
 | --- | --- |
