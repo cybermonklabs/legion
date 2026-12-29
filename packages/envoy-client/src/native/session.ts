@@ -946,7 +946,7 @@ class Move {
       return;
     if (!this.can(this.state.lanes.receipt)) return;
     const spot = place(this.state.mailbox);
-    const host = handled(this.state.mailbox, this.state.follows.base?.log_id ?? "");
+    const host = handled(this.state.mailbox);
     const freshHandled =
       host === null
         ? null

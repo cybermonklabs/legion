@@ -296,7 +296,7 @@ describe("the computed place", () => {
     let state = page(newMailbox("s"), [copy(5), copy(6), copy(7)], 8).state;
     state = complete(complete(state, "m5", true), "m7", true);
     expect(place(state)).toEqual(spot(5));
-    expect(handled(state, "l1")).toEqual({ ...spot(7), session: "s", message_id: "m7" });
+    expect(handled(state)).toEqual({ ...spot(7), session: "s", message_id: "m7" });
     expect(place(complete(state, "m6", true))).toEqual(spot(8));
     expect(place(page(newMailbox("s"), [], 43).state)).toEqual(spot(43));
   });
@@ -337,7 +337,7 @@ describe("the computed place", () => {
     state = complete(state, "m6", false);
     expect(place(state)).toEqual(spot(7));
     expect(
-      handled(complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m6", false), "l1")
+      handled(complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m6", false))
     ).toBeNull();
   });
   test("RC15: an id with two numbers stays done until the highest is answered and an open read ends", () => {
@@ -380,7 +380,7 @@ describe("the computed place", () => {
     let state = page(newMailbox("s"), [copy(5), copy(6), copy(7, "m7", "l2")], 7).state;
     state = complete(complete(state, "m5", true), "m7", true);
     expect(place(state)).toEqual(spot(5));
-    expect(handled(state, "l2")).toEqual({ ...spot(7, 70, "l2"), session: "s", message_id: "m7" });
+    expect(handled(state)).toEqual({ ...spot(7, 70, "l2"), session: "s", message_id: "m7" });
   });
 });
 
@@ -662,10 +662,25 @@ test("RC12: the highest copy that the host handled stays known when a new readin
   state = complete(complete(state, "m4", true), "m5", true);
   state = page(state, [copy(4)], 4).state;
   expect(place(state)).toEqual(spot(4));
-  expect(handled(state, "l1")?.message_id).toBe("m5");
+  expect(handled(state)?.message_id).toBe("m5");
   state = acknowledge(state, spot(4), [], false, "m1");
-  expect(handled(state, "l1")?.message_id).toBe("m5");
-  expect(handled(otherMailbox(state, "m2"), "l1")).toBeNull();
+  expect(handled(state)?.message_id).toBe("m5");
+  expect(handled(otherMailbox(state, "m2"))).toBeNull();
+});
+
+test("RC12: the highest handled copy stays known after its receipt was answered", () => {
+  let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
+  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
+  expect(state.copies).toEqual([]);
+  expect(handled(state)?.message_id).toBe("m2");
+  state = page(cut(state), [], 1).state;
+  expect(handled(state)?.message_id).toBe("m2");
+});
+
+test("RC15: a handled message that comes back under a second number counts with it", () => {
+  let state = complete(page(newMailbox("s"), [copy(1, "x")], 1).state, "x", true);
+  state = page(state, [copy(5, "x")], 5).state;
+  expect(handled(state)?.seq).toBe(5n);
 });
 
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {
@@ -1012,7 +1027,7 @@ test("RC7: a copy whose refusal has no answer is not given again by the first pa
 test("RC12: handled names the copy that the host handled below a refused one", () => {
   let state = page(newMailbox("s"), range(5, 6), 6).state;
   state = complete(complete(state, "m5", true), "m6", false);
-  expect(handled(state, "l1")?.message_id).toBe("m5");
+  expect(handled(state)?.message_id).toBe("m5");
 });
 
 test("RI2: a copy that the new rights show reaches the host below newer handled ones", () => {
