@@ -8,52 +8,62 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
-		return intake.Result{}, nil
-	}
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil {
+	recorded, err := e.RecordChildAdmission(ctx, tx, fact)
+	if err != nil || !recorded {
 		return intake.Result{}, err
-	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
-	if err != nil || root == nil {
-		return intake.Result{}, err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
-}
-
-func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
-	resolution, err := e.ResolveIssueRepository(fact)
-	if err != nil {
-		return err
-	}
-	if resolution.Refusal != "" {
-		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
-	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
-		return err
 	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
-		return err
+		return intake.Result{}, err
 	}
 	runs.parentChanged = true
+	return intake.Result{}, nil
+}
+
+// RecordChildAdmission gives a child its existing parent and tree in the admission records.
+func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
+	if fact.Status != "todo" || fact.Parent == "" {
+		return false, nil
+	}
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil || parent == nil {
+		return false, err
+	}
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return false, err
+	}
+	resolution, err := e.ResolveIssueRepository(fact)
+	if err != nil {
+		return false, err
+	}
+	if resolution.Refusal != "" {
+		return false, e.refuseChild(ctx, tx, *root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
+	}
+	if err := e.enterChild(ctx, tx, *root, fact, root.TreeRun(), false, resolution); err != nil {
+		return false, err
+	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
-	return experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt)
+	if err := experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func RecordedFact(issue record.Issue) intake.DispatchIssue {
 	fact := intake.DispatchIssue{
 		Key: issue.Key, Seq: issue.LastDispatchSeq, Status: issue.Status, Title: issue.Title,
 		Rank: issue.Rank, Priority: issue.Priority, Resolved: issue.Resolved, HandedOver: issue.HandedOver, ResolvedRepo: issue.Repo,
+		TodoMoveSeq: issue.TodoMoveSeq,
 	}
 	if issue.Parent != nil {
 		fact.Parent = *issue.Parent
@@ -65,7 +75,34 @@ func recordedResolution(issue record.Issue) Resolution {
 	return Resolution{Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, GitHubRepo: issue.GitHubRepo}
 }
 
+// ReadmissionOf is the move back to todo that a re-admission or re-entry of issue on fact records:
+// the move the fact proves, or else the move that opened the todo the record already holds
+// (record.Issue.TodoMoveSeq). Nothing else proves which move opened the issue's current todo.
+func ReadmissionOf(issue record.Issue, fact intake.DispatchIssue) (int64, bool) {
+	if move, proven := fact.ReadmissionSeq(); proven {
+		return move, true
+	}
+	if fact.Status == "todo" && issue.DispatchStatus == "todo" && issue.TodoMoveSeq > 0 {
+		return issue.TodoMoveSeq, true
+	}
+	return 0, false
+}
+
+// RereadOnCommit asks the issue reconcile, once the transaction commits, to read the issue again,
+// so that its Dispatch event log proves the move back to todo its re-admission records.
+func (e *Engine) RereadOnCommit(ctx context.Context, key string) {
+	if reread := e.cfg.RereadIssue; reread != nil {
+		pg.OnCommit(ctx, func() { reread(key) })
+	}
+}
+
+const unprovenReentryLine = "workflow: a child stays out of its tree on a todo whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
+
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+	return e.reenterChild(ctx, tx, child, fact, nil)
+}
+
+func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -74,9 +111,16 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || !live {
 		return err
 	}
-	if runsNextChange(child) {
+	if len(retained) == 0 && RunsNextChange(child) {
 		return e.keepNextChange(ctx, tx, child, fact)
 	}
+	move, proven := ReadmissionOf(child, fact)
+	if !proven {
+		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
+		e.RereadOnCommit(ctx, child.Key)
+		return nil
+	}
+	fact.TodoMoveSeq = move
 	next := child.Generation + 1
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err
@@ -91,8 +135,10 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
-	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
-		return err
+	if len(retained) != 0 {
+		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
+			return err
+		}
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
@@ -102,9 +148,10 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	parentKey := fact.Parent
 	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
-		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
+		TodoMoveSeq: fact.TodoMove(), Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
 	if readmitted {
-		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
+		child.ReadmittedGeneration = generation
+		child.ReadmittedSeq, _ = fact.ReadmissionSeq()
 	}
 	return e.WriteIssue(ctx, tx, child)
 }

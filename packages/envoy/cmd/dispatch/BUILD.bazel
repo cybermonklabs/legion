@@ -7,7 +7,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
-load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
 
@@ -98,7 +98,21 @@ _TEST_BINARIES = [
         }],
         "command": "github-native-cost",
     },
-] + _STAMPED_BINARIES.values()
+] + _STAMPED_BINARIES.values() + [
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % setting for setting in settings.items()]),
+            ],
+            "path": "$(rlocationpath :%s)" % binary,
+        }],
+        "command": command,
+    }
+    for binary, (command, settings) in LINE_SERVERS.items()
+]
 
 go_library(
     name = "dispatch_lib",
@@ -114,6 +128,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
+        "//packages/envoy/eventline",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -201,6 +216,7 @@ go_library(
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
@@ -230,6 +246,7 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
         "@org_golang_x_oauth2//google",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -252,7 +269,7 @@ dispatch_checkout_builds(
     stamped = ":dispatch_test_c1",
 )
 
-_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
@@ -560,6 +577,30 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_signalled_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_failed_serve_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",
@@ -648,7 +689,6 @@ _DISPATCH_TEST_PARTS = [
                 "resources:memory:3000",
             ],
             [
-                "TestABootAfterTheRollbackRanksWithTheBuiltinSearch",
                 "TestABootLeavesAnOlderVectorThatAnotherRoleOwns",
                 "TestDispatchBootsAndSearchesWithoutPgTextsearch",
             ],
@@ -688,11 +728,7 @@ _DISPATCH_TEST_PARTS = [
                 "cpu:3",
                 "resources:memory:2500",
             ],
-            [
-                "TestABootAfterTheRollbackRanksWithBM25",
-                "TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce",
-                "TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore",
-            ],
+            ["TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce"],
         ),
     ]
 ]
@@ -704,7 +740,6 @@ go_test(
     timeout = "short",
     srcs = ["abort_bound_test.go"],
     data = ["README.md"],  # keep
-    package_test_files = False,  # keep
     deps = ["//packages/envoy/internal/dispatch/store"],
 )
 
@@ -744,6 +779,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
