@@ -25,7 +25,7 @@ const requestTimeout = 10 * time.Second
 
 const listenerServer = string(Listener)
 
-const refusalBodyLimit = 4096
+const refusalBodyLimit = 4097
 
 var ErrNoHolder = errors.New("no live session holds the role")
 
