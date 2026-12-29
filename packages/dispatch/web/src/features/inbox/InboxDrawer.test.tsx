@@ -11,7 +11,8 @@ import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE, useKeymap, useKeymapScope } from "../shell/keymap";
+import { dialogOpen } from "../shell/useDialog";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 
@@ -391,6 +392,79 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   } finally {
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+function PageKeyHarness({ pressed }: { pressed: () => void }) {
+  const [open, setOpen] = useState(false);
+  useKeymapScope("issue");
+  useKeymap("issue", [
+    {
+      effect: "moves nothing",
+      id: "inbox.drawer.page-key",
+      keys: "g",
+      label: "A key of the page",
+      palette: false,
+      run: pressed,
+    },
+  ]);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open inbox
+      </button>
+      <InboxDrawer onClose={() => setOpen(false)} open={open} />
+    </>
+  );
+}
+
+test("while the drawer is open it stands in the register and the page keys are held", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  let pressed = 0;
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <PageKeyHarness
+            pressed={() => {
+              pressed += 1;
+            }}
+          />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const opener = screen.getByRole("button", { name: "Open inbox" });
+    expect(dialogOpen()).toBe(false);
+    await user.keyboard("g");
+    expect(pressed, "the key of the page does not run while the drawer is closed").toBe(1);
+
+    await user.click(opener);
+    await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() => expect(dialogOpen()).toBe(true));
+
+    await user.keyboard("g");
+    expect(pressed, "the key of the page ran while the drawer was open").toBe(1);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Inbox" })).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(dialogOpen()).toBe(false));
+    expect(opener).toHaveFocus();
+
+    await user.keyboard("g");
+    expect(pressed, "the key of the page stayed held after the drawer closed").toBe(2);
+  } finally {
+    view.unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
