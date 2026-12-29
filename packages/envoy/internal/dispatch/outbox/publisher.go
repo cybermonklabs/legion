@@ -1054,6 +1054,9 @@ func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) out
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
+	if result.attempts >= retry.DeadLetterAttempts {
+		result.state = published
+	}
 	return result
 }
 
