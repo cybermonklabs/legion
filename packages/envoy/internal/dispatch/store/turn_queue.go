@@ -119,7 +119,7 @@ func (q *turnQueue) blocksBut(left, t *turn, lock turnLock, mode turnMode) bool 
 			continue
 		}
 		claimed := other.claims[lock]
-		if claimed.conflicts(mode) || claimed != 0 && other.state == turnInLine && other.busy[lock] {
+		if claimed.conflicts(mode) || claimed != 0 && other.state == turnInLine {
 			return true
 		}
 		if other.state != turnWorking && other.known[lock].conflicts(mode) && q.isBefore(other, t) {
