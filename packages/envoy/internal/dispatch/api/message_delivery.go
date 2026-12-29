@@ -71,8 +71,17 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
 		func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
-			return err
+			if attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded); err != nil {
+				return err
+			}
+			mutation := goingMutation(ctx)
+			if mutation == nil {
+				return nil
+			}
+			if mutation.item != r.PathValue("id") {
+				return errGoingMutation
+			}
+			return mutation.keep(ctx, tx, nil, http.StatusCreated)
 		},
 	); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -260,6 +269,11 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -405,6 +419,16 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != r.PathValue("id") {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -760,6 +784,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
 	if err != nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
@@ -937,6 +966,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			update message_deliveries set command_outcome = $3, command_outcome_at = now()
 			where message_id = $1 and attempt = $2 and command_outcome is null
 		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if mutation != nil {
+		if mutation.item != r.PathValue("id") {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, status); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

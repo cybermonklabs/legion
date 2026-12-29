@@ -244,6 +244,11 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -269,6 +274,16 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != id {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusCreated); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -402,6 +417,11 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at := s.clock().Now().UTC()
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
@@ -437,6 +457,16 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != id {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -533,6 +563,11 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.clock().Now().UTC()); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
@@ -541,6 +576,16 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != id {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusNoContent); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

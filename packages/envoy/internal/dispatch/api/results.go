@@ -488,6 +488,10 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return recordedCheckResult{}, err
+	}
 
 	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
 		return recordedCheckResult{}, err
@@ -572,6 +576,14 @@ func (s *server) recordResultUnderOwnerLocks(
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
+	}
+	if mutation != nil {
+		if mutation.item != issueKey {
+			return recordedCheckResult{}, errGoingMutation
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusCreated); err != nil {
+			return recordedCheckResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err

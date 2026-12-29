@@ -72,6 +72,11 @@ func (s *server) retractCheckResultAs(
 		return model.CheckResultRetraction{}, false
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
 
 	result, err := readRetractedResult(r.Context(), tx, resultID)
 	if err != nil {
@@ -115,6 +120,16 @@ func (s *server) retractCheckResultAs(
 	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
+	}
+	if mutation != nil {
+		if mutation.item != resultID {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return model.CheckResultRetraction{}, false
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.CheckResultRetraction{}, false
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

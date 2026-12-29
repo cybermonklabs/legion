@@ -92,6 +92,11 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	message, editedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "edit", "edited")
 	if !ok {
 		return
@@ -150,6 +155,16 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if mutation != nil {
+		if mutation.item != r.PathValue("id") {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -180,6 +195,11 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	message, deletedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "delete", "deleted")
 	if !ok {
 		return
@@ -240,6 +260,16 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != r.PathValue("id") {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
