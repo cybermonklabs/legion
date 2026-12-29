@@ -85,36 +85,40 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights({
-        ...shared,
-        drop: (token) => {
-          if (!isOpen && hasDropped) return;
-          hasDropped = !isOpen;
-          shared.drop(token);
-        },
+      const own = tokensOfOneRights(shared, (token) => {
+        if (!isOpen && hasDropped) return;
+        if (!isOpen) hasDropped = true;
+        shared.drop(token);
       });
       const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
       const connection = await open(credential, signal);
       isOpen = true;
       hasDropped = false;
       const current = () => own.areStill(shared.held(sessionName(session)));
-      if (current()) {
-        return {
-          connection,
-          rights: own.rights(),
-          current,
-          follow: (changed) => {
-            own.onOthers(changed);
-            return keepNatsCredential(connection, credential, warn);
-          },
-        };
+      let isTaken = false;
+      try {
+        isTaken = current();
+      } finally {
+        if (!isTaken) await connection.close();
       }
-      await connection.close();
+      if (!isTaken) continue;
+      return {
+        connection,
+        rights: own.rights(),
+        current,
+        follow: (changed) => {
+          own.onOthers(changed);
+          return keepNatsCredential(connection, credential, warn);
+        },
+      };
     }
   };
 }
 
-function tokensOfOneRights(shared: NatsTokenFunctions): {
+function tokensOfOneRights(
+  shared: NatsTokenFunctions,
+  drop: NatsTokenFunctions["drop"]
+): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
@@ -141,7 +145,7 @@ function tokensOfOneRights(shared: NatsTokenFunctions): {
         const token = shared.held(name);
         return areStill(token) ? token : undefined;
       },
-      drop: shared.drop,
+      drop,
     },
     rights: () => first?.rights?.scope,
     areStill,

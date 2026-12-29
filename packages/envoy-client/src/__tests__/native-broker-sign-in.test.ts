@@ -284,6 +284,63 @@ test("A10: a hub that refuses every dial has one token dropped until a connectio
   expect(r.dropped).toEqual(["token-1", "token-1"]);
 });
 
+test("A10: a connection that opened is closed where the token in hand cannot be read", async () => {
+  const r = rig();
+  let isOpen = false;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    tokens: {
+      ...r.options.tokens,
+      held: (name) => {
+        if (isOpen) throw new Error("no token can be read");
+        return r.options.tokens.held(name);
+      },
+    },
+    dial: async (options) => {
+      await authenticate(options);
+      isOpen = true;
+      return r.hub.connect();
+    },
+  })();
+  await expect(signingIn).rejects.toThrow("no token can be read");
+  expect(r.hub.connected).toBe(0);
+});
+
+test("rule 14: a host's token client keeps its methods and its state", async () => {
+  const r = rig();
+  class Client implements NatsTokenFunctions {
+    readonly #tokens = r.options.tokens;
+    trade(signal?: AbortSignal, waitForReady?: boolean) {
+      return this.#tokens.trade(signal, waitForReady);
+    }
+    held(session: string) {
+      return this.#tokens.held(session);
+    }
+    drop(token: NatsToken) {
+      this.#tokens.drop(token);
+    }
+  }
+  let connection: MemoryConnection | undefined;
+  const signed = await brokerSignIn({
+    ...r.options,
+    tokens: new Client(),
+    dial: async (options) => {
+      await authenticate(options);
+      const made = r.hub.connect();
+      connection = made;
+      return made;
+    },
+  })();
+  const unfollow = signed.follow?.(() => {});
+  for (const _ of [1, 2]) {
+    connection?.report(new errors.AuthorizationError(REFUSED));
+    await Bun.sleep(1);
+  }
+  expect(r.dropped).toEqual(["token-1"]);
+  unfollow?.();
+  await signed.connection.close();
+});
+
 test("A11: an old connection whose token has lapsed never presents one of other rights", async () => {
   const r = rig({ expiresInMs: 200 });
   let dialled: ConnectionOptions | undefined;

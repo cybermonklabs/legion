@@ -585,6 +585,51 @@ test("E1: a renewal that throws at its end keeps no connection open", async () =
   expect(bench.hub.connected).toBe(1);
 });
 
+test("A10: rights that end inside the word that the old connection is gone bring no role call", async () => {
+  const clock = new Timeline(0, 20);
+  const hub = new MemoryHub(clock);
+  const words: string[] = [];
+  const next = Promise.withResolvers<SignedIn>();
+  let changed = () => {};
+  const links = new RoleLinks({
+    session: SESSION,
+    process: "p1",
+    clock,
+    log: () => {},
+    presence: () => HUB_PRESENCE,
+    signIn: async () => {
+      if (hub.dials === 2) return next.promise;
+      return {
+        connection: hub.connect(),
+        rights: rightsTo("ACME"),
+        current: () => true,
+        follow: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+      };
+    },
+  });
+  const word = (name: string) => () => words.push(name);
+  links.start({
+    up: word("up"),
+    heartbeatUp: word("heartbeatUp"),
+    down: () => {
+      words.push("down");
+      if (words.length > 1) changed();
+    },
+    rightsEnd: word("rightsEnd"),
+    rights: word("rights"),
+    noRights: word("noRights"),
+    push: () => {},
+  });
+  await clock.runUntil(10);
+  changed();
+  await clock.runUntil(20);
+  expect(words).toEqual(["down", "up", "rightsEnd", "down", "rightsEnd", "heartbeatUp"]);
+  links.close();
+});
+
 test("P14: no line of the log holds what a server sent back", async () => {
   const bench = new Bench();
   const reflected = 'CONNECT {"auth_token":"canary"}';
@@ -604,10 +649,15 @@ test("P14: no line of the log holds what a server sent back", async () => {
   connection?.report(new errors.ProtocolError(reflected));
   connection?.report(new errors.PermissionViolationError(reflected, "publish", reflected));
   await bench.run(1);
+  bench.service.instead = (verb) =>
+    verb === "catchup" ? JSON.stringify({ [`\n${reflected}`]: reflected }) : undefined;
+  bench.service.store("m1");
+  await bench.run(1);
   expect(bench.logged).toEqual([
     "warn: the session has no connection for its roles, and dials again: the server refused the connection (its text is withheld)",
     "warn: the role connection has an error: the server refused the connection (its text is withheld)",
     "warn: the role connection has an error: the server refused a permission (its text is withheld)",
+    "warn: the answer to a catchup cannot be read: Error (message withheld)",
   ]);
   program.crash();
 });

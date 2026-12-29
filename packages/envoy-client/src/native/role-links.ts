@@ -230,8 +230,13 @@ export class RoleLinks implements RoleWire {
     } else if (before !== undefined && before.context !== now.context) this.#mail?.rights();
     else {
       if (before !== undefined) this.#mail?.down();
-      if (!this.#isOver) this.#mail?.up();
+      if (!this.#isOver) this.#up();
     }
+  }
+
+  #up(): void {
+    if (this.#rightsEnded) this.#mail?.heartbeatUp();
+    else this.#mail?.up();
   }
 
   #linkOver(
@@ -250,9 +255,7 @@ export class RoleLinks implements RoleWire {
         this.#capabilities = capabilities;
       },
       up: () => {
-        if (!isCurrent()) return;
-        if (this.#rightsEnded) this.#mail?.heartbeatUp();
-        else this.#mail?.up();
+        if (isCurrent()) this.#up();
       },
       down: () => {
         if (isCurrent()) this.#mail?.down();
