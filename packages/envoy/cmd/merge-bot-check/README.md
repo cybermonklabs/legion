@@ -193,8 +193,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   needs the configured single job's success, no failed or cancelled job beside it that is not
   exempt, and a completed run that concluded `success`. `lands`, `leaves`, `splits`
   and `unknown` (a failed run whose evidence names no member, or is incomplete) need a failure of
-  the single job, of a job beside it, or of the completed run (`failure`, `timed_out`,
-  `startup_failure`, `action_required`, `stale` or an unknown conclusion). The other verdicts,
+  the single job, of a job beside it that is not exempt, or of the completed run (`failure`,
+  `timed_out`, `startup_failure`, `action_required`, `stale` or an unknown conclusion). A job that
+  reaches its time limit ends `cancelled`, and the bot reads its check-run annotations to tell a
+  timeout from another cancellation; the record holds no annotations. So the verdict is UNKNOWN
+  where a cancelled job decides it: a `passed` verdict beside a cancelled exempt job, a verdict
+  that is not `passed` on a run with a cancelled job that is not exempt and no timed-out job that
+  is not exempt, or such a verdict with no failure beside a cancelled exempt job. The other verdicts,
   `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
   `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
   run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose

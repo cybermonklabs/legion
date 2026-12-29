@@ -230,6 +230,44 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 0, "PASS: staging"},
+		{"passed-run-with-the-exempt-job-cancelled-and-the-run-passed", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			r.JobsTotal = new(2)
+		}, 3, "the journal records staging " + windowS1 + "'s verdict passed, and run 9001's exempt job private-names was cancelled; a timeout of that job makes the run red"},
+		{"split-run-after-ci-was-cancelled", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
+		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and run 9003's job ci was cancelled; the bot restarts the run for a cancellation and judges it red for a timeout"},
+		{"split-run-with-ci-cancelled-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
+		{"split-run-with-ci-cancelled-beside-a-timed-out-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-the-exempt-job-cancelled-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "success", "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			r.JobsTotal = new(2)
+		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and run 9003's exempt job private-names was cancelled; only a timeout of that job makes the run red"},
+		{"split-run-with-the-exempt-job-cancelled-beside-a-failed-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-ci-cancelled-beside-the-exempt-job-timed-out", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "timed_out"})
+			r.JobsTotal = new(2)
+		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,

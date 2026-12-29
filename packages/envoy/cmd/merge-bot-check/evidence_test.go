@@ -523,6 +523,8 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 		// ended, when set, is the conclusion of the run and of its job report, in place of the
 		// served failure.
 		ended string
+		// run, when set, is the conclusion of the run alone, in place of the served failure.
+		run   string
 		clean bool
 	}{
 		{name: "a failed test beside a passed job", jobs: listing(report("success"), failedCI), target: true},
@@ -532,6 +534,7 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 		{name: "a passed single job beside a cancelled job", jobs: listing(passedCI, report("failure")), ended: "cancelled"},
 		{name: "a passed single job beside a timed-out job", jobs: listing(passedCI, report("failure")), ended: "timed_out"},
 		{name: "a passed single job beside a passed job", jobs: listing(passedCI, report("failure")), ended: "success", clean: true},
+		{name: "a passed single job beside the failed exempt job in a passed run", jobs: listing(passedCI, exemptFailed), run: "success", clean: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := oneJobFailedTestServerListing(t, tc.jobs)
@@ -544,6 +547,9 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 			if tc.ended != "" {
 				e.Run.Conclusion = tc.ended
 				e.Jobs[slices.IndexFunc(e.Jobs, func(j job) bool { return j.Name == "report" })].Conclusion = tc.ended
+			}
+			if tc.run != "" {
+				e.Run.Conclusion = tc.run
 			}
 			got := e.FailedTargets["157289092452"]
 			if tc.target != (got != nil) || len(e.FailedTargets) > 1 || got != nil && (len(got.Targets) != 1 || got.Targets[0].Label != label) {

@@ -547,13 +547,30 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		// run's own conclusion, whichever job set it, the exempt job too
 		// (mergebot.Bot.tryStagingTransition): a completed run that failed is red, and a run that
 		// did not pass is never green.
-		var besideRed, besideFailed *job
+		//
+		// A job that reaches its time limit ends cancelled. The bot reads a cancelled job's
+		// check-run annotations: a timeout makes the run red, the exempt job's too, and any other
+		// cancellation of a job that is not exempt restarts the run unless a job that is not
+		// exempt timed out. The record holds no annotations, so where a cancelled job decides the
+		// verdict, the verdict is unread.
+		var besideRed, besideFailed, cancelled, exemptCancelled *job
+		timedOut := false
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
-			if j == ci || actions.ExemptJob != "" && j.Name == actions.ExemptJob {
+			conclusion := cievidence.Conclusion(j.Conclusion)
+			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+			switch {
+			case conclusion.Class() == cievidence.ClassCancelled && exempt:
+				exemptCancelled = cmp.Or(exemptCancelled, j)
+			case conclusion.Class() == cievidence.ClassCancelled:
+				cancelled = cmp.Or(cancelled, j)
+			case conclusion.IsExactTimeout() && !exempt:
+				timedOut = true
+			}
+			if j == ci || exempt {
 				continue
 			}
-			switch cievidence.Conclusion(j.Conclusion).Class() {
+			switch conclusion.Class() {
 			case cievidence.ClassPass, cievidence.ClassNoResult:
 			case cievidence.ClassFail:
 				besideRed, besideFailed = cmp.Or(besideRed, j), cmp.Or(besideFailed, j)
@@ -566,14 +583,22 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		run := cmp.Or(r.Run.Conclusion, r.Run.Status)
 		runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
 		runFailed := ended && runClass == cievidence.ClassFail
+		passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
+		failure := class == cievidence.ClassFail || besideFailed != nil || runFailed
 		switch {
-		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && class != cievidence.ClassPass:
+		case passed && class != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
-		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && besideRed != nil:
+		case passed && besideRed != nil:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
-		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && ended && runClass != cievidence.ClassPass:
+		case passed && ended && runClass != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
-		case mergebot.StagingVerdict(s.Verdict) != mergebot.StagingPassed && class != cievidence.ClassFail && besideFailed == nil && !runFailed:
+		case passed && exemptCancelled != nil:
+			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
+		case !passed && cancelled != nil && !timedOut:
+			out.unread("the journal records staging %s's verdict %s, and run %d's job %s was cancelled; the bot restarts the run for a cancellation and judges it red for a timeout, and the record holds no check-run annotations to show which", s.ID, s.Verdict, id, cancelled.Name)
+		case !passed && !failure && exemptCancelled != nil:
+			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; only a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
+		case !passed && !failure:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
 		}
 	}
