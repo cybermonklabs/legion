@@ -663,3 +663,89 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
     relay.close();
   }
 });
+
+test("Bun sender preload records the configured API and leaves signed downloads unauthenticated", async () => {
+  let sourceReads = 0;
+  let downloads = 0;
+  const github = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (
+        new URL(request.url).pathname !== "/user" ||
+        request.headers.get("authorization") !== authorization ||
+        request.headers.has("x-request-log-key")
+      )
+        return new Response(null, { status: 400 });
+      sourceReads++;
+      return Response.json({ login: "fixture-owner" });
+    },
+  });
+  const artifact = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (request.headers.has("authorization") || request.headers.has("x-request-log-key"))
+        return new Response(null, { status: 400 });
+      downloads++;
+      return new Response("fixture-download");
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: github.url.origin } },
+      { credentials: [{ service: "github", id: "owner-read", env: "FIXTURE_BEARER" }] }
+    );
+    const sender = `
+      const api = await fetch(process.env.FIXTURE_API + "/user", {
+        headers: { authorization: process.env.FIXTURE_AUTHORIZATION }, redirect: "manual",
+      });
+      const download = await fetch(process.env.FIXTURE_DOWNLOAD);
+      if (api.status !== 200 || (await api.json()).login !== "fixture-owner"
+          || download.status !== 200 || (await download.text()) !== "fixture-download")
+        process.exit(1);
+    `;
+    for (const preload of [false, true]) {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          ...(preload ? ["--preload", join(import.meta.dir, "request-log-preload.ts")] : []),
+          "-e",
+          sender,
+        ],
+        {
+          env: {
+            FIXTURE_API: github.url.origin,
+            FIXTURE_AUTHORIZATION: authorization,
+            FIXTURE_DOWNLOAD: artifact.url.origin,
+            OWNER_PROXY_REQUEST_LOG_URL: run.url,
+            OWNER_PROXY_REQUEST_LOG_KEY: keyA,
+            OWNER_PROXY_REQUEST_LOG_ORIGINS: JSON.stringify({ github: github.url.origin }),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+      expect(sourceReads).toBe(preload ? 2 : 1);
+      expect(downloads).toBe(preload ? 2 : 1);
+      const log = await readFile(run.log, "utf8");
+      if (preload) {
+        const rows = log
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(rows.filter((row) => row.phase === "response")).toMatchObject([
+          { service: "github", route: "/user", credential: "owner-read", status: 200 },
+        ]);
+      } else {
+        expect(log).toBe("");
+      }
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    artifact.stop(true);
+    github.stop(true);
+  }
+});
