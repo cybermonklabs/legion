@@ -179,6 +179,11 @@ func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo st
 // again with no bound.
 func (i *Importer) endRead(claim *readClaim, err error) {
 	if err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil {
+		if claim != nil {
+			// MUTANT
+			_, _ = i.store.Pool.Exec(context.Background(), `update architecture_sources set read_failures = read_failures + 1, read_retry_at = `+retryAfter+`
+				where project_key = $1 and id = $2 and read_claim = $3`, claim.project, claim.id, claim.token)
+		}
 		return
 	}
 	i.endClaim(claim)
