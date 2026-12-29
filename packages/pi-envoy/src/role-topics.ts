@@ -4,17 +4,24 @@ import {
 } from "@legion/envoy-client/stream-topics";
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport";
 import { listenerRoleKey, listenerRoleName } from "./listener-role-name";
+import {
+  expandTopic,
+  openingSubjects,
+  type RoleAuthorityEvent,
+  type RoleAuthorityOwner,
+} from "./role-authority";
 
 export const ROLE_TOPICS_VAR = "ENVOY_ROLE_TOPICS";
 
 export interface RoleTopics {
   readonly topicsFor: (role: string) => readonly string[];
   readonly names: (subject: string) => boolean;
+  readonly roles: () => readonly string[];
   readonly error?: string;
 }
 
 const NONE: readonly string[] = [];
-const NOTHING: RoleTopics = { topicsFor: () => NONE, names: () => false };
+const NOTHING: RoleTopics = { topicsFor: () => NONE, names: () => false, roles: () => NONE };
 
 const MAX_SUBJECT_BYTES = 4_032;
 
@@ -102,6 +109,7 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
   return {
     topicsFor: (role) => byRole.get(listenerRoleKey(role)) ?? NONE,
     names: (subject) => named.has(subject),
+    roles: () => [...byRole.keys()],
   };
 }
 
@@ -139,202 +147,68 @@ export interface RoleTopicFollows {
   readonly registered: (topics: readonly string[]) => void;
 }
 
-export const FOLLOWED_FOR_OTHER_SESSION = Symbol("followed for another session");
-
 export interface RoleTopicFollowsDeps {
-  readonly roleTopics: RoleTopics;
-  readonly follow: (
-    topic: string,
-    sessionID: string
-  ) => readonly string[] | typeof FOLLOWED_FOR_OTHER_SESSION;
-  readonly owns: (sessionID: string, subject: string) => boolean;
-  readonly admits: (role: string, sessionID: string, topic: string) => boolean;
-  readonly changed?: (
-    previous: { readonly role: string; readonly sessionID: string } | undefined,
-    opened:
-      | {
-          readonly role: string;
-          readonly sessionID: string;
-          readonly authority: RoleTopicAuthority;
-          readonly subjects: readonly string[];
-        }
-      | undefined
-  ) => void;
-}
-
-interface RoleOpening {
-  readonly role: string;
-  readonly sessionID: string;
-  readonly authority: RoleTopicAuthority;
-  readonly topics: readonly string[];
+  readonly owner: () => RoleAuthorityOwner;
+  readonly transition: (event: RoleAuthorityEvent) => void;
+  readonly owns: (session: string, subject: string) => boolean;
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
-  const wanted = new Set<string>();
-  const onlyRole = new Set<string>();
-  const refused = new Map<string, Map<string, Set<string>>>();
-  let openedFor:
-    | { readonly role: string; readonly sessionID: string; readonly authority: RoleTopicAuthority }
-    | undefined;
-  let revision = 0;
-  let owed = false;
-  const ended = (role: string, sessionID: string): void => {
-    revision += 1;
-    const key = listenerRoleKey(role);
-    const owners = refused.get(key);
-    if (owners?.delete(sessionID) !== true) return;
-    if (owners.size === 0) refused.delete(key);
-  };
-  const endedFor = (sessionID: string, keepRole?: string): void => {
-    const keep = keepRole === undefined ? undefined : listenerRoleKey(keepRole);
-    for (const [key, owners] of refused) {
-      if (key === keep || !owners.delete(sessionID)) continue;
-      if (owners.size === 0) refused.delete(key);
-    }
-    revision += 1;
-  };
-  const clear = (): readonly string[] => {
-    revision += 1;
-    const closed = [...onlyRole];
-    wanted.clear();
-    onlyRole.clear();
-    openedFor = undefined;
-    owed = false;
-    return closed;
-  };
-  const close = (): readonly string[] => {
-    const previous = openedFor;
-    const closed = clear();
-    if (previous !== undefined) deps.changed?.(previous, undefined);
-    return closed;
-  };
-  const install = (
-    { role, sessionID, authority, topics }: RoleOpening,
-    kept: ReadonlySet<string>
-  ): void => {
-    const previous = openedFor;
-    let carriedDebt = false;
-    if (owed) {
-      for (const subject of wanted) {
-        if (kept.has(subject)) {
-          carriedDebt = true;
-          break;
-        }
-      }
-    }
-    if (previous !== undefined && listenerRoleKey(previous.role) === listenerRoleKey(role)) {
-      for (const subject of wanted) {
-        if (!kept.has(subject)) wanted.delete(subject);
-      }
-      for (const subject of onlyRole) {
-        if (!kept.has(subject) || deps.owns(sessionID, subject)) onlyRole.delete(subject);
-      }
-    } else {
-      wanted.clear();
-      onlyRole.clear();
-    }
-    owed = carriedDebt;
-    revision += 1;
-    openedFor = { role, sessionID, authority };
-    for (const topic of topics) {
-      const subjects = expandSubscriptionTopics([topic]);
-      const followedNow = deps.follow(topic, sessionID);
-      const added = new Set(followedNow === FOLLOWED_FOR_OTHER_SESSION ? [] : followedNow);
-      for (const subject of subjects) {
-        if (!deps.owns(sessionID, subject)) onlyRole.add(subject);
-        if (added.has(subject)) owed = true;
-        wanted.add(subject);
-      }
-    }
-    deps.changed?.(previous, { role, sessionID, authority, subjects: [...wanted] });
-  };
-  const prepareOpening = (
-    role: string,
-    sessionID: string,
-    authority: RoleTopicAuthority = "unconfirmed"
-  ) => {
-    const before = revision;
-    const configured = deps.roleTopics.topicsFor(role);
-    const key = listenerRoleKey(role);
-    const admits = (topic: string): boolean =>
-      (authority !== "unconfirmed" || deps.admits(role, sessionID, topic)) &&
-      !expandSubscriptionTopics([topic]).some((subject) =>
-        refused.get(key)?.get(sessionID)?.has(subject)
-      );
-    const topics = configured.filter(admits);
-    const subjects = expandSubscriptionTopics(topics);
-    const kept = new Set(subjects);
-    const dropped = [...onlyRole].filter((subject) => !kept.has(subject));
-    const current = (): boolean =>
-      before === revision && configured.every((topic) => admits(topic) === topics.includes(topic));
+  const prepare = (role: string, sessionID: string, authority: RoleTopicAuthority = "unconfirmed") => {
+    const owner = deps.owner();
+    const state = owner.state;
+    const read = owner.readStart(sessionID);
+    const subjects = openingSubjects(state, sessionID, role, authority);
+    const previous = state.projection;
+    const dropped = previous?.subjects.filter((subject) => !deps.owns(previous.session, subject) && !subjects.includes(subject)) ?? [];
+    const current = () => owner.current(read);
     return {
       subjects,
       dropped,
       current,
       commit: () => {
         if (!current()) return false;
-        install({ role, sessionID, authority, topics }, kept);
+        deps.transition({ kind: "roleOpening", role, session: sessionID, authority });
         return true;
       },
     };
   };
   return {
-    prepare: prepareOpening,
-    open: (role, sessionID, authority) => {
-      const opening = prepareOpening(role, sessionID, authority);
+    prepare,
+    open: (role, session, authority) => {
+      const opening = prepare(role, session, authority);
       opening.commit();
       return opening.dropped;
     },
-    close,
-    ended,
-    endedFor,
-    refuse: (role, sessionID, subjects) => {
-      if (subjects.length === 0) return;
-      const key = listenerRoleKey(role);
-      let owners = refused.get(key);
-      if (owners === undefined) {
-        owners = new Map<string, Set<string>>();
-        refused.set(key, owners);
-      }
-      let mask = owners.get(sessionID);
-      if (mask === undefined) {
-        mask = new Set<string>();
-        owners.set(sessionID, mask);
-      }
-      const previous = openedFor;
-      const addressed = previous?.sessionID === sessionID && listenerRoleKey(previous.role) === key;
-      let changed = false;
-      revision += 1;
-      for (const subject of subjects) {
-        mask.add(subject);
-        if (!addressed || !wanted.delete(subject)) continue;
-        onlyRole.delete(subject);
-        changed = true;
-      }
-      if (changed && previous !== undefined)
-        deps.changed?.(previous, { ...previous, subjects: [...wanted] });
+    close: () => {
+      const projection = deps.owner().state.projection;
+      if (projection === undefined) return [];
+      const closed = projection.subjects.filter((subject) => !deps.owns(projection.session, subject));
+      deps.transition({ kind: "roleOpeningClosed", session: projection.session });
+      return closed;
     },
+    ended: (role, session) => deps.transition({ kind: "roleOpeningEnded", role, session }),
+    endedFor: (session, keepRole) => deps.transition({ kind: "openingsEnded", session, keepRole }),
+    refuse: (role, session, subjects) => deps.transition({ kind: "roleSubjectsRefused", role, session, subjects }),
     claimOwn: (topic) => {
-      const claimed: string[] = [];
-      for (const subject of expandSubscriptionTopics([topic])) {
-        if (onlyRole.delete(subject)) claimed.push(subject);
-      }
-      if (claimed.length > 0) revision += 1;
-      return claimed;
+      const projection = deps.owner().state.projection;
+      return projection === undefined ? [] : expandTopic(topic).filter((subject) => projection.subjects.includes(subject) && !deps.owns(projection.session, subject));
     },
     releaseOwn: (subject) => {
-      if (!wanted.has(subject) || onlyRole.has(subject)) return false;
-      onlyRole.add(subject);
-      revision += 1;
-      return true;
+      const projection = deps.owner().state.projection;
+      return projection !== undefined && projection.subjects.includes(subject) && deps.owns(projection.session, subject);
     },
-    role: () => openedFor,
-    has: (subject) => wanted.has(subject),
-    roleOnly: (subject) => onlyRole.has(subject),
-    subjects: () => [...wanted],
-    owed: () => owed,
-    registered: (topics) => {
-      if ([...wanted].every((subject) => topics.includes(subject))) owed = false;
+    role: () => {
+      const projection = deps.owner().state.projection;
+      return projection === undefined ? undefined : { role: projection.role, sessionID: projection.session, authority: projection.authority };
     },
+    has: (subject) => deps.owner().state.projection?.subjects.includes(subject) ?? false,
+    roleOnly: (subject) => {
+      const projection = deps.owner().state.projection;
+      return projection !== undefined && projection.subjects.includes(subject) && !deps.owns(projection.session, subject);
+    },
+    subjects: () => deps.owner().state.projection?.subjects ?? [],
+    owed: () => deps.owner().state.registrationOwed,
+    registered: (subjects) => deps.transition({ kind: "registrationCarried", subjects }),
   };
 }

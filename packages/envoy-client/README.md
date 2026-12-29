@@ -793,8 +793,10 @@ which, once, with the reason (`drop`, worded by `refusedTopicsNoticeText`), logs
 them, and registers the rest at once, whichever path registered. The resend names only the topics
 the session still follows (`followed` is read again before it), so one unsubscribed while the
 registration waited is not put back, and the relay forgets only the refused topics
-(`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays followed. Once the
-host's `stopping` answers true, a project refusal drops nothing, tells nothing and sends nothing
+(`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays followed.
+Each topic refused in the call stays out of its further resends unless the caller supplies `topicVersion` and that topic's version advances after the refusal, as on a later confirmed grant or subscription.
+A repeat refusal at the new version excludes it again.
+Once the host's `stopping` answers true, a project refusal drops nothing, tells nothing and sends nothing
 again, and a registration not yet sent is not sent. Its 503 `repositories_unknown` and 403
 `token_not_admitted` drop nothing. The 503 `repositories_unknown` says that the edge could not
 read the repositories of the session's projects: it withholds the messages of the session's

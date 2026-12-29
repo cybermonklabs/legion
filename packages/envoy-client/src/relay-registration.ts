@@ -11,6 +11,7 @@ export interface RelayRegistration<Result> {
   readonly relayMissing?: string;
   readonly ownAgentSubject: string;
   readonly followed: () => Iterable<string>;
+  readonly topicVersion?: (topic: string) => number;
   readonly subagentTopics?: () => Iterable<string>;
   readonly roles?: readonly string[];
   readonly outage: InboundUnavailable;
@@ -66,6 +67,7 @@ export async function registerWithRelay<Result>({
   relayMissing,
   ownAgentSubject,
   followed,
+  topicVersion,
   subagentTopics,
   roles,
   outage,
@@ -89,9 +91,14 @@ export async function registerWithRelay<Result>({
     if (subagentTopics !== undefined) topics.push(...subagentTopics());
     return topics;
   };
-  let topics = requestedTopics();
-  relay.setFollowed(topics);
+  const refusedSoFar = new Map<string, number | undefined>();
   for (;;) {
+    const topics = requestedTopics().filter(
+      (topic) =>
+        !refusedSoFar.has(topic) ||
+        (topicVersion !== undefined && topicVersion(topic) !== refusedSoFar.get(topic))
+    );
+    relay.setFollowed(topics);
     let result: Result;
     try {
       result = await send(topics, relay.registration());
@@ -106,8 +113,7 @@ export async function registerWithRelay<Result>({
         `the listener refused ${refused.topics.join(", ")} for this session's projects (${refused.reason}); the session no longer follows them and registers the rest`
       );
       relay.unfollow(refused.topics);
-      const still = new Set(requestedTopics());
-      topics = topics.filter((topic) => !refused.topics.includes(topic) && still.has(topic));
+      for (const topic of refused.topics) refusedSoFar.set(topic, topicVersion?.(topic));
       continue;
     }
     if (counts()) outage.accepted();

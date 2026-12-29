@@ -17,6 +17,8 @@ export function stepWasRefused(error: unknown): boolean {
 export interface RunningTask<Handle, Refusal> {
   readonly handle: Handle;
   readonly refusal: Refusal;
+  readonly finished?: () => void;
+  readonly abandoned?: () => void;
 }
 
 export interface TaskQueue<Handle, Refusal> {
@@ -29,7 +31,8 @@ export interface TaskQueue<Handle, Refusal> {
 
 export const createQueue = <Handle, Refusal>(
   deadlineMs: () => number,
-  buildHandle: (live: () => boolean, deadlineAt: number) => RunningTask<Handle, Refusal>
+  buildHandle: (live: () => boolean, deadlineAt: number) => RunningTask<Handle, Refusal>,
+  onAbandoned?: () => void
 ): TaskQueue<Handle, Refusal> => {
   let tail: Promise<unknown> = Promise.resolve();
   return {
@@ -45,6 +48,8 @@ export const createQueue = <Handle, Refusal>(
             const deadlineAt = performance.now() + taskDeadlineMs;
             const timer = setTimeout(() => {
               abandoned = true;
+              onAbandoned?.();
+              running.abandoned?.();
               reject(
                 new AbandonedTaskError(
                   `a queued task did not settle within ${taskDeadlineMs}ms and was abandoned; the queue moved on`
@@ -55,11 +60,13 @@ export const createQueue = <Handle, Refusal>(
             void (async () => task(running.handle))().then(
               (value) => {
                 clearTimeout(timer);
+                if (!abandoned) running.finished?.();
                 if (!abandoned) resolve(value);
               },
               (error: unknown) => {
                 clearTimeout(timer);
                 if (abandoned) return;
+                running.finished?.();
                 if (error instanceof StepRefused) {
                   onRefused?.(running.refusal);
                   resolve(undefined);

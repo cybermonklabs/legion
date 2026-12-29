@@ -49,6 +49,90 @@ _ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every esta
 
 _ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
 
+_ROLE_AUTHORITY = "src/role-authority.test.ts"
+
+_ROLE_AUTHORITY_OWNER = "src/role-authority-owner.test.ts"
+
+_ROLE_AUTHORITY_PARTS = {
+    "launch_lineage": "role authority: the launch role, two writers and the lineage holder the new rules find no violation from the (lineage|abandoned) holder ",
+    "planted_faults_a_c": "role authority: planted faults [a-c]",
+    "planted_faults_d": "role authority: planted faults d",
+    "planted_faults_e_h": "role authority: planted faults [e-h]",
+    "planted_faults_i_l": "role authority: planted faults [i-l]",
+    "planted_faults_m_o": "role authority: planted faults [m-o]",
+    "planted_faults_p_q": "role authority: planted faults [pq]",
+    "planted_faults_rea_ref": "role authority: planted faults re[a-f]",
+    "planted_faults_rej_row": "role authority: planted faults r(?!e[a-f])",
+    "planted_faults_s_z": "role authority: planted faults [s-z]",
+    "seeded_walks_1": "role authority: seeded walks walks from (initial|unheld alpha opening|withheld beta [(]excluding[)]|open beta covering owed T) longer ",
+    "seeded_walks_2": "role authority: seeded walks walks from (withheld beta covering T, V owed|finding C setup|unheld alpha opening on BASE|held alpha, c forked from a) ",
+    "small_controls": "role authority: the smallest universe of A, C and R1 from (withheld beta [(]excluding[)]|open beta covering owed T), (today.s|the Plan150) rules ",
+    "small_c": "role authority: the smallest universe of A, C and R1 from finding C setup, ",
+}
+
+_ROLE_AUTHORITY_SEARCH_ROOTS = {
+    "full_initial": (
+        "role authority: the full universe, group 1 the new rules find no violation from initial at depth 4 ",
+        16,
+    ),
+    "full_unheld": (
+        "role authority: the full universe, group 1 the new rules find no violation from unheld alpha opening at depth 4 ",
+        64,
+    ),
+    "full_withheld": (
+        "role authority: the full universe, group 1 the new rules find no violation from withheld beta [(]excluding[)] at depth 4 ",
+        16,
+    ),
+    "full_open_beta": (
+        "role authority: the full universe, group 1 the new rules find no violation from open beta covering owed T at depth 4 ",
+        64,
+    ),
+    "full_covering": (
+        "role authority: the full universe, group 2 the new rules find no violation from withheld beta covering T, V owed at depth 4 ",
+        64,
+    ),
+    "full_c": (
+        "role authority: the full universe, group 2 the new rules find no violation from finding C setup at depth 4 ",
+        16,
+    ),
+    "full_base": (
+        "role authority: the full universe, group 2 the new rules find no violation from unheld alpha opening on BASE at depth 4 ",
+        16,
+    ),
+    "full_fork": (
+        "role authority: the full universe, group 2 the new rules find no violation from held alpha, c forked from a at depth 4 ",
+        64,
+    ),
+    "small_withheld": (
+        "role authority: the smallest universe of A, C and R1 from withheld beta [(]excluding[)], the new rules find nothing at depth 9 ",
+        16,
+    ),
+    "small_open_beta": (
+        "role authority: the smallest universe of A, C and R1 from open beta covering owed T, the new rules find nothing at depth 9 ",
+        32,
+    ),
+    "record_launch": (
+        "role authority: the launch role, two writers and the lineage holder the new rules find no violation from the launch role at depth 6 ",
+        8,
+    ),
+    "record_writers": (
+        "role authority: the launch role, two writers and the lineage holder the new rules find no violation from two writers at depth 6 ",
+        32,
+    ),
+}
+
+_ROLE_AUTHORITY_PARTS.update({
+    root + "_part_" + str(part): pattern + "[(]part " + str(part) + "/" + str(count) + "[)]$"
+    for root, (pattern, count) in _ROLE_AUTHORITY_SEARCH_ROOTS.items()
+    for part in range(1, count + 1)
+    if root != "small_open_beta" or part != 7
+})
+
+_ROLE_AUTHORITY_PARTS.update({
+    "small_open_beta_part_7_subpart_" + str(subpart): _ROLE_AUTHORITY_SEARCH_ROOTS["small_open_beta"][0] + "[(]part 7/32, subpart " + str(subpart) + "/4[)]$"
+    for subpart in range(1, 5)
+})
+
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
@@ -148,6 +232,8 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
+            _ROLE_AUTHORITY,
+            _ROLE_AUTHORITY_OWNER,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
         ],
@@ -206,6 +292,36 @@ bun_test(
     tags = ["resources:memory:2300"],
     tools = ["nats_servers"],
 )
+
+bun_test(
+    name = "bun_test_role_authority",
+    size = "small",
+    timeout = "short",
+    srcs = [_ROLE_AUTHORITY, _ROLE_AUTHORITY_OWNER],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^(?!%s)'" % "|".join(_ROLE_AUTHORITY_PARTS.values()),
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+)
+
+[bun_test(
+    name = "bun_test_role_authority_" + part,
+    size = "small",
+    timeout = "short",
+    srcs = [_ROLE_AUTHORITY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % pattern,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+) for part, pattern in _ROLE_AUTHORITY_PARTS.items()]
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",

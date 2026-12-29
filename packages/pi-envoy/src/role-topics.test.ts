@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createRoleTopicFollows, readRoleTopics } from "./role-topics";
+import { createFixtureRoleTopics as createRoleTopicFollows } from "../test/role-owner-fixture";
+import { readRoleTopics } from "./role-topics";
 
 const ALERTS = "notifications.slack.*.C0ALERTS.message";
 
@@ -126,8 +127,8 @@ describe("createRoleTopicFollows", () => {
   const follows = (...already: string[]) => {
     const followed = new Set(already);
     const open = createRoleTopicFollows({
+      followed,
       roleTopics,
-      admits: () => true,
       owns: (_session, subject) => already.includes(subject),
       follow: (topic) => {
         if (followed.has(topic)) return [];
@@ -181,7 +182,6 @@ describe("createRoleTopicFollows", () => {
     const BASE = "notifications.github.acme.app";
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [`${BASE}.>`] })),
-      admits: () => true,
       follow: (topic) => (topic === `${BASE}.>` ? [`${BASE}.>`] : []),
       owns: (_session, subject) => subject === BASE,
     });
@@ -203,7 +203,6 @@ describe("createRoleTopicFollows", () => {
   ])("ending a role preserves the session's own record: %p", (row) => {
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
-      admits: () => true,
       follow: () => (row.added ? [ALERTS] : []),
       owns: (session, subject) => session === "ses_b" && subject === ALERTS && row.owns,
     });
@@ -217,8 +216,8 @@ describe("createRoleTopicFollows", () => {
   ])("an opening uses the named session's independent ownership: %p", (row) => {
     const followed = new Set<string>();
     const open = createRoleTopicFollows({
+      followed,
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
-      admits: () => true,
       follow: (topic) => {
         if (followed.has(topic)) return [];
         followed.add(topic);
@@ -276,7 +275,6 @@ describe("createRoleTopicFollows", () => {
   ])("an alias recovery preserves replay refusal until a confirmed grant: %p", ({ from, to }) => {
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ alpha: [ALERTS], "_.alpha": [BUILDS] })),
-      admits: () => true,
       follow: (topic) => [topic],
       owns: () => false,
     });
@@ -301,15 +299,14 @@ describe("createRoleTopicFollows", () => {
     expect(open.subjects()).toEqual([BUILDS]);
     open.ended(from, "ses_a");
     open.open(to, "ses_a");
-    expect(open.subjects()).toEqual([BUILDS, ALERTS]);
+    expect(new Set(open.subjects())).toEqual(new Set([ALERTS, BUILDS]));
     expect(open.has(ALERTS)).toBe(true);
     expect(open.roleOnly(ALERTS)).toBe(true);
-    expect(open.close()).toEqual([BUILDS, ALERTS]);
+    expect(new Set(open.close())).toEqual(new Set([ALERTS, BUILDS]));
   });
 
   test("a different project's opening does not inherit another role's replay refusal", () => {
     const open = createRoleTopicFollows({
-      admits: () => true,
       roleTopics: readRoleTopics(
         JSON.stringify({ "_.alpha": [ALERTS], "PRIV.alpha": [ALERTS, BUILDS] })
       ),
@@ -329,7 +326,7 @@ describe("createRoleTopicFollows", () => {
   const ownerFollows = () => {
     const followed = new Set<string>();
     const topics = createRoleTopicFollows({
-      admits: () => true,
+      followed,
       roleTopics: readRoleTopics(
         JSON.stringify({ alpha: [ALERTS, BUILDS], "ACME.alpha": [ALERTS, BUILDS] })
       ),

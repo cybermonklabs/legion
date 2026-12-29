@@ -1,48 +1,53 @@
-/**
- * One deep search of the role-authority model, as recorded evidence too large for a permanent test case.
- *
- * Usage, from `packages/pi-envoy`:
- *   bun scripts/role-authority-deep.ts --universe small|tester --root <name> --rules new|today|plan150 [--depth <n>]
- *
- * The depth defaults to 10 in the small universe of A, C and R1 and to 8 in the tester's universe.
- * Under the new rules the search must find no violation. Today's rules and the Plan150 rules run
- * only as the controls that must fire: today's rules find A (I2) from "withheld beta (excluding)"
- * and C (I4) from "finding C setup", and the Plan150 rules find R1 (I1) from "open beta covering
- * owed T". The run prints one result line, and the counterexample's trace when it finds one. Exit
- * code 0: the run holds; 1: it does not; 2: the arguments are wrong.
- */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { NEW_RULES, type Rules } from "../src/role-authority";
 import {
+  ALL_NEW_RULES,
+  type AllRules,
+  BUDGET_ALL,
   describeViolation,
   explore,
+  FULL_UNIVERSE,
+  FULL_UNIVERSE_SCOPE,
+  mergedStateCount,
   PLAN150_RULES,
   peakMemory,
+  recordRuleSearches,
   type Root,
   type Scope,
+  type SearchResult,
   SMALL_UNIVERSE,
   sampleMemory,
   scenarioRoots,
+  scopeOf,
   smallRoots,
   TESTER_UNIVERSE,
   TODAY_RULES,
-  type Violation,
+  walk,
 } from "../test/role-authority-explorer";
 
 interface Universe {
-  readonly scope: Scope;
-  readonly roots: (rules: Rules) => readonly Root[];
+  readonly searches: (rules: AllRules) => readonly { readonly root: Root; readonly scope: Scope }[];
   readonly depth: number;
 }
 
 const UNIVERSES: Readonly<Record<string, Universe>> = {
-  small: { scope: SMALL_UNIVERSE, roots: smallRoots, depth: 10 },
-  tester: { scope: TESTER_UNIVERSE, roots: scenarioRoots, depth: 8 },
+  small: {
+    searches: (rules) => smallRoots(rules).map((root) => ({ root, scope: SMALL_UNIVERSE })),
+    depth: 10,
+  },
+  tester: {
+    searches: (rules) => scenarioRoots(rules).map((root) => ({ root, scope: TESTER_UNIVERSE })),
+    depth: 8,
+  },
+  full: {
+    searches: (rules) => scenarioRoots(rules).map((root) => ({ root, scope: FULL_UNIVERSE })),
+    depth: 4,
+  },
+  record: { searches: recordRuleSearches, depth: 6 },
 };
 
-const RULE_SETS: Readonly<Record<string, { readonly rules: Rules; readonly name: string }>> = {
-  new: { rules: NEW_RULES, name: "the new rules" },
+const RULE_SETS: Readonly<Record<string, { readonly rules: AllRules; readonly name: string }>> = {
+  new: { rules: ALL_NEW_RULES, name: "the new rules" },
   today: { rules: TODAY_RULES, name: "today's rules" },
   plan150: { rules: PLAN150_RULES, name: "the Plan150 rules" },
 };
@@ -65,6 +70,8 @@ const { values } = (() => {
         root: { type: "string" },
         rules: { type: "string" },
         depth: { type: "string" },
+        "verify-split": { type: "string" },
+        seeds: { type: "string" },
       },
       strict: true,
     });
@@ -73,47 +80,80 @@ const { values } = (() => {
   }
 })();
 
+if (values.seeds !== undefined) {
+  const seeds = values.seeds.split(",").map(Number);
+  if (seeds.length === 0 || seeds.some((seed) => !Number.isSafeInteger(seed) || seed < 0))
+    refuse("--seeds takes comma-separated nonnegative safe integers");
+  const scope = scopeOf(
+    Object.fromEntries(Object.keys(BUDGET_ALL).map((key) => [key, 3])),
+    FULL_UNIVERSE_SCOPE
+  );
+  let holds = true;
+  for (const root of scenarioRoots(ALL_NEW_RULES))
+    for (const seed of seeds) {
+      const found = walk(root, ALL_NEW_RULES, scope, seed, 40);
+      console.log(`${root.name} seed ${seed}: ${found === undefined ? "none" : describeViolation(found)}`);
+      holds &&= found === undefined;
+    }
+  console.log(holds ? "PASS" : "FAIL");
+  process.exit(holds ? 0 : 1);
+}
+
 const universe = UNIVERSES[values.universe ?? ""];
-if (universe === undefined) refuse(`--universe takes ${Object.keys(UNIVERSES).join(" or ")}`);
+if (universe === undefined) refuse(`--universe takes ${Object.keys(UNIVERSES).join(", ")}`);
 const ruleSet = RULE_SETS[values.rules ?? ""];
 if (ruleSet === undefined) refuse(`--rules takes ${Object.keys(RULE_SETS).join(", ")}`);
-const roots = universe.roots(ruleSet.rules);
-const root = roots.find((candidate) => candidate.name === values.root);
-if (root === undefined)
-  refuse(
-    `--root takes one of the ${values.universe} universe's roots: ${roots.map((candidate) => `"${candidate.name}"`).join(", ")}`
-  );
+const searches = universe.searches(ruleSet.rules);
+const selected = searches.find((candidate) => candidate.root.name === values.root);
+if (selected === undefined)
+  refuse(`--root takes one of: ${searches.map(({ root }) => JSON.stringify(root.name)).join(", ")}`);
+const { root, scope } = selected;
 const target = values.rules === "new" ? undefined : CONTROLS[values.rules ?? ""]?.[root.name];
 if (values.rules !== "new" && target === undefined)
-  refuse(`${ruleSet.name} run only as a control, and "${root.name}" has none for them`);
+  refuse(`${ruleSet.name} run only as a control, and ${JSON.stringify(root.name)} has none`);
 const depth = values.depth === undefined ? universe.depth : Number(values.depth);
-if (!Number.isInteger(depth) || depth < 1)
-  refuse(`--depth takes a positive integer, not ${values.depth}`);
+if (!Number.isInteger(depth) || depth < 1 || depth > 255)
+  refuse(`--depth takes an integer from 1 through 255, not ${values.depth}`);
+const split = values["verify-split"] === undefined ? undefined : Number(values["verify-split"]);
+if (split !== undefined && (!Number.isInteger(split) || split < 2))
+  refuse("--verify-split takes an integer of at least 2");
+if (split !== undefined && target !== undefined)
+  refuse("--verify-split requires --rules new");
 
-const result = explore({
+const search = {
   rules: ruleSet.rules,
   roots: [root],
-  scope: universe.scope,
+  scope,
   depth,
   ...(target === undefined ? {} : { target }),
-});
-sampleMemory();
-
-const peak = (): string => {
-  const line = readFileSync("/proc/self/status", "utf8")
-    .split("\n")
-    .find((entry) => entry.startsWith("VmHWM:"));
-  const kib = line === undefined ? undefined : Number.parseInt(line.slice("VmHWM:".length), 10);
-  return kib === undefined || Number.isNaN(kib)
-    ? `${Math.round(peakMemory() / 1048576)} MiB (sampled RSS; no VmHWM here)`
-    : `${Math.round(kib / 1024)} MiB (VmHWM)`;
 };
-
-const found: Violation | undefined = result.violations[0];
+const result = explore({ ...search, collectKeys: split !== undefined });
+sampleMemory();
+const line = readFileSync("/proc/self/status", "utf8")
+  .split("\n")
+  .find((entry) => entry.startsWith("VmHWM:"));
+const kib = line === undefined ? undefined : Number.parseInt(line.slice("VmHWM:".length), 10);
+const peak = kib === undefined || Number.isNaN(kib)
+  ? `${Math.round(peakMemory() / 1048576)} MiB (sampled RSS; no VmHWM here)`
+  : `${Math.round(kib / 1024)} MiB (VmHWM)`;
+const found = result.violations[0];
 console.log(
-  `${values.universe} universe, root "${root.name}", ${ruleSet.name}${target === undefined ? "" : `, control ${target}`}: depth ${result.depth}, states ${result.states}, transitions ${result.transitions}, ${(result.ms / 1000).toFixed(1)} s, violation ${found === undefined ? "none" : found.invariant}, peak RSS ${peak()}`
+  `${values.universe} universe, root ${JSON.stringify(root.name)}, ${ruleSet.name}${target === undefined ? "" : `, control ${target}`}: depth ${result.depth}, states ${result.states}, transitions ${result.transitions}, ${(result.ms / 1000).toFixed(1)} s, violation ${found === undefined ? "none" : found.invariant}, peak RSS ${peak}`
 );
 if (found !== undefined) console.log(describeViolation(found));
-const holds = target === undefined ? found === undefined : found?.invariant === target;
+let holds = target === undefined ? found === undefined : found?.invariant === target;
+if (split !== undefined) {
+  const parts: SearchResult[] = [];
+  for (let index = 0; index < split; index += 1) {
+    const part = explore({ ...search, partition: { index, count: split }, collectKeys: true });
+    parts.push(part);
+    console.log(`part ${index + 1}/${split}: depth ${part.depth}, states ${part.states}, transitions ${part.transitions}, ${part.ms} ms`);
+    for (const violation of part.violations) console.log(describeViolation(violation));
+    holds &&= part.violations.length === 0;
+  }
+  const merged = mergedStateCount(parts);
+  console.log(`merged distinct states ${merged}; whole distinct states ${result.states}`);
+  holds &&= merged === result.states;
+}
 console.log(holds ? "PASS" : "FAIL");
 process.exit(holds ? 0 : 1);

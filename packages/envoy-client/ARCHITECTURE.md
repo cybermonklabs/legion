@@ -46,6 +46,20 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
+- A project-refusal resend reads the host's current follows, excluding every subject refused earlier in that call.
+  A host may supply `topicVersion` to identify a genuine later admission or acquisition of one subject.
+  Only an advance after that subject's refusal lets it rejoin the call's next capture; another refusal excludes the new version again.
+  A host without that hook retains the call's refusals until the call ends.
+
+- A process orders each session's subscribes and unsubscribes through one shared queue, drawing an `interest_order` when a call leaves it.
+  Each call's attempts carry the same number, and the next changed call draws above every number this process issued or the listener refused as superseded, up to `2^53-1`.
+  An unchanged subscribe reuses its number across client instances until an unsubscribe or hand-back invalidates it; delivery resume and registration proof alone do not change that number.
+  A `409 interest_order_superseded` is reported without resending the refused call.
+  The next call draws above the stored floor.
+  Queue time counts toward the call's deadline, and no attempt starts after that deadline.
+  The stop's hand-back and deregistration bypass the queue so unanswered ordinary work cannot hold them back.
+
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.

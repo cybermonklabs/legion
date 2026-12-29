@@ -529,6 +529,155 @@ describe("consumer delivery", () => {
     })
   );
 
+  const listenerAhead = (): number => Date.now() * 1000 + 60_000_000;
+
+  test(
+    "an unsubscribe the listener refuses as superseded says so, keeps the follow, and only another explicit unsubscribe removes it",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-unfollow";
+      const registry = interestEntry();
+      const session = await bootConsumer("superseded-unfollow", { registry });
+      await session.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      const refused = await session.unfollow([topic]);
+      await session.tick();
+      const afterHeartbeat = [...registry.releases];
+      const carried = session.registrations.at(-1)?.topics.includes(topic);
+      const again = await session.unfollow([topic]);
+      expect({
+        refused: refused?.details,
+        namesRefusal: refused?.content[0]?.text?.includes("Not unsubscribed"),
+        afterHeartbeat,
+        carried,
+        again: again?.details,
+        releases: registry.releases,
+        registered: registry.topics.has(topic),
+      }).toEqual({
+        refused: expect.objectContaining({ removed: [], refused: [topic] }),
+        namesRefusal: true,
+        afterHeartbeat: [[topic]],
+        carried: true,
+        again: { removed: [topic] },
+        releases: [[topic], [topic]],
+        registered: false,
+      });
+    })
+  );
+
+  test(
+    "a resume after a superseded unsubscribe releases nothing and carries the retained follow",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-resume";
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-resume-a", { registry });
+      await first.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      await first.unfollow([topic]);
+      await first.stop();
+      const before = registry.releases.length;
+      const second = await bootConsumer("superseded-resume-b", {
+        registry,
+        entries: first.entries(),
+      });
+      expect({
+        removals: registry.releases.slice(before),
+        carried: second.registrations.at(-1)?.topics.includes(topic),
+      }).toEqual({ removals: [], carried: true });
+    })
+  );
+
+  test(
+    "a resume whose release is superseded follows the topic and the next resume sends no removal",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-release";
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-release-a", { registry });
+      await first.follow(topic);
+      await settle();
+      await unfollowRefused(first, registry, [topic]);
+      await first.stop();
+      registry.storedOrder = listenerAhead();
+      const second = await bootConsumer("superseded-release-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const carried = second.registrations.at(-1)?.topics.includes(topic);
+      await second.stop();
+      const before = registry.releases.length;
+      const third = await bootConsumer("superseded-release-c", {
+        registry,
+        entries: second.entries(),
+      });
+      expect({
+        carried,
+        removals: registry.releases.slice(before),
+        carriedAgain: third.registrations.at(-1)?.topics.includes(topic),
+      }).toEqual({ carried: true, removals: [], carriedAgain: true });
+    })
+  );
+
+  test(
+    "a replayed removal whose release is superseded restores the follow and a resume sends no removal",
+    inRow(async () => {
+      const issue = "INFRA-559";
+      const topic = legacyDispatchIssueSubject(issue, ">");
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-removal-a", { registry });
+      await first.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      const before = registry.releases.length;
+      first.relay(1, removal(issue, topic));
+      await until(
+        "the replayed removal's release",
+        rowProbe(() => registry.releases.length > before)
+      );
+      await settle();
+      await first.tick();
+      const carried = first.registrations.at(-1)?.topics.includes(topic);
+      await first.stop();
+      const stopped = registry.releases.length;
+      const second = await bootConsumer("superseded-removal-b", {
+        registry,
+        entries: first.entries(),
+      });
+      expect({
+        carried,
+        removals: registry.releases.slice(stopped),
+        carriedAgain: second.registrations.at(-1)?.topics.includes(topic),
+      }).toEqual({ carried: true, removals: [], carriedAgain: true });
+    })
+  );
+
+  test(
+    "a reconnect's superseded registration is reported in the log",
+    inRow(async () => {
+      const warned: unknown[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "warn") warned.push(entry.context);
+      });
+      try {
+        const session = await bootConsumer("superseded-reconnect");
+        session.refuse({
+          status: 409,
+          reason: "interest_order_superseded",
+          error: "this session's row stores a newer call",
+        });
+        await session.reconnect();
+        await settle();
+        expect(
+          warned.filter((context) =>
+            JSON.stringify(context ?? {}).includes("interest_order_superseded")
+          )
+        ).toHaveLength(1);
+      } finally {
+        stopSink();
+      }
+    })
+  );
+
   test(
     "a frame relayed while the host is on another session is refused as switch, which the next frame the host takes names",
     inRow(async () => {

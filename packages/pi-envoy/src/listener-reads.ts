@@ -3,7 +3,9 @@ import {
   EnvoyApiError,
   type EnvoyClient,
   type Interest,
+  type RoleInfo,
   isBusUnanswered,
+  isInterestOrderSuperseded,
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
 
@@ -17,19 +19,25 @@ export interface ListenerReadsLog {
 
 export type RoleHolderRead =
   | { readonly known: false }
-  | { readonly known: true; readonly holder: string | undefined };
+  | {
+      readonly known: true;
+      readonly holder: string | undefined;
+      readonly info?: RoleInfo;
+    };
 
 export interface UnregisterWarnings {
   readonly failed: string;
   readonly busUnanswered: string;
 }
 
+export type UnregisterOutcome = "removed" | "superseded" | "failed";
+
 export type UnregisterTopics = (
   sessionID: string,
   topics: readonly string[],
   warnings: UnregisterWarnings,
   options?: Pick<UnsubscribeInput, "exactTopics" | "shortRegistryKeys" | "exactShortKeys">
-) => Promise<boolean>;
+) => Promise<UnregisterOutcome>;
 
 export interface ListenerReadsDeps {
   readonly guard: () => void;
@@ -38,22 +46,23 @@ export interface ListenerReadsDeps {
 }
 
 export function createListenerReads(deps: ListenerReadsDeps): {
-  readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
+  readonly readRoleHolder: (role: string, propagateFailure?: boolean) => Promise<RoleHolderRead>;
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
   readonly unregisterTopics: UnregisterTopics;
 } {
   return {
-    readRoleHolder: async (role) => {
+    readRoleHolder: async (role, propagateFailure = false) => {
       deps.guard();
       return deps
         .client()
         .getRole(role)
         .then(
-          (info): RoleHolderRead => ({ known: true, holder: info.holder }),
+          (info): RoleHolderRead => ({ known: true, holder: info.holder, info }),
           (error: unknown): RoleHolderRead => {
             if (error instanceof EnvoyApiError && error.details.status === 404) {
               return { known: true, holder: error.holder };
             }
+            if (propagateFailure) throw error;
             return { known: false };
           }
         );
@@ -79,14 +88,18 @@ export function createListenerReads(deps: ListenerReadsDeps): {
         .client()
         .unsubscribe({ sessionID, topics, ...options })
         .then(
-          () => true,
-          (error: unknown) => {
-            deps.log.warn(isBusUnanswered(error) ? warnings.busUnanswered : warnings.failed, {
-              sessionID,
-              topics,
-              error: messageFor(error),
-            });
-            return false;
+          (): UnregisterOutcome => "removed",
+          (error: unknown): UnregisterOutcome => {
+            const superseded = isInterestOrderSuperseded(error);
+            deps.log.warn(
+              superseded
+                ? "envoy: the listener refused to take topics out of the registry, as a newer call of the session stands; nothing sends that removal again"
+                : isBusUnanswered(error)
+                  ? warnings.busUnanswered
+                  : warnings.failed,
+              { sessionID, topics, error: messageFor(error) }
+            );
+            return superseded ? "superseded" : "failed";
           }
         );
     },

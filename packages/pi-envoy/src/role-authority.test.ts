@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
+  ALL_NEW_RULES as NEW_RULES,
   ALPHA,
+  type AllRules as Rules,
+  abandonedHolder,
   ans,
   answers,
   BASE,
@@ -16,13 +19,17 @@ import {
   EXCLUDING,
   ev,
   explore,
+  FORKED,
   FORMS,
   FULL_UNIVERSE,
   FULL_UNIVERSE_SCOPE,
   healthyMove,
+  INBOUND_OFF,
+  LAUNCHED,
   type Move,
   meet,
   minus,
+  mergedStateCount,
   model,
   PLAN150_RULES,
   passAt,
@@ -30,6 +37,7 @@ import {
   type Root,
   releaseFailed,
   repeat,
+  recordRuleSearches,
   rootFrom,
   rowSubjects,
   runScript,
@@ -53,14 +61,14 @@ import {
   walk,
   withheldBeta,
   worldOf,
+  WRITERS,
 } from "../test/role-authority-explorer";
 import {
   type ClaimAnswer,
-  NEW_RULES,
   type Phase,
   type RoleAuthorityEvent,
+  RoleAuthorityOwner,
   type RoleConfig,
-  type Rules,
   type Subjects,
   sessionOf,
 } from "./role-authority";
@@ -537,13 +545,14 @@ const M2_TRACES: readonly ScriptedTrace[] = [
     outcome: expectGone(T),
   },
   {
-    name: "owed: a subscribe after a silent move registers for the left session, and no later visit carries it",
+    name: "owed: a subscribe after a silent move is credited to the host, which carries and follows it through a switch away and back",
     source:
-      "infra9352-tester hub/tester-real-switch.ts MODE owed (lines 323-340); results-d15801bf.md:67-68",
+      "registration-retry.test.ts rows 'a subscribe made after a move no session event announced, before that move's pass runs, is followed and registered by the session moved to' and '... stays with the session moved to through a switch away before that move's pass runs'",
     start: worldOf(EXCLUDING),
     script: [
       ev.moveTo("b"),
       ev.subscribe(BASE),
+      "drain",
       ev.switchTo("c"),
       "drain",
       ev.switchTo("b"),
@@ -552,17 +561,19 @@ const M2_TRACES: readonly ScriptedTrace[] = [
       "heartbeat",
       "rest",
     ],
-    outcome: both(notFollowed(BASE), notInRowOf("b", BASE), notInRowOf("c", BASE)),
+    outcome: both(follows(BASE), inRowOf("b", BASE), notInRowOf("c", BASE)),
   },
   {
-    name: "owed late: a held subscribe after a silent move back lands for the left session, and A's return does not carry it",
+    name: "owed late: a subscribe after a silent move back is credited to the host, which carries and follows it on its return",
     source:
-      "infra9352-tester hub/tester-real-switch.ts MODE owedlate (lines 341-366); results-d15801bf.md:67-68",
+      "registration-retry.test.ts row 'a subscribe made after a move no session event announced stays with the session moved to through a switch away before that move's pass runs'",
     start: worldOf(EXCLUDING),
     script: [
       ev.switchTo("b"),
+      "drain",
       ev.moveTo("a"),
       ev.subscribe(BASE),
+      "drain",
       ev.switchTo("c"),
       "drain",
       ev.switchTo("a"),
@@ -572,8 +583,8 @@ const M2_TRACES: readonly ScriptedTrace[] = [
       "rest",
     ],
     outcome: both(
-      notFollowed(BASE),
-      notInRowOf("a", BASE),
+      follows(BASE),
+      inRowOf("a", BASE),
       notInRowOf("b", BASE),
       notInRowOf("c", BASE)
     ),
@@ -1059,6 +1070,7 @@ const M3_TRACES: readonly ScriptedTrace[] = [
       ev.pass(),
       ans.interestKnown(),
       ans.registered(),
+      ans.released(),
       ans.interestKnown(),
       ev.moveTo("a"),
       ev.child(T, true),
@@ -1628,6 +1640,326 @@ describe("role authority: scripted traces", () => {
       }
     });
   }
+  test("an explicit role set with inbound off leaves no claim or role move", () => {
+    const result = runScript(
+      worldOf(INBOUND_OFF),
+      [ev.transcript("a", ALPHA), ev.roleSet(ALPHA)],
+      NEW_RULES
+    );
+    expect(result.world.model.move).toBeUndefined();
+    expect(result.world.holders[ALPHA]).toBeUndefined();
+  });
+
+  test("an unsubscribe of a registry-only topic answers no removed subject, so recovery can adopt it after a restart", () => {
+    const result = runScript(
+      worldOf(EXCLUDING, { rows: { a: [BASE_WILD] } }),
+      [ev.unsubscribe(BASE_WILD), model({ kind: "restart" }), "heartbeat", "rest"],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(result.world.ghost.answers).toEqual({});
+    expect(result.world.model.followed).toContain(BASE_WILD);
+    expect(rowSubjects(result.world, "a")).toContain(BASE_WILD);
+  });
+
+  test("a superseded hand-back remains visible through registration until the stop names it", () => {
+    const result = runScript(
+      worldOf(EXCLUDING),
+      [
+        ev.roleSet(ALPHA),
+        ans.claim("move"),
+        ev.roleSet(BETA),
+        ans.claim("move"),
+        model({ kind: "releaseAnswer", key: "alpha@a#0", ok: false, superseded: true }),
+        ev.reconnect(),
+        "drain",
+        ev.shutdown(),
+      ],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(result.world.model.obligations.superseded).toEqual(["alpha@a#0"]);
+    expect(result.world.holders[ALPHA]).toBeNull();
+    expect(result.world.holders[BETA]).toBeNull();
+  });
+
+  test.each(["claimed", "refused"] as const)(
+    "a heartbeat reassert answered %s after its deadline keeps only a granted obligation",
+    (answer) => {
+      const start = runScript(
+        worldOf(EXCLUDING),
+        [
+          ev.roleSet(ALPHA),
+          ans.claim("move"),
+          "drain",
+          ev.pass(true),
+          ...repeat(until(passAt("reassertRead"))),
+          model({ kind: "holderRead", actor: "pass", current: true, answer: { known: true, holder: null } }),
+          model({ kind: "deadline", actor: "pass" }),
+        ],
+        NEW_RULES
+      );
+      const claim = start.world.model.lateClaims[0];
+      if (claim === undefined) throw new Error("the heartbeat reassert send was not captured");
+      const result = runScript(
+        start.world,
+        [
+          ev.transcript("b", null),
+          ev.switchTo("b"),
+          ev.pass(),
+          ...drainWithout(isEvent("lateClaimAnswer")),
+          model({
+            kind: "lateClaimAnswer",
+            claim,
+            answer:
+              answer === "claimed" ? { kind: "claimed" } : { kind: "held", holder: "b" },
+          }),
+        ],
+        NEW_RULES
+      );
+      expect(start.violations.map(describeViolation)).toEqual([]);
+      expect(result.violations.map(describeViolation)).toEqual([]);
+      expect(result.world.model.hold).toBeUndefined();
+      expect(result.world.model.projection).toBeUndefined();
+      expect(result.world.model.obligations.pending).toEqual(
+        answer === "claimed" ? ["alpha@a#0"] : []
+      );
+      expect(result.world.model.lateClaims).toEqual([]);
+    }
+  );
+
+  test("a recovery refresh port reads the changed transcript before deciding its opening", () => {
+    const result = runScript(
+      worldOf(EXCLUDING),
+      [
+        ev.transcript("a", ALPHA),
+        ev.pass(),
+        ans.interestKnown(),
+        ev.transcript("a", null),
+        model({ kind: "recoveryStart", session: "a", refreshing: true }),
+        "drain",
+        "rest",
+      ],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(result.world.model.projection).toBeUndefined();
+    expect(result.world.model.followed).not.toContain(T);
+  });
+
+  test("a queue completion port releases a pass left behind by a silent host move", () => {
+    const result = runScript(
+      worldOf(EXCLUDING),
+      [
+        ev.pass(),
+        ev.moveTo("b"),
+        model({ kind: "taskEnd", actor: "pass", session: "a" }),
+        ev.pass(),
+        "drain",
+        "rest",
+      ],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(result.world.model.local).toBe("b");
+    expect(result.world.model.pass).toBeUndefined();
+  });
+
+  test("a real capture port registers the follows that exist at its send", () => {
+    const result = runScript(
+      worldOf(EXCLUDING),
+      [
+        model({ kind: "registrationCapture", by: "state", session: "a" }),
+        ans.registered(),
+        ev.subscribe(V),
+        ans.registered(),
+        model({ kind: "registrationCapture", by: "state", session: "a" }),
+        ans.registered(),
+        "rest",
+      ],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(rowSubjects(result.world, "a")).toEqual([V]);
+    expect(result.world.env.registered.a).toEqual([V]);
+  });
+
+  test("phase counts an automatic claim's queued removal outside its target, but not an explicit role set's", () => {
+    const automatic: ScriptStep[] = [
+      ...alphaRegistering,
+      ans.registered(),
+      ev.transcript("a", BETA),
+      ans.interestKnown(),
+      ev.pass(true),
+      ...repeat(until(passAt("settleRelease"))),
+      ans.released(),
+      ans.claim(),
+      "drain",
+    ];
+    const fault = { ...NEW_RULES, claimWaitsForRegistration: false };
+    const fixed = runScript(worldOf(EXCLUDING), automatic, NEW_RULES);
+    const broken = runScript(worldOf(EXCLUDING), automatic, fault);
+    expect(fixed.violations.map(describeViolation)).toEqual([]);
+    expect(broken.violations.map((violation) => violation.invariant)).toContain("phase");
+    const explicit = runScript(
+      worldOf(EXCLUDING),
+      [ev.transcript("a", ALPHA), ev.roleSet(ALPHA), "drain", ev.roleSet(BETA), ans.claim("move")],
+      fault
+    );
+    expect(explicit.violations.map(describeViolation)).toEqual([]);
+  });
+
+  test("an unanswered same-key claim that landed during an older release does not fail I10 once that release succeeds, while a dropped known grant still fails I10", () => {
+    const setup: ScriptStep[] = [
+      ev.transcript("a", BETA),
+      ev.pass(),
+      "drain",
+      ev.transcript("a", BETA, { underLaunch: true }),
+      ev.pass(),
+      ...repeat(until(passAt("settleRelease"))),
+    ];
+    const start = worldOf(LAUNCHED, { rowRoles: { b: ALPHA } });
+    const unanswered = runScript(
+      start,
+      [...setup, ev.roleSet(ALPHA), ans.claimLost("move", true), ans.released()],
+      NEW_RULES
+    );
+    expect(unanswered.violations.map(describeViolation)).toEqual([]);
+    expect(unanswered.world.holders[ALPHA]).toBe("a");
+    expect(unanswered.world.model.obligations.pending).toEqual([]);
+    const knownScript: ScriptStep[] = [
+      ...setup,
+      ev.roleSet(ALPHA),
+      ev.deadline("move"),
+      lateClaim({ kind: "claimed" }, true),
+      ans.released(),
+    ];
+    const known = runScript(start, knownScript, NEW_RULES);
+    expect(known.violations.map(describeViolation)).toEqual([]);
+    expect(known.world.model.obligations.pending).toEqual(["alpha@a#1"]);
+    const dropped = runScript(start, knownScript, { ...NEW_RULES, lateClaimRecorded: false });
+    expect(dropped.violations.map((violation) => violation.invariant)).toContain("I10");
+    const finalStep = dropped.violations.filter(
+      (violation) => violation.trace.at(-1)?.startsWith("releaseAnswer") === true
+    );
+    expect(finalStep.map((violation) => violation.invariant)).toContain("I10");
+  });
+
+  test.each([false, true])(
+    "a double project-refusal resend carries a previously refused subject only after a genuine later grant: grant %p",
+    (grant) => {
+      const start = unheldAlpha(FORMS).start;
+      const script: ScriptStep[] = [
+        ...unheldAlpha(FORMS).script,
+        ev.subscribe(V),
+        "drain",
+        ev.reconnect(),
+        ans.refused(BASE),
+        ...(grant ? [ev.roleSet(ALPHA), ans.claim("move")] : []),
+        ans.refused(V),
+      ];
+      const result = runScript(start, script, NEW_RULES);
+      expect(result.violations.map(describeViolation)).toEqual([]);
+      expect(result.world.env.registration?.registration.carried.includes(BASE)).toBe(grant);
+      expect(result.world.env.registration?.registration.carried).not.toContain(V);
+    }
+  );
+
+  test("the first local pass after a silent-move acceptance removes another owner's role-configured subject from the local row", () => {
+    const result = runScript(
+      worldOf(EXCLUDING),
+      [ev.moveTo("b"), ev.subscribe(V), "drain", ev.moveTo("a"), "heartbeat", "rest"],
+      NEW_RULES
+    );
+    expect(result.violations.map(describeViolation)).toEqual([]);
+    expect(result.world.model.followed).not.toContain(V);
+    expect(rowSubjects(result.world, "a")).not.toContain(V);
+    expect(result.world.code.b?.independent).toContain(V);
+  });
+
+  test("a partitioned search merges to the whole search's exact distinct state count", () => {
+    const abandoned = recordRuleSearches(NEW_RULES).find(
+      (entry) => entry.root.name === "the abandoned holder"
+    );
+    if (abandoned === undefined) throw new Error("the abandoned holder search is missing");
+    const whole = explore({
+      rules: NEW_RULES,
+      roots: [abandoned.root],
+      scope: abandoned.scope,
+      depth: 4,
+      collectKeys: true,
+    });
+    const parts = Array.from({ length: 4 }, (_, index) =>
+      explore({
+        rules: NEW_RULES,
+        roots: [abandoned.root],
+        scope: abandoned.scope,
+        depth: 4,
+        partition: { index, count: 4 },
+        collectKeys: true,
+      })
+    );
+    expect(whole.violations).toEqual([]);
+    expect(parts.flatMap((part) => part.violations)).toEqual([]);
+    expect(mergedStateCount(parts)).toBe(whole.states);
+
+    const branchSearch: Search = {
+      rules: NEW_RULES,
+      roots: [{ name: "second-prefix branches", world: worldOf(EXCLUDING), trace: [] }],
+      scope: scopeOf(
+        { transcript: 2 },
+        { sessions: ["a", "b", "c"], roles: [ALPHA, BETA] }
+      ),
+      depth: 2,
+      partition: { index: 0, count: 6 },
+      collectKeys: true,
+    };
+    const branch = explore(branchSearch);
+    const ancestors = explore({ ...branchSearch, depth: 1 });
+    const subparts = Array.from({ length: 4 }, (_, index) =>
+      explore({
+        ...branchSearch,
+        partition: { index: 0, count: 6, second: { index, count: 4 } },
+      })
+    );
+    expect(branch.violations).toEqual([]);
+    expect(ancestors.violations).toEqual([]);
+    expect(subparts.flatMap((part) => part.violations)).toEqual([]);
+    expect(branch.states).toBe(7);
+    expect(ancestors.states).toBe(2);
+    expect(subparts.map((part) => part.states)).toEqual([4, 3, 3, 3]);
+    expect(subparts.map((part) => part.transitions)).toEqual([3, 2, 2, 2]);
+    expect(new Set(subparts.flatMap((part) => Array.from(part.keys ?? [])))).toEqual(
+      new Set(branch.keys)
+    );
+    for (const part of subparts) {
+      const keys = new Set(part.keys);
+      for (const key of ancestors.keys ?? []) expect(keys.has(key)).toBe(true);
+    }
+  });
+
+
+  test("the opening pass of a blank visit the process records nothing of registers with no recovery read, as the code's pass does", () => {
+    const pass = (blank: boolean, recorded: boolean) => {
+      const owner = new RoleAuthorityOwner(worldOf(EXCLUDING).model.config, "", () => ({
+        children: [],
+        registering: undefined,
+        registered: [],
+        releasing: [],
+        followed: [],
+        rights: {},
+        recorded: recorded ? ["a"] : [],
+      }));
+      owner.apply({ kind: "switch", to: "a" });
+      owner.apply({ kind: "transcript", session: "a", role: undefined, blank });
+      return owner.apply({ kind: "pass", heartbeat: false }).map((effect) => effect.kind);
+    };
+    expect({
+      blank: pass(true, false),
+      written: pass(false, false),
+      recorded: pass(true, true),
+    }).toEqual({ blank: ["register"], written: ["readInterest"], recorded: ["readInterest"] });
+  });
 
   test("a child's subject carried by a possibly landed capture is owed cleanup once the child ends while the hold is open (Plan v230 point 4, Plan v242 ruling 2)", () => {
     const owed = runScript(worldOf(EXCLUDING), childReleaseOwed, NEW_RULES);
@@ -1672,6 +2004,15 @@ const contradictedHold = (): ScriptStep[] => [
   ans.claimLost(),
   "drain",
 ];
+
+const releaseAnswered =
+  (key: string) =>
+  (world: World): Move | undefined => {
+    const instance = world.env.releasing.find((candidate) => candidate.startsWith(`${key}#`));
+    return instance === undefined
+      ? undefined
+      : model({ kind: "releaseAnswer", key: instance, ok: true });
+  };
 
 const FAULT_ROOTS: Record<
   string,
@@ -1872,9 +2213,18 @@ const FAULT_ROOTS: Record<
       "drain",
     ],
   },
+  withheldUnregisteredV: {
+    start: withheldBeta(EXCLUDING).start,
+    script: [
+      ...withheldBeta(EXCLUDING).script,
+      ev.subscribe(V),
+      ans.notSent(),
+      ev.unsubscribe(V),
+    ],
+  },
   carriedIntoB: {
     start: worldOf(configOf({ [ALPHA]: [T], [BETA]: [V] }, ["a", "b"], { b: "a" })),
-    script: [...heldOpen(), ev.switchTo("b")],
+    script: [...heldOpen(), ev.switchTo("b"), ev.listener(BETA, "x")],
   },
   cleanupInFlight: {
     start: withheldBeta(EXCLUDING).start,
@@ -1929,6 +2279,98 @@ const FAULT_ROOTS: Record<
   unsubscribedAtRestart: { start: worldOf(COVERING), script: unsubscribedAtRestart },
   unmappedRemoval: { start: legacyShortKey, script: unmappedRemoval },
   unknownRow: { start: unknownRow, script: [] },
+  launchOther: { start: worldOf(LAUNCHED, { host: "b" }), script: [] },
+  launchSession: { start: worldOf(LAUNCHED), script: [] },
+  launchRecordBeta: { start: worldOf(LAUNCHED), script: [ev.transcript("a", BETA)] },
+  foreignBetaOverHeldAlpha: {
+    start: worldOf(WRITERS),
+    script: [
+      ev.transcript("a", ALPHA),
+      ev.roleSet(ALPHA),
+      "drain",
+      ev.transcript("a", BETA, { writer: "other" }),
+    ],
+  },
+  forkedFromHolder: {
+    start: worldOf(FORKED, { host: "c", holders: { [ALPHA]: "a" } }),
+    script: [ev.transcript("c", ALPHA)],
+  },
+  inboundOff: { start: worldOf(INBOUND_OFF), script: [ev.transcript("a", ALPHA)] },
+  abandonedHolder: abandonedHolder(),
+  silentMove: { start: worldOf(EXCLUDING), script: [] },
+  acceptedSubscribeAfterMove: {
+    start: worldOf(EXCLUDING),
+    script: [ev.moveTo("b"), ev.subscribe(V), "drain", ev.moveTo("a")],
+  },
+  hostRightBeforeMove: {
+    start: worldOf(EXCLUDING),
+    script: [ev.switchTo("b"), ev.subscribe(BASE), "drain", ev.switchTo("a"), "drain"],
+  },
+  failedSubscribeAfterMove: {
+    start: worldOf(EXCLUDING),
+    script: [
+      ev.moveTo("b"),
+      ev.subscribe(BASE),
+      (world: World) =>
+        world.env.registration === undefined
+          ? undefined
+          : model({
+              kind: "registrationAnswer",
+              registration: world.env.registration.registration,
+              answer: { kind: "notSent" },
+            }),
+      ev.moveTo("a"),
+    ],
+  },
+  movedWithCloseQueued: {
+    start: worldOf(EXCLUDING),
+    script: [
+      ev.transcript("a", ALPHA),
+      ev.roleSet(ALPHA),
+      "drain",
+      ev.roleSet(BETA),
+      model({ kind: "claimAnswer", actor: "move", answer: { kind: "claimed" } }),
+    ],
+  },
+  moveAfterSameRelease: {
+    start: withheldBeta(COVERING).start,
+    script: [
+      ...withheldBeta(COVERING).script,
+      ev.transcript("a", ALPHA),
+      ev.pass(),
+      ans.interestKnown(),
+      ans.holderKnown(),
+      ans.registered(),
+      ev.roleSet(BETA),
+      releaseAnswered(`${BETA}@a`),
+    ],
+  },
+  moveAfterOtherRelease: {
+    start: withheldBeta(COVERING).start,
+    script: [
+      ...withheldBeta(COVERING).script,
+      ev.switchTo("b"),
+      ev.pass(),
+      ans.interestKnown(),
+      ev.transcript("b", ALPHA),
+      ans.registered(),
+      ev.roleSet(BETA),
+      releaseAnswered(`${BETA}@a`),
+    ],
+  },
+  automaticAfterRelease: {
+    start: withheldBeta(EXCLUDING).start,
+    script: [
+      ...withheldBeta(EXCLUDING).script,
+      ev.transcript("a", null),
+      ev.pass(),
+      ans.interestUnknown(),
+      ans.unregistered(),
+      ans.registered(),
+      ev.transcript("a", BETA),
+      releaseAnswered(`${BETA}@a`),
+    ],
+  },
 };
 
 interface PlantedFault {
@@ -2106,7 +2548,12 @@ const PLANTED_FAULTS: readonly PlantedFault[] = [
   fault("contradictionWithdrawsFirst", "I12"),
   fault("parentRemovalIgnoresChildren", "I12"),
   fault("captureAdmittedOnly", "I18"),
-  fault("staleCaptureRefusesSend", "I18"),
+  fault("staleCaptureRefusesSend", "I18", {
+    root: "withheldUnregisteredV",
+    budget: { reconnect: 1 },
+    depth: 1,
+    scope: { sessions: ["a"] },
+  }),
   fault("proofFromContribution", "I16", {
     root: "contributionAway",
     budget: { reconnect: 1, moveTo: 1 },
@@ -2227,7 +2674,30 @@ const PLANTED_FAULTS: readonly PlantedFault[] = [
     depth: 3,
   }),
   fault("unsentRegistrationEndsWait", "I19"),
-  fault("subscribeCreditsFollowingSession", "I1"),
+  fault("subscribeCreditsHost", "I1", {
+    root: "silentMove",
+    budget: { moveTo: 1, subscribe: 1 },
+    depth: 2,
+    scope: { sessions: ["a", "b"] },
+  }),
+  fault("passUndoesOtherPending", "I13", {
+    root: "failedSubscribeAfterMove",
+    budget: { pass: 1 },
+    depth: 6,
+    scope: { sessions: ["a", "b"] },
+  }),
+  fault("passDropsAcceptedWindowFollows", "I7", {
+    root: "acceptedSubscribeAfterMove",
+    budget: { pass: 1 },
+    depth: 3,
+    scope: { sessions: ["a", "b"] },
+  }),
+  fault("silentMoveLeavesFollows", "I7", {
+    root: "hostRightBeforeMove",
+    budget: { moveTo: 1 },
+    depth: 1,
+    scope: { sessions: ["a", "b"] },
+  }),
   fault("captureKeepsRowSubjects", "I13", {
     clause: /let s\.V wait/,
     root: "withheldUnsubscribedV",
@@ -2306,6 +2776,92 @@ const PLANTED_FAULTS: readonly PlantedFault[] = [
     depth: 2,
     scope: { sessions: ["a"] },
   }),
+  fault("launchRefusesOthers", "I21", {
+    root: "launchOther",
+    budget: { roleSet: 1 },
+    depth: 2,
+    scope: { sessions: ["b"], claimRoles: [ALPHA] },
+  }),
+  fault("launchClaimsHard", "I22", {
+    root: "launchSession",
+    budget: { pass: 1 },
+    depth: 8,
+    scope: { sessions: ["a"] },
+  }),
+  fault("launchOverridesRecord", "I23", {
+    root: "launchRecordBeta",
+    budget: { pass: 1 },
+    depth: 8,
+    scope: { sessions: ["a"] },
+  }),
+  fault("foreignRecordWaitsForNoHold", "I23", {
+    root: "foreignBetaOverHeldAlpha",
+    budget: { pass: 1 },
+    depth: 8,
+    scope: { sessions: ["a"] },
+  }),
+  fault("supersedesLineageHolder", "I24", {
+    root: "forkedFromHolder",
+    budget: { pass: 1 },
+    depth: 10,
+    scope: { sessions: ["c"] },
+  }),
+  fault("inboundOffClaimsNothing", "I25", {
+    root: "inboundOff",
+    budget: { pass: 1 },
+    depth: 8,
+    scope: { sessions: ["a"] },
+  }),
+  fault("roleSetRequiresInbound", "I25", {
+    root: "inboundOff",
+    budget: { roleSet: 1 },
+    depth: 1,
+    scope: { sessions: ["a"] },
+  }),
+  fault("changedLastSeenRefuses", "I26", {
+    root: "abandonedHolder",
+    budget: { pass: 1 },
+    depth: 10,
+    scope: { sessions: ["b"], roles: [ALPHA] },
+  }),
+  fault("rereadRecordsWhileActing", "I27", {
+    root: "abandonedHolder",
+    budget: { pass: 1, switch: 1 },
+    depth: 10,
+    scope: { sessions: ["a", "b"], roles: [ALPHA] },
+  }),
+  fault("staleCleanupSparesRemoving", "phase", {
+    root: "movedWithCloseQueued",
+    budget: { pass: 1 },
+    depth: 5,
+    scope: { sessions: ["a"] },
+  }),
+  fault("settlementSparesRemoving", "phase", {
+    root: "movedWithCloseQueued",
+    budget: { pass: 1 },
+    depth: 7,
+    scope: { sessions: ["a"] },
+  }),
+  fault("settlementWaitsForMoves", "I10", {
+    partner: "claimKeepsDisplacedHold",
+    root: "moveAfterSameRelease",
+    budget: {},
+    depth: 4,
+    scope: { sessions: ["a"] },
+  }),
+  fault("claimRefusalKeepsUnrelatedHold", "I10", {
+    partner: "settlementWaitsForMoves",
+    root: "moveAfterOtherRelease",
+    budget: {},
+    depth: 4,
+    scope: { sessions: ["a", "b"] },
+  }),
+  fault("automaticOpeningPreparesCleanup", "phase", {
+    root: "automaticAfterRelease",
+    budget: {},
+    depth: 3,
+    scope: { sessions: ["a"] },
+  }),
 ];
 
 const FAULT_BUDGET: Record<string, number> = {
@@ -2369,6 +2925,8 @@ describe("role authority: the smallest universe of A, C and R1", () => {
       target: "I2",
       finding: "A",
       depth: 7,
+      split: true,
+      parts: 16,
     },
     {
       root: "finding C setup",
@@ -2377,6 +2935,7 @@ describe("role authority: the smallest universe of A, C and R1", () => {
       target: "I4",
       finding: "C",
       depth: 4,
+      split: false,
     },
     {
       root: "open beta covering owed T",
@@ -2385,10 +2944,39 @@ describe("role authority: the smallest universe of A, C and R1", () => {
       target: "I1",
       finding: "R1",
       depth: 1,
+      split: true,
+      parts: 32,
     },
-  ];
-  for (const control of controls)
-    test(`from ${control.root}, ${control.ruleSet} find ${control.finding} (${control.target}) at depth ${control.depth} and the new rules find nothing at depth ${SMALL_DEPTH}`, () => {
+  ] as const;
+  for (const control of controls) {
+    if (!control.split) {
+      test(`from ${control.root}, ${control.ruleSet} find ${control.finding} (${control.target}) at depth ${control.depth} and the new rules find nothing at depth ${SMALL_DEPTH}`, () => {
+        const old = explore({
+          rules: control.rules,
+          roots: [rootNamed(smallRoots(control.rules), control.root)],
+          scope: SMALL_UNIVERSE,
+          depth: SMALL_DEPTH,
+          target: control.target,
+        });
+        note(
+          `small universe ${control.root}, ${control.ruleSet}, ${control.finding} (${control.target}): depth ${old.depth}, states ${old.states}, ${old.ms} ms`
+        );
+        expect(old.violations.map((violation) => violation.invariant)).toEqual([control.target]);
+        expect(old.depth).toBe(control.depth);
+        const fresh = explore({
+          rules: NEW_RULES,
+          roots: [rootNamed(smallRoots(NEW_RULES), control.root)],
+          scope: SMALL_UNIVERSE,
+          depth: SMALL_DEPTH,
+        });
+        note(
+          `small universe ${control.root}, new rules: depth ${fresh.depth}, states ${fresh.states}, transitions ${fresh.transitions}, ${fresh.ms} ms`
+        );
+        expect(fresh.violations.map(describeViolation)).toEqual([]);
+      });
+      continue;
+    }
+    test(`from ${control.root}, ${control.ruleSet} find ${control.finding} (${control.target}) at depth ${control.depth}`, () => {
       const old = explore({
         rules: control.rules,
         roots: [rootNamed(smallRoots(control.rules), control.root)],
@@ -2401,17 +2989,28 @@ describe("role authority: the smallest universe of A, C and R1", () => {
       );
       expect(old.violations.map((violation) => violation.invariant)).toEqual([control.target]);
       expect(old.depth).toBe(control.depth);
-      const fresh = explore({
-        rules: NEW_RULES,
-        roots: [rootNamed(smallRoots(NEW_RULES), control.root)],
-        scope: SMALL_UNIVERSE,
-        depth: SMALL_DEPTH,
-      });
-      note(
-        `small universe ${control.root}, new rules: depth ${fresh.depth}, states ${fresh.states}, transitions ${fresh.transitions}, ${fresh.ms} ms`
-      );
-      expect(fresh.violations.map(describeViolation)).toEqual([]);
     });
+    for (let index = 0; index < control.parts; index += 1) {
+      const subparts = control.root === "open beta covering owed T" && index === 6 ? 4 : 1;
+      for (let subpart = 0; subpart < subparts; subpart += 1) {
+        const second = subparts === 1 ? undefined : { index: subpart, count: subparts };
+        const part = `part ${index + 1}/${control.parts}${second === undefined ? "" : `, subpart ${subpart + 1}/${subparts}`}`;
+        test(`from ${control.root}, the new rules find nothing at depth ${SMALL_DEPTH} (${part})`, () => {
+          const fresh = explore({
+            rules: NEW_RULES,
+            roots: [rootNamed(smallRoots(NEW_RULES), control.root)],
+            scope: SMALL_UNIVERSE,
+            depth: SMALL_DEPTH,
+            partition: { index, count: control.parts, ...(second === undefined ? {} : { second }) },
+          });
+          note(
+            `small universe ${control.root} ${part}, new rules: depth ${fresh.depth}, states ${fresh.states}, transitions ${fresh.transitions}, ${fresh.ms} ms`
+          );
+          expect(fresh.violations.map(describeViolation)).toEqual([]);
+        });
+      }
+    }
+  }
 });
 
 describe("role authority: the new rules", () => {
@@ -2459,6 +3058,13 @@ describe("role authority: the new rules", () => {
     });
 });
 
+const FULL_UNIVERSE_PARTS: Readonly<Record<string, number>> = {
+  "unheld alpha opening": 64,
+  "open beta covering owed T": 64,
+  "withheld beta covering T, V owed": 64,
+  "held alpha, c forked from a": 64,
+};
+
 const FULL_UNIVERSE_GROUPS: readonly (readonly string[])[] = [
   ["initial", "unheld alpha opening", "withheld beta (excluding)", "open beta covering owed T"],
   [
@@ -2477,21 +3083,25 @@ test("the full-universe groups hold every root once", () => {
   );
 });
 
-FULL_UNIVERSE_GROUPS.forEach((names, index) => {
-  describe(`role authority: the full universe, group ${index + 1}`, () => {
-    for (const name of names)
-      test(`the new rules find no violation from ${name} at depth ${SEARCH_DEPTH}`, () => {
-        const result = explore({
-          rules: NEW_RULES,
-          roots: [rootNamed(scenarioRoots(NEW_RULES), name)],
-          scope: FULL_UNIVERSE,
-          depth: SEARCH_DEPTH,
+FULL_UNIVERSE_GROUPS.forEach((names, groupIndex) => {
+  describe(`role authority: the full universe, group ${groupIndex + 1}`, () => {
+    for (const name of names) {
+      const count = FULL_UNIVERSE_PARTS[name] ?? 16;
+      for (let index = 0; index < count; index += 1)
+        test(`the new rules find no violation from ${name} at depth ${SEARCH_DEPTH} (part ${index + 1}/${count})`, () => {
+          const result = explore({
+            rules: NEW_RULES,
+            roots: [rootNamed(scenarioRoots(NEW_RULES), name)],
+            scope: FULL_UNIVERSE,
+            depth: SEARCH_DEPTH,
+            partition: { index, count },
+          });
+          note(
+            `full universe ${name} part ${index + 1}/${count}: depth ${result.depth}, states ${result.states}, transitions ${result.transitions}, ${result.ms} ms`
+          );
+          expect(result.violations.map(describeViolation)).toEqual([]);
         });
-        note(
-          `full universe ${name}: depth ${result.depth}, states ${result.states}, transitions ${result.transitions}, ${result.ms} ms`
-        );
-        expect(result.violations.map(describeViolation)).toEqual([]);
-      });
+    }
   });
 });
 
@@ -2514,6 +3124,47 @@ describe("role authority: seeded walks", () => {
       );
       expect(found.slice(0, 3)).toEqual([]);
     });
+});
+
+const RECORD_RULE_DEPTH = 6;
+const RECORD_RULE_PARTS: Readonly<Record<string, number>> = {
+  "the launch role": 8,
+  "two writers": 32,
+};
+
+describe("role authority: the launch role, two writers and the lineage holder", () => {
+  for (const { root, scope } of recordRuleSearches(NEW_RULES)) {
+    const count = RECORD_RULE_PARTS[root.name];
+    if (count === undefined) {
+      test(`the new rules find no violation from ${root.name} at depth ${RECORD_RULE_DEPTH}`, () => {
+        const result = explore({
+          rules: NEW_RULES,
+          roots: [root],
+          scope,
+          depth: RECORD_RULE_DEPTH,
+        });
+        note(
+          `new rules from ${root.name}: depth ${result.depth}, states ${result.states}, ${result.ms} ms${result.violations.length > 0 ? `\n${describeViolation(result.violations[0] as Violation)}` : ""}`
+        );
+        expect(result.violations).toEqual([]);
+      });
+      continue;
+    }
+    for (let index = 0; index < count; index += 1)
+      test(`the new rules find no violation from ${root.name} at depth ${RECORD_RULE_DEPTH} (part ${index + 1}/${count})`, () => {
+        const result = explore({
+          rules: NEW_RULES,
+          roots: [root],
+          scope,
+          depth: RECORD_RULE_DEPTH,
+          partition: { index, count },
+        });
+        note(
+          `new rules from ${root.name} part ${index + 1}/${count}: depth ${result.depth}, states ${result.states}, ${result.ms} ms${result.violations.length > 0 ? `\n${describeViolation(result.violations[0] as Violation)}` : ""}`
+        );
+        expect(result.violations).toEqual([]);
+      });
+  }
 });
 
 afterAll(() => {

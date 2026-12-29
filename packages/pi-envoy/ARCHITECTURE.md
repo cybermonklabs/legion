@@ -15,8 +15,18 @@ claude-envoy is the same design for Claude Code.
 
 ## Invariants
 
-- Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
-  Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+- `src/role-authority.ts` is the single owner of role authority.
+  Its transition function is also the schedule explorer's model.
+  It owns the hold, installed projection, per-session proof and replay masks, observation versions, cleanup debt, refusal exclusion, admission phase and exact hand-back obligations.
+  `src/registration-state.ts` supplies the two serial queues and performs listener I/O.
+  `src/role-topics.ts` reads and changes the same owner; it keeps no second opening or mask state.
+  The extension feeds actual transcript, session, send, answer, deadline and independent-input events and applies the returned effects in order.
+  Independent subscriptions, child interests and plugin notice subjects remain external inputs, not another source of role authority.
+  Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open.
+  A physical role-move queue running a pass claim keeps that claim's logical actor and exact send identity through completion or abandonment.
+  A queued automatic claim is validated by its captured owner claim at the physical send; a newer claim cannot authorize an older effect.
+  When the queue outlasts the pass that queued a claim, that claim's end finishes its own pass only while no newer pass has started.
+  An explicit role set claims no role when inbound messages are off, since the session cannot receive its role mail.
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
@@ -41,6 +51,14 @@ claude-envoy is the same design for Claude Code.
   Saved cancellation applies before eager restoration and writes only through its owning session's transcript.
   Replayed removal cancels rights only after its addressed freshness gate accepts it.
   Independently owned private follows saved on departure return only in the same process, never from a cold process's transcript.
+  A subscribe or unsubscribe tool answers that it subscribed or unsubscribed only once its ledger write has landed; when the session is stopping or the write fails, it answers that a restart does not keep the change.
+  A removal the listener refuses as superseded restores its follows and is not replayed by a heartbeat or resume; only another explicit unsubscribe asks for it again.
+  A superseded role hand-back remains a stop obligation rather than an automatic settlement retry.
+  A subscribe credits the session the host is on, also after a move no session event announced; until a pass applies that move, the local follow set holds the host's subscribes.
+  A pass that finds the host back on the local session undoes every pending follow another session owns that no accepted registration carried, as a session change does.
+  A returning local pass also reads away role subjects carried only for another owner's accepted silent-move subscription, without cancelling that owner's independent right.
+  A removal clears the ledger's unfollowed mark of its topics only when it carried the session's short-key map, or a read shows no short form, so the next recovery still removes a short form an unmapped removal left.
+  A known recovery row retires debt for absent raw short keys without cancelling a canonical interest that remains in the row.
 
 - A saved opening's proof is separate from independent public and private rights.
   Cancelling independent ownership cannot erase proof for an opening that unsubscribe reports as kept.
@@ -54,6 +72,7 @@ claude-envoy is the same design for Claude Code.
   A noncarrying answer preserves undecided proof, and an old answer cannot widen proof after fresh narrowing.
   An actual addressed hold with topic authority supplies its own proof; an actual end, same-role owner transfer or definitive claim/reassert refusal retires that owner's matching proof and replay refusal.
   A known different holder immediately withdraws addressed topic admission and suspends matching saved proof, even when the interest row is unavailable.
+  A read naming the open hold with topic authority that the session continues, with no other process, names no different holder: it confirms that carriage's source and neither withdraws nor confirms the session's own authority.
   A contradicted hold becomes unconfirmed without losing its truthful hand-back obligation.
   Newer same-owner claim counterevidence or a self or absent-holder read clears only the transient proof contradiction and invalidates older recovery.
   Same-owner claim counterevidence neither creates or widens saved proof nor confirms hold authority.
@@ -70,6 +89,9 @@ claude-envoy is the same design for Claude Code.
   Failed claims, reconnect, recovery, unconfirmed re-adoption and another owner's grant do not retire those other roles' evidence.
   All local hold, refusal, predecessor and release-ledger comparisons use the listener's canonical role identity, so equivalent default-project spellings do not end a hold or clear replay refusal.
   Distinct projects remain distinct, and release records retain the exact claimed topic for wire requests.
+  A continuing fork establishes the successor's plugin-notice binding from its landed hold before the outgoing owner's notice contribution closes.
+  A late outgoing closure preserves that new binding, independent rights and child interests.
+  An unrelated same-role transfer creates no successor notice binding, and a new conversation inherits neither the role nor its notices.
   A fresh parent removal preserves a child's listener-row interest; an independent unsubscribe reported as kept preserves opening proof.
   Destructive opening cleanup expands wildcard subjects once and selects exact removable subjects separately for parent delivery and shared listener interest.
   Parent-local drops preserve independent and pending parent follows, plugin notices and the surviving admitted parent projection, but not the outgoing opening's own authority.
@@ -77,6 +99,7 @@ claude-envoy is the same design for Claude Code.
   Child rights preserve child delivery and shared listener interest, not an ended parent follow.
   Queued listener cleanup rechecks surviving parent and child rights before sending only exact unprotected subjects.
   Short registry keys cannot add a protected base to the unsubscribe request.
+  A settlement's row read leaves a role subject whose removal this process already asked for, still queued or in flight, to that removal: it sends no second removal, and the subject becomes owed again only if a later read still finds it.
 
 - Role replacement is prepared without following the new subjects or closing the prior opening.
   Recovery completes prerequisite cleanup, then revalidates its evidence and the prepared opening before committing its effects.
@@ -87,11 +110,20 @@ claude-envoy is the same design for Claude Code.
   A gated automatic claim or heartbeat reclaim returns undecided without retiring addressed evidence, clearing registration-failure state or downgrading its landed hold.
   Only the same held owner's admitted opening bypasses that owner's prerequisite cleanup; another owner's matching role supplies no exception.
   A landed grant remains held truthfully, with its hand-back obligation intact, while its configured replacement topics wait for that cleanup.
+  Automatic opening prepares outgoing projection cleanup before admission and remains withheld until that cleanup is answered; explicit grants, independent rights and child interests keep their existing semantics.
+  A project refusal of a role subject that the session's last accepted registration carried owes the settlement's row read, and a hold whose target lacks that subject opens only after a removal or a known read shows it gone; the claim itself goes ahead.
   Existing valid continuing holds and independent or child-held interests retain their authority.
   Every role-derived admission lacking a confirmed grant or genuinely continuing hold consults the same live addressed exclusion, including tentative recovery and unconfirmed ended-hold re-adoption.
   An unconfirmed hold alone or a same-role continuation flag supplies no exception.
   Recovery of withheld configured topics requires actual hold authority, and withholding those topics leaves the real release obligation intact.
-  The hand-back ledger keeps deferred, in-flight and failed release obligations visible until actual adoption or an accounted release.
+  The authority owner keeps deferred, in-flight, failed and superseded release obligations visible until actual adoption or an accounted release.
+  A refusal cannot end an unrelated hold, and a successful displaced grant retains every exact hand-back obligation.
+  The hand-back ledger owns only in-flight I/O and captures each exact obligation's answer callback before sending.
+  A pass awaits each captured hand-back answer before sending the next hand-back or deciding its next claim.
+  Every settlement continuation waits for an active explicit role move and recomputes its decision after that move.
+  Session and visit checks prevent an old settlement from continuing after a move.
+  Each settlement visits exact obligation instances once, while accepting genuinely new late grants during an earlier release.
+  Re-adopting an already visited failed instance cannot resend it in that settlement.
   Deferring adoption for cleanup does not remove the obligation or count as adoption.
   Unconfirmed adoption fills only an empty hold slot.
   Settlement discards an exact duplicate of the current canonical role and owner before considering closed-session release, without downgrading authority.
@@ -102,12 +134,18 @@ claude-envoy is the same design for Claude Code.
   An abandoned cleanup checks its task before handling either result and cannot change another visit's recovery.
 
 - Recovery decisions remain valid only while their observed owner, operation and listener evidence remains current.
-  Changes during recovery invalidate its observation even after cancellation markers or operation credit retire.
+  Every awaited observation captures the authority owner's addressed version and independent inputs before the await and checks them together with task liveness after it.
+  Named independent-input events preserve changes even when cancellation markers or operation credit retire and the input values return to their earlier values.
+  Another session's independent change does not invalidate the observation.
   Recovery then reads the listener again and recomputes current owner facts within the same pass and visit deadline.
   It validates before each local follow mutation and after awaits before ownership promotion or cleanup.
+  Its own synchronous restoration or ledger mutation precedes the token for the ensuing wait, so completing valid work cannot make recovery restart forever.
+  Pending pass effects retain their session, visit and awaited owner step; a later task cannot consume them.
   After an asynchronous interest read, a stale settlement cannot retire proof or replay refusal, or close an opening belonging to a newer same-visit decision.
   An unknown replacement read fails the pass and leaves recovery owed rather than authorizing work from an old row.
-  The invalidation state belongs only to active recovery, not a durable ownership store or retained operation history.
+  A failed inbound opening sends no recovery effects and leaves the visit unopened for its next pass.
+  Each real process starts a new owner incarnation, including sessions discovered later.
+  Post-restart row fencing, configured-role reads, renewed-process hand-back protection and retained restart evidence remain disabled until the ordered-interest dependency is merged into main and integrated.
 
 - A hold landing for a session the host left cannot displace the current host's installed opening.
   Ending a hold closes the installed opening only for that hold's matching owner and canonical role.
@@ -137,6 +175,8 @@ claude-envoy is the same design for Claude Code.
   Local pre-fetch credential failure, `notSent`, reached-nothing, guard, fence, stale-capture, missing-relay and stopping exits are not decisions.
   The exclusion preserves distinct ownership and still ends earlier on a genuine later acquisition or session/visit change.
   An ordinary terminal refusal creates no cross-pass exclusion.
+  Within one registration call, a topic's earlier project refusal remains excluded until a genuine later confirmed admission or explicit acquisition advances its addressed subject version.
+  The relay-registration helper reads that owner version before each capture and excludes a newly refused version again.
 
 - The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
 

@@ -145,6 +145,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      interest_order: expect.any(Number),
     });
   });
 
@@ -215,6 +216,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      interest_order: expect.any(Number),
     });
   });
 
@@ -500,6 +502,7 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+      interest_order: expect.any(Number),
     });
   });
 
@@ -536,6 +539,7 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+      interest_order: expect.any(Number),
     });
   });
 
@@ -624,7 +628,11 @@ describe("EnvoyClient", () => {
     await client.unsubscribe({ sessionID: "ses_sender", topics: [] });
 
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/interests/unsubscribe");
-    expect(await recorded.requests[0]?.json()).toEqual({ session_id: "ses_sender", topics: [] });
+    expect(await recorded.requests[0]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [],
+      interest_order: expect.any(Number),
+    });
   });
 
   test("an unsubscribe names the releasing process, and omits the key without one", async () => {
@@ -645,12 +653,14 @@ describe("EnvoyClient", () => {
       session_id: "ses_sender",
       topics: ["notifications.agent.ses_sender"],
       client_instance_id: "0f8c2b1a4d6e7f90",
+      interest_order: expect.any(Number),
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({
       session_id: "ses_sender",
       topics: ["notifications.agent.ses_sender"],
+      interest_order: expect.any(Number),
     });
   });
 

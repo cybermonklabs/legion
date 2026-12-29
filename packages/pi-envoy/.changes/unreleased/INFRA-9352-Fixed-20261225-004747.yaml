@@ -24,13 +24,47 @@ body: |-
   An explicit confirmed grant retires the same owner's other roles' replay refusals.
   Equivalent or narrower uninterrupted recovery remains valid.
   Delayed claims cannot replace a newer hold, authorize topics without qualifying
-  evidence, or release a genuinely continued hold. Shutdown still hands back each
-  real hold.
+  evidence, or release a genuinely continued hold. A heartbeat reclaim that succeeds
+  after its task ended remains owed for shutdown hand-back without reopening topics.
+  Shutdown still hands back each real hold.
   Interrupted project refusals remain excluded until recovery applies them and a later
   registration decides, unless a fresh acquisition or session visit supersedes them.
   Obsolete wildcard cleanup preserves independent subscriptions and the surviving
   admitted parent's concrete base. Ending a parent's role stops its role-only delivery
   while child delivery and listener interest remain until the child unsubscribes.
+  `envoy_subscribe` and `envoy_unsubscribe` answer that they subscribed or unsubscribed
+  only once the session file records the change; when the session is stopping or the
+  write fails, they answer that a restart does not keep it.
+  A removal sent without the session's short registry keys leaves its topics marked
+  unfollowed, so the next recovery also removes their short forms.
+  Recovery retires failed short-key removal debt when a known row shows those raw keys
+  are absent, without removing a canonical subscription that remains.
+  A role subject a project refused before a claim keeps the claimed role's topics closed
+  until a row read has removed it from the listener.
+  A subscribe made after an unannounced host move, whose registration failed, no longer
+  keeps delivering to the session the host moves back to.
+  `envoy_role_set` refuses to claim a role when the session takes no inbound messages.
+  A removal the listener refuses because a newer call stands reports its refused topics,
+  keeps them followed, and is sent again only when explicitly requested.
+  A refused role hand-back remains named by the stop without a heartbeat replaying it.
+  Role decisions now use one authority owner across recovery, registration, explicit
+  claims, heartbeat reclaims and shutdown. A change during an awaited read makes
+  that session's old observation stale even when its interests later return to the
+  same values; unrelated sessions keep their valid observations.
+  A same-role transfer closes the outgoing owner's plugin notices without handing
+  back the incoming owner's role or cancelling independent or child interests.
+  A failed inbound opening leaves recovery for the next pass instead of restoring
+  topics before the session can receive them.
+  A continuing fork establishes its own plugin notice binding before the old binding
+  closes, so a delayed old-owner cleanup cannot cancel the fork's notices.
+  A project-refusal resend includes a topic genuinely granted or acquired after its
+  earlier refusal, while unchanged refusals and repeated refusals remain excluded.
+  Returning to a local session removes role topics registered only for another
+  session's silent-move subscription without cancelling that session's valid right.
+  An automatic role claim waits for an explicit `envoy_role_set` still in progress and
+  decides again after it, so an outdated claim no longer replaces or ends the role that
+  call granted, and shutdown still hands that role back. An automatic replacement role
+  admits its topics only after the old role's topic removal is answered.
 time: 2026-12-25T00:47:47Z
 custom:
     Issue: INFRA-9352

@@ -121,9 +121,69 @@ const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
     last_seen: z.number().int().optional(),
     claim_released: z.boolean().optional(),
     retry_after_seconds: z.number().int().positive().optional(),
+    stored_order: z.number().int().nonnegative().optional(),
   })
 );
 
+
+export const INTEREST_ORDER_SUPERSEDED = "interest_order_superseded";
+
+let issuedInterestOrder = 0;
+const interestQueues = new Map<string, Promise<void>>();
+const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
+
+function nextInterestOrder(): number | undefined {
+  if (issuedInterestOrder >= Number.MAX_SAFE_INTEGER) return undefined;
+  issuedInterestOrder = Math.min(
+    Math.max(Date.now() * 1000, issuedInterestOrder + 1),
+    Number.MAX_SAFE_INTEGER
+  );
+  return issuedInterestOrder;
+}
+
+function raiseInterestFloor(error: unknown): void {
+  if (isInterestOrderSuperseded(error) && error.storedOrder !== undefined)
+    issuedInterestOrder = Math.max(issuedInterestOrder, error.storedOrder);
+}
+
+async function inInterestQueue<T>(
+  sessionID: string,
+  endsAt: number,
+  waitedTooLong: () => Error,
+  send: () => Promise<T>
+): Promise<T> {
+  const ahead = interestQueues.get(sessionID);
+  const done = Promise.withResolvers<void>();
+  const line = ahead === undefined ? done.promise : ahead.then(() => done.promise);
+  interestQueues.set(sessionID, line);
+  void line.then(() => {
+    if (interestQueues.get(sessionID) === line) interestQueues.delete(sessionID);
+  });
+  try {
+    if (ahead !== undefined && !(await settlesBy(ahead, endsAt))) throw waitedTooLong();
+    return await send();
+  } finally {
+    done.resolve();
+  }
+}
+
+function settlesBy(settling: Promise<void>, endsAt: number): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => resolve(false), endsAt - performance.now());
+  void settling.then(() => {
+    clearTimeout(timer);
+    resolve(true);
+  });
+  return promise;
+}
+
+export function isInterestOrderSuperseded(error: unknown): error is EnvoyApiError {
+  return (
+    error instanceof EnvoyApiError &&
+    error.details.status === 409 &&
+    error.reason === INTEREST_ORDER_SUPERSEDED
+  );
+}
 const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
   EnvelopeSchema.extend({
     recipient: z.string().optional(),
@@ -459,6 +519,67 @@ export type AgentSourceInput = {
   readonly sourceSessionID: string;
 };
 
+function subscribeBody(input: SubscribeInput, order: number) {
+  return {
+    session_id: input.sessionID,
+    dir: input.directory,
+    ...(input.registrationProof === undefined
+      ? {}
+      : { registration_proof: input.registrationProof }),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
+    port: input.port,
+    title: input.title,
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+    driving: input.driving,
+    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
+    delivery: input.delivery,
+    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    host: machineID(),
+    machine_label: machineLabel(),
+    ...(input.place === undefined ? {} : { tmux_place: input.place }),
+    plugin: input.plugin.name,
+    plugin_version: input.plugin.version,
+    interest_order: order,
+  };
+}
+
+type SubscribeField =
+  | Exclude<keyof ReturnType<typeof subscribeBody>, "delivery" | "interest_order">
+  | `delivery.${keyof DeliveryRequest}`;
+
+export const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
+  session_id: false,
+  dir: true,
+  registration_proof: false,
+  topics: true,
+  port: false,
+  title: true,
+  capabilities: true,
+  driving: false,
+  self_subscribed: false,
+  client_instance_id: true,
+  host: false,
+  machine_label: false,
+  tmux_place: false,
+  plugin: false,
+  plugin_version: false,
+  "delivery.consumer": true,
+  "delivery.epoch": true,
+  "delivery.resume": false,
+} as const satisfies { readonly [Field in SubscribeField]: boolean };
+
+function subscribeFullPath(input: SubscribeInput): string {
+  const body = subscribeBody(input, 0);
+  const fields = new Map<string, unknown>(Object.entries(body));
+  for (const [field, value] of Object.entries(body.delivery))
+    fields.set(`delivery.${field}`, value);
+  return JSON.stringify(
+    Object.entries(SUBSCRIBE_FIELD_TAKES_FULL_PATH).flatMap(([field, fullPath]) =>
+      fullPath ? [fields.get(field)] : []
+    )
+  );
+}
+
 export type HumanSourceInput = {
   readonly source: "human";
   readonly sourceSessionID?: string;
@@ -578,6 +699,7 @@ export class EnvoyApiError extends Error {
   readonly claimReleased: boolean | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
+  readonly storedOrder: number | undefined;
   readonly notSent: boolean;
 
   constructor(
@@ -627,6 +749,7 @@ export class EnvoyApiError extends Error {
     this.claimReleased = parsed?.claim_released;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
+    this.storedOrder = parsed?.stored_order;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
 }
@@ -753,6 +876,7 @@ type RequestOptions = {
   readonly lastWord?: boolean;
   readonly fenced?: () => boolean;
   readonly signal?: AbortSignal | undefined;
+  readonly endsAt?: number;
 };
 
 type AttemptOutcome =
@@ -786,6 +910,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
+  const interestCallMs = attempts * timeoutMs + (attempts - 1) * retryDelayMs;
 
   const answerJson = (raw: string, method: string, path: string, privateBody = false): unknown => {
     try {
@@ -889,13 +1014,21 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
     let reachedNothingOnly = options.afterReached !== true;
+    const left = (): number =>
+      options.endsAt === undefined ? Number.POSITIVE_INFINITY : options.endsAt - performance.now();
     for (let attempt = 0; attempt < tries; attempt += 1) {
+      if (left() <= 0) {
+        if (lastEnd !== undefined) throw lastEnd();
+        throw new EnvoyUnreachedError(
+          `${init.method ?? "GET"} ${shown(url)} was not sent: its deadline passed before it could go out`
+        );
+      }
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
       const outcome = await attemptOnce(
         url,
         init,
-        options.timeoutMs ?? timeoutMs,
+        Math.max(1, Math.min(options.timeoutMs ?? timeoutMs, left())),
         options.actingSession,
         refusedByStop,
         lastAttempt && options.lastWord !== false
@@ -964,10 +1097,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       lastEnd = end;
       if (!lastAttempt) {
-        await waitForRetry(
-          Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
-          options.signal
-        );
+        const delay = Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2);
+        if (delay >= left()) throw lastEnd();
+        await waitForRetry(delay, options.signal);
         continue;
       }
       throw end();
@@ -991,26 +1123,31 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  const subscribeBody = (input: SubscribeInput) => ({
-    session_id: input.sessionID,
-    dir: input.directory,
-    ...(input.registrationProof === undefined
-      ? {}
-      : { registration_proof: input.registrationProof }),
-    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
-    port: input.port,
-    title: input.title,
-    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
-    driving: input.driving,
-    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
-    delivery: input.delivery,
-    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
-    host: machineID(),
-    machine_label: machineLabel(),
-    ...(input.place === undefined ? {} : { tmux_place: input.place }),
-    plugin: input.plugin.name,
-    plugin_version: input.plugin.version,
-  });
+  const queued = <T>(
+    sessionID: string,
+    path: string,
+    send: (endsAt: number) => Promise<T>
+  ): Promise<T> => {
+    const endsAt = performance.now() + interestCallMs;
+    return inInterestQueue(
+      sessionID,
+      endsAt,
+      () =>
+        new EnvoyUnreachedError(
+          `POST ${shown(`${baseUrl}${path}`)} was not sent: an earlier call of session ${sessionID} held it past its ${interestCallMs} ms deadline`
+        ),
+      () => send(endsAt)
+    );
+  };
+
+  const drawOrder = (path: string): number => {
+    const order = nextInterestOrder();
+    if (order === undefined)
+      throw new Error(
+        `POST ${shown(`${baseUrl}${path}`)} was not sent: this process's interest_order has reached ${Number.MAX_SAFE_INTEGER}, the largest the listener takes, so it has no higher number to send`
+      );
+    return order;
+  };
 
   const removeTopics = async (
     call: "unsubscribe" | "handBack",
@@ -1028,35 +1165,61 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    await post(
-      call,
-      "/v1/interests/unsubscribe",
-      {
-        session_id: input.sessionID,
-        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
-        ...(input.clientInstanceID === undefined
-          ? {}
-          : { client_instance_id: input.clientInstanceID }),
-      },
-      { actingSession: input.sessionID, busUnansweredStands: true }
-    );
+    const send = async (endsAt?: number): Promise<void> => {
+      lastSubscribe.delete(input.sessionID);
+      try {
+        await post(
+          call,
+          "/v1/interests/unsubscribe",
+          {
+            session_id: input.sessionID,
+            topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+            ...(input.clientInstanceID === undefined
+              ? {}
+              : { client_instance_id: input.clientInstanceID }),
+            interest_order: drawOrder("/v1/interests/unsubscribe"),
+          },
+          {
+            actingSession: input.sessionID,
+            busUnansweredStands: true,
+            ...(endsAt === undefined ? {} : { endsAt }),
+          }
+        );
+      } catch (error) {
+        raiseInterestFloor(error);
+        throw error;
+      }
+    };
+    await (call === "handBack"
+      ? send()
+      : queued(input.sessionID, "/v1/interests/unsubscribe", send));
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
-      const body = answerJson(
-        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
-          actingSession: input.sessionID,
-          busUnansweredStands: true,
-          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
-          ...(input.registrationProof !== undefined && {
-            registrationProof: input.registrationProof,
-          }),
-        }),
-        "POST",
-        "/v1/interests/subscribe",
-        true
-      );
+      const fullPath = subscribeFullPath(input);
+      const answer = await queued(input.sessionID, "/v1/interests/subscribe", async (endsAt) => {
+        const last = lastSubscribe.get(input.sessionID);
+        const order =
+          last?.fullPath === fullPath ? last.order : drawOrder("/v1/interests/subscribe");
+        lastSubscribe.set(input.sessionID, { fullPath, order });
+        try {
+          return await post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
+            actingSession: input.sessionID,
+            busUnansweredStands: true,
+            endsAt,
+            ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+            ...(input.registrationProof !== undefined && {
+              registrationProof: input.registrationProof,
+            }),
+          });
+        } catch (error) {
+          if (isInterestOrderSuperseded(error)) lastSubscribe.delete(input.sessionID);
+          raiseInterestFloor(error);
+          throw error;
+        }
+      });
+      const body = answerJson(answer, "POST", "/v1/interests/subscribe", true);
       try {
         return parseSubscribeAnswer(body);
       } catch (error) {

@@ -15,6 +15,12 @@ export interface SubagentTopicTarget {
   ) => void | Promise<void>;
 }
 
+export interface SubagentRemoval {
+  readonly removed: string[];
+  readonly refused: string[];
+  readonly registrationError?: string;
+}
+
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
@@ -28,7 +34,7 @@ export interface SubagentTopicRelay {
   directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
-  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<SubagentRemoval>;
 }
 
 interface EnvoySessionRecord {

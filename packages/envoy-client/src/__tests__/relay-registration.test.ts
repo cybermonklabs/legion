@@ -98,6 +98,47 @@ describe("one registration", () => {
     return sent;
   }
 
+  function deliveryToHost() {
+    const handed: string[] = [];
+    const receipts: string[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: "ses_a",
+      host: {
+        deliver: (frame) => {
+          handed.push(frame.subject);
+          frame.done();
+        },
+        gap: () => undefined,
+        log: () => undefined,
+      },
+      publish: (_reply, body) => {
+        receipts.push(body);
+      },
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+    });
+    const handedAfter = async (subject: string): Promise<readonly string[]> => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": subject,
+        "Envoy-Stream-Seq": "1",
+        "Envoy-Stream-Id": "stream-1",
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": new Date().toISOString(),
+      };
+      delivery.receive({
+        reply: "notifications.envoy.relayreply.one",
+        headers: { get: (name) => headers[name] ?? "" },
+        data: new TextEncoder().encode(JSON.stringify({ event_id: "evt-1", source: "agent" })),
+      });
+      await until(
+        () => receipts.includes("done"),
+        () => `the frame was never answered done; receipts ${JSON.stringify(receipts)}`
+      );
+      return handed;
+    };
+    return { delivery, handedAfter };
+  }
+
   test("carries every followed topic but another session's private one, and takes the answer", async () => {
     const relay = fakeRelay();
     const told: string[] = [];
@@ -328,45 +369,14 @@ describe("one registration", () => {
     const added = "notifications.dispatch.issue.DSP-3.>";
     const denied = "notifications.github.acme.priv.>";
     const followed = new Set([kept, denied]);
-    const handed: string[] = [];
-    const receipts: string[] = [];
-    const delivery = createConsumerDelivery({
-      sessionID: "ses_a",
-      host: {
-        deliver: (frame) => {
-          handed.push(frame.subject);
-          frame.done();
-        },
-        gap: () => undefined,
-        log: () => undefined,
-      },
-      publish: (_reply, body) => {
-        receipts.push(body);
-      },
-      ledger: { delivered: () => false, liveFailed: async () => true },
-      persist: () => true,
-    });
-    await overlappingRefusals(delivery, followed, denied, () => followed.add(added));
+    const host = deliveryToHost();
+    await overlappingRefusals(host.delivery, followed, denied, () => followed.add(added));
 
-    expect(Object.keys(delivery.snapshot().follows).sort()).toEqual([kept, added].sort());
-    const headers: Record<string, string> = {
-      "Envoy-Subject": "notifications.dispatch.issue.DSP-3.comment",
-      "Envoy-Stream-Seq": "1",
-      "Envoy-Stream-Id": "stream-1",
-      "Envoy-Delivered": "1",
-      "Envoy-Stored-At": new Date().toISOString(),
-    };
-    delivery.receive({
-      reply: "notifications.envoy.relayreply.one",
-      headers: { get: (name) => headers[name] ?? "" },
-      data: new TextEncoder().encode(JSON.stringify({ event_id: "evt-1", source: "agent" })),
-    });
-    await until(
-      () => receipts.includes("done"),
-      () => `the frame was never answered done; receipts ${JSON.stringify(receipts)}`
-    );
-    expect(handed).toEqual(["notifications.dispatch.issue.DSP-3.comment"]);
-    delivery.close();
+    expect(Object.keys(host.delivery.snapshot().follows).sort()).toEqual([kept, added].sort());
+    expect(await host.handedAfter("notifications.dispatch.issue.DSP-3.comment")).toEqual([
+      "notifications.dispatch.issue.DSP-3.comment",
+    ]);
+    host.delivery.close();
   });
 
   test("a refusal answered after the session unsubscribed a topic resends without that topic", async () => {
@@ -382,6 +392,145 @@ describe("one registration", () => {
       [AGENT, kept, gone, denied],
       [AGENT, kept, denied],
       [AGENT, kept],
+      [AGENT, kept],
+    ]);
+  });
+
+  test("a project refusal answered after the session followed another topic resends with it, without any topic refused so far, and its frame reaches the host", async () => {
+    const kept = "notifications.dispatch.issue.DSP-6.>";
+    const added = "notifications.dispatch.issue.DSP-7.>";
+    const deniedFirst = "notifications.github.acme.priv.>";
+    const deniedSecond = "notifications.github.acme.secret.>";
+    const followed = new Set([kept, deniedFirst, deniedSecond]);
+    const host = deliveryToHost();
+    const sent: (readonly string[])[] = [];
+    const firstAnswer = Promise.withResolvers<string>();
+    const registering = registerWithRelay({
+      counts: () => true,
+      relay: host.delivery,
+      ownAgentSubject: AGENT,
+      followed: () => followed,
+      outage: inboundUnavailable(() => undefined),
+      send: (topics) => {
+        sent.push(topics);
+        if (sent.length === 1) return firstAnswer.promise;
+        return topics.includes(deniedSecond)
+          ? Promise.reject(refusal(403, projectRefusal([deniedSecond])))
+          : Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      ...quiet,
+    });
+    followed.add(added);
+    firstAnswer.reject(refusal(403, projectRefusal([deniedFirst])));
+
+    expect(await registering).toBe("registered");
+    expect(sent).toEqual([
+      [AGENT, kept, deniedFirst, deniedSecond],
+      [AGENT, kept, deniedSecond, added],
+      [AGENT, kept, added],
+    ]);
+    expect(await host.handedAfter("notifications.dispatch.issue.DSP-7.comment")).toEqual([
+      "notifications.dispatch.issue.DSP-7.comment",
+    ]);
+    host.delivery.close();
+  });
+
+  test.each([false, true])(
+    "a project refusal retry carries a previously refused topic only when its version advanced after the refusal: advanced %p",
+    async (advanced) => {
+      const kept = "notifications.dispatch.issue.DSP-6.>";
+      const deniedFirst = "notifications.github.acme.priv.>";
+      const deniedSecond = "notifications.github.acme.secret.>";
+      const followed = new Set([kept, deniedFirst, deniedSecond]);
+      const versions = new Map<string, number>();
+      const host = deliveryToHost();
+      const sent: (readonly string[])[] = [];
+      const firstAnswer = Promise.withResolvers<string>();
+      const secondSent = Promise.withResolvers<void>();
+      const secondAnswer = Promise.withResolvers<string>();
+      const registering = registerWithRelay({
+        counts: () => true,
+        relay: host.delivery,
+        ownAgentSubject: AGENT,
+        followed: () => followed,
+        topicVersion: (topic: string) => versions.get(topic) ?? 0,
+        outage: inboundUnavailable(() => undefined),
+        send: (topics) => {
+          sent.push(topics);
+          if (sent.length === 1) return firstAnswer.promise;
+          if (sent.length === 2) {
+            secondSent.resolve();
+            return secondAnswer.promise;
+          }
+          return Promise.resolve("registered");
+        },
+        answered: () => undefined,
+        drop: (topics) => {
+          for (const topic of topics) followed.delete(topic);
+        },
+        log: () => undefined,
+      });
+      firstAnswer.reject(refusal(403, projectRefusal([deniedFirst])));
+      await secondSent.promise;
+      followed.add(deniedFirst);
+      if (advanced) versions.set(deniedFirst, 1);
+      secondAnswer.reject(refusal(403, projectRefusal([deniedSecond])));
+
+      expect(await registering).toBe("registered");
+      expect(sent).toEqual([
+        [AGENT, kept, deniedFirst, deniedSecond],
+        [AGENT, kept, deniedSecond],
+        advanced ? [AGENT, kept, deniedFirst] : [AGENT, kept],
+      ]);
+      expect(await host.handedAfter("notifications.github.acme.priv.comment")).toEqual(
+        advanced ? ["notifications.github.acme.priv.comment"] : []
+      );
+      host.delivery.close();
+    }
+  );
+
+  test("a previously refused topic whose version advanced and is refused again is not retried without another advance", async () => {
+    const kept = "notifications.dispatch.issue.DSP-6.>";
+    const deniedFirst = "notifications.github.acme.priv.>";
+    const deniedSecond = "notifications.github.acme.secret.>";
+    const followed = new Set([kept, deniedFirst, deniedSecond]);
+    const versions = new Map<string, number>();
+    const sent: (readonly string[])[] = [];
+    const firstAnswer = Promise.withResolvers<string>();
+    const secondSent = Promise.withResolvers<void>();
+    const secondAnswer = Promise.withResolvers<string>();
+    const registering = registerWithRelay({
+      counts: () => true,
+      relay: fakeRelay(),
+      ownAgentSubject: AGENT,
+      followed: () => followed,
+      topicVersion: (topic: string) => versions.get(topic) ?? 0,
+      outage: inboundUnavailable(() => undefined),
+      send: (topics) => {
+        sent.push(topics);
+        if (sent.length === 1) return firstAnswer.promise;
+        if (sent.length === 2) {
+          secondSent.resolve();
+          return secondAnswer.promise;
+        }
+        if (sent.length === 3)
+          return Promise.reject(refusal(403, projectRefusal([deniedFirst])));
+        return Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      ...quiet,
+    });
+    firstAnswer.reject(refusal(403, projectRefusal([deniedFirst])));
+    await secondSent.promise;
+    versions.set(deniedFirst, 1);
+    secondAnswer.reject(refusal(403, projectRefusal([deniedSecond])));
+
+    expect(await registering).toBe("registered");
+    expect(sent).toEqual([
+      [AGENT, kept, deniedFirst, deniedSecond],
+      [AGENT, kept, deniedSecond],
+      [AGENT, kept, deniedFirst],
       [AGENT, kept],
     ]);
   });

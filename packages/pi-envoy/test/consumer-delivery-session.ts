@@ -75,12 +75,14 @@ export interface InterestEntry {
   readonly topics: Set<string>;
   readonly releases: string[][];
   refusing: boolean;
+  storedOrder: number;
 }
 
 export const interestEntry = (): InterestEntry => ({
   topics: new Set(),
   releases: [],
   refusing: false,
+  storedOrder: 0,
 });
 
 interface SentCard {
@@ -169,10 +171,22 @@ export async function bootConsumer(
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly topics: readonly string[];
+        readonly interest_order?: number;
       };
       options.registry.releases.push([...body.topics]);
       if (options.registry.refusing) {
         return new Response(JSON.stringify({ error: "the listener is down" }), { status: 409 });
+      }
+      const stored = options.registry.storedOrder;
+      if ((body.interest_order ?? 0) < stored) {
+        return Response.json(
+          {
+            error: `envoy: this session's interest record stores interest order ${stored}`,
+            reason: "interest_order_superseded",
+            stored_order: stored,
+          },
+          { status: 409 }
+        );
       }
       for (const topic of body.topics) options.registry.topics.delete(topic);
       return response({});

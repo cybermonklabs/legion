@@ -1,5 +1,6 @@
 import {
   type Actor,
+  addressedSessions,
   admittedProjection,
   admittedSubjects,
   authoritySubjects,
@@ -7,6 +8,7 @@ import {
   canonicalRole,
   desiredRole,
   expandTopics,
+  followRights,
   type HolderAnswer,
   type HoldingProcess,
   heldTopicsOpen,
@@ -29,6 +31,7 @@ import {
   type RoleConfig,
   type Move as RoleMove,
   type Rules,
+  readNamesCarriedHold,
   replacementReady,
   roleNamed,
   roleRights,
@@ -38,58 +41,67 @@ import {
   step,
   subjectOfForm,
   targetOf,
+  TODAY_RULES as TODAY_MODEL_RULES,
   type Unregister,
+  unsubscribeKeeps,
   unsubscribeWaits,
   witnessValid,
+  type Writer,
+  lineageOf,
 } from "../src/role-authority";
 
-const TODAY_RULES: Rules = {
-  ...NEW_RULES,
-  arrivalFollowsAdmitted: false,
-  captureAdmittedOnly: false,
-  captureKeepsRowSubjects: false,
-  carryAdmittedOnly: false,
-  carryExcludesArrivingMask: false,
-  claimDropsReplacedDecision: false,
-  claimWaitsForRefusedRow: false,
-  claimWaitsForRegistration: false,
-  claimWaitsForStaleRow: false,
-  contradictionClosesCarriedSubjects: false,
-  contradictionClosesHeldSubjects: false,
-  decidedRowReadChecksCurrent: false,
-  everyFailedCleanupRetried: false,
-  failedSettlementCleanupOutlivesTask: false,
-  handBackSparesRenewedProcess: false,
-  heartbeatReadDecides: false,
-  landedCaptureOwesRemoval: false,
-  moveLandsBeforeClosing: false,
-  openingCleansStaleRow: false,
-  openSettledHold: false,
-  reassertReadChecksCurrent: false,
-  recoveryReadsAfterFence: false,
-  refusalOwesRowCheck: false,
-  refusalRetryCarriesCurrent: false,
-  removalRequestsExact: false,
-  restartKeepsEvidence: false,
-  restartReadsHeldRoles: false,
-  rowReadChecksCurrent: false,
-  selfConflictAnswersClaim: false,
-  settlementCleanupOwedFromSend: false,
-  settlementExpandsShortForms: false,
-  stopRecordsClaims: false,
-  subscribeAnswersSaved: false,
-  subscribeCreditsFollowingSession: false,
-  toolRemovalRechecksAtSend: false,
-  transferClosesPrevious: false,
-  treeChangeChecksOpening: false,
-  unconfirmedHoldWaitsForWitness: false,
-  unconfirmedOpeningKeepsOtherProof: false,
-  unmappedRemovalKeepsUnfollowed: false,
-  unsubscribeAnswersSaved: false,
-  unsubscribeKeepsHeld: false,
+/** The guards of the independent-follow and ledger rules the code keeps beside the owner; the explorer plays them as the code's side of each step. */
+interface CodeRules {
+  /** A refusal drops the refused subjects from the pending rights and the follow set only; it cancels no recorded right (Plan v204). */
+  readonly refusalKeepsRecordedRights: boolean;
+  /** The subscribe tool answers that it subscribed only once the ledger write that records the topic as followed and takes it off the unfollowed list has landed; otherwise it answers that it did not save the subscription (Plan v245). */
+  readonly subscribeAnswersSaved: boolean;
+  /** The unsubscribe tool answers that it unsubscribed only once the ledger write that drops the topic from the follows and lists it as unfollowed has landed; otherwise it answers that it did not save the unsubscribe (Plan v245). */
+  readonly unsubscribeAnswersSaved: boolean;
+  /** `envoy_subscribe` gives the pending follow, the exclusion acquisition and the credit to the session the process hosts, also after a move no session event announced. */
+  readonly subscribeCreditsHost: boolean;
+  /** A recovery removes the row subjects the ledger lists as unfollowed that the session neither follows nor has a right to and no child holds (`releasedOnResume`). */
+  readonly recoveryReleasesUnfollowed: boolean;
+  /** An answered removal clears the ledger's unfollowed mark of its subjects only when it was sent with the session's short-key map (Plan v239). */
+  readonly unmappedRemovalKeepsUnfollowed: boolean;
+  /** A recovery follows as the session's own every canonical row key that names no role, that the ledger neither remembers nor lists as unfollowed and that no child holds. */
+  readonly recoveryAdoptsUnknownRow: boolean;
+  /** A pass that finds the host back on the local session after a move no session event announced undoes every pending follow another session owns that no accepted registration carried, as a session change does. */
+  readonly passUndoesOtherPending: boolean;
+  /** That pass also takes out of the local follow set what a silent-move window's subscribes credited to another session and a registration accepted; the credit stays with that session. */
+  readonly passDropsAcceptedWindowFollows: boolean;
+  /** A move no session event announced leaves the local follow set as it was; the code follows nothing of the host's own until a pass applies the move. */
+  readonly silentMoveLeavesFollows: boolean;
+}
+
+type AllRules = Rules & CodeRules;
+
+const NEW_CODE_RULES: CodeRules = {
+  refusalKeepsRecordedRights: true,
+  subscribeAnswersSaved: true,
+  unsubscribeAnswersSaved: true,
+  subscribeCreditsHost: true,
+  recoveryReleasesUnfollowed: true,
+  unmappedRemovalKeepsUnfollowed: true,
+  recoveryAdoptsUnknownRow: true,
+  passUndoesOtherPending: true,
+  passDropsAcceptedWindowFollows: true,
+  silentMoveLeavesFollows: true,
 };
 
-const PLAN150_RULES: Rules = { ...TODAY_RULES, cleanupProtectsHold: false };
+const ALL_NEW_RULES: AllRules = { ...NEW_RULES, ...NEW_CODE_RULES };
+
+const TODAY_RULES: AllRules = {
+  ...TODAY_MODEL_RULES,
+  ...NEW_CODE_RULES,
+  passDropsAcceptedWindowFollows: false,
+  passUndoesOtherPending: false,
+  subscribeAnswersSaved: false,
+  unmappedRemovalKeepsUnfollowed: false,
+  unsubscribeAnswersSaved: false,
+};
+
+const PLAN150_RULES: AllRules = { ...TODAY_RULES, cleanupProtectsHold: false };
 
 type Process = "fresh" | "gone" | "twin";
 
@@ -135,12 +147,14 @@ const FORMS = configOf({ [ALPHA]: [BASE], [BETA]: [BASE_WILD] });
 interface Ghost {
   readonly namedOther: Subjects;
   readonly obligations: Subjects;
+  readonly regranted: Subjects;
   readonly failed: Subjects;
   readonly staleObservations: Subjects;
   readonly applied: number | undefined;
   readonly landed: Readonly<Record<string, { readonly subjects: Subjects; readonly seq: number }>>;
   readonly answers: Readonly<Record<string, Answer>>;
   readonly lostAfterClaim: Readonly<Record<string, Subjects>>;
+  readonly automaticHold: string | undefined;
 }
 
 interface Answer {
@@ -204,16 +218,62 @@ const EMPTY_ENV: Env = {
   serial: 0,
 };
 
+/** One session's independent ownership and ledger as the code keeps them: recorded and pending follows, the ledger's unfollowed list, and the ledger as last written while a write has not landed. */
+interface CodeSession {
+  readonly independent: Subjects;
+  readonly pending: Subjects;
+  readonly unfollowed: Subjects;
+  readonly saved: { readonly independent: Subjects; readonly unfollowed: Subjects } | undefined;
+}
+
+const EMPTY_CODE_SESSION: CodeSession = {
+  independent: [],
+  pending: [],
+  unfollowed: [],
+  saved: undefined,
+};
+
 interface World {
   readonly model: RoleAuthorityState;
+  readonly code: Readonly<Record<string, CodeSession>>;
   readonly env: Env;
   readonly rows: Readonly<Record<string, Subjects>>;
+  /** The role whose topic each session's listener row holds; a session absent here names none. */
+  readonly rowRoles: Readonly<Record<string, string>>;
   readonly stamps: Readonly<Record<string, number>>;
   readonly holders: Readonly<Record<string, string | null>>;
   readonly processes: Readonly<Record<string, Process>>;
   readonly budget: Readonly<Record<string, number>>;
   readonly ghost: Ghost;
 }
+
+/** The events the explorer offers: the owner's, with a subscribe, an unsubscribe and a registration answer in the shape a tool call has before the code splits it between its own ledger and the owner. */
+type WorldEvent =
+  | Exclude<
+      RoleAuthorityEvent,
+      { readonly kind: "subscribe" | "unsubscribe" | "releaseUnfollowed" | "registrationAnswer" }
+    >
+  | { readonly kind: "subscribe"; readonly topic: string }
+  | { readonly kind: "unsubscribe"; readonly topic: string; readonly unsaved?: boolean }
+  | {
+      readonly kind: "registrationAnswer";
+      readonly registration: Registration;
+      readonly answer: Extract<RoleAuthorityEvent, { kind: "registrationAnswer" }>["answer"];
+      readonly unsaved?: boolean;
+    };
+
+/** What the code's side of a step does that the explorer judges: a tool's answer and a restoration of independent follows. */
+type CodeEffect =
+  | {
+      readonly kind: "answered";
+      readonly tool: "subscribe" | "unsubscribe";
+      readonly session: string;
+      readonly subjects: Subjects;
+      readonly done: boolean;
+    }
+  | { readonly kind: "restore"; readonly session: string; readonly subjects: Subjects };
+
+type WorldEffect = RoleAuthorityEffect | CodeEffect;
 
 type EnvEvent =
   | { readonly kind: "child"; readonly subject: string; readonly held: boolean }
@@ -230,7 +290,7 @@ type EnvEvent =
 type Move =
   | {
       readonly kind: "model";
-      readonly event: RoleAuthorityEvent;
+      readonly event: WorldEvent;
       readonly cost?: string;
       readonly applied?: boolean;
     }
@@ -246,11 +306,11 @@ interface Applied {
   readonly pre: World;
   readonly move: Move;
   readonly post: World;
-  readonly effects: readonly RoleAuthorityEffect[];
+  readonly effects: readonly WorldEffect[];
   readonly delivered?: { readonly session: string; readonly subject: string };
 }
 
-const model = (event: RoleAuthorityEvent, cost?: string, applied?: boolean): Move => ({
+const model = (event: WorldEvent, cost?: string, applied?: boolean): Move => ({
   kind: "model",
   event,
   ...(cost === undefined ? {} : { cost }),
@@ -281,12 +341,15 @@ function worldOf(
     readonly host?: string;
     readonly holders?: Record<string, string | null>;
     readonly rows?: Record<string, Subjects>;
+    readonly rowRoles?: Record<string, string>;
   } = {}
 ): World {
   return {
     model: initialState(config, options.host ?? "a"),
+    code: {},
     env: EMPTY_ENV,
     rows: options.rows ?? {},
+    rowRoles: options.rowRoles ?? {},
     stamps: {},
     holders: options.holders ?? {},
     processes: {},
@@ -294,12 +357,14 @@ function worldOf(
     ghost: {
       namedOther: [],
       obligations: [],
+      regranted: [],
       failed: [],
       staleObservations: [],
       applied: undefined,
       landed: {},
       answers: {},
       lostAfterClaim: {},
+      automaticHold: undefined,
     },
   };
 }
@@ -313,20 +378,17 @@ interface ClaimShape {
   readonly soft: boolean;
   readonly previousRole: string | undefined;
   readonly previousSession: string | undefined;
+  readonly supersedes?: string;
 }
 
 function claimOf(task: Pass | RoleMove | undefined): ClaimShape | undefined {
   if (task === undefined) return undefined;
   if (task.kind === "move") return task.claim;
-  if (task.step.at === "claim") return task.step.claim;
-  if (task.step.at === "reassertClaim")
-    return {
-      role: task.step.role,
-      session: task.session,
-      soft: true,
-      previousRole: undefined,
-      previousSession: undefined,
-    };
+  if (task.step.at === "claim")
+    return task.step.supersedes === undefined
+      ? task.step.claim
+      : { ...task.step.claim, supersedes: task.step.supersedes };
+  if (task.step.at === "reassertClaim") return task.step.claim;
   return undefined;
 }
 
@@ -416,67 +478,26 @@ function exemptAtAnswer(world: World, post: RoleAuthorityState, actor: Actor): S
 const sameRecord = (before: object, after: object): boolean =>
   before === after || JSON.stringify(before) === JSON.stringify(after);
 
-function addressedSessions(
+function addressedSessionsOf(
   pre: World,
   post: World,
   move: Move,
-  effects: readonly RoleAuthorityEffect[]
+  effects: readonly WorldEffect[]
 ): Subjects {
   const before = pre.model;
-  const after = post.model;
-  const out: string[] = [];
-  const add = (session: string | undefined): void => {
-    if (session !== undefined && session !== "") out.push(session);
-  };
-  if (move.kind === "env") {
-    if (move.event.kind === "child" && pre.env.children !== post.env.children)
-      if (sessionOpen(before, before.local)) add(before.local);
-    return set(out);
-  }
+  if (move.kind === "env")
+    return move.event.kind === "child" &&
+      pre.env.children !== post.env.children &&
+      sessionOpen(before, before.local) &&
+      before.local !== ""
+      ? [before.local]
+      : [];
   if (move.kind !== "model") return [];
-  const event = move.event;
-  if (event.kind === "transcript" && sessionOf(before, event.session).transcript !== event.role)
-    add(event.session);
-  if (event.kind === "rebind") add(before.host);
-  if (before.roleDecisions !== after.roleDecisions) add(before.local);
-  for (const [left, right] of [
-    [before.host, after.host],
-    [before.local, after.local],
-  ])
-    if (left !== right) {
-      add(left);
-      add(right);
-    }
-  const sessionsOf = (
-    left?: { readonly session: string },
-    right?: { readonly session: string }
-  ) => {
-    add(left?.session);
-    add(right?.session);
-  };
-  if (before.hold !== after.hold) sessionsOf(before.hold, after.hold);
-  if (before.projection !== after.projection) sessionsOf(before.projection, after.projection);
-  if (before.witness !== after.witness) sessionsOf(before.witness, after.witness);
-  if (before.exclusion !== after.exclusion) {
-    add(before.exclusion?.owner);
-    add(after.exclusion?.owner);
-  }
-  if (before.followed !== after.followed && !sameRecord(before.followed, after.followed))
-    add(after.local);
-  for (const session of Object.keys(after.sessions))
-    if (!sameRecord(sessionOf(before, session), sessionOf(after, session))) add(session);
-  for (const effect of effects) {
-    if (effect.kind === "unregister" && event.kind === "removalSend") add(effect.session);
-    if (effect.kind === "decided") add(effect.session);
-  }
-  if (event.kind === "unregisterAnswer" && event.ok && typeof event.target !== "string")
-    add(event.target.session);
-  if (
-    event.kind === "registrationAnswer" &&
-    (event.answer.kind === "accepted" || event.answer.kind === "refused")
-  )
-    add(event.registration.session);
-  return set(out);
+  const code = set([...Object.keys(pre.code), ...Object.keys(post.code)]).filter(
+    (session) =>
+      !sameRecord(pre.code[session] ?? EMPTY_CODE_SESSION, post.code[session] ?? EMPTY_CODE_SESSION)
+  );
+  return union(addressedSessions(before, post.model, move.event, effects), code);
 }
 
 interface Claims {
@@ -508,13 +529,18 @@ function nextGhost(
   world: World,
   move: Move,
   post: World,
-  effects: readonly RoleAuthorityEffect[]
+  effects: readonly WorldEffect[]
 ): Ghost {
   if (move.kind === "listener") return world.ghost;
   const pre = world.model;
   const state = post.model;
   const event = move.kind === "model" ? move.event : undefined;
-  let { namedOther, obligations, failed, applied } = world.ghost;
+  let { namedOther, obligations, regranted, failed, applied } = world.ghost;
+  const granted = (key: string): void => {
+    obligations = union(obligations, [key]);
+    const inFlight = world.env.releasing.filter((instance) => obligationKey(instance) === key);
+    if (inFlight.length > 0) regranted = union(regranted, inFlight);
+  };
   const heldElsewhere = (role: string, holder: string | null): void => {
     const canonical = `${canonicalRole(pre, role)}@`;
     obligations = obligations.filter(
@@ -523,6 +549,7 @@ function nextGhost(
   };
   if (event?.kind === "restart") {
     obligations = [];
+    regranted = [];
     failed = [];
   }
   if (event?.kind === "holderRead" && event.current && readCurrent(world, event.actor)) {
@@ -537,7 +564,9 @@ function nextGhost(
       namedOther =
         event.answer.holder === null || event.answer.holder === task.session
           ? minus(namedOther, [key])
-          : union(namedOther, [key]);
+          : readNamesCarriedHold(pre, task.session, role, event.answer)
+            ? namedOther
+            : union(namedOther, [key]);
     }
   }
   if (
@@ -548,7 +577,7 @@ function nextGhost(
     if (event.answer.kind === "claimed") {
       if (move.kind === "model" && move.applied !== false)
         heldElsewhere(event.claim.role, event.claim.session);
-      obligations = union(obligations, [key]);
+      granted(key);
       namedOther = minus(namedOther, [key]);
     } else if (event.answer.kind === "held") heldElsewhere(event.claim.role, event.answer.holder);
   }
@@ -561,29 +590,46 @@ function nextGhost(
       if (event.answer.kind === "claimed") {
         if (move.kind === "model" && move.applied !== false)
           heldElsewhere(claim.role, claim.session);
-        obligations = union(obligations, [key]);
+        granted(key);
         namedOther = minus(namedOther, [key]);
       } else if (event.answer.kind === "held") {
         if (event.answer.holder === claim.session) {
           namedOther = minus(namedOther, [key]);
-          obligations = union(obligations, [key]);
+          granted(key);
         }
         heldElsewhere(claim.role, event.answer.holder);
       }
     }
   }
-  if (event?.kind === "releaseAnswer" && event.ok) {
+  if (event?.kind === "holderRead" && event.lastSeen === "changed" && event.answer.known) {
+    const task = taskOf(pre, event.actor);
+    if (
+      task?.kind === "pass" &&
+      task.step.at === "reapRead" &&
+      passActing(pre, event.actor) &&
+      event.answer.holder === task.step.holder &&
+      pre.obligations.seen.includes(task.step.instance)
+    )
+      obligations = minus(obligations, [obligationKey(task.step.instance)]);
+  }
+  if (event?.kind === "releaseAnswer") {
     const key = obligationKey(event.key);
     const at = key.lastIndexOf("@");
     const role = key.slice(0, at);
-    if (post.holders[role] !== key.slice(at + 1) || post.processes[role] === "twin")
-      obligations = minus(obligations, [key]);
+    const accounted =
+      !regranted.includes(event.key) &&
+      world.env.releasing.includes(event.key) &&
+      (post.holders[role] !== key.slice(at + 1) ||
+        post.processes[role] === "twin" ||
+        world.env.releaseStale.includes(event.key));
+    if (event.ok && accounted) obligations = minus(obligations, [key]);
+    regranted = minus(regranted, [event.key]);
   }
   if (event?.kind === "unregisterAnswer") {
     const request = requestOf(world, event.target);
     if (request !== undefined) {
       const mark = (subject: string): string => `${subject}@${request.session}`;
-      if (event.ok) failed = minus(failed, request.subjects.map(mark));
+      if (event.ok || event.superseded) failed = minus(failed, request.subjects.map(mark));
       else if (request.prerequisite && typeof event.target === "string")
         failed = union(
           failed,
@@ -615,7 +661,7 @@ function nextGhost(
     (pass.step.at === "lane" || pass.step.at === "register")
   )
     applied = scope.id;
-  const addressed = addressedSessions(world, post, move, effects);
+  const addressed = addressedSessionsOf(world, post, move, effects);
   const observationStarted = effects.some(
     (effect) =>
       effect.kind === "readInterest" ||
@@ -653,12 +699,14 @@ function nextGhost(
   return {
     namedOther,
     obligations,
+    regranted,
     failed,
     staleObservations,
     applied,
     landed: nextLanded(world, move),
     answers: nextAnswers(world, move, post, effects),
     lostAfterClaim: nextLostAfterClaim(world, post),
+    automaticHold: nextAutomaticHold(world, move, post),
   };
 }
 
@@ -666,7 +714,7 @@ function nextAnswers(
   world: World,
   move: Move,
   post: World,
-  effects: readonly RoleAuthorityEffect[]
+  effects: readonly WorldEffect[]
 ): Ghost["answers"] {
   const pre = world.model;
   const event = move.kind === "model" ? move.event : undefined;
@@ -715,6 +763,33 @@ function nextLostAfterClaim(world: World, post: World): Ghost["lostAfterClaim"] 
   const lost = minus(rights(world), rights(post));
   if (lost.length === 0) return world.ghost.lostAfterClaim;
   return { [session]: union(world.ghost.lostAfterClaim[session] ?? [], lost) };
+}
+
+function nextAutomaticHold(world: World, move: Move, post: World): string | undefined {
+  const hold = post.model.hold;
+  if (hold === undefined) return undefined;
+  const key = `${canonicalRole(post.model, hold.role)}@${hold.session}`;
+  if (move.kind === "model" && move.event.kind === "claimAnswer") {
+    const task = taskOf(world.model, move.event.actor);
+    const claim = claimOf(task);
+    if (
+      claim !== undefined &&
+      claim.session === hold.session &&
+      sameRole(post.model, claim.role, hold.role) &&
+      (move.event.answer.kind === "claimed" ||
+        (move.event.answer.kind === "held" && move.event.answer.holder === hold.session))
+    ) {
+      if (task?.kind === "move") return undefined;
+      const before = world.model.hold;
+      if (
+        before === undefined ||
+        before.session !== hold.session ||
+        !sameRole(post.model, before.role, hold.role)
+      )
+        return key;
+    }
+  }
+  return world.ghost.automaticHold === key ? key : undefined;
 }
 
 function nextLanded(world: World, move: Move): Ghost["landed"] {
@@ -828,12 +903,106 @@ const writeKey = (session: string): string => `${session} *`;
 const fenced = (stamps: Readonly<Record<string, number>>, orphan: Orphan): boolean =>
   orphan.fence !== undefined && (stamps[writeKey(orphan.session)] ?? -1) > orphan.fence;
 
+const rightsOf = (code: World["code"]): Readonly<Record<string, Subjects>> => {
+  const rights: Record<string, Subjects> = {};
+  for (const [session, record] of Object.entries(code)) {
+    const held = union(record.independent, record.pending);
+    if (held.length > 0) rights[session] = held;
+  }
+  return rights;
+};
+
 const surroundingsOf = (state: RoleAuthorityState, env: Env): Surroundings => ({
   children: env.children,
   registering: env.registration?.registration,
   registered: env.registered[state.local] ?? [],
   releasing: env.releasing,
+  followed: state.followed,
+  rights: state.rights,
 });
+
+/** The code's side of one move: its follow set, its independent ownership and ledger, and the answers and restorations it reports, worked on a copy. */
+class CodeSide {
+  code: Record<string, CodeSession>;
+  followed: Subjects;
+  readonly effects: WorldEffect[] = [];
+
+  constructor(world: World) {
+    this.code = { ...world.code };
+    this.followed = world.model.followed;
+  }
+
+  record(session: string): CodeSession {
+    return this.code[session] ?? EMPTY_CODE_SESSION;
+  }
+
+  follow(subject: string): boolean {
+    if (this.followed.includes(subject)) return false;
+    this.followed = union(this.followed, [subject]);
+    this.effects.push({ kind: "follow", subject });
+    return true;
+  }
+
+  unfollow(subject: string): boolean {
+    if (!this.followed.includes(subject)) return false;
+    this.followed = minus(this.followed, [subject]);
+    this.effects.push({ kind: "unfollow", subject, automatic: false });
+    return true;
+  }
+
+  write(
+    session: string,
+    patch: Partial<Pick<CodeSession, "independent" | "pending" | "unfollowed">>,
+    unsaved = false
+  ): void {
+    if (session === "") return;
+    const record = this.record(session);
+    const next = { ...record, ...patch };
+    const changed = (key: "independent" | "pending" | "unfollowed"): boolean =>
+      patch[key] !== undefined && !sameRecord(record[key], next[key]);
+    if (!changed("independent") && !changed("pending") && !changed("unfollowed")) return;
+    const written = changed("independent") || changed("unfollowed");
+    const saved = !written
+      ? record.saved
+      : unsaved
+        ? (record.saved ?? { independent: record.independent, unfollowed: record.unfollowed })
+        : undefined;
+    this.put(session, { ...next, saved });
+  }
+
+  written(session: string, unsaved: boolean): void {
+    const record = this.record(session);
+    if (unsaved || record.saved === undefined) return;
+    this.put(session, { ...record, saved: undefined });
+  }
+
+  private put(session: string, record: CodeSession): void {
+    const empty =
+      record.independent.length === 0 &&
+      record.pending.length === 0 &&
+      record.unfollowed.length === 0 &&
+      record.saved === undefined;
+    this.code = empty ? withoutKey(this.code, session) : { ...this.code, [session]: record };
+  }
+
+  disown(session: string, subjects: Subjects, unsaved = false): void {
+    const record = this.record(session);
+    this.write(
+      session,
+      { independent: minus(record.independent, subjects), pending: minus(record.pending, subjects) },
+      unsaved
+    );
+  }
+
+  markUnfollowed(session: string, subjects: Subjects, unsaved = false): void {
+    if (subjects.length === 0) return;
+    this.write(session, { unfollowed: union(this.record(session).unfollowed, subjects) }, unsaved);
+  }
+
+  inputs(state: RoleAuthorityState): RoleAuthorityState {
+    return { ...state, followed: this.followed, rights: rightsOf(this.code) };
+  }
+}
 
 const owedRemovals = (world: World, session: string): Subjects =>
   union(
@@ -861,9 +1030,9 @@ function spend(world: World, move: Move): Readonly<Record<string, number>> {
 
 function settleEnv(
   pre: World,
-  event: RoleAuthorityEvent | undefined,
+  event: WorldEvent | undefined,
   state: RoleAuthorityState,
-  effects: readonly RoleAuthorityEffect[],
+  effects: readonly WorldEffect[],
   start: {
     env: Env;
     rows: Readonly<Record<string, Subjects>>;
@@ -968,22 +1137,28 @@ function settleEnv(
   return { env, rows, stamps, claims };
 }
 
-function applyEnv(world: World, move: Extract<Move, { kind: "env" }>, rules: Rules): Applied {
+function applyEnv(world: World, move: Extract<Move, { kind: "env" }>, rules: AllRules): Applied {
   const pre = world.model;
   const event = move.event;
   let env = world.env;
   let rows = world.rows;
   let stamps = world.stamps;
   let state = pre;
+  let code = world.code;
   let effects: readonly RoleAuthorityEffect[] = [];
   let delivered: Applied["delivered"];
   if (event.kind === "child") {
     if (event.held) {
       env = { ...env, children: union(env.children, [event.subject]), relayed: true };
+      const side = new CodeSide(world);
+      if (pre.local !== "" && !pre.followed.includes(event.subject))
+        side.markUnfollowed(pre.local, [event.subject]);
+      code = side.code;
+      const input = side.inputs(pre);
       const result = step(
-        pre,
+        input,
         { kind: "childStart", subject: event.subject },
-        surroundingsOf(pre, env),
+        surroundingsOf(input, env),
         rules
       );
       state = result.state;
@@ -1048,6 +1223,8 @@ function applyEnv(world: World, move: Extract<Move, { kind: "env" }>, rules: Rul
   });
   const post: World = {
     model: state,
+    code,
+    rowRoles: world.rowRoles,
     ...settled,
     holders: claims.holders,
     processes: claims.processes,
@@ -1073,7 +1250,7 @@ function landedClaim(pre: RoleAuthorityState, move: Move): ClaimShape | undefine
   return lands ? claim : undefined;
 }
 
-function applyMove(world: World, move: Move, rules: Rules): Applied {
+function applyMove(world: World, move: Move, rules: AllRules): Applied {
   if (move.kind === "listener")
     return {
       pre: world,
@@ -1221,8 +1398,27 @@ function applyMove(world: World, move: Move, rules: Rules): Applied {
         processes[role] = "fresh";
     claims = { holders: claims.holders, processes };
   }
-  const { state, effects } = step(pre, event, surroundingsOf(pre, env), rules);
-  const { claims: settledClaims, ...settled } = settleEnv(world, event, state, effects, {
+  const side = new CodeSide(world);
+  const ownerEvent = codeBefore(world, event, side, env, rules);
+  const input = side.inputs(pre);
+  let { state, effects } = step(input, ownerEvent, surroundingsOf(input, env), rules);
+  side.followed = state.followed;
+  const release = codeAfter(world, event, state, effects, side, env, rules);
+  if (release !== undefined) {
+    const restored = side.inputs(state);
+    const more = step(
+      restored,
+      { kind: "recoveryRestored", release },
+      surroundingsOf(restored, env),
+      rules
+    );
+    state = more.state;
+    effects = [...effects, ...more.effects];
+    side.followed = state.followed;
+  }
+  state = side.inputs(state);
+  const allEffects: readonly WorldEffect[] = [...effects, ...side.effects];
+  const { claims: settledClaims, ...settled } = settleEnv(world, event, state, allEffects, {
     env,
     rows: listener.rows,
     stamps: listener.stamps,
@@ -1230,6 +1426,8 @@ function applyMove(world: World, move: Move, rules: Rules): Applied {
   });
   const post: World = {
     model: state,
+    code: side.code,
+    rowRoles: world.rowRoles,
     ...settled,
     holders: settledClaims.holders,
     processes: settledClaims.processes,
@@ -1239,9 +1437,253 @@ function applyMove(world: World, move: Move, rules: Rules): Applied {
   return {
     pre: world,
     move,
-    post: { ...post, ghost: nextGhost(world, move, post, effects) },
-    effects,
+    post: { ...post, ghost: nextGhost(world, move, post, allEffects) },
+    effects: allEffects,
   };
+}
+
+const changesLocal = (state: RoleAuthorityState, event: WorldEvent): boolean => {
+  if (state.stopped || state.stopping) return false;
+  if (event.kind === "switch") return event.to !== state.local;
+  return (
+    event.kind === "pass" &&
+    state.pass === undefined &&
+    state.host !== "" &&
+    state.local !== state.host
+  );
+};
+
+/** The code's work before it tells the owner: a tool's follows and ledger writes, a replayed removal's unfollow, a registration answer's credit, a removal answer's ledger mark, and the pending follows a session change undoes; returns the event the owner takes. */
+function codeBefore(
+  world: World,
+  event: WorldEvent,
+  side: CodeSide,
+  env: Env,
+  rules: AllRules
+): RoleAuthorityEvent {
+  const pre = world.model;
+  const stopped = pre.stopped || (pre.stopping && event.kind !== "lateClaimAnswer");
+  const passOnLocal =
+    rules.passUndoesOtherPending &&
+    (event.kind === "pass" || (event.kind === "rebind" && pre.config.inbound !== false)) &&
+    !pre.stopped &&
+    !pre.stopping &&
+    pre.pass === undefined &&
+    pre.local !== "" &&
+    pre.local === pre.host;
+  if (changesLocal(pre, event) || passOnLocal) {
+    for (const [session, record] of Object.entries(side.code)) {
+      if (record.pending.length === 0 || (passOnLocal && session === pre.local)) continue;
+      for (const subject of record.pending) {
+        const projection = pre.projection;
+        if (projection?.session === session && projection.subjects.includes(subject)) continue;
+        side.unfollow(subject);
+      }
+      side.write(session, { pending: [] });
+    }
+  }
+  if (passOnLocal && rules.passDropsAcceptedWindowFollows) {
+    const local = side.record(pre.local);
+    const own = union(local.independent, local.pending, env.children);
+    for (const [owner, credited] of Object.entries(pre.hostCredits)) {
+      if (owner === pre.local) continue;
+      for (const subject of meet(credited, side.record(owner).independent)) {
+        if (own.includes(subject)) continue;
+        const projection = pre.projection;
+        if (projection?.session === pre.local && projection.subjects.includes(subject)) continue;
+        side.unfollow(subject);
+      }
+    }
+  }
+  switch (event.kind) {
+    case "subscribe": {
+      const session = pre.local;
+      const credited = rules.subscribeCreditsHost ? pre.host : session;
+      if (!stopped && session !== "" && env.registration === undefined) {
+        const subjects = expandTopics([event.topic]);
+        for (const subject of subjects) side.follow(subject);
+        side.write(credited, { pending: union(side.record(credited).pending, subjects) });
+      }
+      return { kind: "subscribe", topic: event.topic, session: credited };
+    }
+    case "unsubscribe": {
+      const session = pre.local;
+      if (
+        stopped ||
+        session === "" ||
+        session !== pre.host ||
+        unsubscribeWaits(pre, env.registration?.registration, event.topic)
+      )
+        return { kind: "unsubscribe", subjects: [] };
+      const unsaved = event.unsaved === true;
+      const candidates = expandTopics([event.topic]);
+      side.disown(session, candidates, unsaved);
+      const keeps = unsubscribeKeeps(side.inputs(pre), session, candidates, rules);
+      const removed = candidates.filter(
+        (subject) => !keeps.includes(subject) && side.unfollow(subject)
+      );
+      side.markUnfollowed(session, removed, unsaved);
+      side.written(session, unsaved);
+      side.effects.push({
+        kind: "answered",
+        tool: "unsubscribe",
+        session,
+        subjects: removed,
+        done: !(unsaved && rules.unsubscribeAnswersSaved),
+      });
+      return { kind: "unsubscribe", subjects: removed };
+    }
+    case "removal": {
+      const session = pre.local;
+      if (!stopped && session !== "" && session === pre.host) {
+        side.disown(session, [event.subject]);
+        side.unfollow(event.subject);
+        side.markUnfollowed(session, [event.subject]);
+      }
+      return event;
+    }
+    case "registrationAnswer": {
+      const { registration, answer } = event;
+      const orphan = pre.orphaned !== undefined && sameRecord(registration, pre.orphaned);
+      if (!stopped && !orphan) {
+        const session = registration.session;
+        const current = registration.visit === pre.visit && session === pre.local;
+        const unsaved = event.unsaved === true;
+        const requested = registration.requested ?? [];
+        const credited =
+          registration.by === "tool"
+            ? (Object.entries(side.code).find(
+                ([, record]) => meet(record.pending, requested).length > 0
+              )?.[0] ?? session)
+            : session;
+        if (answer.kind === "accepted") {
+          if (current) {
+            for (const [owner, record] of Object.entries(side.code)) {
+              const accepted = meet(record.pending, registration.carried);
+              if (accepted.length > 0)
+                side.write(
+                  owner,
+                  {
+                    independent: union(record.independent, accepted),
+                    pending: minus(record.pending, accepted),
+                    unfollowed: minus(record.unfollowed, accepted),
+                  },
+                  unsaved
+                );
+            }
+            if (registration.by === "tool") side.written(credited, unsaved);
+          }
+          if (registration.by === "tool")
+            side.effects.push({
+              kind: "answered",
+              tool: "subscribe",
+              session: credited,
+              subjects: minus(requested, registration.refused ?? []),
+              done: current && !(unsaved && rules.subscribeAnswersSaved),
+            });
+        }
+        if (answer.kind === "refused") {
+          const refused = meet(answer.subjects, registration.carried);
+          for (const [owner, record] of Object.entries(side.code))
+            if (meet(record.pending, refused).length > 0)
+              side.write(owner, { pending: minus(record.pending, refused) });
+          if (current && !rules.refusalKeepsRecordedRights) side.disown(session, refused);
+        }
+      }
+      return { kind: "registrationAnswer", registration, answer };
+    }
+    case "unregisterAnswer": {
+      const target = event.target;
+      if (
+        !stopped &&
+        typeof target !== "string" &&
+        event.ok &&
+        target.removal !== "cleanup" &&
+        (target.mapped || !rules.unmappedRemovalKeepsUnfollowed)
+      )
+        side.write(target.session, {
+          unfollowed: minus(side.record(target.session).unfollowed, target.subjects),
+        });
+      return event;
+    }
+    default:
+      return event;
+  }
+}
+
+/** The code's work after the owner's step: the arriving session's independent follows after a session change, the ledger a restart starts from, and a recovery's restoration and adoption; returns, when the step left a recovery waiting for that work, the unfollowed row subjects the recovery asks the owner to release. */
+function codeAfter(
+  world: World,
+  event: WorldEvent,
+  state: RoleAuthorityState,
+  effects: readonly RoleAuthorityEffect[],
+  side: CodeSide,
+  env: Env,
+  rules: AllRules
+): Subjects | undefined {
+  const pre = world.model;
+  if (event.kind === "restart" && !pre.stopped && !pre.stopping) {
+    const code: Record<string, CodeSession> = {};
+    for (const [session, record] of Object.entries(side.code)) {
+      const ledger = record.saved ?? record;
+      if (ledger.independent.length === 0 && ledger.unfollowed.length === 0) continue;
+      code[session] = {
+        independent: ledger.independent,
+        pending: [],
+        unfollowed: ledger.unfollowed,
+        saved: undefined,
+      };
+    }
+    side.code = code;
+    for (const subject of side.record(state.host).independent) side.follow(subject);
+    return undefined;
+  }
+  if (state.local !== pre.local)
+    for (const subject of side.record(state.local).independent) side.follow(subject);
+  if (
+    !rules.silentMoveLeavesFollows &&
+    event.kind === "moveTo" &&
+    state.host !== state.local &&
+    state.local !== ""
+  )
+    for (const subject of side.record(state.host).independent) side.follow(subject);
+  const recovered = effects.find(
+    (effect): effect is Extract<RoleAuthorityEffect, { kind: "recovered" }> =>
+      effect.kind === "recovered"
+  );
+  if (recovered === undefined) return undefined;
+  const session = recovered.session;
+  if (session !== state.local) return [];
+  const restored: string[] = [];
+  for (const subject of side.record(session).independent) {
+    if (recovered.excluded.includes(subject)) continue;
+    if (side.follow(subject)) restored.push(subject);
+  }
+  if (restored.length > 0) side.effects.push({ kind: "restore", session, subjects: set(restored) });
+  let release: Subjects = [];
+  if (rules.recoveryReleasesUnfollowed && recovered.row !== undefined) {
+    const unfollowed = meet(side.record(session).unfollowed, recovered.row);
+    side.write(session, { unfollowed });
+    release = minus(unfollowed, recovered.opening);
+  }
+  if (rules.recoveryAdoptsUnknownRow && recovered.keys !== undefined) {
+    const record = side.record(session);
+    const adopted = recovered.keys.filter(
+      (key) =>
+        subjectOfForm(state, key) === key &&
+        !roleNamed(state, key) &&
+        !record.independent.includes(key) &&
+        !record.unfollowed.includes(key) &&
+        !env.children.includes(key) &&
+        !recovered.excluded.includes(key)
+    );
+    if (adopted.length > 0) {
+      for (const subject of adopted) side.follow(subject);
+      side.write(session, { independent: union(record.independent, adopted) });
+      side.effects.push({ kind: "restore", session, subjects: set(adopted) });
+    }
+  }
+  return release;
 }
 
 interface Scope {
@@ -1252,6 +1694,10 @@ interface Scope {
   readonly topics: readonly string[];
   readonly subjects: readonly string[];
   readonly listenerRoles: readonly string[];
+  /** The writers a transcript event's record may name; absent means this process only. */
+  readonly writers?: readonly Writer[];
+  /** Whether a transcript event's record may be a move made under the launch. */
+  readonly underLaunch?: boolean;
 }
 
 const holderOf = (world: World, role: string): string | null =>
@@ -1269,10 +1715,11 @@ function listenerAnswer(world: World, claim: ClaimShape): ClaimAnswer {
   const holder = holderOf(world, claim.role);
   if (!claim.soft) return holder === "x" ? { kind: "held", holder: "x" } : { kind: "claimed" };
   const supersedes =
-    claim.previousRole !== undefined &&
+    claim.supersedes ??
+    (claim.previousRole !== undefined &&
     canonicalRole(world.model, claim.previousRole) === canonicalRole(world.model, claim.role)
       ? claim.previousSession
-      : undefined;
+      : undefined);
   const lapsed =
     holder === claim.session && world.processes[canonicalRole(world.model, claim.role)] === "gone";
   if (holder === null || lapsed || (holder === supersedes && holder !== claim.session))
@@ -1290,7 +1737,7 @@ function taskAnswers(world: World, actor: Actor, healthy: boolean): Move[] {
   const can = (cost: string): boolean => !healthy && (world.budget[cost] ?? 0) > 0;
   const out: Move[] = [];
   const current = readCurrent(world, actor);
-  const read = (make: (current: boolean) => RoleAuthorityEvent, cost?: string): void => {
+  const read = (make: (current: boolean) => WorldEvent, cost?: string): void => {
     out.push(model(make(current), cost));
     if (current && can("stale")) out.push(model(make(false), "stale"));
   };
@@ -1298,7 +1745,25 @@ function taskAnswers(world: World, actor: Actor, healthy: boolean): Move[] {
     const at = task.step.at;
     if (at === "interest" || at === "rowRead") {
       const row = world.rows[task.session] ?? [];
-      read((now) => ({ kind: "interestRead", actor, current: now, row }));
+      const named =
+        at === "interest" && state.config.readsRowRole === true
+          ? { rowRole: world.rowRoles[task.session] ?? null }
+          : {};
+      read((now) => ({ kind: "interestRead", actor, current: now, row, ...named }));
+      if (can("unknown"))
+        out.push(model({ kind: "interestRead", actor, current, row: undefined }, "unknown"));
+    }
+    if (task.step.at === "rowRole") {
+      const source = task.step.lineage[0] ?? task.session;
+      out.push(
+        model({
+          kind: "interestRead",
+          actor,
+          current,
+          row: world.rows[source] ?? [],
+          rowRole: world.rowRoles[source] ?? null,
+        })
+      );
       if (can("unknown"))
         out.push(model({ kind: "interestRead", actor, current, row: undefined }, "unknown"));
     }
@@ -1306,6 +1771,23 @@ function taskAnswers(world: World, actor: Actor, healthy: boolean): Move[] {
       const role = task.step.at === "holder" ? task.step.wanted : task.step.role;
       const answer = holderAnswer(world, role);
       read((now) => ({ kind: "holderRead", actor, current: now, answer }));
+      if (can("unknown"))
+        out.push(
+          model({ kind: "holderRead", actor, current, answer: { known: false } }, "unknown")
+        );
+    }
+    if (task.step.at === "lineageHolder") {
+      const answer = holderAnswer(world, task.step.desired);
+      out.push(model({ kind: "holderRead", actor, current, answer }));
+      if (can("unknown"))
+        out.push(
+          model({ kind: "holderRead", actor, current, answer: { known: false } }, "unknown")
+        );
+    }
+    if (task.step.at === "reapRead") {
+      const answer = holderAnswer(world, task.step.claim.role);
+      for (const lastSeen of ["same", "changed"] as const)
+        out.push(model({ kind: "holderRead", actor, current, answer, lastSeen }));
       if (can("unknown"))
         out.push(
           model({ kind: "holderRead", actor, current, answer: { known: false } }, "unknown")
@@ -1428,6 +1910,10 @@ function answers(world: World, healthy: boolean): Move[] {
   for (const key of env.releasing) {
     out.push(model({ kind: "releaseAnswer", key, ok: true }));
     if (can("fail")) out.push(model({ kind: "releaseAnswer", key, ok: false }, "fail"));
+    if (can("superseded"))
+      out.push(
+        model({ kind: "releaseAnswer", key, ok: false, superseded: true }, "superseded")
+      );
   }
   for (const key of env.childReleases) {
     if (!releasable(world, key)) continue;
@@ -1461,14 +1947,84 @@ function moves(world: World, scope: Scope): Move[] {
   if (can("transcript"))
     for (const session of scope.sessions)
       for (const role of scope.roles)
-        if (sessionOf(state, session).transcript !== role)
-          out.push(model({ kind: "transcript", session, role }, "transcript"));
+        for (const writer of scope.writers ?? ["own"])
+          for (const underLaunch of scope.underLaunch === true && typeof role === "string"
+            ? [false, true]
+            : [false]) {
+            const record = sessionOf(state, session);
+            if (
+              record.transcript === role &&
+              record.writer === writer &&
+              record.underLaunch === underLaunch
+            )
+              continue;
+            out.push(
+              model(
+                {
+                  kind: "transcript",
+                  session,
+                  role,
+                  ...(writer === "other" ? { writer } : {}),
+                  ...(underLaunch ? { underLaunch } : {}),
+                },
+                "transcript"
+              )
+            );
+          }
   if (state.pass === undefined && state.host !== "") {
     if (can("pass")) out.push(model({ kind: "pass", heartbeat: false }, "pass"));
     if (can("heartbeat")) out.push(model({ kind: "pass", heartbeat: true }, "heartbeat"));
   }
   if (can("reconnect") && env.registration === undefined)
     out.push(model({ kind: "reconnect" }, "reconnect"));
+  if (can("registrationCapture") && env.registration === undefined && state.local !== "")
+    out.push(
+      model(
+        { kind: "registrationCapture", by: "state", session: state.local },
+        "registrationCapture"
+      )
+    );
+  const pass = state.pass;
+  if (
+    can("recoveryStart") &&
+    pass !== undefined &&
+    passActing(state, "pass") &&
+    env.registration === undefined &&
+    env.cleanups.pass === undefined &&
+    (pass.step.at === "interest" || pass.step.at === "holder")
+  )
+    out.push(
+      model(
+        { kind: "recoveryStart", session: pass.session, refreshing: true },
+        "recoveryStart"
+      )
+    );
+  if (can("taskEnd"))
+    for (const actor of ["pass", "move"] as const) {
+      const task = taskOf(state, actor);
+      if (
+        task === undefined ||
+        passActing(state, actor) ||
+        claimOf(task) !== undefined ||
+        (actor === "pass" && env.cleanups.pass !== undefined) ||
+        (env.registration !== undefined &&
+          (env.registration.registration.by === "pass" ||
+            env.registration.registration.by === "again") &&
+          env.registration.registration.session ===
+            (task.kind === "pass" ? task.session : task.claim.session))
+      )
+        continue;
+      out.push(
+        model(
+          {
+            kind: "taskEnd",
+            actor,
+            session: task.kind === "pass" ? task.session : task.claim.session,
+          },
+          "taskEnd"
+        )
+      );
+    }
   const settling =
     state.pass !== undefined &&
     (state.pass.step.at === "claim" ||
@@ -1534,8 +2090,20 @@ function healthyMove(world: World): Move | undefined {
   return answers(world, true)[0];
 }
 
-const canonical = <T>(record: Readonly<Record<string, T>>): Record<string, T> =>
-  Object.fromEntries(Object.entries(record).sort(([left], [right]) => left.localeCompare(right)));
+const canonicalCodes = new WeakMap<object, string>();
+const canonicalCode = (record: Readonly<Record<string, unknown>>): string => {
+  let code = canonicalCodes.get(record);
+  if (code !== undefined) return code;
+  const entries = Object.entries(record);
+  if (entries.length === 0) code = "{}";
+  else {
+    if (entries.length > 1)
+      entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    code = JSON.stringify(entries);
+  }
+  canonicalCodes.set(record, code);
+  return code;
+};
 
 const recordCodes = new WeakMap<object, string>();
 const encodedRecord = (record: object): string => {
@@ -1547,24 +2115,47 @@ const encodedRecord = (record: object): string => {
   return code;
 };
 
-function encode(world: World, withBudget = true): string {
+const worldBaseCodes = new WeakMap<World, string>();
+
+function encodeBase(world: World): string {
+  const cached = worldBaseCodes.get(world);
+  if (cached !== undefined) return cached;
   const state = world.model;
   const env = world.env;
-  const outstanding = [
-    env.registration?.seq,
-    ...env.removals.flatMap((entry) => (entry.sent === undefined ? [] : [entry.seq])),
-    env.cleanups.pass,
-    env.cleanups.abandoned,
-    ...env.orphans.map((orphan) => orphan.seq),
-    ...Object.values(world.ghost.landed).map((entry) => entry.seq),
-  ].filter((seq): seq is number => seq !== undefined);
-  const low = Math.min(...outstanding);
-  const stamps = Object.entries(world.stamps).filter(([, seq]) => seq >= low);
-  const order = [...new Set([...outstanding, ...stamps.map(([, seq]) => seq)])].sort(
-    (left, right) => left - right
-  );
-  const rank = (seq: number | undefined): number | undefined =>
-    seq === undefined ? undefined : order.indexOf(seq);
+  const landedEntries = Object.entries(world.ghost.landed);
+  const hasOutstanding =
+    env.registration !== undefined ||
+    env.removals.some((entry) => entry.sent !== undefined) ||
+    env.cleanups.pass !== undefined ||
+    env.cleanups.abandoned !== undefined ||
+    env.orphans.length > 0 ||
+    landedEntries.length > 0;
+  let stampsCode = "{}";
+  let rank = (_seq: number | undefined): number | undefined => undefined;
+  if (hasOutstanding) {
+    const outstanding: number[] = [];
+    if (env.registration !== undefined) outstanding.push(env.registration.seq);
+    for (const entry of env.removals) if (entry.sent !== undefined) outstanding.push(entry.seq);
+    if (env.cleanups.pass !== undefined) outstanding.push(env.cleanups.pass);
+    if (env.cleanups.abandoned !== undefined) outstanding.push(env.cleanups.abandoned);
+    for (const orphan of env.orphans) outstanding.push(orphan.seq);
+    for (const [, entry] of landedEntries) outstanding.push(entry.seq);
+    const low = Math.min(...outstanding);
+    const stamps = Object.entries(world.stamps).filter(
+      ([key, seq]) => seq >= low && !key.endsWith(" *")
+    );
+    const order = [...new Set([...outstanding, ...stamps.map(([, seq]) => seq)])].sort(
+      (left, right) => left - right
+    );
+    rank = (seq: number | undefined): number | undefined =>
+      seq === undefined ? undefined : order.indexOf(seq);
+    const ranked = stamps.map(([key, seq]): [string, number | undefined] => [key, rank(seq)]);
+    if (ranked.length > 0) {
+      if (ranked.length > 1)
+        ranked.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      stampsCode = JSON.stringify(ranked);
+    }
+  }
   const scope = state.exclusion?.id;
   const sessions: Record<string, string> = {};
   for (const [name, record] of Object.entries(state.sessions))
@@ -1594,13 +2185,14 @@ function encode(world: World, withBudget = true): string {
     };
   };
   const inFlight = env.registration;
-  return JSON.stringify([
+  const code = JSON.stringify([
     {
       ...state,
       config: 0,
       visit: 0,
       serial: 0,
       roleDecisions: 0,
+      admitted: 0,
       sessions,
       pass: task(state.pass),
       move: task(state.move),
@@ -1618,7 +2210,7 @@ function encode(world: World, withBudget = true): string {
     {
       ...env,
       serial: 0,
-      registered: canonical(env.registered),
+      registered: canonicalCode(env.registered),
       registration:
         inFlight === undefined
           ? undefined
@@ -1627,40 +2219,61 @@ function encode(world: World, withBudget = true): string {
               visit: inFlight.registration.visit === state.visit,
               scope:
                 inFlight.registration.scope !== undefined && inFlight.registration.scope === scope,
+              refusedAt:
+                inFlight.registration.refusedAt === undefined
+                  ? undefined
+                  : Object.entries(inFlight.registration.refusedAt)
+                      .map(([subject, version]): [string, boolean] => [
+                        subject,
+                        version ===
+                          (state.admitted[`${inFlight.registration.session} ${subject}`] ?? 0),
+                      ])
+                      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
               seq: rank(inFlight.seq),
             },
-      removals: env.removals.map((entry) => ({
-        ...entry,
-        seq: entry.sent === undefined ? 0 : rank(entry.seq),
-      })),
+      removals:
+        env.removals.length === 0
+          ? 0
+          : env.removals.map((entry) => ({
+              ...entry,
+              seq: entry.sent === undefined ? 0 : rank(entry.seq),
+            })),
       cleanups: [rank(env.cleanups.pass), rank(env.cleanups.abandoned)],
-      orphans: env.orphans.map((orphan) => ({
-        ...orphan,
-        seq: rank(orphan.seq),
-        fence: orphan.fence === undefined ? undefined : fenced(world.stamps, orphan),
-      })),
+      orphans:
+        env.orphans.length === 0
+          ? 0
+          : env.orphans.map((orphan) => ({
+              ...orphan,
+              seq: rank(orphan.seq),
+              fence: orphan.fence === undefined ? undefined : fenced(world.stamps, orphan),
+            })),
     },
-    canonical(world.rows),
-    Object.fromEntries(
-      stamps
-        .filter(([key]) => !key.endsWith(" *"))
-        .map(([key, seq]) => [key, rank(seq)])
-        .sort()
-    ),
-    canonical(world.holders),
-    canonical(world.processes),
-    withBudget ? canonical(world.budget) : 0,
+    canonicalCode(world.rows),
+    canonicalCode(world.code),
+    stampsCode,
+    canonicalCode(world.holders),
+    canonicalCode(world.processes),
     {
       ...world.ghost,
       applied: world.ghost.applied !== undefined && world.ghost.applied === scope,
-      answers: canonical(world.ghost.answers),
-      landed: Object.fromEntries(
-        Object.entries(world.ghost.landed)
-          .map(([session, entry]) => [session, { ...entry, seq: rank(entry.seq) }])
-          .sort()
-      ),
+      answers: canonicalCode(world.ghost.answers),
+      landed:
+        landedEntries.length === 0
+          ? 0
+          : landedEntries
+              .map(([session, entry]): [string, { readonly subjects: Subjects; readonly seq: number | undefined }] => [
+                session, { ...entry, seq: rank(entry.seq) },
+              ])
+              .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
     },
   ]);
+  worldBaseCodes.set(world, code);
+  return code;
+}
+
+function encode(world: World, withBudget = true): string {
+  const base = encodeBase(world);
+  return withBudget ? `${base}\0${canonicalCode(world.budget)}` : base;
 }
 
 const quiet = (world: World): boolean => {
@@ -1770,7 +2383,7 @@ const INVARIANTS: readonly Invariant[] = [
   {
     name: "phase",
     words:
-      "An open hold has topic authority, is the host's, owes no cleanup outside its target for a right its session lost at or before its claim (no such debt, no cleanup removal of such a subject in flight, no role subject of a possibly landed capture it has no right to), is not contradicted and has its projection installed; a hold without topic authority is closed and one with it is not. Cleanup of a right the session lost after the claim, while the hold stood (open, withheld or displaced), is owed like any other, and I13 judges it at rest.",
+      "An open hold has topic authority, is the host's, owes no cleanup outside its target for a right its session lost at or before its claim (no such debt, no cleanup removal of such a subject in flight, no queued or in-flight removal outside the target when an automatic claim opened the hold, no role subject of a possibly landed capture it has no right to), is not contradicted and has its projection installed; a hold without topic authority is closed and one with it is not. Cleanup of a right the session lost after the claim, while the hold stood (open, withheld or displaced), is owed like any other, and I13 judges it at rest.",
     state: (world) => {
       const state = world.model;
       const hold = state.hold;
@@ -1785,6 +2398,16 @@ const INVARIANTS: readonly Invariant[] = [
       const lost = world.ghost.lostAfterClaim[hold.session] ?? [];
       if (minus(minus(sessionOf(state, hold.session).debt, target), lost).length > 0)
         return `hold ${hold.role}@${hold.session} is open with cleanup outside its target`;
+      if (
+        world.ghost.automaticHold === `${canonicalRole(state, hold.role)}@${hold.session}`
+      ) {
+        const removing = state.removals.flatMap((removal) =>
+          removal.session === hold.session ? removal.subjects : []
+        );
+        const outside = minus(minus(removing, target), lost);
+        if (outside.length > 0)
+          return `hold ${hold.role}@${hold.session} is open after an automatic claim with removal of ${outside.join(",")} outside its target queued or in flight`;
+      }
       const inFlight = [
         ...(["pass", "abandoned"] as const).flatMap((actor) => {
           const request =
@@ -1824,7 +2447,7 @@ const INVARIANTS: readonly Invariant[] = [
   {
     name: "I1",
     words:
-      "No automatic removal drops, unfollows or unregisters a subject a surviving parent right holds: the session's hold's target minus its mask (open or withheld), the surviving admitted projection, an independent right, or (at the listener) a child's interest.",
+      "No automatic removal drops, unfollows or unregisters a subject a surviving parent right holds: the session's hold's target minus its mask (open or withheld), the surviving admitted projection, an independent right, or (at the listener) a child's interest. A subscribe is credited to the session the process hosts, also after a move no session event announced.",
     transition: (applied) => {
       const state = applied.post.model;
       const local = state.local;
@@ -1838,12 +2461,19 @@ const INVARIANTS: readonly Invariant[] = [
         return `automatic removal unfollowed ${hit.join(",")} of ${local}, which a surviving right holds`;
       const move = applied.move;
       if (move.kind === "model" && move.event.kind === "subscribe") {
-        const uncredited = minus(
-          meet(expandTopics([move.event.topic]), state.followed),
-          independentRights(state, local)
-        );
+        const host = applied.pre.model.host;
+        const followedNow = meet(expandTopics([move.event.topic]), state.followed);
+        const uncredited = minus(followedNow, independentRights(state, host));
         if (uncredited.length > 0)
-          return `envoy_subscribe followed ${uncredited.join(",")} in ${local}'s follow set without crediting ${local}`;
+          return `envoy_subscribe followed ${uncredited.join(",")} without crediting the host ${host}`;
+        if (host !== local) {
+          const misplaced = meet(
+            minus(state.rights[local] ?? [], applied.pre.model.rights[local] ?? []),
+            followedNow
+          );
+          if (misplaced.length > 0)
+            return `envoy_subscribe credited ${misplaced.join(",")} to ${local}, not the host ${host}`;
+        }
       }
       if (move.kind === "model" && move.event.kind === "unsubscribe") {
         const held = applied.effects.filter(
@@ -2038,7 +2668,7 @@ const INVARIANTS: readonly Invariant[] = [
   {
     name: "I6",
     words:
-      "After a read names another holder of r for s, until newer same-owner evidence (a self or 404 read, a 409 naming s, or a landed claim): s has no hold of r with topic authority, no projection of r with subjects, and no frame of r's target reaches s's parent unless an independent right or s's open hold of another role holds it.",
+      "After a read names another holder of r for s, until newer same-owner evidence (a self or 404 read, a 409 naming s, or a landed claim): s has no hold of r with topic authority, no projection of r with subjects, and no frame of r's target reaches s's parent unless an independent right or s's open hold of another role holds it. A read naming the open hold of r with topic authority that s continues, with no other process, names no other holder.",
     transition: (applied) => {
       const pre = applied.pre;
       const frame = applied.delivered;
@@ -2095,11 +2725,14 @@ const INVARIANTS: readonly Invariant[] = [
       const pre = applied.pre.model;
       const post = applied.post.model;
       if (post.local !== "") {
+        const move = applied.move;
+        const credited =
+          move.kind === "model" && move.event.kind === "subscribe" ? pre.host : post.local;
         const added = applied.effects.flatMap((effect) =>
           effect.kind === "follow" && post.followed.includes(effect.subject) ? [effect.subject] : []
         );
-        const loose = minus(added, backing(post, post.local));
-        if (loose.length > 0) return `${post.local} followed ${loose.join(",")} without a right`;
+        const loose = minus(added, backing(post, credited));
+        if (loose.length > 0) return `${credited} followed ${loose.join(",")} without a right`;
       }
       for (const effect of applied.effects) {
         if (effect.kind !== "admit") continue;
@@ -2151,8 +2784,8 @@ const INVARIANTS: readonly Invariant[] = [
       ) {
         const session = move.event.registration.session;
         const lost = minus(
-          sessionOf(applied.pre.model, session).independent,
-          sessionOf(state, session).independent
+          applied.pre.code[session]?.independent ?? [],
+          applied.post.code[session]?.independent ?? []
         );
         if (lost.length > 0) return `a refusal cancelled the recorded right ${lost.join(",")}`;
       }
@@ -2234,7 +2867,7 @@ const INVARIANTS: readonly Invariant[] = [
   {
     name: "I10",
     words:
-      "Every known hold obligation stays visible (the hold slot, pending or abandoned) until adoption or an accounted release; pending and abandoned never share a key; no release names the current hold, a role a restart read handed back while its session wants it, or a claim another live process of the session still renews; shutdown hands back every known obligation.",
+      "Every known hold obligation stays visible (the hold slot, pending, abandoned or superseded) until adoption or an accounted release; pending and abandoned never share a key; no release names the current hold, a role a restart read handed back while its session wants it, or a claim another live process of the session still renews; shutdown hands back every known obligation.",
     state: ({ model: state, ghost }) => {
       const pending = state.obligations.pending.map(obligationKey);
       const abandoned = state.obligations.abandoned.map(obligationKey);
@@ -2245,7 +2878,8 @@ const INVARIANTS: readonly Invariant[] = [
       const visible = union(
         hold === undefined ? [] : [`${canonicalRole(state, hold.role)}@${hold.session}`],
         pending,
-        abandoned
+        abandoned,
+        state.obligations.superseded.map(obligationKey)
       );
       const hidden = minus(ghost.obligations, visible);
       return hidden.length > 0 ? `obligation ${hidden.join(",")} is not visible` : undefined;
@@ -2329,7 +2963,7 @@ const INVARIANTS: readonly Invariant[] = [
           return `a pass of ${task.session} went on after its claim answer although its visit ended`;
         const wanted = claimedRole(task);
         if (wanted === undefined) return undefined;
-        const desired = desiredRole(pre, task.session);
+        const desired = desiredRole(pre, task.session, NEW_RULES, task.rowRole);
         const replaced =
           desired === undefined || canonicalRole(pre, desired) !== canonicalRole(pre, wanted);
         if (replaced && decisionApplied(applied, task.session))
@@ -2506,9 +3140,10 @@ const INVARIANTS: readonly Invariant[] = [
           task.live &&
           task.visit === pre.visit &&
           sessionOpen(pre, task.session) &&
-          state.pass?.session === task.session
+          state.pass?.session === task.session &&
+          state.pass.step.at !== "reapRead"
         ) {
-          const desired = desiredRole(pre, task.session);
+          const desired = desiredRole(pre, task.session, NEW_RULES, task.rowRole);
           if (
             desired !== undefined &&
             canonicalRole(pre, desired) === canonicalRole(pre, wanted) &&
@@ -2648,7 +3283,7 @@ const INVARIANTS: readonly Invariant[] = [
         subjects.filter(
           (subject) =>
             roleNamed(state, subject) &&
-            !independentRights(state, session).includes(subject) &&
+            !followRights(state, session).includes(subject) &&
             !children.includes(subject)
         );
       let captured = false;
@@ -2787,6 +3422,171 @@ const INVARIANTS: readonly Invariant[] = [
         : undefined;
     },
   },
+  {
+    name: "I21",
+    words: "No claim of the launch role names a session other than the launch session.",
+    transition: ({ pre, effects }) => {
+      const launch = pre.model.config.launch;
+      if (launch === undefined) return undefined;
+      const claim = effects.find(
+        (effect) =>
+          effect.kind === "claim" &&
+          sameRole(pre.model, effect.role, launch.role) &&
+          effect.session !== launch.session
+      );
+      return claim?.kind === "claim"
+        ? `claim of the launch role ${claim.role} for ${claim.session}, which is not the launch session`
+        : undefined;
+    },
+  },
+  {
+    name: "I22",
+    words:
+      "An automatic claim of the launch role by the launch session is hard and supersedes no session.",
+    transition: ({ pre, effects }) => {
+      const launch = pre.model.config.launch;
+      if (launch === undefined) return undefined;
+      const claim = effects.find(
+        (effect) =>
+          effect.kind === "claim" &&
+          effect.automatic &&
+          effect.session === launch.session &&
+          sameRole(pre.model, effect.role, launch.role) &&
+          (effect.soft || effect.previousSession !== undefined)
+      );
+      return claim?.kind === "claim"
+        ? `automatic claim of the launch role for ${claim.session} is ${claim.soft ? "soft" : "hard"} and supersedes ${claim.previousSession ?? "none"}`
+        : undefined;
+    },
+  },
+  {
+    name: "I23",
+    words:
+      "A settlement's decision to end its hold or make an automatic claim names the role the session wants when it reads the records: the record it acts on (another process's only while this process holds no role, the launch role over the launch session's record unless that record is a move made under the launch), then the hold in its lineage where a record exists, the launch role in the launch session, the hold in its lineage, and the role a listener row names.",
+    transition: ({ pre, post, effects }) => {
+      const pass = pre.model.pass;
+      if (
+        pass !== undefined &&
+        (pass.step.at === "rowRole" ||
+          pass.step.at === "lineageHolder" ||
+          pass.step.at === "reassertRead")
+      )
+        return undefined;
+      const held = pre.model.hold;
+      if (
+        held !== undefined &&
+        post.model.hold === undefined &&
+        post.model.pass?.step.at === "settleRelease" &&
+        pre.model.pass?.step.at !== "settleRelease" &&
+        obligationKey(post.model.pass.step.instance) ===
+          `${canonicalRole(pre.model, held.role)}@${held.session}`
+      ) {
+        const wanted = desiredRole(pre.model, post.model.pass.session, NEW_RULES);
+        if (wanted !== undefined && sameRole(pre.model, wanted, held.role))
+          return `settlement ended ${held.role}@${held.session}, which its records still want`;
+      }
+      for (const effect of effects) {
+        if (effect.kind !== "claim" || !effect.automatic) continue;
+        const wanted = desiredRole(
+          pre.model,
+          effect.session,
+          NEW_RULES,
+          pass?.session === effect.session ? pass.rowRole : undefined
+        );
+        if (wanted === undefined || !sameRole(pre.model, wanted, effect.role))
+          return `automatic claim of ${effect.role} for ${effect.session}, which wants ${wanted ?? "no role"}`;
+      }
+      return undefined;
+    },
+  },
+  {
+    name: "I24",
+    words:
+      "An automatic claim made after a holder read that named a holder in the session's lineage, other than the session, names that holder as the superseded session.",
+    transition: ({ pre, move, effects }) => {
+      const pass = pre.model.pass;
+      if (
+        move.kind !== "model" ||
+        move.event.kind !== "holderRead" ||
+        pass === undefined ||
+        pass.step.at !== "lineageHolder" ||
+        !move.event.answer.known
+      )
+        return undefined;
+      const holder = move.event.answer.holder;
+      if (
+        holder === null ||
+        holder === pass.session ||
+        !lineageOf(pre.model, pass.session).includes(holder)
+      )
+        return undefined;
+      const claim = effects.find((effect) => effect.kind === "claim" && effect.automatic);
+      return claim?.kind === "claim" && claim.previousSession !== holder
+        ? `claim for ${claim.session} supersedes ${claim.previousSession ?? "none"}, not the lineage holder ${holder}`
+        : undefined;
+    },
+  },
+  {
+    name: "I25",
+    words:
+      "With inbound messages off, no explicit role set claims a role, and a settlement makes no claim but the heartbeat's re-assertion of a confirmed hold.",
+    transition: ({ pre, effects }) => {
+      if (pre.model.config.inbound !== false) return undefined;
+      if (pre.model.pass?.step.at === "reassertRead") return undefined;
+      const claim = effects.find((effect) => effect.kind === "claim");
+      return claim?.kind === "claim"
+        ? `claim of ${claim.role} for ${claim.session} with inbound messages off`
+        : undefined;
+    },
+  },
+  {
+    name: "I26",
+    words:
+      "A refused claim's re-read that finds the abandoned holder's recorded last_seen changed drops the abandoned record and records the refusal, so the session does not claim the role again.",
+    transition: ({ pre, move, post }) => {
+      const pass = pre.model.pass;
+      if (
+        move.kind !== "model" ||
+        move.event.kind !== "holderRead" ||
+        move.event.actor !== "pass" ||
+        move.event.lastSeen !== "changed" ||
+        pass === undefined ||
+        pass.step.at !== "reapRead" ||
+        !passActing(pre.model, "pass") ||
+        !move.event.answer.known ||
+        move.event.answer.holder !== pass.step.holder
+      )
+        return undefined;
+      const { instance, claim } = pass.step;
+      const before = pre.model.obligations;
+      if (!before.abandoned.includes(instance) || !before.seen.includes(instance)) return undefined;
+      const refused = sessionOf(post.model, pass.session).refusedRole;
+      if (post.model.obligations.abandoned.includes(instance))
+        return `the re-read found ${instance}'s last_seen changed, and the abandoned record stays`;
+      return refused === undefined || !sameRole(post.model, refused, claim.role)
+        ? `the re-read found ${instance}'s last_seen changed, and ${pass.session} records no refusal of ${claim.role}`
+        : undefined;
+    },
+  },
+  {
+    name: "I27",
+    words:
+      "A refused claim's re-read answered after its task was abandoned or its session moved records nothing: no refusal, and the abandoned records and their last_seen marks stay as they were.",
+    transition: ({ pre, move, post }) => {
+      if (move.kind !== "model" || move.event.kind !== "holderRead") return undefined;
+      const task = taskOf(pre.model, move.event.actor);
+      if (task?.kind !== "pass" || task.step.at !== "reapRead") return undefined;
+      if (passActing(pre.model, move.event.actor)) return undefined;
+      const before = sessionOf(pre.model, task.session).refusedRole;
+      const after = sessionOf(post.model, task.session).refusedRole;
+      if (before !== after) return `${task.session} recorded a refusal of ${after ?? "none"}`;
+      const { abandoned, seen } = pre.model.obligations;
+      return sameSet(abandoned, post.model.obligations.abandoned) &&
+        sameSet(seen, post.model.obligations.seen)
+        ? undefined
+        : "the abandoned records or their last_seen marks changed";
+    },
+  },
 ];
 
 interface Violation {
@@ -2796,14 +3596,27 @@ interface Violation {
   readonly state: World;
 }
 
+const INVARIANT_BY_NAME: Readonly<Record<string, readonly Invariant[]>> = Object.fromEntries(
+  INVARIANTS.map((invariant) => [invariant.name, [invariant]])
+);
+const REST_INVARIANTS = INVARIANTS.filter((invariant) => invariant.rest !== undefined);
+
 /** `withState` false skips the state predicates, for a post state that already passed them. */
 function checkTransition(
   applied: Applied,
   only?: string,
   withState = true
 ): { invariant: string; detail: string } | undefined {
+  if (only !== undefined) {
+    const list = INVARIANT_BY_NAME[only] ?? [];
+    for (const invariant of list) {
+      const detail =
+        invariant.transition?.(applied) ?? (withState ? invariant.state?.(applied.post) : undefined);
+      if (detail !== undefined) return { invariant: invariant.name, detail };
+    }
+    return undefined;
+  }
   for (const invariant of INVARIANTS) {
-    if (only !== undefined && invariant.name !== only) continue;
     const detail =
       invariant.transition?.(applied) ?? (withState ? invariant.state?.(applied.post) : undefined);
     if (detail !== undefined) return { invariant: invariant.name, detail };
@@ -2816,7 +3629,7 @@ const SETTLE_BEATS = 6;
 interface Settled {
   readonly world: World;
   readonly fixpoint: boolean;
-  readonly trace: readonly string[];
+  readonly trace: readonly Move[];
   /** The world after each heartbeat whose drain finished, in order. */
   readonly beats: readonly World[];
   /** Heartbeats still needed after the last world, when the settle stopped at a world whose settle already passed. */
@@ -2825,16 +3638,16 @@ interface Settled {
 
 function settle(
   start: World,
-  rules: Rules,
+  rules: AllRules,
   onApplied: (applied: Applied) => boolean,
   passed?: (world: World) => number | undefined
 ): Settled {
   let world = start;
-  const trace: string[] = [];
+  const trace: Move[] = [];
   const beats: World[] = [];
   const run = (move: Move): boolean => {
     const applied = applyMove(world, move, rules);
-    trace.push(label(move));
+    trace.push(move);
     world = applied.post;
     return onApplied(applied);
   };
@@ -2876,7 +3689,7 @@ const restKeyOf = (world: World): bigint => BigInt(Bun.hash(encode(world, false)
 /** A settle is deterministic, so a world it crosses settles the same way from there: `memo` keeps, per budget-free world, the heartbeats its passing settle needs. */
 function checkRest(
   world: World,
-  rules: Rules,
+  rules: AllRules,
   only?: string,
   memo?: Visited
 ): { invariant: string; detail: string; trace: readonly string[]; state: World } | undefined {
@@ -2890,25 +3703,32 @@ function checkRest(
     },
     memo === undefined ? undefined : (current) => memo.get(restKeyOf(current))
   );
-  if (found !== undefined) return { ...found, trace: settled.trace, state: settled.world };
+  if (found !== undefined)
+    return { ...found, trace: settled.trace.map(label), state: settled.world };
   if (!settled.fixpoint) {
     if (only === undefined || only === "I15")
       return {
         invariant: "I15",
         detail: "healthy heartbeats reach no fixpoint",
-        trace: settled.trace,
+        trace: settled.trace.map(label),
         state: settled.world,
       };
     return undefined;
   }
   if (settled.world.model.stopped) return undefined;
-  if (settled.known === undefined)
-    for (const invariant of INVARIANTS) {
-      if (only !== undefined && invariant.name !== only) continue;
+  if (settled.known === undefined) {
+    const list = only === undefined ? REST_INVARIANTS : (INVARIANT_BY_NAME[only] ?? []);
+    for (const invariant of list) {
       const detail = invariant.rest?.(settled.world);
       if (detail !== undefined)
-        return { invariant: invariant.name, detail, trace: settled.trace, state: settled.world };
+        return {
+          invariant: invariant.name,
+          detail,
+          trace: settled.trace.map(label),
+          state: settled.world,
+        };
     }
+  }
   if (memo !== undefined) {
     const total = settled.beats.length + (settled.known ?? 0);
     memo.set(restKeyOf(world), Math.max(total, 1));
@@ -2925,8 +3745,14 @@ interface Root {
   readonly trace: readonly string[];
 }
 
+interface SearchPartition {
+  readonly index: number;
+  readonly count: number;
+  readonly second?: { readonly index: number; readonly count: number };
+}
+
 interface Search {
-  readonly rules: Rules;
+  readonly rules: AllRules;
   readonly roots: readonly Root[];
   readonly scope: Scope;
   readonly depth: number;
@@ -2934,6 +3760,8 @@ interface Search {
   readonly clause?: RegExp;
   readonly rest?: boolean;
   readonly maxStates?: number;
+  readonly partition?: SearchPartition;
+  readonly collectKeys?: boolean;
 }
 
 interface SearchResult {
@@ -2942,6 +3770,7 @@ interface SearchResult {
   readonly transitions: number;
   readonly ms: number;
   readonly depth: number;
+  readonly keys?: BigUint64Array;
 }
 
 function explore(search: Search): SearchResult {
@@ -2955,6 +3784,7 @@ function explore(search: Search): SearchResult {
       transitions: total.transitions + result.transitions,
       ms: total.ms + result.ms,
       depth,
+      ...(result.keys === undefined ? {} : { keys: result.keys }),
     };
     if (result.violations.length > 0) break;
   }
@@ -3005,6 +3835,16 @@ class Visited {
       this.depths[at] = depths[index] as number;
     }
   }
+
+  allKeys(): BigUint64Array {
+    const out = new BigUint64Array(this.size);
+    let offset = 0;
+    for (let index = 0; index < this.keys.length; index += 1) {
+      const key = this.keys[index] as bigint;
+      if (key !== 0n) out[offset++] = key;
+    }
+    return out;
+  }
 }
 
 function exploreTo(search: Search): SearchResult {
@@ -3050,8 +3890,13 @@ function exploreTo(search: Search): SearchResult {
     if (visited.size % 4096 === 0) sampleMemory();
     if (stopped || remaining === 0) return;
     deepest = Math.max(deepest, depth + 1);
-    for (const move of moves(world, search.scope)) {
+    const partition =
+      depth === 0 ? search.partition : depth === 1 ? search.partition?.second : undefined;
+    const allMoves = moves(world, search.scope);
+    for (let moveIndex = 0; moveIndex < allMoves.length; moveIndex += 1) {
+      if (partition !== undefined && moveIndex % partition.count !== partition.index) continue;
       if (stopped) return;
+      const move = allMoves[moveIndex] as Move;
       transitions += 1;
       const applied = applyMove(world, move, search.rules);
       const next = keyOf(applied.post);
@@ -3076,7 +3921,18 @@ function exploreTo(search: Search): SearchResult {
     transitions,
     ms: Math.round(performance.now() - started),
     depth: deepest,
+    ...(search.collectKeys === true ? { keys: visited.allKeys() } : {}),
   };
+}
+
+function mergedStateCount(results: readonly SearchResult[]): number {
+  const merged = new Visited();
+  for (const result of results) {
+    if (result.keys === undefined) continue;
+    for (let index = 0; index < result.keys.length; index += 1)
+      merged.set(result.keys[index] as bigint, 1);
+  }
+  return merged.size;
 }
 
 function mulberry32(seed: number): () => number {
@@ -3092,7 +3948,7 @@ function mulberry32(seed: number): () => number {
 
 function walk(
   root: Root,
-  rules: Rules,
+  rules: AllRules,
   scope: Scope,
   seed: number,
   length: number
@@ -3133,7 +3989,7 @@ interface ScriptResult {
   readonly violations: readonly Violation[];
 }
 
-function runScript(start: World, script: readonly ScriptStep[], rules: Rules): ScriptResult {
+function runScript(start: World, script: readonly ScriptStep[], rules: AllRules): ScriptResult {
   let world = start;
   const trace: string[] = [];
   const violations: Violation[] = [];
@@ -3184,8 +4040,11 @@ function runScript(start: World, script: readonly ScriptStep[], rules: Rules): S
 }
 
 const ev = {
-  transcript: (session: string, role: RecordedRole): Move =>
-    model({ kind: "transcript", session, role }),
+  transcript: (
+    session: string,
+    role: RecordedRole,
+    record: { readonly writer?: Writer; readonly underLaunch?: boolean } = {}
+  ): Move => model({ kind: "transcript", session, role, ...record }),
   pass: (heartbeat = false): Move => model({ kind: "pass", heartbeat }),
   switchTo: (to: string): Move => model({ kind: "switch", to }),
   moveTo: (to: string): Move => model({ kind: "moveTo", to }),
@@ -3324,6 +4183,14 @@ const ans = {
         ? undefined
         : model({ kind: "removalSend", removal: entry.removal });
     },
+  released:
+    (ok = true) =>
+    (world: World): Move | undefined => {
+      const pass = world.model.pass;
+      return pass?.step.at === "settleRelease"
+        ? model({ kind: "releaseAnswer", key: pass.step.instance, ok })
+        : undefined;
+    },
   resume: (): Move => model({ kind: "resume" }),
 };
 
@@ -3346,7 +4213,12 @@ const repeat = (step: ScriptStep, times = 12): ScriptStep[] =>
 
 const passAt = (at: string) => (world: World) => world.model.pass?.step.at === at;
 
-function rootFrom(name: string, start: World, script: readonly ScriptStep[], rules: Rules): Root {
+function rootFrom(
+  name: string,
+  start: World,
+  script: readonly ScriptStep[],
+  rules: AllRules
+): Root {
   const result = runScript(start, script, rules);
   return { name, world: result.world, trace: result.trace };
 }
@@ -3405,6 +4277,10 @@ const BUDGET_ALL: Record<string, number> = {
   fail: 1,
   stale: 1,
   unsaved: 1,
+  superseded: 1,
+  recoveryStart: 1,
+  taskEnd: 1,
+  registrationCapture: 1,
 };
 
 const scopeOf = (budget: Record<string, number>, extra: Partial<Scope> = {}): Scope => ({
@@ -3468,7 +4344,7 @@ const C_SCRIPT: readonly ScriptStep[] = [
   "drain",
 ];
 
-function scenarioRoots(rules: Rules): readonly Root[] {
+function scenarioRoots(rules: AllRules): readonly Root[] {
   const withheld = withheldBeta(EXCLUDING);
   const covering = withheldBeta(COVERING);
   const covered = withheldBeta(COVERED_WITHHELD);
@@ -3497,7 +4373,7 @@ const SMALL_UNIVERSE = scopeOf(
   { sessions: ["a", "b"], roles: [ALPHA, BETA, null], claimRoles: [BETA], listenerRoles: [] }
 );
 
-function smallRoots(rules: Rules): readonly Root[] {
+function smallRoots(rules: AllRules): readonly Root[] {
   const withheld = withheldBeta(EXCLUDING);
   const covering = withheldBeta(COVERING);
   return [
@@ -3516,9 +4392,148 @@ const TESTER_UNIVERSE = scopeOf(BUDGET_ALL, {
   listenerRoles: [ALPHA, BETA],
 });
 
-export type { Move, Root, Scope, ScriptStep, Search, Violation, World };
+const TWO_ROLES_AB = configOf({ [ALPHA]: [T], [BETA]: [V] }, ["a", "b"]);
+
+/** Session a is the launch session of role alpha, and every listener row of b names alpha. */
+const LAUNCHED: RoleConfig = {
+  ...TWO_ROLES_AB,
+  launch: { role: ALPHA, session: "a" },
+  readsRowRole: true,
+};
+
+/** Role records name their writer, so a restart makes every record another process's. */
+const WRITERS: RoleConfig = { ...TWO_ROLES_AB, recordsCarryWriter: true };
+
+/** Session c continues a, and a settlement reads both the row role and the lineage holder. */
+const FORKED: RoleConfig = {
+  ...configOf({ [ALPHA]: [T], [BETA]: [V] }, ["a", "c"], { c: "a" }),
+  readsRowRole: true,
+  readsLineageHolder: true,
+};
+
+/** Inbound messages are off. */
+const INBOUND_OFF: RoleConfig = { ...TWO_ROLES_AB, inbound: false };
+
+/** A soft claim refused by a session this process gave up re-reads that holder. */
+const ABANDONING: RoleConfig = { ...TWO_ROLES_AB, rereadsAbandonedHolder: true };
+
+/** Session a held alpha and its hand-back failed, so b's soft claim of alpha is refused naming a and re-reads it. */
+const abandonedHolder = (): { start: World; script: ScriptStep[] } => ({
+  start: worldOf(ABANDONING),
+  script: [
+    ev.transcript("a", ALPHA),
+    ev.roleSet(ALPHA),
+    "drain",
+    ev.switchTo("b"),
+    ev.transcript("b", ALPHA),
+    ev.pass(),
+    ...repeat(until(passAt("settleRelease"))),
+    releaseFailed(`${ALPHA}@a`),
+    "drain",
+  ],
+});
+
+const RECORD_BUDGET: Record<string, number> = {
+  transcript: 2,
+  pass: 2,
+  heartbeat: 1,
+  switch: 1,
+  roleSet: 1,
+  restart: 1,
+  unknown: 1,
+  lost: 1,
+  listener: 1,
+};
+
+/** The roots and scopes of the Plan v261 rules, each explored on its own, outside the full universe. */
+function recordRuleSearches(
+  rules: AllRules
+): readonly { readonly root: Root; readonly scope: Scope }[] {
+  return [
+    {
+      root: rootFrom(
+        "the launch role",
+        worldOf(LAUNCHED, { rowRoles: { b: ALPHA } }),
+        [ev.transcript("a", BETA), ev.pass(), "drain"],
+        rules
+      ),
+      scope: scopeOf(RECORD_BUDGET, {
+        claimRoles: [ALPHA, BETA],
+        underLaunch: true,
+        topics: [],
+        subjects: [],
+      }),
+    },
+    {
+      root: rootFrom(
+        "two writers",
+        worldOf(WRITERS),
+        [ev.transcript("a", ALPHA), ev.roleSet(ALPHA), "drain"],
+        rules
+      ),
+      scope: scopeOf(RECORD_BUDGET, {
+        claimRoles: [BETA],
+        writers: ["own", "other"],
+        topics: [],
+        subjects: [],
+      }),
+    },
+    {
+      root: rootFrom(
+        "the lineage holder",
+        worldOf(FORKED, { host: "c", holders: { [ALPHA]: "a" }, rowRoles: { a: ALPHA } }),
+        [],
+        rules
+      ),
+      scope: scopeOf(RECORD_BUDGET, {
+        sessions: ["a", "c"],
+        roles: [ALPHA, null],
+        claimRoles: [ALPHA],
+        listenerRoles: [ALPHA],
+        topics: [],
+        subjects: [],
+      }),
+    },
+    {
+      root: rootFrom(
+        "the abandoned holder",
+        abandonedHolder().start,
+        abandonedHolder().script,
+        rules
+      ),
+      scope: scopeOf(RECORD_BUDGET, {
+        roles: [ALPHA, null],
+        claimRoles: [],
+        topics: [],
+        subjects: [],
+      }),
+    },
+  ];
+}
+
+export type {
+  AllRules,
+  CodeRules,
+  Move,
+  Root,
+  Scope,
+  ScriptStep,
+  Search,
+  SearchPartition,
+  SearchResult,
+  Violation,
+  World,
+};
 export {
+  ABANDONING,
+  ALL_NEW_RULES,
   ALPHA,
+  abandonedHolder,
+  FORKED,
+  INBOUND_OFF,
+  LAUNCHED,
+  recordRuleSearches,
+  WRITERS,
   ans,
   answers,
   BASE,
@@ -3540,7 +4555,9 @@ export {
   healthyMove,
   meet,
   minus,
+  mergedStateCount,
   model,
+  NEW_CODE_RULES,
   PLAN150_RULES,
   passAt,
   peakMemory,

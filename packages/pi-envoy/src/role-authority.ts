@@ -13,6 +13,9 @@ export type Phase = "open" | "withheld" | "displaced" | "closed";
 /** The newest role record of a transcript: a role, an explicit `null` (no role), or no record. */
 export type RecordedRole = string | null | undefined;
 
+/** The process that wrote a role record, by its `client_instance_id`: this one (or none named), or another. */
+export type Writer = "own" | "other";
+
 /** The process's configuration: configured topics per canonical role, role spellings, short registry forms, and the session each forked session continues. */
 export interface RoleConfig {
   readonly sessions: readonly string[];
@@ -20,6 +23,24 @@ export interface RoleConfig {
   readonly canonical: Readonly<Record<string, string>>;
   readonly shortForms: Readonly<Record<string, string>>;
   readonly lineage: Readonly<Record<string, string>>;
+  /** The canonical identity of any role spelling, for a process whose configuration cannot list them all. */
+  readonly canonicalOf?: (role: string) => string;
+  /** The subject any registry form names, for a process whose configuration cannot list them all. */
+  readonly subjectOf?: (form: string) => string;
+  /** The sessions a session continues, nearest first, for a process that learns them as sessions switch. */
+  readonly continues?: (session: string) => Subjects;
+  /** The pod's launch role (`ENVOY_SESSION_ROLE`) and the session it belongs to (`ENVOY_SESSION_ROLE_SESSION`), when set. */
+  readonly launch?: { readonly role: string; readonly session: string | undefined };
+  /** Whether inbound messages are on; with them off, a settlement decides with no claim. Absent means on. */
+  readonly inbound?: boolean;
+  /** Whether a settlement whose session wants no role by record, hold or launch reads the role its lineage's listener rows name, and a recovery takes it from its own row. Absent means no; the code does. */
+  readonly readsRowRole?: boolean;
+  /** Whether a settlement with no hold of the wanted role reads the role's holder and supersedes a holder in the session's lineage. Absent means no; the code does. */
+  readonly readsLineageHolder?: boolean;
+  /** Whether role records name the process that wrote them, so that after a restart every record is another process's. Absent means no; the code's do. */
+  readonly recordsCarryWriter?: boolean;
+  /** Whether a soft claim refused by a session this process gave up reads the role again for that holder's `last_seen`. Absent means no; the code does. */
+  readonly rereadsAbandonedHolder?: boolean;
 }
 
 /** The process's one hold slot. */
@@ -28,6 +49,7 @@ export interface Hold {
   readonly session: string;
   readonly authority: Authority;
   readonly phase: Phase;
+  readonly automatic: boolean;
 }
 
 /** The one installed role projection of the process. */
@@ -65,12 +87,16 @@ export interface Exclusion {
 /** The state the process keeps for one session. */
 export interface SessionRecord {
   readonly transcript: RecordedRole;
+  /** Which process wrote the newest role record: this one, or one that names none (`own`), or another (`other`). */
+  readonly writer: Writer;
+  /** Whether the newest role record names this session with the launch role as its `launch_role`: a move made under the launch. */
+  readonly underLaunch: boolean;
+  /** Whether the session's transcript has no entries at all. */
+  readonly blank: boolean;
   readonly debt: Subjects;
   readonly proof: Proof | undefined;
   readonly masks: Readonly<Record<string, Subjects>>;
   readonly contradicted: Subjects;
-  readonly independent: Subjects;
-  readonly pending: Subjects;
   readonly refusedRole: string | undefined;
   /** What a registration of this session may have landed with, after its pass was abandoned or its answer was lost, until the listener accepts a later registration of the session. */
   readonly landed: Subjects;
@@ -80,10 +106,6 @@ export interface SessionRecord {
   readonly unfenced: boolean;
   /** Whether no recovery read of this session's row has been accepted after its fence since this process started after a restart: until one is, the stale-row wait is undecided. */
   readonly rowUnread: boolean;
-  /** The ledger's `unfollowed` list: the subjects a tool or replayed removal dropped from the follows, and a child's subjects the session does not follow, until an answered removal of them clears them or a recovery read shows them in neither form. It survives a restart (`delivery-ledger.ts:214-219`, `releasedOnResume`). */
-  readonly unfollowed: Subjects;
-  /** The ledger as last written, while a write that did not land (a stop, or a failed write) leaves it behind `independent` and `unfollowed`: a restart starts from it, and the next write that lands carries the whole record (`delivery-ledger.ts:188-212`). */
-  readonly saved: { readonly independent: Subjects; readonly unfollowed: Subjects } | undefined;
 }
 
 /** Which process of the holder session a claim names, when it is not this process: one whose claim has lapsed, or one that still renews it. */
@@ -93,7 +115,11 @@ export type HoldingProcess = "lapsed" | "renewed";
 export interface Obligations {
   readonly pending: Subjects;
   readonly abandoned: Subjects;
+  readonly superseded: Subjects;
   readonly named: Readonly<Record<string, HoldingProcess>>;
+  readonly roles?: Readonly<Record<string, string>>;
+  /** The abandoned instances whose holder's `last_seen` a refused claim's re-read recorded. */
+  readonly seen: Subjects;
 }
 
 /** A role claim in flight. */
@@ -141,13 +167,49 @@ export type PassStep =
       readonly surviving: Subjects;
       readonly request: Subjects;
     }
+  | { readonly at: "recovered"; readonly reads: RecoveryReads }
   | { readonly at: "lane" }
   | { readonly at: "register" }
   | { readonly at: "moves"; readonly registered: boolean }
+  | {
+      readonly at: "settleRelease";
+      readonly instance: string;
+      readonly seen: Subjects;
+      readonly registered: boolean;
+      readonly desired: string | undefined;
+      readonly unknown: boolean;
+    }
+  | {
+      /** The settlement reads the listener rows of its lineage, nearest first, for the role one names. */
+      readonly at: "rowRole";
+      readonly registered: boolean;
+      readonly lineage: Subjects;
+      readonly failed: boolean;
+    }
+  | {
+      /** The settlement reads the wanted role's holder, to supersede a holder in its lineage. */
+      readonly at: "lineageHolder";
+      readonly desired: string;
+    }
+  | {
+      /** A soft claim refused by a session this process gave up reads the role again for that holder's `last_seen`. */
+      readonly at: "reapRead";
+      readonly claim: Claim;
+      readonly desired: string;
+      readonly holder: string;
+      readonly instance: string;
+      readonly decided: boolean;
+    }
   | { readonly at: "again" }
   | { readonly at: "reassertRead"; readonly role: string }
-  | { readonly at: "reassertClaim"; readonly role: string }
-  | { readonly at: "claim"; readonly claim: Claim; readonly desired: string }
+  | { readonly at: "reassertClaim"; readonly role: string; readonly claim: Claim }
+  | {
+      readonly at: "claim";
+      readonly claim: Claim;
+      readonly desired: string;
+      /** The session the claim names as superseded. */
+      readonly supersedes?: string;
+    }
   | { readonly at: "rowRead"; readonly decision: Decision | undefined }
   | { readonly at: "roles" }
   | { readonly at: "fence" }
@@ -175,6 +237,8 @@ export interface Pass {
   readonly opening: boolean;
   readonly refreshing: boolean;
   readonly sawScope: number | undefined;
+  /** The role the pass's last row read named (`null` for none), when the wanted role fell to it. */
+  readonly rowRole?: string | null;
   readonly step: PassStep;
 }
 
@@ -197,8 +261,9 @@ export interface Registration {
   readonly scope: number | undefined;
   /** The topics a subscribe tool's registration holds its topic turns for (`inTopicTurns`, `envoy.ts:7912`). */
   readonly requested?: Subjects;
-  /** The subjects the listener refused in this registration's earlier sends; a resend carries the capture set less them. */
+  /** Subjects refused in earlier sends and not admitted or acquired again afterward. */
   readonly refused?: Subjects;
+  readonly refusedAt?: Readonly<Record<string, number>>;
 }
 
 /** A listener removal the module asks for outside a pass. */
@@ -228,7 +293,12 @@ export interface RoleAuthorityState {
   readonly stopped: boolean;
   readonly hold: Hold | undefined;
   readonly projection: Projection | undefined;
+  /** The code's follow set of the local session, as the step starts plus the follows and unfollows the step asks for; an input, never decided here for a subject no role names. */
   readonly followed: Subjects;
+  /** Each session's independent rights (recorded, accepted and pending in the visit) as the code reports them when the step starts; an input. */
+  readonly rights: Readonly<Record<string, Subjects>>;
+  /** Per session, the subjects subscribes credited to it while a move no session event announced kept the host off the local session; the local follow set holds them until a pass on the local session or a session change undoes the window. */
+  readonly hostCredits: Readonly<Record<string, Subjects>>;
   readonly witness: Witness | undefined;
   readonly exclusion: Exclusion | undefined;
   readonly shortRegistry: { readonly session: string; readonly forms: Subjects } | undefined;
@@ -238,8 +308,15 @@ export interface RoleAuthorityState {
   readonly registrationOwed: boolean;
   /** Whether the holders of the configured roles still have to be read since the process restarted: until every read is known and no unwanted role of the host session is held by a process that still renews it. */
   readonly rolesReadOwed: boolean;
+  /** Whether this process followed another one (a restart), so each session it hosts reads the holders of the configured roles once. */
+  readonly restarted: boolean;
+  /** The sessions whose role holders this process read, all known, since its restart. */
+  readonly rolesRead: Subjects;
   readonly serial: number;
   readonly roleDecisions: number;
+  readonly admitted: Readonly<Record<string, number>>;
+  /** The session whose role the last settlement settled (`markRoleSettled`); a settlement of another session reads its lineage's rows for a row role. */
+  readonly settled: string;
   readonly sessions: Readonly<Record<string, SessionRecord>>;
   readonly pass: Pass | undefined;
   readonly move: Move | undefined;
@@ -249,8 +326,11 @@ export interface RoleAuthorityState {
   readonly lateClaims: readonly Claim[];
   /** The registration an abandoned pass left in flight: no task reads its answer. */
   readonly orphaned: Registration | undefined;
+  readonly predecessor?: { readonly session: string; readonly role: string; readonly previous: string };
   /** Whether the stop's release waits for the claims in flight at its start. */
   readonly stopping: boolean;
+  /** The listener removals this process asked for, queued or in flight, until each is answered or its send drops it. */
+  readonly removals: readonly Removal[];
 }
 
 /**
@@ -278,6 +358,14 @@ export interface Surroundings {
   readonly registered: Subjects;
   /** The hand-back instances whose release is in flight. */
   readonly releasing: Subjects;
+  /** The local session's follow set, less the agent, plugin-notice and private-stream subjects the code keeps itself. */
+  readonly followed: Subjects;
+  /** Each session's independent rights: recorded, accepted and pending in the visit. */
+  readonly rights: Readonly<Record<string, Subjects>>;
+  /** Plugin notice subjects protected for their addressed session until its role ends. */
+  readonly notices?: Readonly<Record<string, Subjects>>;
+  /** The sessions the code keeps a session record for; an opening pass of a session with a blank transcript and no record reads no row. */
+  readonly recorded?: Subjects;
 }
 
 /** A holder read: unknown (503), or a known holder, `null` when the listener names none (404); `process` is set when the claim names another process of the holder session. */
@@ -294,6 +382,7 @@ export type ClaimAnswer =
 /** A registration answer: accepted, a project 403 naming subjects, unanswered after a send, or not sent. */
 export type RegistrationAnswer =
   | { readonly kind: "accepted" }
+  | { readonly kind: "superseded" }
   | { readonly kind: "refused"; readonly subjects: Subjects }
   | { readonly kind: "unanswered" }
   | { readonly kind: "notSent" };
@@ -305,35 +394,110 @@ export type Actor = "pass" | "move" | "abandoned";
 export type RoleAuthorityEvent =
   | { readonly kind: "switch"; readonly to: string }
   | { readonly kind: "moveTo"; readonly to: string }
-  | { readonly kind: "transcript"; readonly session: string; readonly role: RecordedRole }
-  | { readonly kind: "pass"; readonly heartbeat: boolean }
+  | {
+      readonly kind: "transcript";
+      readonly session: string;
+      readonly role: RecordedRole;
+      /** The newest record's writer; absent means this process. */
+      readonly writer?: Writer;
+      /** Whether the newest record is a move made under the launch; absent means no. */
+      readonly underLaunch?: boolean;
+      /** Whether the transcript has no entries at all; absent means it has some. */
+      readonly blank?: boolean;
+    }
+  | { readonly kind: "pass"; readonly heartbeat: boolean; readonly inboundFailed?: boolean }
+  | { readonly kind: "recoveryStart"; readonly session: string; readonly refreshing: boolean }
+  | {
+      readonly kind: "taskEnd";
+      readonly actor: "pass" | "move";
+      readonly session: string;
+    }
+  | {
+      readonly kind: "registrationCapture";
+      readonly by: Registration["by"];
+      readonly session: string;
+      readonly requested?: Subjects;
+    }
+  | { readonly kind: "captureCheck"; readonly session: string }
+  | { readonly kind: "checkUnwantedRole"; readonly session: string }
+  | { readonly kind: "roleOpening"; readonly role: string; readonly session: string; readonly authority: OpeningAuthority }
+  | { readonly kind: "roleOpeningClosed"; readonly session: string }
+  | { readonly kind: "roleOpeningEnded"; readonly role: string; readonly session: string }
+  | { readonly kind: "roleSubjectsRefused"; readonly role: string; readonly session: string; readonly subjects: Subjects }
+  | { readonly kind: "registrationCarried"; readonly subjects: Subjects }
+  | { readonly kind: "holdRecorded"; readonly role: string; readonly session: string }
+  | { readonly kind: "settleObligations"; readonly role: string | undefined; readonly instances?: Subjects }
+  | { readonly kind: "releaseHold"; readonly role: string; readonly session: string }
+  | { readonly kind: "acquiredSubjects"; readonly session: string; readonly subjects: Subjects }
+  | { readonly kind: "childEnd"; readonly subjects: Subjects }
+  | { readonly kind: "recoveryUnavailable"; readonly session: string }
+  | { readonly kind: "arrival"; readonly session: string }
+  | { readonly kind: "handBackRecorded"; readonly role: string; readonly session: string }
+  | { readonly kind: "refusalCleared"; readonly session: string }
+  | { readonly kind: "holdContradicted"; readonly session: string; readonly role: string }
+  | { readonly kind: "roleSettled"; readonly session: string }
+  | { readonly kind: "registrationStarted"; readonly session: string; readonly subjects: Subjects }
+  | { readonly kind: "openingsEnded"; readonly session: string; readonly keepRole?: string }
+  | { readonly kind: "claimMoved"; readonly claim: Claim }
+  | { readonly kind: "noticeEnded"; readonly session: string; readonly subjects: Subjects }
+  | { readonly kind: "independentChanged"; readonly session: string }
+  | {
+      readonly kind: "abandonedHolderRead";
+      readonly claim: Claim;
+      readonly holder: string;
+      readonly instance: string;
+      readonly current: boolean;
+      readonly answer: HolderAnswer;
+      readonly lastSeen: "same" | "changed" | undefined;
+    }
+  | { readonly kind: "reassert"; readonly session: string; readonly role: string }
   | { readonly kind: "reconnect" }
-  | { readonly kind: "roleSet"; readonly role: string }
-  | { readonly kind: "subscribe"; readonly topic: string }
+  | {
+      readonly kind: "roleSet";
+      readonly role: string;
+      readonly soft?: boolean;
+      /** The session the claim names as superseded, which the Legion plugin's claim passes; absent for `envoy_role_set`. */
+      readonly replaces?: string;
+    }
+  | {
+      readonly kind: "subscribe";
+      readonly topic: string;
+      /** The session the code credits the subscription to, whose live exclusion the acquisition narrows. */
+      readonly session: string;
+    }
   | {
       readonly kind: "unsubscribe";
-      readonly topic: string;
-      /** The ledger write that drops the topic from the follows and lists it as unfollowed does not land (a stop, or a failed write). */
-      readonly unsaved?: boolean;
+      /** The subjects the code unfollowed: the call's topics less those `unsubscribeKeeps` keeps. */
+      readonly subjects: Subjects;
+    }
+  | {
+      /** The code restored and adopted the recovering session's independent follows; `release` names the row subjects its ledger lists as unfollowed that the recovery asks to remove. */
+      readonly kind: "recoveryRestored";
+      readonly release: Subjects;
     }
   | { readonly kind: "removal"; readonly subject: string }
   | { readonly kind: "childStart"; readonly subject: string }
   | { readonly kind: "capture" }
-  | { readonly kind: "rebind" }
+  | { readonly kind: "rebind"; readonly startPass?: boolean }
   | { readonly kind: "deadline"; readonly actor: "pass" | "move" }
   | {
       readonly kind: "interestRead";
       readonly actor: Actor;
       readonly current: boolean;
       readonly row: Subjects | undefined;
+      /** The role whose topic the row holds, or `null` for none; absent means none. Read only when the row is known. */
+      readonly rowRole?: string | null;
     }
   | {
       readonly kind: "holderRead";
       readonly actor: Actor;
       readonly current: boolean;
       readonly answer: HolderAnswer;
+      /** At a refused claim's re-read of an abandoned holder: whether its `last_seen` is the one recorded or has changed; absent means unknown. */
+      readonly lastSeen?: "same" | "changed";
     }
-  | { readonly kind: "claimAnswer"; readonly actor: Actor; readonly answer: ClaimAnswer }
+  | { readonly kind: "claimSend"; readonly claim: Claim }
+  | { readonly kind: "claimAnswer"; readonly actor: Actor; readonly claim?: Claim; readonly answer: ClaimAnswer }
   | { readonly kind: "lateClaimAnswer"; readonly claim: Claim; readonly answer: ClaimAnswer }
   | {
       readonly kind: "rolesRead";
@@ -345,8 +509,6 @@ export type RoleAuthorityEvent =
       readonly kind: "registrationAnswer";
       readonly registration: Registration;
       readonly answer: RegistrationAnswer;
-      /** The ledger write a subscribe tool makes after its accepted registration, which records its topics as followed and takes them off the unfollowed list, does not land (a stop, or a failed write). */
-      readonly unsaved?: boolean;
     }
   | { readonly kind: "resume" }
   | { readonly kind: "removalSend"; readonly removal: Removal }
@@ -354,9 +516,15 @@ export type RoleAuthorityEvent =
       readonly kind: "unregisterAnswer";
       readonly target: Actor | Unregister;
       readonly ok: boolean;
+      readonly superseded?: boolean;
       readonly current: boolean;
     }
-  | { readonly kind: "releaseAnswer"; readonly key: string; readonly ok: boolean }
+  | {
+      readonly kind: "releaseAnswer";
+      readonly key: string;
+      readonly ok: boolean;
+      readonly superseded?: boolean;
+    }
   | { readonly kind: "shutdown" }
   | { readonly kind: "releaseDeadline" }
   | { readonly kind: "restart" };
@@ -389,7 +557,15 @@ export type RoleAuthorityEffect =
       readonly authority: OpeningAuthority;
       readonly subjects: Subjects;
     }
-  | { readonly kind: "restore"; readonly session: string; readonly subjects: Subjects }
+  | {
+      /** A recovery read its row: the code restores the session's independent follows outside `excluded`, asks to release the row subjects its ledger lists as unfollowed outside `opening`, and adopts unknown row keys. */
+      readonly kind: "recovered";
+      readonly session: string;
+      readonly row: Subjects | undefined;
+      readonly keys: Subjects | undefined;
+      readonly opening: Subjects;
+      readonly excluded: Subjects;
+    }
   | { readonly kind: "readInterest"; readonly session: string }
   | { readonly kind: "readHolder"; readonly role: string }
   | { readonly kind: "readRoles"; readonly session: string; readonly roles: Subjects }
@@ -405,7 +581,7 @@ export type RoleAuthorityEffect =
   | ({ readonly kind: "unregister" } & Unregister)
   | { readonly kind: "remove"; readonly removal: Removal }
   | { readonly kind: "deregister"; readonly session: string }
-  | { readonly kind: "release"; readonly key: string; readonly names?: HoldingProcess }
+  | { readonly kind: "release"; readonly key: string; readonly names?: HoldingProcess; readonly role?: string; readonly warningRole?: string }
   | { readonly kind: "adopt"; readonly key: string }
   | {
       readonly kind: "ended";
@@ -417,15 +593,10 @@ export type RoleAuthorityEffect =
       readonly kind: "handBackAll";
       readonly keys: Subjects;
       readonly named: Readonly<Record<string, HoldingProcess>>;
+      readonly roles?: Readonly<Record<string, string>>;
     }
-  | { readonly kind: "decided"; readonly session: string; readonly role: string | undefined }
-  | {
-      readonly kind: "answered";
-      readonly tool: "subscribe" | "unsubscribe";
-      readonly session: string;
-      readonly subjects: Subjects;
-      readonly done: boolean;
-    };
+  | { readonly kind: "recordRole"; readonly session: string; readonly role: string }
+  | { readonly kind: "decided"; readonly session: string; readonly role: string | undefined };
 
 /** The guards of the lifecycle, each named for the rule it switches; all are on in `NEW_RULES`. */
 export interface Rules {
@@ -489,6 +660,14 @@ export interface Rules {
   readonly rowReadChecksCurrent: boolean;
   /** A claim answer drops its pre-await decision when a newer role decision for the session replaced it. */
   readonly claimDropsReplacedDecision: boolean;
+  /** A settlement waits behind an explicit role move before it decides, claims or reasserts a role, and decides again once the move ends; a queued automatic claim is checked again at its send. */
+  readonly settlementWaitsForMoves: boolean;
+  /** An automatic hold that would replace its session's projection first closes that projection and queues the removal of its subjects outside the hold's target, and opens only once those removals are answered; an explicit grant opens as before. */
+  readonly automaticOpeningPreparesCleanup: boolean;
+  /** A soft claim refused naming another holder ends only a hold of the refused role. */
+  readonly claimRefusalKeepsUnrelatedHold: boolean;
+  /** A grant that lands over a hold of another role, other than the hold its claim moved off, ends that hold with its hand-back obligation. */
+  readonly claimKeepsDisplacedHold: boolean;
   /** After a restart the first pass reads the holder of every configured role; a role the read names held by the host session, under this process or one whose claim lapsed, which the session neither wants nor knows a hold or obligation of, is owed a hand-back that names the process the read named. */
   readonly restartReadsHeldRoles: boolean;
   /** That hand-back never names another process of the session whose claim is still renewed; the read is made again at the next pass. */
@@ -537,18 +716,12 @@ export interface Rules {
   readonly recoveryAppliesExclusion: boolean;
   /** A project 403 sets the session's replay mask for each opening, proof or hold that carried a refused subject. */
   readonly refusalMasksOpening: boolean;
-  /** A refusal drops the refused subjects from the pending rights and the follow set only; it cancels no recorded right (Plan v204). */
-  readonly refusalKeepsRecordedRights: boolean;
   /** Only a registration decision retires an applied exclusion. */
   readonly exclusionRetiresOnlyOnDecision: boolean;
   /** An end, transfer or refusal retires the session's proof and mask for the role. */
   readonly roleEndRetiresEvidence: boolean;
   /** A process restart keeps each session's proof, masks and contradiction marks. */
   readonly restartKeepsEvidence: boolean;
-  /** The subscribe tool answers that it subscribed only once the ledger write that records the topic as followed and takes it off the unfollowed list has landed; otherwise it answers that it did not save the subscription (Plan v245). */
-  readonly subscribeAnswersSaved: boolean;
-  /** The unsubscribe tool answers that it unsubscribed only once the ledger write that drops the topic from the follows and lists it as unfollowed has landed; otherwise it answers that it did not save the unsubscribe (Plan v245). */
-  readonly unsubscribeAnswersSaved: boolean;
   /** An unconfirmed opening of one role leaves another role's proof and mask in place. */
   readonly unconfirmedOpeningKeepsOtherProof: boolean;
   /** A known role decision retires the session's other roles' evidence. */
@@ -569,8 +742,6 @@ export interface Rules {
   readonly staleCaptureRefusesSend: boolean;
   /** A registration that was not sent still ends the pass's wait for it. */
   readonly unsentRegistrationEndsWait: boolean;
-  /** `envoy_subscribe` gives the pending follow, the exclusion acquisition and the credit to the session whose follow set takes the subject. */
-  readonly subscribeCreditsFollowingSession: boolean;
   /** An answer adds proof only from its current contribution. */
   readonly proofFromContribution: boolean;
   /** A continuing hold needs an authorized predecessor. */
@@ -591,16 +762,32 @@ export interface Rules {
   readonly moveLandsBeforeClosing: boolean;
   /** A project 403 that drops a subject keeps the listener-row check owed. */
   readonly refusalOwesRowCheck: boolean;
-  /** A project 403's retry carries the current capture set less every topic refused so far, not the previous send's topics met with it (`relay-registration.ts:109-110`, Plan v230). */
+  /** A project refusal's retry carries current follows except subject versions refused earlier in that call. */
   readonly refusalRetryCarriesCurrent: boolean;
   /** A recovery opening's cleanup before its commit also takes the role subjects of another role its read found in the row, outside the opening's subjects, with no right and no child (Plan v239). */
   readonly openingCleansStaleRow: boolean;
-  /** A recovery removes the row subjects the ledger lists as unfollowed that the session neither follows nor has a right to and no child holds (`releasedOnResume`, `envoy.ts:6087-6137`). */
-  readonly recoveryReleasesUnfollowed: boolean;
-  /** An answered removal clears the ledger's unfollowed mark of its subjects only when it was sent with the session's short-key map (Plan v239). */
-  readonly unmappedRemovalKeepsUnfollowed: boolean;
-  /** A recovery follows as the session's own every canonical row key that names no role, that the ledger neither remembers nor lists as unfollowed and that no child holds (`envoy.ts:5933-5953`, `6146-6156`). */
-  readonly recoveryAdoptsUnknownRow: boolean;
+  /** The launch role is wanted by no session but the launch session (`sessionRoleRefusal`, Plan v261). */
+  readonly launchRefusesOthers: boolean;
+  /** The launch session's settlement claims the launch role hard, with no reassert and no supersede (Plan v261). */
+  readonly launchClaimsHard: boolean;
+  /** The launch session's record of another role, unless it is a move made under the launch, gives way to the launch role (`launchRoleOver`, Plan v261). */
+  readonly launchOverridesRecord: boolean;
+  /** A role record another process wrote counts only while this process holds no role (`mayActOnRoleRecord`, Plan v261). */
+  readonly foreignRecordWaitsForNoHold: boolean;
+  /** A settlement names a holder in its session's lineage that it read as the claim's superseded session (Plan v261). */
+  readonly supersedesLineageHolder: boolean;
+  /** With inbound messages off, a settlement decides with no claim (Plan v261). */
+  readonly inboundOffClaimsNothing: boolean;
+  /** An explicit role set sends no claim when the session takes no inbound messages. */
+  readonly roleSetRequiresInbound: boolean;
+  /** A refused claim's re-read that finds the abandoned holder's recorded `last_seen` changed drops the abandoned record and records the refusal (Plan v261). */
+  readonly changedLastSeenRefuses: boolean;
+  /** A refused claim's re-read records nothing once its task was abandoned or its session moved (Plan v261). */
+  readonly rereadRecordsWhileActing: boolean;
+  /** A recovery opening's stale-row cleanup leaves to a removal this process already asked for, still queued or in flight, the subjects it removes, so it owes no debt for them. */
+  readonly staleCleanupSparesRemoving: boolean;
+  /** A settlement's row read leaves to a removal this process already asked for, still queued or in flight, the subjects it would remove, so it owes no debt for them and sends no second removal. */
+  readonly settlementSparesRemoving: boolean;
 }
 
 /** The new rules: every guard on. */
@@ -635,6 +822,10 @@ export const NEW_RULES: Rules = {
   decidedRowReadChecksCurrent: true,
   rowReadChecksCurrent: true,
   claimDropsReplacedDecision: true,
+  settlementWaitsForMoves: true,
+  automaticOpeningPreparesCleanup: true,
+  claimRefusalKeepsUnrelatedHold: true,
+  claimKeepsDisplacedHold: true,
   restartReadsHeldRoles: true,
   handBackSparesRenewedProcess: true,
   taskActsOnlyWhileLive: true,
@@ -659,12 +850,9 @@ export const NEW_RULES: Rules = {
   exclusionRetiresOnlyApplied: true,
   recoveryAppliesExclusion: true,
   refusalMasksOpening: true,
-  refusalKeepsRecordedRights: true,
   exclusionRetiresOnlyOnDecision: true,
   roleEndRetiresEvidence: true,
   restartKeepsEvidence: true,
-  subscribeAnswersSaved: true,
-  unsubscribeAnswersSaved: true,
   unconfirmedOpeningKeepsOtherProof: true,
   decisionRetiresOtherRoles: true,
   grantClearsOwnMask: true,
@@ -675,7 +863,6 @@ export const NEW_RULES: Rules = {
   selfConflictAnswersClaim: true,
   staleCaptureRefusesSend: true,
   unsentRegistrationEndsWait: true,
-  subscribeCreditsFollowingSession: true,
   proofFromContribution: true,
   continuationNeedsAuthority: true,
   canonicalRoles: true,
@@ -688,9 +875,66 @@ export const NEW_RULES: Rules = {
   refusalOwesRowCheck: true,
   refusalRetryCarriesCurrent: true,
   openingCleansStaleRow: true,
-  recoveryReleasesUnfollowed: true,
-  unmappedRemovalKeepsUnfollowed: true,
-  recoveryAdoptsUnknownRow: true,
+  launchRefusesOthers: true,
+  launchClaimsHard: true,
+  launchOverridesRecord: true,
+  foreignRecordWaitsForNoHold: true,
+  supersedesLineageHolder: true,
+  inboundOffClaimsNothing: true,
+  roleSetRequiresInbound: true,
+  changedLastSeenRefuses: true,
+  rereadRecordsWhileActing: true,
+  staleCleanupSparesRemoving: true,
+  settlementSparesRemoving: true,
+};
+
+/** Today's rules: the guards the code before the wiring lacks turned off, so the model plays that code. */
+export const TODAY_RULES: Rules = {
+  ...NEW_RULES,
+  arrivalFollowsAdmitted: false,
+  captureAdmittedOnly: false,
+  captureKeepsRowSubjects: false,
+  carryAdmittedOnly: false,
+  carryExcludesArrivingMask: false,
+  claimDropsReplacedDecision: false,
+  settlementWaitsForMoves: false,
+  automaticOpeningPreparesCleanup: false,
+  claimRefusalKeepsUnrelatedHold: false,
+  claimKeepsDisplacedHold: false,
+  claimWaitsForRefusedRow: false,
+  claimWaitsForRegistration: false,
+  claimWaitsForStaleRow: false,
+  contradictionClosesCarriedSubjects: false,
+  contradictionClosesHeldSubjects: false,
+  decidedRowReadChecksCurrent: false,
+  everyFailedCleanupRetried: false,
+  failedSettlementCleanupOutlivesTask: false,
+  handBackSparesRenewedProcess: false,
+  heartbeatReadDecides: false,
+  landedCaptureOwesRemoval: false,
+  moveLandsBeforeClosing: false,
+  openingCleansStaleRow: false,
+  openSettledHold: false,
+  reassertReadChecksCurrent: false,
+  recoveryReadsAfterFence: false,
+  refusalOwesRowCheck: false,
+  roleSetRequiresInbound: false,
+  refusalRetryCarriesCurrent: false,
+  removalRequestsExact: false,
+  restartKeepsEvidence: false,
+  restartReadsHeldRoles: false,
+  rowReadChecksCurrent: false,
+  selfConflictAnswersClaim: false,
+  settlementCleanupOwedFromSend: false,
+  settlementExpandsShortForms: false,
+  settlementSparesRemoving: false,
+  stopRecordsClaims: false,
+  toolRemovalRechecksAtSend: false,
+  transferClosesPrevious: false,
+  treeChangeChecksOpening: false,
+  unconfirmedHoldWaitsForWitness: false,
+  unconfirmedOpeningKeepsOtherProof: false,
+  unsubscribeKeepsHeld: false,
 };
 
 const NONE: Subjects = [];
@@ -698,9 +942,13 @@ const NONE: Subjects = [];
 const set = (values: Iterable<string>): Subjects => [...new Set(values)].sort();
 const union = (...sets: Subjects[]): Subjects => set(sets.flat());
 const minus = (from: Subjects, take: Subjects): Subjects =>
-  from.filter((value) => !take.includes(value));
+  from.length === 0 || take.length === 0
+    ? from
+    : from.filter((value) => !take.includes(value));
 const meet = (left: Subjects, right: Subjects): Subjects =>
-  left.filter((value) => right.includes(value));
+  left.length === 0 || right.length === 0
+    ? NONE
+    : left.filter((value) => right.includes(value));
 const within = (inner: Subjects, outer: Subjects): boolean =>
   inner.every((value) => outer.includes(value));
 
@@ -726,7 +974,7 @@ export function expandTopics(topics: Subjects): Subjects {
 
 /** The listener's canonical identity of a role spelling. */
 export function canonicalRole(state: RoleAuthorityState, role: string): string {
-  return state.config.canonical[role] ?? role;
+  return state.config.canonicalOf?.(role) ?? state.config.canonical[role] ?? role;
 }
 
 /** The ledger key of a hold. */
@@ -739,6 +987,17 @@ export function targetOf(state: RoleAuthorityState, role: string): Subjects {
   return expandTopics(state.config.topics[canonicalRole(state, role)] ?? NONE);
 }
 
+/** The subjects an opening may admit, after the addressed replay mask and live exclusion. */
+export function openingSubjects(
+  state: RoleAuthorityState,
+  session: string,
+  role: string,
+  authority: Authority
+): Subjects {
+  const excluded = authority === "unconfirmed" ? liveExclusion(state, session)?.subjects ?? NONE : NONE;
+  return minus(minus(targetOf(state, role), excluded), maskOf(state, session, role));
+}
+
 /** Whether any role configures a subject. */
 export function roleNamed(state: RoleAuthorityState, subject: string): boolean {
   return Object.values(state.config.topics).some((topics) =>
@@ -748,30 +1007,31 @@ export function roleNamed(state: RoleAuthorityState, subject: string): boolean {
 
 /** The subject a registry form names. */
 export function subjectOfForm(state: RoleAuthorityState, form: string): string {
-  return state.config.shortForms[form] ?? form;
+  return state.config.subjectOf?.(form) ?? state.config.shortForms[form] ?? form;
 }
 
 /** A session's record. */
 export function sessionOf(state: RoleAuthorityState, session: string): SessionRecord {
-  return state.sessions[session] ?? EMPTY_SESSION;
+  return state.sessions[session] ?? (state.restarted ? RESTARTED_SESSION : EMPTY_SESSION);
 }
 
 const EMPTY_SESSION: SessionRecord = {
   transcript: undefined,
+  writer: "own",
+  underLaunch: false,
+  blank: false,
   debt: NONE,
   proof: undefined,
   masks: {},
   contradicted: NONE,
-  independent: NONE,
-  pending: NONE,
   refusedRole: undefined,
   landed: NONE,
   settling: NONE,
   unfenced: false,
   rowUnread: false,
-  unfollowed: NONE,
-  saved: undefined,
 };
+
+const RESTARTED_SESSION: SessionRecord = { ...EMPTY_SESSION, unfenced: true, rowUnread: true };
 
 const sameRole = (state: RoleAuthorityState, left: string, right: string): boolean =>
   canonicalRole(state, left) === canonicalRole(state, right);
@@ -850,6 +1110,8 @@ export function admittedSubjects(state: RoleAuthorityState, session: string): Su
 
 /** A session and the sessions it continues, nearest first. */
 export function lineageOf(state: RoleAuthorityState, session: string): Subjects {
+  const continues = state.config.continues;
+  if (continues !== undefined) return [session, ...continues(session).filter((at) => at !== session)];
   const lineage = [session];
   for (
     let at = state.config.lineage[session];
@@ -860,29 +1122,144 @@ export function lineageOf(state: RoleAuthorityState, session: string): Subjects 
   return lineage;
 }
 
+type RecordRules = Pick<
+  Rules,
+  "launchRefusesOthers" | "launchOverridesRecord" | "foreignRecordWaitsForNoHold"
+>;
+
+/** Whether the launch role refuses a role to a session: the role is the launch role and the session is not the launch session (`sessionRoleRefusal`). */
+export function launchRefuses(
+  state: RoleAuthorityState,
+  session: string,
+  role: string,
+  rules: RecordRules = NEW_RULES
+): boolean {
+  const launch = state.config.launch;
+  return (
+    rules.launchRefusesOthers &&
+    launch !== undefined &&
+    sameRole(state, role, launch.role) &&
+    session !== launch.session
+  );
+}
+
+/** The role that stands over the launch session's newest record (`launchRoleOver`): the launch role, in the held spelling when held, unless the record names the launch role or is a move made under the launch. */
+export function launchOver(
+  state: RoleAuthorityState,
+  session: string,
+  rules: RecordRules = NEW_RULES
+): string | undefined {
+  const launch = state.config.launch;
+  const record = sessionOf(state, session);
+  if (
+    !rules.launchOverridesRecord ||
+    launch === undefined ||
+    session !== launch.session ||
+    record.transcript === undefined ||
+    (record.transcript !== null && sameRole(state, record.transcript, launch.role)) ||
+    record.underLaunch
+  )
+    return undefined;
+  const hold = state.hold;
+  return hold !== undefined && sameRole(state, hold.role, launch.role) ? hold.role : launch.role;
+}
+
+/** The newest role record of a session as this process acts on it: none when another process wrote it while this process holds a role, and `launchOver` in its place where that stands. */
+export function recordedRole(
+  state: RoleAuthorityState,
+  session: string,
+  rules: RecordRules = NEW_RULES
+): RecordedRole {
+  const record = sessionOf(state, session);
+  if (record.transcript === undefined) return undefined;
+  if (rules.foreignRecordWaitsForNoHold && record.writer === "other" && state.hold !== undefined)
+    return undefined;
+  return launchOver(state, session, rules) ?? record.transcript;
+}
+
 /** Whether a transcript's role continues the hold for a session; a session with no role record continues a hold anywhere in its lineage. */
-export function holdContinues(state: RoleAuthorityState, session: string): boolean {
+export function holdContinues(
+  state: RoleAuthorityState,
+  session: string,
+  rules: RecordRules = NEW_RULES
+): boolean {
   const hold = state.hold;
   if (hold === undefined) return false;
-  const recorded = sessionOf(state, session).transcript;
+  const recorded = recordedRole(state, session, rules);
   return recorded === undefined
     ? lineageOf(state, session).includes(hold.session)
     : recorded !== null && sameRole(state, recorded, hold.role);
 }
 
-/** The role a session's transcript and hold ask for; a session with no role record wants the role held anywhere in its lineage. */
-export function desiredRole(state: RoleAuthorityState, session: string): string | undefined {
-  const record = sessionOf(state, session);
-  const want = (role: string): string | undefined =>
-    record.refusedRole !== undefined && sameRole(state, record.refusedRole, role)
-      ? undefined
-      : role;
-  if (record.transcript === null) return undefined;
-  if (record.transcript !== undefined) return want(record.transcript);
+/** Whether a known holder read for a session names the hold the session carries: another session's open hold of the role with topic authority, named with no other process, that the session continues and the launch does not refuse it. */
+export function readNamesCarriedHold(
+  state: RoleAuthorityState,
+  session: string,
+  role: string,
+  answer: HolderAnswer,
+  rules: RecordRules = NEW_RULES
+): boolean {
   const hold = state.hold;
-  return hold !== undefined && lineageOf(state, session).includes(hold.session)
-    ? want(hold.role)
-    : undefined;
+  return (
+    answer.known &&
+    answer.process === undefined &&
+    hold !== undefined &&
+    answer.holder === hold.session &&
+    hold.session !== session &&
+    sameRole(state, hold.role, role) &&
+    heldTopicsOpen(state) &&
+    !launchRefuses(state, session, hold.role, rules) &&
+    holdContinues(state, session, rules)
+  );
+}
+
+/** A role a session may want: not one refused to it, nor the launch role outside the launch session. */
+export function wantable(
+  state: RoleAuthorityState,
+  session: string,
+  role: string,
+  rules: RecordRules = NEW_RULES
+): string | undefined {
+  const refused = sessionOf(state, session).refusedRole;
+  return (refused !== undefined && sameRole(state, refused, role)) ||
+    launchRefuses(state, session, role, rules)
+    ? undefined
+    : role;
+}
+
+/** Whether a session's wanted role falls to the role a listener row names: no record it acts on, no hold in its lineage, and it is not the launch session. */
+export function wantsRowRole(
+  state: RoleAuthorityState,
+  session: string,
+  rules: RecordRules = NEW_RULES
+): boolean {
+  if (recordedRole(state, session, rules) !== undefined) return false;
+  const hold = state.hold;
+  if (hold !== undefined && lineageOf(state, session).includes(hold.session)) return false;
+  return state.config.launch === undefined || session !== state.config.launch.session;
+}
+
+/** The role a session wants, in order: the record it acts on (the launch role standing over it unfiltered), the hold in its lineage where a record exists, the launch role in the launch session, the hold in its lineage, and the role a listener row names (`row`, when read). */
+export function desiredRole(
+  state: RoleAuthorityState,
+  session: string,
+  rules: RecordRules = NEW_RULES,
+  row?: string | null
+): string | undefined {
+  const want = (role: string): string | undefined => wantable(state, session, role, rules);
+  const recorded = recordedRole(state, session, rules);
+  if (recorded === null) return undefined;
+  if (recorded !== undefined)
+    return launchOver(state, session, rules) === recorded ? recorded : want(recorded);
+  const hold = state.hold;
+  const heldHere =
+    hold !== undefined && lineageOf(state, session).includes(hold.session) ? hold.role : undefined;
+  if (heldHere !== undefined && sessionOf(state, session).transcript !== undefined)
+    return want(heldHere);
+  const launch = state.config.launch;
+  if (launch !== undefined && session === launch.session) return launch.role;
+  if (heldHere !== undefined) return want(heldHere);
+  return row === undefined || row === null ? undefined : want(row);
 }
 
 /** The live exclusion of a session in the current visit. */
@@ -897,7 +1274,7 @@ export function liveExclusion(state: RoleAuthorityState, session: string): Exclu
 export function witnessValid(state: RoleAuthorityState, session: string): boolean {
   const { projection, witness } = state;
   if (projection === undefined || witness === undefined) return false;
-  const recorded = sessionOf(state, session).transcript;
+  const recorded = recordedRole(state, session);
   const recordedMatches =
     typeof recorded === "string" && typeof witness.recordedRole === "string"
       ? sameRole(state, recorded, witness.recordedRole)
@@ -920,6 +1297,15 @@ export function projectionCurrent(state: RoleAuthorityState, session: string): b
   return witnessValid(state, session);
 }
 
+/** Whether an addressed projection remains admitted during a host move before local state is rebound. */
+export function movedProjectionCurrent(state: RoleAuthorityState, session: string): boolean {
+  const projection = state.projection;
+  return projection?.session === session &&
+    ((heldTopicsOpen(state) && holdContinues(state, session)) ||
+      (witnessValid(state, session) &&
+        !sessionOf(state, session).contradicted.includes(canonicalRole(state, projection.role))));
+}
+
 /** The subjects of a session's current projection, unless a read contradicted its role. */
 export function admittedProjection(state: RoleAuthorityState, session: string): Subjects {
   const projection = state.projection;
@@ -929,10 +1315,23 @@ export function admittedProjection(state: RoleAuthorityState, session: string): 
     : projection.subjects;
 }
 
-/** A session's independent rights: recorded, accepted and pending in the current visit. */
+/** A session's independent rights, as the code last reported them: recorded, accepted and pending in the current visit. */
 export function independentRights(state: RoleAuthorityState, session: string): Subjects {
-  const record = sessionOf(state, session);
-  return union(record.independent, record.pending);
+  return state.rights[session] ?? NONE;
+}
+
+/** What the local session's follow set holds for other sessions from a silent-move window: those sessions' rights to the subjects their subscribes were credited in the window, until a pass on the local session or a session change undoes it; their older rights are not counted. */
+export function windowCredits(state: RoleAuthorityState, session: string): Subjects {
+  if (session !== state.local) return NONE;
+  const credited = Object.entries(state.hostCredits).flatMap(([other, subjects]) =>
+    other === session ? [] : meet(state.rights[other] ?? NONE, subjects)
+  );
+  return credited.length === 0 ? NONE : set(credited);
+}
+
+/** The independent rights that back a session's follow set: its own, and for the local session the window credits. */
+export function followRights(state: RoleAuthorityState, session: string): Subjects {
+  return union(independentRights(state, session), windowCredits(state, session));
 }
 
 /** The rights cleanup protection counts for a session. */
@@ -942,7 +1341,7 @@ export function liveFollowRights(
   rules: Rules = NEW_RULES
 ): Subjects {
   return union(
-    rules.cleanupProtectsIndependent ? independentRights(state, session) : NONE,
+    rules.cleanupProtectsIndependent ? followRights(state, session) : NONE,
     rules.cleanupProtectsHold ? authoritySubjects(state, session) : NONE
   );
 }
@@ -958,6 +1357,18 @@ export function unsubscribeWaits(
     registering.session === state.local &&
     meet(registering.requested ?? NONE, expandTopic(topic)).length > 0
   );
+}
+
+/** The subjects of an `envoy_unsubscribe` call that the session keeps: those its hold holds, open or withheld, and those its current projection admits. */
+export function unsubscribeKeeps(
+  state: RoleAuthorityState,
+  session: string,
+  subjects: Subjects,
+  rules: Rules = NEW_RULES
+): Subjects {
+  const held = rules.unsubscribeKeepsHeld ? authoritySubjects(state, session) : NONE;
+  const admitted = projectionCurrent(state, session) ? (state.projection?.subjects ?? NONE) : NONE;
+  return subjects.filter((subject) => held.includes(subject) || admitted.includes(subject));
 }
 
 /** The role-derived subjects a session has a live right to: its hold's admitted, open subjects and the subjects of its withheld hold that it still follows (only the admitted, open ones when `admittedOnly`), a witnessed opening valid by value, or the admitted subjects of a hold it continues, minus any contradicted role's. */
@@ -998,7 +1409,20 @@ export function roleRights(
 
 /** Every subject a session's parent has a live right to now. */
 export function liveRights(state: RoleAuthorityState, session: string): Subjects {
-  return union(independentRights(state, session), roleRights(state, session));
+  return union(followRights(state, session), roleRights(state, session));
+}
+
+/** The parent's public subjects a registration may carry, including already registered withheld subjects. */
+export function registrationSubjects(
+  state: RoleAuthorityState,
+  registered: Subjects,
+  rules: Rules = NEW_RULES
+): Subjects {
+  if (!rules.captureAdmittedOnly || !rules.staleCaptureRefusesSend) return state.followed;
+  const admitted = union(followRights(state, state.local), roleRights(state, state.local, true));
+  return state.followed.filter((subject) =>
+    !roleNamed(state, subject) || admitted.includes(subject) ||
+    (rules.captureKeepsRowSubjects && registered.includes(subject)));
 }
 
 /** The initial state: the host on its first session, nothing held. */
@@ -1015,16 +1439,22 @@ export function initialState(config: RoleConfig, host: string): RoleAuthoritySta
     hold: undefined,
     projection: undefined,
     followed: NONE,
+    rights: {},
+    hostCredits: {},
     witness: undefined,
     exclusion: undefined,
     shortRegistry: undefined,
-    obligations: { pending: NONE, abandoned: NONE, named: {} },
+    obligations: { pending: NONE, abandoned: NONE, superseded: NONE, named: {}, seen: NONE },
     interestRowCheck: "",
     roleRowCheck: "",
     registrationOwed: false,
     rolesReadOwed: false,
+    restarted: false,
+    rolesRead: NONE,
     serial: 0,
     roleDecisions: 0,
+    admitted: {},
+    settled: "",
     sessions,
     pass: undefined,
     move: undefined,
@@ -1032,6 +1462,7 @@ export function initialState(config: RoleConfig, host: string): RoleAuthoritySta
     lateClaims: [],
     orphaned: undefined,
     stopping: false,
+    removals: [],
   };
 }
 
@@ -1045,7 +1476,11 @@ export function step(
   if (state.stopped) return { state, effects: [] };
   if (state.stopping && event.kind !== "lateClaimAnswer" && event.kind !== "releaseDeadline")
     return { state, effects: [] };
-  const run = new Transition(state, surroundings, rules);
+  const run = new Transition(
+    { ...state, followed: surroundings.followed, rights: surroundings.rights },
+    surroundings,
+    rules
+  );
   run.apply(event);
   run.finish();
   return { state: run.st, effects: run.effects };
@@ -1069,6 +1504,158 @@ const equal = (left: unknown, right: unknown): boolean => {
     )
   );
 };
+
+type AddressingKind =
+  | "transcript"
+  | "rebind"
+  | "independentChanged"
+  | "removalSend"
+  | "unregisterAnswer"
+  | "registrationAnswer";
+
+/** An event as `addressedSessions` reads it: the kinds whose payload addresses a session, and any other kind by name. */
+export type AddressingEvent =
+  | Extract<RoleAuthorityEvent, { readonly kind: AddressingKind }>
+  | { readonly kind: Exclude<RoleAuthorityEvent["kind"], AddressingKind> };
+
+/** The sessions a step addressed a change to (K1): a read of one of them that began before the step is stale after it. */
+export function addressedSessions(
+  before: RoleAuthorityState,
+  after: RoleAuthorityState,
+  event: AddressingEvent,
+  effects: readonly { readonly kind: string; readonly session?: string }[]
+): Subjects {
+  const out: string[] = [];
+  const add = (session: string | undefined): void => {
+    if (session !== undefined && session !== "") out.push(session);
+  };
+  if (event.kind === "transcript" && sessionOf(before, event.session).transcript !== event.role)
+    add(event.session);
+  if (event.kind === "rebind") add(before.host);
+  if (event.kind === "independentChanged") add(event.session);
+  if (event.kind === "childStart" || event.kind === "childEnd") add(before.local);
+  if (before.roleDecisions !== after.roleDecisions) add(before.local);
+  for (const [left, right] of [
+    [before.host, after.host],
+    [before.local, after.local],
+  ])
+    if (left !== right) {
+      add(left);
+      add(right);
+    }
+  if (before.hold !== after.hold) {
+    add(before.hold?.session);
+    add(after.hold?.session);
+  }
+  if (before.projection !== after.projection) {
+    add(before.projection?.session);
+    add(after.projection?.session);
+  }
+  if (before.witness !== after.witness) {
+    add(before.witness?.session);
+    add(after.witness?.session);
+  }
+  if (before.exclusion !== after.exclusion) {
+    add(before.exclusion?.owner);
+    add(after.exclusion?.owner);
+  }
+  if (before.followed !== after.followed && !equal(before.followed, after.followed))
+    add(after.local);
+  for (const session of Object.keys(after.sessions))
+    if (!equal(sessionOf(before, session), sessionOf(after, session))) add(session);
+  for (const effect of effects) {
+    if (effect.kind === "unregister" && event.kind === "removalSend") add(effect.session);
+    if (effect.kind === "decided") add(effect.session);
+  }
+  if (event.kind === "unregisterAnswer" && event.ok && typeof event.target !== "string")
+    add(event.target.session);
+  if (
+    event.kind === "registrationAnswer" &&
+    (event.answer.kind === "accepted" || event.answer.kind === "refused")
+  )
+    add(event.registration.session);
+  return set(out);
+}
+
+/** The live rules, with post-restart interest fencing held until a main merge supplies the listener's ordered-interest contract. */
+export const OWNER_RULES: Rules = {
+  ...NEW_RULES,
+  recoveryReadsAfterFence: false,
+  restartReadsHeldRoles: false,
+  handBackSparesRenewedProcess: false,
+  restartKeepsEvidence: false,
+};
+
+/** A read in flight: the session it reads, the session's version and the code's inputs for it when it began. */
+export interface ReadStart {
+  readonly session: string;
+  readonly version: number;
+  readonly inputs: string;
+}
+
+/** The one owner of the role-topic authority lifecycle in a running process: it holds the state, takes each event with the code's inputs as they are now, keeps each session's version of addressed changes, and answers the queries. */
+export class RoleAuthorityOwner {
+  private st: RoleAuthorityState;
+  private readonly versions = new Map<string, number>();
+
+  constructor(
+    config: RoleConfig,
+    host: string,
+    private readonly inputs: () => Surroundings,
+    readonly rules: Rules = OWNER_RULES
+  ) {
+    this.st = initialState(config, host);
+  }
+
+  /** The state with the code's inputs as they are now. */
+  get state(): RoleAuthorityState {
+    const env = this.inputs();
+    return { ...this.st, followed: env.followed, rights: env.rights };
+  }
+
+  /** Takes one event and returns the effects the code applies, in order. */
+  apply(event: RoleAuthorityEvent): readonly RoleAuthorityEffect[] {
+    const env = this.inputs();
+    const before = { ...this.st, followed: env.followed, rights: env.rights };
+    const { state, effects } = step(before, event, env, this.rules);
+    this.st = state;
+    for (const session of addressedSessions(before, state, event, effects))
+      this.versions.set(session, (this.versions.get(session) ?? 0) + 1);
+    return effects;
+  }
+
+  /** Marks the start of a read of a session, to tell at its answer whether a change addressed to the session came in between. */
+  readStart(session: string): ReadStart {
+    return {
+      session,
+      version: this.versions.get(session) ?? 0,
+      inputs: this.inputsOf(session),
+    };
+  }
+
+  /** Whether no change addressed to the read's session came in since the read began: the one version check of every observation. */
+  current(read: ReadStart): boolean {
+    return (
+      (this.versions.get(read.session) ?? 0) === read.version &&
+      this.inputsOf(read.session) === read.inputs
+    );
+  }
+
+  subjectVersion(session: string, subject: string): number {
+    return this.st.admitted[`${session} ${subject}`] ?? 0;
+  }
+
+  private inputsOf(session: string): string {
+    const env = this.inputs();
+    const local = this.st.local === session;
+    return JSON.stringify([
+      env.rights[session] ?? NONE,
+      local ? env.followed : NONE,
+      local ? env.children : NONE,
+      env.notices?.[session] ?? NONE,
+    ]);
+  }
+}
 
 const changedFields = <T extends object>(current: T, patch: Partial<T>): Partial<T> | undefined => {
   let changed: Partial<T> | undefined;
@@ -1099,7 +1686,6 @@ class Transition {
   private selfConfirmed = false;
   private readonly released = new Set<string>();
   private sending = false;
-  private unsaved = false;
   private readonly startLocal: string;
 
   constructor(
@@ -1125,24 +1711,9 @@ class Transition {
     const record = this.rec(session);
     const changed = changedFields(record, patch);
     if (changed === undefined) return;
-    const written = changed.independent !== undefined || changed.unfollowed !== undefined;
-    const saved = !written
-      ? record.saved
-      : this.unsaved
-        ? (record.saved ?? { independent: record.independent, unfollowed: record.unfollowed })
-        : undefined;
     this.st = {
       ...this.st,
-      sessions: { ...this.st.sessions, [session]: { ...record, ...changed, saved } },
-    };
-  }
-
-  private ledgerWritten(session: string): void {
-    const record = this.rec(session);
-    if (this.unsaved || record.saved === undefined) return;
-    this.st = {
-      ...this.st,
-      sessions: { ...this.st.sessions, [session]: { ...record, saved: undefined } },
+      sessions: { ...this.st.sessions, [session]: { ...record, ...changed } },
     };
   }
 
@@ -1161,6 +1732,14 @@ class Transition {
   private nextSerial(): number {
     this.set({ serial: this.st.serial + 1 });
     return this.st.serial;
+  }
+
+  private markAdmitted(session: string, subjects: Subjects): void {
+    if (session === "" || subjects.length === 0) return;
+    const next = this.nextSerial();
+    const admitted: Record<string, number> = { ...this.st.admitted };
+    for (const subject of subjects) admitted[`${session} ${subject}`] = next;
+    this.set({ admitted });
   }
 
   private advanceRoleDecision(session: string): void {
@@ -1210,7 +1789,16 @@ class Transition {
   }
 
   private roleOnly(projection: Projection): Subjects {
-    return minus(projection.subjects, independentRights(this.st, projection.session));
+    return minus(projection.subjects, followRights(this.st, projection.session));
+  }
+
+  private removalAsked(session: string, subject: string, guard: boolean): boolean {
+    return (
+      guard &&
+      this.st.removals.some(
+        (removal) => removal.session === session && removal.subjects.includes(subject)
+      )
+    );
   }
 
   private removable(
@@ -1220,7 +1808,10 @@ class Transition {
     domain: "parent" | "listener",
     ending: Subjects = NONE
   ): Subjects {
-    const rights = minus(liveFollowRights(this.st, session, this.rules), ending);
+    const rights = union(
+      minus(liveFollowRights(this.st, session, this.rules), ending),
+      this.env.notices?.[session] ?? NONE
+    );
     const childGuard =
       session === this.st.local &&
       (domain === "listener"
@@ -1241,7 +1832,7 @@ class Transition {
   private noteStaleRow(session: string, row: Subjects): void {
     if (!this.rules.claimWaitsForStaleRow) return;
     const hold = this.st.hold;
-    const wanted = desiredRole(this.st, session);
+    const wanted = desiredRole(this.st, session, this.rules);
     const replaced =
       hold !== undefined &&
       hold.session === session &&
@@ -1466,7 +2057,7 @@ class Transition {
       continued !== undefined &&
       continued.session !== session &&
       this.same(continued.role, role) &&
-      holdContinues(this.st, session)
+      holdContinues(this.st, session, this.rules)
         ? meet(admittedSubjects(this.st, continued.session), this.st.followed)
         : NONE;
     if (this.rules.contradictionWithdrawsFirst) withdraw();
@@ -1504,8 +2095,16 @@ class Transition {
     return closed;
   }
 
-  private landHold(role: string, session: string, decision: OpeningAuthority): void {
+  private landHold(
+    role: string,
+    session: string,
+    decision: OpeningAuthority,
+    automatic = true
+  ): void {
     const previous = this.st.hold;
+    const sameHold =
+      previous?.session === session && this.same(previous.role, role);
+    automatic &&= !sameHold || previous.automatic;
     const inherits =
       decision === "continuing" &&
       previous !== undefined &&
@@ -1537,24 +2136,29 @@ class Transition {
     }
     const authority: OpeningAuthority =
       decision === "confirmed" ? "confirmed" : inherits ? "continuing" : "unconfirmed";
-    this.set({ hold: { role, session, authority, phase: "closed" } });
+    this.set({ hold: { role, session, authority, phase: "closed", automatic } });
     if (decision === "confirmed") {
       this.observe(session, role);
       if (!this.selfConfirmed) {
         this.ended(session, role, "grant");
         if (this.rules.grantClearsOwnMask) this.endMask(session, role);
       }
+      this.markAdmitted(session, this.prepare(role, session, "confirmed"));
     }
     const waits = authority === "unconfirmed" && this.rules.unconfirmedHoldWaitsForWitness;
     const owed = this.oweLanded(session, role);
-    const pending = !reopened && this.registrationPending(session, role);
-    if (!opens || owed || pending || !this.sessionOpen(session) || waits) {
+    const pending = !reopened && this.registrationPending(session, role, automatic);
+    if (
+      !opens || owed || pending || !this.sessionOpen(session) || waits ||
+      this.prepareHoldOpening(role, session, authority, automatic)
+    ) {
       this.set({
         hold: {
           role,
           session,
           authority,
           phase: authority === "unconfirmed" ? "closed" : "withheld",
+          automatic,
         },
       });
       const replaced = this.st.projection;
@@ -1565,6 +2169,7 @@ class Transition {
       if (waits && this.sessionOpen(session)) this.set({ interestRowCheck: session });
       if (dropped.length > 0) this.closeSubjects(session, dropped);
     } else {
+      const previousProjection = this.st.projection;
       const dropped = this.install(
         role,
         session,
@@ -1572,7 +2177,8 @@ class Transition {
         this.prepare(role, session, authority)
       );
       this.syncPhase();
-      if (dropped.length > 0) this.closeSubjects(session, dropped);
+      if (dropped.length > 0)
+        this.closeSubjects(previousProjection?.session ?? session, dropped);
     }
     if (transferred !== undefined) this.closeSubjects(transferred.session, leaving);
   }
@@ -1589,7 +2195,7 @@ class Transition {
     const own = this.closeAndEndOpening(session, role, "end");
     const closing = union(heldSubjects, own);
     if (this.rules.endClearsHoldFirst) this.set({ hold: undefined });
-    if (record) this.recordPending(holdKey(this.st, role, session));
+    if (record) this.recordPending(holdKey(this.st, role, session), role);
     if (!deferClose) this.closeSubjects(session, closing);
     this.set({ hold: undefined });
     this.oweLanded(session);
@@ -1689,10 +2295,12 @@ class Transition {
     return this.env.releasing.includes(instance) || this.released.has(instance);
   }
 
-  private recordPending(key: string): string {
+  private recordPending(key: string, role?: string): string {
     const obligations = this.st.obligations;
     const used = this.instancesOf(
-      [...obligations.pending, ...obligations.abandoned, ...this.env.releasing, ...this.released],
+      [...obligations.pending, ...obligations.abandoned, ...obligations.superseded,
+        ...this.env.releasing, ...this.released,
+        ...(this.st.pass?.step.at === "settleRelease" ? this.st.pass.step.seen : NONE)],
       key
     );
     let n = 0;
@@ -1700,44 +2308,59 @@ class Transition {
     const instance = `${key}#${n}`;
     this.set({
       obligations: {
+        ...obligations,
         pending: union(minus(obligations.pending, this.instancesOf(obligations.pending, key)), [
           instance,
         ]),
         abandoned: this.rules.pendingSupersedesAbandoned
           ? minus(obligations.abandoned, this.instancesOf(obligations.abandoned, key))
           : obligations.abandoned,
+        superseded: minus(obligations.superseded, this.instancesOf(obligations.superseded, key)),
         named: without(obligations.named, [key]),
+        seen: this.rules.pendingSupersedesAbandoned
+          ? minus(obligations.seen, this.instancesOf(obligations.seen, key))
+          : obligations.seen,
+        ...(role !== undefined && role !== key.slice(0, key.lastIndexOf("@"))
+          ? { roles: { ...obligations.roles, [instance]: role } }
+          : obligations.roles?.[instance] === undefined
+            ? {}
+            : { roles: without(obligations.roles, [instance]) }),
       },
     });
     return instance;
   }
 
-  private release(instance: string): void {
+  private release(instance: string, warningRole?: string): void {
     if (this.releasing(instance)) return;
     this.released.add(instance);
     const names = this.st.obligations.named[keyOf(instance)];
-    this.emit({ kind: "release", key: instance, ...(names === undefined ? {} : { names }) });
+    const role = this.st.obligations.roles?.[instance];
+    this.emit({ kind: "release", key: instance, ...(names === undefined ? {} : { names }),
+      ...(role === undefined ? {} : { role }), ...(warningRole === undefined ? {} : { warningRole }) });
   }
 
-  private handBack(role: string, session: string): void {
-    this.release(this.recordPending(holdKey(this.st, role, session)));
+  private handBack(role: string, session: string, warningRole?: string): void {
+    this.release(this.recordPending(holdKey(this.st, role, session), role), warningRole);
   }
 
   private forgetHoldsOf(role: string): void {
     const canonical = `${canonicalRole(this.st, role)}@`;
     const obligations = this.st.obligations;
-    const forgotten = [...obligations.pending, ...obligations.abandoned].filter((instance) =>
+    const forgotten = [...obligations.pending, ...obligations.abandoned, ...obligations.superseded].filter((instance) =>
       instance.startsWith(canonical)
     );
     if (forgotten.length === 0) return;
     this.set({
       obligations: {
+        ...obligations,
         pending: minus(obligations.pending, forgotten),
         abandoned: minus(obligations.abandoned, forgotten),
+        superseded: minus(obligations.superseded, forgotten),
         named: without(
           obligations.named,
           Object.keys(obligations.named).filter((key) => key.startsWith(canonical))
         ),
+        seen: minus(obligations.seen, forgotten),
       },
     });
   }
@@ -1751,15 +2374,19 @@ class Transition {
     );
     this.set({
       obligations: {
+        ...obligations,
         abandoned: minus(obligations.abandoned, adopted),
+        superseded: obligations.superseded,
         pending: union(minus(obligations.pending, replaced), adopted),
         named: obligations.named,
+        seen: minus(obligations.seen, adopted),
       },
     });
   }
 
-  private settleEnded(desired: string | undefined): void {
-    for (const instance of this.st.obligations.pending) {
+  private settleEnded(desired: string | undefined, instances = this.st.obligations.pending): void {
+    for (const instance of instances) {
+      if (!this.st.obligations.pending.includes(instance)) continue;
       if (this.releasing(instance)) continue;
       const key = keyOf(instance);
       const at = key.lastIndexOf("@");
@@ -1782,7 +2409,7 @@ class Transition {
       }
       if (hold !== undefined && this.rules.adoptionFillsOnlyEmptySlot) continue;
       if (!this.ready(session, desired)) continue;
-      this.landHold(desired, session, "unconfirmed");
+      this.landHold(this.st.obligations.roles?.[instance] ?? role, session, "unconfirmed");
       this.dropPending(instance);
       this.emit({ kind: "adopt", key });
     }
@@ -1803,47 +2430,167 @@ class Transition {
         this.syncPhase();
         break;
       case "transcript":
-        this.transcript(event.session, event.role);
+        this.transcript(
+          event.session,
+          event.role,
+          event.writer ?? "own",
+          event.underLaunch === true,
+          event.blank === true
+        );
         break;
       case "pass":
-        this.startPass(event.heartbeat);
+        this.startPass(event.heartbeat, event.inboundFailed === true);
+        break;
+      case "recoveryStart":
+        if (this.st.pass?.session === event.session) this.startRecovery(event.refreshing);
+        break;
+      case "taskEnd": {
+        const task = this.task(event.actor);
+        const session = task?.kind === "move" ? task.claim.session : task?.session;
+        if (task !== undefined && session === event.session) {
+          this.leaveInFlight(task);
+          if (task.kind === "pass" && this.rec(event.session).debt.length > 0)
+            this.set({ interestRowCheck: event.session });
+          this.dropTask(event.actor);
+        }
+        break;
+      }
+      case "registrationCapture":
+        if (event.session === this.st.local)
+          this.sendRegistration(event.by, event.requested);
+        break;
+      case "captureCheck":
+        if (event.session === this.st.local && !this.openingCurrent(event.session))
+          this.staleCapture(event.session);
+        break;
+      case "checkUnwantedRole":
+        if (this.st.hold !== undefined && !this.continuesAt(event.session)) this.endRole(true);
+        break;
+      case "roleOpening": {
+        const projection = this.st.projection;
+        const dropped = this.install(event.role, event.session, event.authority, this.prepare(event.role, event.session, event.authority));
+        if (dropped.length > 0) this.closeSubjects(projection?.session ?? event.session, dropped);
+        break;
+      }
+      case "roleOpeningClosed":
+        if (this.st.projection?.session === event.session) this.close();
+        break;
+      case "roleOpeningEnded":
+        this.endOpening(event.session, event.role, "end");
+        break;
+      case "roleSubjectsRefused":
+        this.refuse(event.role, event.session, event.subjects);
+        break;
+      case "registrationCarried":
+        if (within(this.st.projection?.subjects ?? NONE, event.subjects))
+          this.set({ registrationOwed: false });
+        break;
+      case "holdRecorded":
+        this.recordPending(holdKey(this.st, event.role, event.session), event.role);
+        break;
+      case "settleObligations":
+        this.settleEnded(event.role, event.instances);
+        break;
+      case "releaseHold":
+        if (this.st.hold?.session === event.session && this.same(this.st.hold.role, event.role)) this.endRole(false);
+        this.handBack(event.role, event.session, event.role);
+        break;
+      case "acquiredSubjects": {
+        const subjects = expandTopics(event.subjects);
+        this.markAdmitted(event.session, subjects);
+        const scope = liveExclusion(this.st, event.session);
+        if (scope !== undefined)
+          this.set({ exclusion: { ...scope, subjects: minus(scope.subjects, subjects) } });
+        break;
+      }
+      case "childEnd":
+        if (this.st.local !== "") this.set({ interestRowCheck: this.st.local });
+        break;
+      case "recoveryUnavailable":
+        if (this.st.pass?.session === event.session) this.recoveryFailed();
+        break;
+      case "arrival":
+        this.set({ host: event.session });
+        if (this.st.local !== event.session) this.restoreLocal(event.session);
+        break;
+      case "handBackRecorded":
+        this.handBack(event.role, event.session);
+        break;
+      case "refusalCleared":
+        this.patch(event.session, { refusedRole: undefined });
+        break;
+      case "holdContradicted":
+        this.contradict(event.session, event.role);
+        break;
+      case "roleSettled":
+        this.set({ settled: event.session });
+        break;
+      case "registrationStarted":
+        this.adoptFor(event.session);
+        if (this.st.projection?.session === event.session &&
+            within(this.st.projection.subjects, event.subjects))
+          this.set({ registrationOwed: false });
+        break;
+      case "openingsEnded":
+        this.endHostOpenings(event.session, event.keepRole, "unwanted");
+        break;
+      case "claimMoved":
+        this.moveHold(event.claim, false, false);
+        break;
+      case "noticeEnded":
+        for (const subject of this.removable(this.st.local, event.subjects, this.surviving(this.st.local), "parent"))
+          if (!this.st.followed.includes(subject)) this.emit({ kind: "unfollow", subject, automatic: true });
+        this.closeSubjects(event.session, event.subjects);
+        break;
+      case "independentChanged":
+        break;
+      case "abandonedHolderRead":
+        if (event.current && !this.st.stopping && this.sessionOpen(event.claim.session))
+          this.reapAbandoned(event.claim, event.holder, event.instance, event.answer, event.lastSeen);
+        break;
+      case "reassert":
+        if (this.st.pass === undefined)
+          this.setPass({
+            kind: "pass", session: event.session, visit: this.st.visit,
+            heartbeat: true, live: true, opening: false, refreshing: false,
+            sawScope: undefined, step: { at: "reassertRead", role: event.role },
+          });
         break;
       case "reconnect":
         if (!this.laneBusy() && this.st.local !== "") this.sendRegistration("state");
         break;
       case "roleSet":
-        this.roleSet(event.role);
+        this.roleSet(event.role, event.replaces, event.soft === true);
         break;
       case "subscribe":
-        this.subscribe(event.topic);
+        this.subscribe(event.topic, event.session);
         break;
       case "unsubscribe":
-        this.unsubscribe(event.topic, event.unsaved === true);
+        this.unsubscribed(event.subjects);
+        break;
+      case "recoveryRestored":
+        this.recoveryRestored(event.release);
         break;
       case "removal":
         this.replayedRemoval(event.subject);
         break;
       case "childStart":
-        if (this.st.local !== "") {
-          this.set({ registrationOwed: true });
-          if (!this.st.followed.includes(event.subject))
-            this.markUnfollowed(this.st.local, [event.subject]);
-        }
+        if (this.st.local !== "") this.set({ registrationOwed: true });
         break;
       case "capture":
         this.capture();
         break;
       case "rebind":
-        this.rebind();
+        this.rebind(event.startPass !== false);
         break;
       case "deadline":
         this.deadline(event.actor);
         break;
       case "interestRead":
-        this.interestRead(event.actor, event.current, event.row);
+        this.interestRead(event.actor, event.current, event.row, event.rowRole ?? null);
         break;
       case "holderRead":
-        this.holderRead(event.actor, event.current, event.answer);
+        this.holderRead(event.actor, event.current, event.answer, event.lastSeen);
         break;
       case "rolesRead":
         this.rolesRead(event.actor, event.current, event.holders);
@@ -1851,11 +2598,22 @@ class Transition {
       case "lateClaimAnswer":
         this.lateClaimAnswer(event.claim, event.answer);
         break;
+      case "claimSend":
+        this.claimSend(event.claim);
+        break;
       case "claimAnswer":
-        this.claimAnswer(event.actor, event.answer);
+        if (event.claim !== undefined && this.st.lateClaims.includes(event.claim))
+          this.lateClaimAnswer(event.claim, event.answer);
+        else {
+          const task = this.task(event.actor);
+          const claim = task?.kind === "move" ? task.claim
+            : task?.step.at === "claim" || task?.step.at === "reassertClaim" ? task.step.claim : undefined;
+          if (event.claim === undefined || claim === event.claim)
+            this.claimAnswer(event.actor, event.answer);
+        }
         break;
       case "registrationAnswer":
-        this.registrationAnswer(event.registration, event.answer, event.unsaved === true);
+        this.registrationAnswer(event.registration, event.answer);
         break;
       case "resume":
         this.resume();
@@ -1864,10 +2622,10 @@ class Transition {
         this.removalSend(event.removal);
         break;
       case "unregisterAnswer":
-        this.unregisterAnswer(event.target, event.ok, event.current);
+        this.unregisterAnswer(event.target, event.ok, event.current, event.superseded);
         break;
       case "releaseAnswer":
-        this.releaseAnswer(event.key, event.ok);
+        this.releaseAnswer(event.key, event.ok, event.superseded);
         break;
       case "releaseDeadline":
         if (this.st.stopping) this.endStop();
@@ -1891,10 +2649,12 @@ class Transition {
     if (!holdAuthorized(this.st, hold.session, hold.role)) return;
     if (!this.sessionOpen(hold.session)) return;
     if (!replacementReady(this.st, hold.session, hold.role)) return;
-    if (this.registrationPending(hold.session, hold.role)) return;
-    const desired = desiredRole(this.st, hold.session);
+    if (this.registrationPending(hold.session, hold.role, hold.automatic)) return;
+    const desired = desiredRole(this.st, hold.session, this.rules);
     if (desired === undefined || !this.same(desired, hold.role)) return;
     const authority = hold.authority === "continuing" ? "continuing" : "confirmed";
+    if (this.prepareHoldOpening(hold.role, hold.session, authority, hold.automatic)) return;
+    const previousProjection = this.st.projection;
     const dropped = this.install(
       hold.role,
       hold.session,
@@ -1902,12 +2662,48 @@ class Transition {
       this.prepare(hold.role, hold.session, authority)
     );
     this.syncPhase();
-    if (dropped.length > 0) this.closeSubjects(hold.session, dropped);
+    if (dropped.length > 0)
+      this.closeSubjects(previousProjection?.session ?? hold.session, dropped);
   }
 
-  private transcript(session: string, role: RecordedRole): void {
-    if (this.rec(session).transcript === role) return;
-    this.patch(session, { transcript: role });
+  private prepareHoldOpening(
+    role: string,
+    session: string,
+    authority: OpeningAuthority,
+    automatic: boolean
+  ): boolean {
+    if (!automatic || !this.rules.automaticOpeningPreparesCleanup) return false;
+    const projection = this.st.projection;
+    if (
+      projection === undefined ||
+      projection.session !== session ||
+      this.same(projection.role, role)
+    )
+      return false;
+    const subjects = this.prepare(role, session, authority);
+    const dropped = minus(this.roleOnly(projection), subjects);
+    const outgoing = this.removable(session, dropped, subjects, "listener");
+    if (outgoing.length === 0) return false;
+    this.closeSubjects(session, this.close());
+    return true;
+  }
+
+  private transcript(
+    session: string,
+    role: RecordedRole,
+    writer: Writer,
+    underLaunch: boolean,
+    blank: boolean
+  ): void {
+    const record = this.rec(session);
+    if (
+      record.transcript === role &&
+      record.writer === writer &&
+      record.underLaunch === underLaunch &&
+      record.blank === blank
+    )
+      return;
+    this.patch(session, { transcript: role, writer, underLaunch, blank });
     if (
       this.rules.treeChangeChecksOpening &&
       session === this.st.local &&
@@ -1918,20 +2714,10 @@ class Transition {
 
   private restoreLocal(to: string): void {
     const from = this.st.local;
-    this.set({ exclusion: undefined });
-    for (const session of Object.keys(this.st.sessions)) {
-      const pending = this.rec(session).pending;
-      if (pending.length === 0) continue;
-      for (const subject of pending) {
-        const projection = this.st.projection;
-        if (projection?.session === session && projection.subjects.includes(subject)) continue;
-        this.unfollow(subject, false);
-      }
-      this.patch(session, { pending: NONE });
-    }
+    this.set({ exclusion: undefined, hostCredits: {} });
     const hold = this.st.hold;
     let carried = NONE;
-    if (hold !== undefined && holdContinues(this.st, to)) {
+    if (hold !== undefined && holdContinues(this.st, to, this.rules)) {
       carried = this.rules.carryAdmittedOnly
         ? admittedSubjects(this.st, hold.session)
         : authoritySubjects(this.st, hold.session);
@@ -1941,7 +2727,6 @@ class Transition {
     }
     for (const subject of this.st.followed)
       if (!carried.includes(subject)) this.unfollow(subject, false);
-    for (const subject of this.rec(to).independent) this.follow(subject);
     this.emit({ kind: "carry", from, to, subjects: carried });
     const witness = this.st.witness;
     this.set({
@@ -1950,9 +2735,11 @@ class Transition {
       visitOpened: false,
       witness: witness?.session === to ? undefined : witness,
     });
+    if (this.st.restarted && !this.st.rolesRead.includes(to)) this.set({ rolesReadOwed: true });
     if (this.rules.arrivalFollowsAdmitted)
       for (const subject of roleRights(this.st, to, true))
-        if (this.follow(subject)) this.set({ registrationOwed: true });
+        if (this.follow(subject) && !independentRights(this.st, to).includes(subject))
+          this.set({ registrationOwed: true });
     this.syncPhase();
     if (from !== "") this.emit({ kind: "deregister", session: from });
   }
@@ -1963,7 +2750,16 @@ class Transition {
     if (this.st.local !== to) this.restoreLocal(to);
     this.patch(to, { refusedRole: undefined });
     const hold = this.st.hold;
-    if (hold !== undefined && !holdContinues(this.st, to)) this.endRole(true);
+    if (hold !== undefined && !this.continuesAt(to)) this.endRole(true);
+  }
+
+  private continuesAt(session: string): boolean {
+    const hold = this.st.hold;
+    return (
+      hold !== undefined &&
+      !launchRefuses(this.st, session, hold.role, this.rules) &&
+      holdContinues(this.st, session, this.rules)
+    );
   }
 
   private acting(task: Pass | Move): boolean {
@@ -1985,9 +2781,25 @@ class Transition {
     if (pass !== undefined) this.setPass({ ...pass, ...patch });
   }
 
-  private startPass(heartbeat: boolean): void {
+  private startPass(heartbeat: boolean, inboundFailed = false): void {
+    if (this.st.pass !== undefined && !this.acting(this.st.pass)) {
+      this.leaveInFlight(this.st.pass);
+      this.setPass(undefined);
+    }
     if (this.st.pass !== undefined || this.st.host === "") return;
     if (this.st.local !== this.st.host) this.restoreLocal(this.st.host);
+    else {
+      const windowSubjects = windowCredits(this.st, this.st.local);
+      this.set({ hostCredits: {} });
+      const dropped = this.removable(
+        this.st.local,
+        windowSubjects.filter((subject) => !this.st.followed.includes(subject)),
+        this.surviving(this.st.local),
+        "listener"
+      );
+      if (dropped.some((subject) => roleNamed(this.st, subject)))
+        this.set({ roleRowCheck: this.st.local });
+    }
     const session = this.st.host;
     const opening = !this.st.visitOpened;
     this.setPass({
@@ -2001,6 +2813,11 @@ class Transition {
       sawScope: undefined,
       step: { at: "register" },
     });
+    if (inboundFailed && opening) {
+      this.set({ interestRowCheck: session });
+      this.passToRegistration();
+      return;
+    }
     if (this.st.rolesReadOwed && this.rules.restartReadsHeldRoles) {
       this.updatePass({ step: { at: "roles" } });
       this.emit({ kind: "readRoles", session, roles: Object.keys(this.st.config.topics) });
@@ -2016,6 +2833,11 @@ class Transition {
       this.passToRegistration();
       return;
     }
+    if (pass.opening && this.unknownBlank(pass.session)) {
+      this.set({ visitOpened: true });
+      this.passToRegistration();
+      return;
+    }
     if (this.rules.recoveryReadsAfterFence && this.rec(pass.session).unfenced) {
       if (this.laneBusy()) {
         this.setPass(undefined);
@@ -2028,6 +2850,10 @@ class Transition {
     this.startRecovery(false);
   }
 
+  private unknownBlank(session: string): boolean {
+    return this.rec(session).blank && !(this.env.recorded ?? NONE).includes(session);
+  }
+
   private rolesRead(
     actor: Actor,
     current: boolean,
@@ -2037,7 +2863,7 @@ class Transition {
     if (pass === undefined || pass.step.at !== "roles") return;
     if (!this.stale(current)) {
       const session = pass.session;
-      const desired = desiredRole(this.st, session);
+      const desired = desiredRole(this.st, session, this.rules);
       let unread = false;
       for (const role of Object.keys(this.st.config.topics)) {
         const answer = holders[role];
@@ -2055,9 +2881,9 @@ class Transition {
         if (hold?.session === session && this.same(hold.role, role)) continue;
         const key = holdKey(this.st, role, session);
         const obligations = this.st.obligations;
-        if ([...obligations.pending, ...obligations.abandoned].some((held) => keyOf(held) === key))
+        if ([...obligations.pending, ...obligations.abandoned, ...obligations.superseded].some((held) => keyOf(held) === key))
           continue;
-        const instance = this.recordPending(key);
+        const instance = this.recordPending(key, role);
         if (answer.process !== undefined)
           this.set({
             obligations: {
@@ -2067,7 +2893,10 @@ class Transition {
           });
         this.release(instance);
       }
-      this.set({ rolesReadOwed: unread });
+      this.set({
+        rolesReadOwed: unread,
+        ...(unread ? {} : { rolesRead: union(this.st.rolesRead, [session]) }),
+      });
     }
     this.updatePass({ step: { at: "register" } });
     this.passFromStart();
@@ -2145,21 +2974,25 @@ class Transition {
 
   private leaveInFlight(task: Pass | Move): void {
     const claim =
-      task.kind === "move" ? task.claim : task.step.at === "claim" ? task.step.claim : undefined;
+      task.kind === "move"
+        ? task.claim
+        : task.step.at === "claim" || task.step.at === "reassertClaim"
+          ? task.step.claim
+          : undefined;
     if (claim !== undefined) this.set({ lateClaims: [...this.st.lateClaims, claim] });
   }
 
   private lateClaimAnswer(claim: Claim, answer: ClaimAnswer): void {
-    const index = this.st.lateClaims.findIndex((late) => equal(late, claim));
+    const index = this.st.lateClaims.indexOf(claim);
     if (index < 0) return;
     this.set({ lateClaims: this.st.lateClaims.filter((_, at) => at !== index) });
     const records = this.st.stopping ? this.rules.stopRecordsClaims : this.rules.lateClaimRecorded;
     if (answer.kind === "claimed" && records)
-      this.recordPending(holdKey(this.st, claim.role, claim.session));
+      this.recordPending(holdKey(this.st, claim.role, claim.session), claim.role);
     if (this.st.stopping && this.st.lateClaims.length === 0) this.endStop();
   }
 
-  private registrationPending(session: string, role: string): boolean {
+  private registrationPending(session: string, role: string, automatic: boolean): boolean {
     const record = this.rec(session);
     if (this.rules.recoveryReadsAfterFence && (record.unfenced || record.rowUnread)) return true;
     if (!this.rules.claimWaitsForRegistration) return false;
@@ -2171,7 +3004,11 @@ class Transition {
         inFlight.session === session &&
         !equal(inFlight, this.st.orphaned) &&
         outside(inFlight.carried)) ||
-      outside(this.rec(session).settling)
+      outside(this.rec(session).settling) ||
+      (automatic &&
+        this.st.removals.some(
+          (removal) => removal.session === session && outside(removal.subjects)
+        ))
     );
   }
 
@@ -2193,7 +3030,12 @@ class Transition {
     return true;
   }
 
-  private interestRead(actor: Actor, current: boolean, row: Subjects | undefined): void {
+  private interestRead(
+    actor: Actor,
+    current: boolean,
+    row: Subjects | undefined,
+    rowRole: string | null
+  ): void {
     const pass = this.continuePass(actor);
     if (pass === undefined) return;
     const known = row === undefined ? undefined : row.map((form) => subjectOfForm(this.st, form));
@@ -2216,6 +3058,28 @@ class Transition {
       this.settleTopicsAfterRead(decision, known === undefined ? undefined : set(known));
       return;
     }
+    if (pass.step.at === "rowRole") {
+      const { registered, lineage, failed } = pass.step;
+      if (this.stale(current)) {
+        this.startSettle(registered);
+        return;
+      }
+      if (known !== undefined && rowRole !== null) {
+        this.updatePass({ rowRole });
+        this.settleWith(registered, wantable(this.st, pass.session, rowRole, this.rules), false);
+        return;
+      }
+      const rest = lineage.slice(1);
+      const unread = failed || known === undefined;
+      const next = rest[0];
+      if (next === undefined) {
+        this.settleWith(registered, undefined, unread);
+        return;
+      }
+      this.updatePass({ step: { at: "rowRole", registered, lineage: rest, failed: unread } });
+      this.emit({ kind: "readInterest", session: next });
+      return;
+    }
     if (pass.step.at !== "interest") return;
     if (this.stale(current)) {
       this.startRecovery(true);
@@ -2226,8 +3090,11 @@ class Transition {
       this.recoveryFailed();
       return;
     }
-    const roleAtRead = this.rec(pass.session).transcript;
-    const wanted = desiredRole(this.st, pass.session);
+    const read =
+      this.st.config.readsRowRole === true && known !== undefined ? rowRole : undefined;
+    if (read !== undefined) this.updatePass({ rowRole: read });
+    const roleAtRead = recordedRole(this.st, pass.session, this.rules);
+    const wanted = desiredRole(this.st, pass.session, this.rules, read);
     const rowSubjects = known === undefined ? undefined : set(known);
     if (rowSubjects !== undefined) {
       if (this.rec(pass.session).rowUnread && !this.rec(pass.session).unfenced)
@@ -2255,16 +3122,57 @@ class Transition {
     this.set({ shortRegistry: forms.length === 0 ? undefined : { session, forms: set(forms) } });
   }
 
-  private holderRead(actor: Actor, current: boolean, answer: HolderAnswer): void {
+  private holderRead(
+    actor: Actor,
+    current: boolean,
+    answer: HolderAnswer,
+    lastSeen: "same" | "changed" | undefined
+  ): void {
+    const task = this.passFor(actor);
+    if (
+      task?.step.at === "reapRead" &&
+      !this.rules.rereadRecordsWhileActing &&
+      !this.acting(task)
+    ) {
+      this.reapRead(task, answer, lastSeen);
+      this.dropTask(actor);
+      return;
+    }
     const pass = this.continuePass(actor);
     if (pass === undefined) return;
     const session = pass.session;
+    if (pass.step.at === "reapRead") {
+      const { desired, decided } = pass.step;
+      if (this.stale(current)) {
+        this.emit({ kind: "readHolder", role: pass.step.claim.role });
+        return;
+      }
+      if (this.reapRead(pass, answer, lastSeen)) this.markSettled(session);
+      this.settleTopics(decided ? this.decision(desired) : undefined);
+      return;
+    }
     if (pass.step.at === "reassertRead") {
       if (this.stale(current, this.rules.reassertReadChecksCurrent)) {
         this.setPass(undefined);
         return;
       }
       this.reassertRead(pass.step.role, answer);
+      return;
+    }
+    if (pass.step.at === "lineageHolder") {
+      if (this.stale(current)) {
+        this.startSettle(true);
+        return;
+      }
+      const holder = answer.known ? answer.holder : null;
+      const supersedes =
+        this.rules.supersedesLineageHolder &&
+        holder !== null &&
+        holder !== session &&
+        lineageOf(this.st, session).includes(holder)
+          ? holder
+          : undefined;
+      this.claimFor(pass.step.desired, supersedes, false);
       return;
     }
     if (pass.step.at !== "holder") return;
@@ -2285,8 +3193,9 @@ class Transition {
       !(this.rules.contradictionBlocksRestore && contradicted) &&
       within(targetOf(this.st, wanted), meet(proof.subjects, row));
     if (answer.known) {
-      if (knownOther) this.contradict(session, wanted);
-      else this.observe(session, wanted);
+      if (!knownOther) this.observe(session, wanted);
+      else if (!readNamesCarriedHold(this.st, session, wanted, answer, this.rules))
+        this.contradict(session, wanted);
     }
     const restore =
       (answer.known && (holder === null || holder === session)) ||
@@ -2295,7 +3204,7 @@ class Transition {
     const opening: PreparedOpening | undefined = restore
       ? (() => {
           const authority: OpeningAuthority =
-            holdAuthorized(this.st, session, wanted) && holdContinues(this.st, session)
+            holdAuthorized(this.st, session, wanted) && holdContinues(this.st, session, this.rules)
               ? "continuing"
               : "unconfirmed";
           return { role: wanted, authority, subjects: this.prepare(wanted, session, authority) };
@@ -2304,64 +3213,69 @@ class Transition {
     this.recoveryBranch({ row, keys, wanted, holderKnown: answer.known, roleAtRead, opening });
   }
 
-  private restoreIndependent(session: string): void {
-    if (session !== this.st.local) return;
-    const excluded = this.excluded(session);
-    const restored: string[] = [];
-    for (const subject of this.rec(session).independent) {
-      if (excluded.includes(subject)) continue;
-      if (this.follow(subject)) restored.push(subject);
+  private reapRead(
+    pass: Pass,
+    answer: HolderAnswer,
+    lastSeen: "same" | "changed" | undefined
+  ): boolean {
+    if (pass.step.at !== "reapRead") return false;
+    const { claim, holder, instance } = pass.step;
+    return this.reapAbandoned(claim, holder, instance, answer, lastSeen);
+  }
+
+  private reapAbandoned(
+    claim: Claim,
+    holder: string,
+    instance: string,
+    answer: HolderAnswer,
+    lastSeen: "same" | "changed" | undefined
+  ): boolean {
+    const read = answer.known && answer.holder === holder ? lastSeen : undefined;
+    const obligations = this.st.obligations;
+    if (read === undefined || !obligations.abandoned.includes(instance)) return false;
+    if (!obligations.seen.includes(instance)) {
+      this.set({ obligations: { ...obligations, seen: union(obligations.seen, [instance]) } });
+      return false;
     }
-    if (restored.length > 0) this.emit({ kind: "restore", session, subjects: set(restored) });
-  }
-
-  private releaseUnfollowed(session: string, reads: RecoveryReads): void {
-    const row = reads.row;
-    if (!this.rules.recoveryReleasesUnfollowed || row === undefined || session !== this.st.local)
-      return;
-    const unfollowed = meet(this.rec(session).unfollowed, row);
-    this.patch(session, { unfollowed });
-    const released = this.removable(
-      session,
-      minus(unfollowed, reads.opening?.subjects ?? NONE),
-      this.surviving(session),
-      "listener"
-    ).filter((subject) => !this.st.followed.includes(subject));
-    if (released.length > 0) this.queueRemoval(session, released, "released");
-  }
-
-  private adoptRow(session: string, keys: Subjects | undefined): void {
-    if (!this.rules.recoveryAdoptsUnknownRow || keys === undefined || session !== this.st.local)
-      return;
-    const record = this.rec(session);
-    const excluded = this.excluded(session);
-    const adopted = keys.filter(
-      (key) =>
-        subjectOfForm(this.st, key) === key &&
-        !roleNamed(this.st, key) &&
-        !record.independent.includes(key) &&
-        !record.unfollowed.includes(key) &&
-        !this.env.children.includes(key) &&
-        !excluded.includes(key)
-    );
-    if (adopted.length === 0) return;
-    for (const subject of adopted) this.follow(subject);
-    this.patch(session, { independent: union(record.independent, adopted) });
-    this.emit({ kind: "restore", session, subjects: set(adopted) });
-  }
-
-  private markUnfollowed(session: string, subjects: Subjects): void {
-    if (subjects.length === 0) return;
-    this.patch(session, { unfollowed: union(this.rec(session).unfollowed, subjects) });
+    if (read !== "changed" || !this.rules.changedLastSeenRefuses) return false;
+    this.set({
+      obligations: {
+        ...obligations,
+        abandoned: minus(obligations.abandoned, [instance]),
+        seen: minus(obligations.seen, [instance]),
+      },
+    });
+    this.patch(claim.session, { refusedRole: claim.role });
+    this.ended(claim.session, claim.role, "refusal");
+    return true;
   }
 
   private recoveryBranch(reads: RecoveryReads): void {
     const pass = this.st.pass;
     if (pass === undefined) return;
     const session = pass.session;
-    this.restoreIndependent(session);
-    this.releaseUnfollowed(session, reads);
-    this.adoptRow(session, reads.keys);
+    this.updatePass({ step: { at: "recovered", reads } });
+    this.emit({
+      kind: "recovered",
+      session,
+      row: reads.row,
+      keys: reads.keys,
+      opening: reads.opening?.subjects ?? NONE,
+      excluded: this.excluded(session),
+    });
+  }
+
+  private recoveryRestored(release: Subjects): void {
+    const pass = this.st.pass;
+    if (pass === undefined || pass.step.at !== "recovered") return;
+    const { reads } = pass.step;
+    const session = pass.session;
+    if (session === this.st.local) {
+      const released = this.removable(session, release, this.surviving(session), "listener").filter(
+        (subject) => !this.st.followed.includes(subject)
+      );
+      if (released.length > 0) this.queueRemoval(session, released, "released");
+    }
     const { opening } = reads;
     if (opening !== undefined) {
       const projection = this.st.projection;
@@ -2375,7 +3289,8 @@ class Transition {
                 (subject) =>
                   roleNamed(this.st, subject) &&
                   !targetOf(this.st, opening.role).includes(subject) &&
-                  !opening.subjects.includes(subject)
+                  !opening.subjects.includes(subject) &&
+                  !this.removalAsked(session, subject, this.rules.staleCleanupSparesRemoving)
               ),
               opening.subjects,
               "listener"
@@ -2541,14 +3456,14 @@ class Transition {
 
   private exposed(session: string): Subjects {
     if (this.rules.captureAdmittedOnly) {
-      const rights = union(independentRights(this.st, session), roleRights(this.st, session, true));
+      const rights = union(followRights(this.st, session), roleRights(this.st, session, true));
       return this.st.followed.filter(
         (subject) => roleNamed(this.st, subject) && !rights.includes(subject)
       );
     }
     const projection = this.st.projection;
     if (projection === undefined || projection.session !== session) return NONE;
-    const rights = union(independentRights(this.st, session), authoritySubjects(this.st, session));
+    const rights = union(followRights(this.st, session), authoritySubjects(this.st, session));
     return projection.subjects.filter(
       (subject) =>
         this.st.followed.includes(subject) &&
@@ -2568,7 +3483,8 @@ class Transition {
     if ((atCapture && this.st.host !== session) || this.exposed(session).length === 0) return true;
     if (atCapture) return projectionCurrent(this.st, session);
     return (
-      (heldTopicsOpen(this.st) && holdContinues(this.st, session)) || witnessValid(this.st, session)
+      (heldTopicsOpen(this.st) && holdContinues(this.st, session, this.rules)) ||
+      witnessValid(this.st, session)
     );
   }
 
@@ -2576,7 +3492,7 @@ class Transition {
     const projection = this.st.projection;
     const kept = this.rules.captureSparesHeldSubjects
       ? liveFollowRights(this.st, session, this.rules)
-      : independentRights(this.st, session);
+      : followRights(this.st, session);
     const dropped = this.rules.captureAdmittedOnly
       ? minus(this.exposed(session), kept)
       : projection === undefined
@@ -2622,11 +3538,7 @@ class Transition {
     });
   }
 
-  private registrationAnswer(
-    registration: Registration,
-    answer: RegistrationAnswer,
-    unsaved: boolean
-  ): void {
+  private registrationAnswer(registration: Registration, answer: RegistrationAnswer): void {
     const session = registration.session;
     const current = registration.visit === this.st.visit && session === this.st.local;
     if (this.st.orphaned !== undefined && equal(registration, this.st.orphaned)) {
@@ -2666,38 +3578,19 @@ class Transition {
             projection.authority === "unconfirmed"
           );
       }
-      if (current) {
-        const record = this.rec(session);
-        const accepted = meet(record.pending, registration.carried);
-        this.unsaved = unsaved;
-        if (accepted.length > 0)
-          this.patch(session, {
-            independent: union(record.independent, accepted),
-            pending: minus(record.pending, accepted),
-            unfollowed: minus(record.unfollowed, accepted),
-          });
-        if (registration.by === "tool") this.ledgerWritten(session);
-        this.unsaved = false;
-      }
-      if (registration.by === "tool")
-        this.emit({
-          kind: "answered",
-          tool: "subscribe",
-          session,
-          subjects: minus(registration.requested ?? NONE, registration.refused ?? NONE),
-          done: current && !(unsaved && this.rules.subscribeAnswersSaved),
-        });
       this.registrationEnded(registration.by, "accepted", registration.scope);
+      return;
+    }
+    if (answer.kind === "superseded") {
+      this.registrationEnded(registration.by, "error", registration.scope);
       return;
     }
     if (answer.kind === "refused") {
       const refused = meet(answer.subjects, registration.carried);
-      this.patch(session, { pending: minus(this.rec(session).pending, refused) });
       if (!current) {
         this.registrationEnded(registration.by, "notSent", registration.scope);
         return;
       }
-      if (!this.rules.refusalKeepsRecordedRights) this.disown(session, refused);
       if (this.rules.refusalMasksOpening) this.refuseOpeningSubjects(session, refused);
       for (const subject of refused) this.unfollow(subject, false);
       if (this.rules.refusalOwesRowCheck) this.set({ roleRowCheck: session });
@@ -2722,14 +3615,21 @@ class Transition {
         this.registrationEnded(registration.by, "notSent", registration.scope);
         return;
       }
-      const refusedSoFar = union(registration.refused ?? NONE, refused);
+      if (this.rules.openSettledHold) this.openSettledHold();
+      const refusedAt: Record<string, number> = {};
+      for (const [subject, version] of Object.entries(registration.refusedAt ?? {}))
+        if ((this.st.admitted[`${session} ${subject}`] ?? 0) === version)
+          refusedAt[subject] = version;
+      for (const subject of refused)
+        refusedAt[subject] = this.st.admitted[`${session} ${subject}`] ?? 0;
+      const refusedSoFar = set(Object.keys(refusedAt));
       const carried = this.rules.refusalRetryCarriesCurrent
         ? minus(this.captureSet(session), refusedSoFar)
         : meet(minus(registration.carried, refused), union(this.st.followed, this.env.children));
       this.sending = true;
       this.emit({
         kind: "register",
-        registration: { ...registration, carried, refused: refusedSoFar },
+        registration: { ...registration, carried, refused: refusedSoFar, refusedAt },
       });
       return;
     }
@@ -2774,10 +3674,7 @@ class Transition {
       return;
     }
     const registered = outcome === "accepted";
-    if (this.st.move !== undefined) {
-      this.updatePass({ step: { at: "moves", registered } });
-      return;
-    }
+    if (this.parkForMove(registered)) return;
     this.startSettle(registered);
   }
 
@@ -2785,28 +3682,121 @@ class Transition {
     const pass = this.st.pass;
     if (pass === undefined) return;
     const session = pass.session;
-    const desired = desiredRole(this.st, session);
+    if (this.parkForMove(registered)) return;
+    if (
+      this.st.config.readsRowRole === true &&
+      wantsRowRole(this.st, session, this.rules) &&
+      this.readsRows(session)
+    ) {
+      const lineage = lineageOf(this.st, session);
+      this.updatePass({ step: { at: "rowRole", registered, lineage, failed: false } });
+      this.emit({ kind: "readInterest", session: lineage[0] ?? session });
+      return;
+    }
+    this.settleWith(registered, desiredRole(this.st, session, this.rules), false);
+  }
+
+  private readsRows(session: string): boolean {
+    const settled = this.st.settled;
+    return settled !== session && (!this.rec(session).blank || settled !== "");
+  }
+
+  private markSettled(session: string): void {
+    if (this.st.config.readsRowRole === true) this.set({ settled: session });
+  }
+
+  private settleWith(registered: boolean, desired: string | undefined, unknown: boolean): void {
+    const pass = this.st.pass;
+    if (pass === undefined) return;
+    if (this.parkForMove(registered)) return;
     const hold = this.st.hold;
     if (hold !== undefined && (desired === undefined || !this.same(hold.role, desired))) {
       this.endRole(false);
-      this.handBack(hold.role, hold.session);
+      const instance = this.recordPending(holdKey(this.st, hold.role, hold.session), hold.role);
+      this.updatePass({ step: {
+        at: "settleRelease", instance, seen: [instance],
+        registered, desired, unknown,
+      } });
+      this.release(instance, hold.role);
+      return;
     }
-    this.settleEnded(desired);
+    this.settleReleases(registered, desired, unknown, NONE);
+  }
+
+  private settleReleases(
+    registered: boolean,
+    desired: string | undefined,
+    unknown: boolean,
+    seen: Subjects
+  ): void {
+    const pass = this.st.pass;
+    if (pass === undefined) return;
+    if (!this.acting(pass)) {
+      this.setPass(undefined);
+      return;
+    }
+    if (this.parkForMove(registered)) return;
+    for (;;) {
+      const instance = this.st.obligations.pending.find((held) => !seen.includes(held));
+      if (instance === undefined) break;
+      seen = union(seen, [instance]);
+      const start = this.effects.length;
+      this.settleEnded(desired, [instance]);
+      if (this.effects.some((effect, index) => index >= start && effect.kind === "release")) {
+        this.updatePass({ step: {
+          at: "settleRelease", instance, seen,
+          registered, desired, unknown,
+        } });
+        return;
+      }
+    }
+    this.settleDecision(registered, desired, unknown);
+  }
+
+  private parkForMove(registered: boolean): boolean {
+    if (!this.rules.settlementWaitsForMoves || this.st.move === undefined) return false;
+    this.updatePass({ step: { at: "moves", registered } });
+    return true;
+  }
+
+  private settleDecision(registered: boolean, desired: string | undefined, unknown: boolean): void {
+    const pass = this.st.pass;
+    if (pass === undefined) return;
+    const session = pass.session;
+    if (this.parkForMove(registered)) return;
+    const wantedNow = desiredRole(this.st, session, this.rules, pass.rowRole);
+    if (desired !== wantedNow && (desired === undefined || wantedNow === undefined || !this.same(desired, wantedNow))) {
+      this.startSettle(registered);
+      return;
+    }
     if (!registered) {
       this.settleTopics(undefined);
       return;
     }
     if (desired === undefined) {
+      if (unknown) {
+        this.settleTopics(undefined);
+        return;
+      }
+      this.markSettled(session);
       this.settleTopics(this.decision(undefined));
       return;
     }
+    const launch = this.st.config.launch;
+    const launched =
+      this.rules.launchClaimsHard &&
+      launch !== undefined &&
+      this.same(desired, launch.role) &&
+      session === launch.session;
     const current = this.st.hold;
     if (
+      !launched &&
       current !== undefined &&
       current.authority === "confirmed" &&
       this.same(current.role, desired) &&
       current.session === session
     ) {
+      this.markSettled(session);
       if (!pass.heartbeat) {
         this.settleTopics(this.decision(desired));
         return;
@@ -2815,33 +3805,76 @@ class Transition {
       this.emit({ kind: "readHolder", role: desired });
       return;
     }
-    const supersedes =
-      current !== undefined && this.same(current.role, desired) ? current.session : undefined;
+    if (this.rules.inboundOffClaimsNothing && this.st.config.inbound === false) {
+      this.markSettled(session);
+      this.settleTopics(this.decision(desired));
+      return;
+    }
+    let supersedes =
+      current !== undefined && this.same(current.role, desired) && current.session !== ""
+        ? current.session
+        : undefined;
+    const predecessor = this.st.predecessor;
+    if (
+      !launched &&
+      supersedes === undefined &&
+      predecessor !== undefined &&
+      predecessor.session === session &&
+      this.same(predecessor.role, desired)
+    )
+      supersedes = predecessor.previous;
+    if (
+      this.st.config.readsLineageHolder === true &&
+      !launched &&
+      supersedes === undefined &&
+      lineageOf(this.st, session).length > 1
+    ) {
+      this.updatePass({ step: { at: "lineageHolder", desired } });
+      this.emit({ kind: "readHolder", role: desired });
+      return;
+    }
+    this.claimFor(desired, supersedes, launched);
+  }
+
+  private claimFor(desired: string, supersedes: string | undefined, launched: boolean): void {
+    const pass = this.st.pass;
+    if (pass === undefined) return;
+    if (this.parkForMove(true)) return;
+    const session = pass.session;
     if (!this.ready(session, desired)) {
       this.settleTopics(undefined);
       return;
     }
+    const current = this.st.hold;
     const claim: Claim = {
       role: desired,
       session,
-      soft: true,
+      soft: !launched,
       previousRole: current?.role,
       previousSession: current?.session,
     };
-    this.updatePass({ step: { at: "claim", claim, desired } });
+    this.updatePass({
+      step: {
+        at: "claim",
+        claim,
+        desired,
+        ...(launched || supersedes === undefined ? {} : { supersedes }),
+      },
+    });
     this.emit({
       kind: "claim",
       session,
       role: desired,
-      soft: true,
+      soft: !launched,
       automatic: true,
-      previousSession: supersedes,
+      previousSession: launched ? undefined : supersedes,
     });
   }
 
   private reassertRead(role: string, answer: HolderAnswer): void {
     const pass = this.st.pass;
     if (pass === undefined) return;
+    if (this.parkForMove(true)) return;
     const session = pass.session;
     if (!answer.known) {
       this.setPass(undefined);
@@ -2849,13 +3882,17 @@ class Transition {
     }
     const holder = answer.holder;
     if (holder === null || holder === session) this.observe(session, role);
-    else if (this.rules.heartbeatReadDecides) this.contradict(session, role);
+    else if (
+      this.rules.heartbeatReadDecides &&
+      !readNamesCarriedHold(this.st, session, role, answer, this.rules)
+    )
+      this.contradict(session, role);
     const hold = this.st.hold;
     if (hold === undefined || !this.same(hold.role, role)) {
       this.settleTopics(undefined);
       return;
     }
-    if (holder === session) {
+    if (holder === session && answer.process === undefined) {
       this.settleTopics(this.decision(role));
       return;
     }
@@ -2863,7 +3900,19 @@ class Transition {
       this.settleTopics(undefined);
       return;
     }
-    this.updatePass({ step: { at: "reassertClaim", role } });
+    this.updatePass({
+      step: {
+        at: "reassertClaim",
+        role,
+        claim: {
+          role,
+          session,
+          soft: true,
+          previousRole: hold.role,
+          previousSession: hold.session,
+        },
+      },
+    });
     this.emit({
       kind: "claim",
       session,
@@ -2942,7 +3991,10 @@ class Transition {
         unregister = union(
           unregister,
           row.filter(
-            (subject) => roleNamed(this.st, subject) && !this.st.followed.includes(subject)
+            (subject) =>
+              roleNamed(this.st, subject) &&
+              !this.st.followed.includes(subject) &&
+              !this.removalAsked(session, subject, this.rules.settlementSparesRemoving)
           )
         );
     }
@@ -2999,8 +4051,38 @@ class Transition {
         : task.step.at === "reassertClaim"
           ? task.step.role
           : undefined;
-    const desired = desiredRole(this.st, task.session);
+    const desired = desiredRole(
+      this.st,
+      task.session,
+      this.rules,
+      task.kind === "pass" ? task.rowRole : undefined
+    );
     return wanted !== undefined && desired !== undefined && this.same(wanted, desired);
+  }
+
+  private claimSend(claim: Claim): void {
+    const pass = this.st.pass;
+    if (
+      !this.rules.settlementWaitsForMoves ||
+      pass === undefined ||
+      (pass.step.at !== "claim" && pass.step.at !== "reassertClaim") ||
+      pass.step.claim !== claim ||
+      !this.acting(pass)
+    )
+      return;
+    if (this.parkForMove(true)) return;
+    const hold = this.st.hold;
+    const holdKept =
+      hold === undefined
+        ? claim.previousRole === undefined
+        : claim.previousRole !== undefined &&
+          this.same(hold.role, claim.previousRole) &&
+          hold.session === claim.previousSession;
+    if (!this.decisionStands(pass) || !holdKept) {
+      this.startSettle(true);
+      return;
+    }
+    if (!this.ready(pass.session, claim.role)) this.settleTopics(undefined);
   }
 
   private claimAnswer(actor: Actor, reply: ClaimAnswer): void {
@@ -3017,6 +4099,13 @@ class Transition {
       task.kind === "move" ? task.claim : task.step.at === "claim" ? task.step.claim : undefined;
     if (claim === undefined) return;
     const { role, session } = claim;
+    if (task.kind === "pass" && task.step.at === "claim") {
+      if (reply.kind === "unanswered" && claim.soft && task.step.supersedes !== undefined)
+        this.set({ predecessor: { session, role, previous: task.step.supersedes } });
+      else if (reply.kind !== "unanswered" && this.st.predecessor?.session === session &&
+          this.same(this.st.predecessor.role, role))
+        this.set({ predecessor: undefined });
+    }
     this.selfConfirmed =
       this.rules.selfConflictAnswersClaim &&
       claim.soft &&
@@ -3025,7 +4114,7 @@ class Transition {
     const answer: ClaimAnswer = this.selfConfirmed ? { kind: "claimed" } : reply;
     if (!task.live) {
       if (answer.kind === "claimed" && this.rules.lateClaimRecorded)
-        this.recordPending(holdKey(this.st, role, session));
+        this.recordPending(holdKey(this.st, role, session), role);
       if (this.rules.taskActsOnlyWhileLive) {
         this.dropTask(actor);
         return;
@@ -3037,7 +4126,7 @@ class Transition {
       this.forgetHoldsOf(role);
     }
     if (!this.sessionOpen(session)) {
-      if (answer.kind === "claimed") this.moveHold(claim, false);
+      if (answer.kind === "claimed") this.moveHold(claim, false, task.kind === "pass");
       return;
     }
     if (answer.kind === "unanswered") {
@@ -3051,57 +4140,110 @@ class Transition {
           else this.closeSubjects(session, this.closeAndEndOpening(session, role, "refusal"));
           this.ended(session, role, "refusal");
         }
-        return;
-      }
-      if (answer.holder === session) {
+      } else if (answer.holder === session) {
         if (
           claim.previousRole !== undefined &&
           this.same(claim.previousRole, role) &&
           claim.previousSession !== session
         )
-          this.landHold(role, session, "continuing");
+          this.landHold(role, session, "continuing", task.kind === "pass");
       } else {
         const hold = this.st.hold;
         const addressed =
           hold !== undefined && hold.session === session && this.same(hold.role, role);
-        this.endRole(false);
+        if (!this.rules.claimRefusalKeepsUnrelatedHold ||
+            (hold !== undefined && this.same(hold.role, role))) this.endRole(false);
         if (!addressed)
           this.closeSubjects(session, this.closeAndEndOpening(session, role, "refusal"));
         const heldBy = holdKey(this.st, role, answer.holder);
-        if (!this.st.obligations.abandoned.some((instance) => keyOf(instance) === heldBy)) {
+        const abandoned = this.st.obligations.abandoned.find(
+          (instance) => keyOf(instance) === heldBy
+        );
+        if (abandoned === undefined) {
           this.patch(session, { refusedRole: role });
           this.ended(session, role, "refusal");
+        } else if (
+          this.st.config.rereadsAbandonedHolder === true &&
+          task.kind === "pass" &&
+          task.step.at === "claim" &&
+          this.st.pass === undefined
+        ) {
+          this.setPass({
+            ...task,
+            step: {
+              at: "reapRead",
+              claim,
+              desired: task.step.desired,
+              holder: answer.holder,
+              instance: abandoned,
+              decided,
+            },
+          });
+          this.emit({ kind: "readHolder", role });
+          return;
         }
       }
     } else {
-      this.moveHold(claim, true);
+      this.moveHold(claim, true, task.kind === "pass");
       const hold = this.st.hold;
       if (task.kind === "move" && hold?.session === session && this.same(hold.role, role))
         this.endHostOpenings(session, role, "grantOther");
     }
     if (task.kind === "move" || task.step.at !== "claim" || this.st.pass !== undefined) return;
     if (!this.acting(task)) return;
+    const refused = this.rec(session).refusedRole;
+    if (
+      answer.kind === "claimed" ||
+      (claim.soft &&
+        answer.kind !== "unanswered" &&
+        refused !== undefined &&
+        this.same(refused, task.step.desired))
+    )
+      this.markSettled(session);
     this.setPass(task);
     this.settleTopics(decided ? this.decision(task.step.desired) : undefined);
   }
 
-  private moveHold(claim: Claim, recordClaim: boolean): void {
+  private moveHold(claim: Claim, recordClaim: boolean, automatic: boolean): void {
+    const previous = this.st.hold;
+    const role = recordClaim && previous !== undefined && this.same(previous.role, claim.role)
+      ? previous.role : claim.role;
+    const displaced = this.rules.claimKeepsDisplacedHold && previous !== undefined &&
+      !this.same(previous.role, claim.role) &&
+      (claim.previousRole === undefined || !this.same(previous.role, claim.previousRole) ||
+        previous.session !== claim.previousSession);
     const movedOff =
       claim.previousRole !== undefined && !this.same(claim.previousRole, claim.role)
         ? claim.previousRole
         : undefined;
     const ended = this.st.hold?.session ?? "";
     const closing =
-      movedOff !== undefined ? this.endRole(false, this.rules.moveLandsBeforeClosing) : NONE;
-    this.landHold(claim.role, claim.session, "confirmed");
+      movedOff !== undefined || displaced
+        ? this.endRole(displaced, this.rules.moveLandsBeforeClosing)
+        : NONE;
+    this.landHold(role, claim.session, "confirmed", automatic);
     if (closing.length > 0) this.closeSubjects(ended, closing);
-    if (recordClaim) this.patch(claim.session, { transcript: claim.role });
+    if (recordClaim) {
+      const launch = this.st.config.launch;
+      this.patch(claim.session, {
+        transcript: role,
+        writer: "own",
+        underLaunch:
+          launch !== undefined &&
+          claim.session === launch.session &&
+          !this.same(claim.role, launch.role),
+        blank: false,
+      });
+      this.emit({ kind: "recordRole", session: claim.session, role });
+    }
     if (movedOff !== undefined && claim.previousSession !== undefined)
       this.handBack(movedOff, claim.previousSession);
   }
 
-  private roleSet(role: string): void {
+  private roleSet(role: string, replaces: string | undefined, soft = false): void {
+    if (this.rules.roleSetRequiresInbound && this.st.config.inbound === false) return;
     if (this.st.move !== undefined || this.st.local === "") return;
+    if (launchRefuses(this.st, this.st.local, role, this.rules)) return;
     const pass = this.st.pass;
     if (
       pass !== undefined &&
@@ -3114,7 +4256,7 @@ class Transition {
     const claim: Claim = {
       role,
       session: this.st.local,
-      soft: false,
+      soft,
       previousRole: hold?.role,
       previousSession: hold?.session,
     };
@@ -3124,60 +4266,35 @@ class Transition {
       kind: "claim",
       session: claim.session,
       role,
-      soft: false,
+      soft,
       automatic: false,
-      previousSession: undefined,
+      previousSession: replaces,
     });
   }
 
-  private subscribe(topic: string): void {
+  private subscribe(topic: string, credited: string): void {
     const session = this.st.local;
-    if (session === "" || this.laneBusy()) return;
-    const credited = this.rules.subscribeCreditsFollowingSession ? session : this.st.host;
+    if (session === "") return;
     const subjects = expandTopic(topic);
+    this.markAdmitted(credited, subjects);
+    if (credited !== session)
+      this.set({
+        hostCredits: {
+          ...this.st.hostCredits,
+          [credited]: union(this.st.hostCredits[credited] ?? NONE, subjects),
+        },
+      });
+    if (this.laneBusy()) return;
     const scope = liveExclusion(this.st, credited);
     if (scope !== undefined && meet(scope.subjects, subjects).length > 0)
       this.set({ exclusion: { ...scope, subjects: minus(scope.subjects, subjects) } });
-    for (const subject of subjects) this.follow(subject);
-    this.patch(credited, { pending: union(this.rec(credited).pending, subjects) });
     this.sendRegistration("tool", subjects);
   }
 
-  private disown(session: string, subjects: Subjects): void {
-    const record = this.rec(session);
-    this.patch(session, {
-      independent: minus(record.independent, subjects),
-      pending: minus(record.pending, subjects),
-    });
-  }
-
-  private unsubscribe(topic: string, unsaved: boolean): void {
+  private unsubscribed(subjects: Subjects): void {
     const session = this.st.local;
     if (session === "" || session !== this.st.host) return;
-    if (unsubscribeWaits(this.st, this.env.registering, topic)) return;
-    const candidates = expandTopic(topic);
-    this.unsaved = unsaved;
-    this.disown(session, candidates);
-    const projection = this.st.projection;
-    const openingAdmitted = projectionCurrent(this.st, session);
-    const held = this.rules.unsubscribeKeepsHeld ? authoritySubjects(this.st, session) : NONE;
-    const keeps = (subject: string): boolean =>
-      held.includes(subject) ||
-      (openingAdmitted && projection?.subjects.includes(subject) === true);
-    const removed = candidates.filter(
-      (subject) => !keeps(subject) && this.unfollow(subject, false)
-    );
-    this.markUnfollowed(session, removed);
-    this.ledgerWritten(session);
-    this.unsaved = false;
-    this.emit({
-      kind: "answered",
-      tool: "unsubscribe",
-      session,
-      subjects: candidates,
-      done: !(unsaved && this.rules.unsubscribeAnswersSaved),
-    });
-    const registry = removed.filter((subject) => !this.env.children.includes(subject));
+    const registry = subjects.filter((subject) => !this.env.children.includes(subject));
     if (registry.length > 0) this.queueRemoval(session, registry, "tool");
   }
 
@@ -3189,14 +4306,13 @@ class Transition {
     const proof = this.rec(session).proof;
     if (proof !== undefined)
       this.patch(session, { proof: { ...proof, subjects: minus(proof.subjects, subjects) } });
-    this.disown(session, subjects);
-    this.unfollow(subject, false);
-    this.markUnfollowed(session, subjects);
     this.queueRemoval(session, subjects, "replayed");
   }
 
   private queueRemoval(session: string, subjects: Subjects, kind: Removal["kind"]): void {
-    this.emit({ kind: "remove", removal: { session, subjects, kind } });
+    const removal: Removal = { session, subjects, kind };
+    this.set({ removals: [...this.st.removals, removal] });
+    this.emit({ kind: "remove", removal });
   }
 
   private capture(): void {
@@ -3204,13 +4320,13 @@ class Transition {
     this.sendRegistration("state");
   }
 
-  private rebind(): void {
+  private rebind(startPass: boolean): void {
     const host = this.st.host;
     if (host === "" || host !== this.st.local) return;
     this.patch(host, { refusedRole: undefined });
     const hold = this.st.hold;
-    if (hold !== undefined && !holdContinues(this.st, host)) this.endRole(true);
-    this.startPass(false);
+    if (hold !== undefined && !this.continuesAt(host)) this.endRole(true);
+    if (startPass && this.st.config.inbound !== false) this.startPass(false);
   }
 
   private removalSend(removal: Removal): void {
@@ -3219,8 +4335,10 @@ class Transition {
       (kind === "tool" && session !== this.st.local) ||
       (kind === "replayed" && !this.sessionOpen(session)) ||
       (kind === "released" && (session !== this.st.local || !this.sessionOpen(session)))
-    )
+    ) {
+      this.dropRemoval((each) => equal(each, removal));
       return;
+    }
     const removed =
       kind === "cleanup" || kind === "released"
         ? this.removable(session, subjects, this.surviving(session), "listener").filter(
@@ -3237,7 +4355,10 @@ class Transition {
                 )
             )
           : subjects;
-    if (removed.length === 0) return;
+    if (removed.length === 0) {
+      this.dropRemoval((each) => equal(each, removal));
+      return;
+    }
     const exact = this.rules.removalRequestsExact || kind !== "tool";
     this.emit({
       kind: "unregister",
@@ -3249,9 +4370,21 @@ class Transition {
     });
   }
 
-  private unregisterAnswer(target: Actor | Unregister, ok: boolean, current: boolean): void {
+  private unregisterAnswer(
+    target: Actor | Unregister,
+    ok: boolean,
+    current: boolean,
+    superseded = false
+  ): void {
     if (typeof target !== "string") {
       const { session, subjects, removal } = target;
+      this.dropRemoval(
+        (each) =>
+          each.session === session &&
+          each.kind === removal &&
+          subjects.every((subject) => each.subjects.includes(subject))
+      );
+      if (superseded) return;
       if (!ok) {
         if (removal === "released") return;
         if (removal !== "cleanup" && this.rules.everyFailedCleanupRetried)
@@ -3260,8 +4393,6 @@ class Transition {
         return;
       }
       if (removal !== "cleanup") {
-        if (target.mapped || !this.rules.unmappedRemovalKeepsUnfollowed)
-          this.patch(session, { unfollowed: minus(this.rec(session).unfollowed, subjects) });
         if (session === this.st.local) this.set({ registrationOwed: true });
         return;
       }
@@ -3283,18 +4414,19 @@ class Transition {
       task !== undefined &&
       (task.step.at === "recoveryCleanup" || task.step.at === "settleCleanup")
     ) {
-      if (!ok)
+      if (!ok && !superseded)
         failed = this.rules.childExemptionAtAnswer
           ? task.step.removed
           : this.exemptChildHeld(task.session, task.step.removed);
-      if (!this.acting(task)) this.stoppedCleanupAnswered(task.session, task.step, ok, failed);
+      if (!this.acting(task))
+        this.stoppedCleanupAnswered(task.session, task.step, ok || superseded, failed);
     }
     const pass = this.continuePass(target);
     if (pass === undefined) return;
     const session = pass.session;
     if (pass.step.at === "recoveryCleanup") {
       const { reads, subjects, surviving } = pass.step;
-      if (!ok && this.cleanupStaysOwed(session, failed, surviving, true)) {
+      if (!ok && !superseded && this.cleanupStaysOwed(session, failed, surviving, true)) {
         this.recoveryFailed();
         return;
       }
@@ -3308,8 +4440,8 @@ class Transition {
     }
     if (pass.step.at === "settleCleanup") {
       const { subjects, removed } = pass.step;
-      if (!ok) this.cleanupStaysOwed(session, removed, NONE, false);
-      if (ok || !this.rules.settlementCleanupOwedFromSend)
+      if (!ok && !superseded) this.cleanupStaysOwed(session, removed, NONE, false);
+      if (ok || superseded || !this.rules.settlementCleanupOwedFromSend)
         this.patch(session, { debt: minus(this.rec(session).debt, subjects) });
       if (
         removed.some(
@@ -3321,20 +4453,37 @@ class Transition {
     }
   }
 
-  private releaseAnswer(instance: string, ok: boolean): void {
+  private dropRemoval(matches: (removal: Removal) => boolean): void {
+    const at = this.st.removals.findIndex(matches);
+    if (at >= 0) this.set({ removals: this.st.removals.filter((_, index) => index !== at) });
+  }
+
+  private releaseAnswer(instance: string, ok: boolean, superseded = false): void {
     const obligations = this.st.obligations;
-    if (!obligations.pending.includes(instance)) return;
-    const pending = minus(obligations.pending, [instance]);
-    const abandoned = ok ? obligations.abandoned : union(obligations.abandoned, [instance]);
-    const key = keyOf(instance);
-    const kept = [...pending, ...abandoned].some((held) => keyOf(held) === key);
-    this.set({
-      obligations: {
-        pending,
-        abandoned,
-        named: kept ? obligations.named : without(obligations.named, [key]),
-      },
-    });
+    if (obligations.pending.includes(instance)) {
+      const pending = minus(obligations.pending, [instance]);
+      const abandoned =
+        ok || superseded ? obligations.abandoned : union(obligations.abandoned, [instance]);
+      const key = keyOf(instance);
+      const kept = [...pending, ...abandoned].some((held) => keyOf(held) === key);
+      this.set({
+        obligations: {
+          ...obligations,
+          pending,
+          abandoned,
+          superseded: superseded
+            ? union(obligations.superseded, [instance])
+            : obligations.superseded,
+          seen: obligations.seen,
+          named: kept ? obligations.named : without(obligations.named, [key]),
+        },
+      });
+    }
+    const pass = this.st.pass;
+    if (pass?.step.at === "settleRelease" && pass.step.instance === instance) {
+      const { registered, desired, unknown, seen } = pass.step;
+      this.settleReleases(registered, desired, unknown, seen);
+    }
   }
 
   private shutdown(): void {
@@ -3349,16 +4498,21 @@ class Transition {
     const keys = union(
       hold === undefined ? NONE : [holdKey(this.st, hold.role, hold.session)],
       this.st.obligations.pending.map(keyOf),
-      this.st.obligations.abandoned.map(keyOf)
+      this.st.obligations.abandoned.map(keyOf),
+      this.st.obligations.superseded.map(keyOf)
     );
     const named = this.st.obligations.named;
+    const roles: Record<string, string> = {};
+    for (const instance of [...this.st.obligations.pending, ...this.st.obligations.abandoned, ...this.st.obligations.superseded]) {
+      const role = this.st.obligations.roles?.[instance];
+      if (role !== undefined) roles[keyOf(instance)] = role;
+    }
+    if (hold !== undefined && hold.role !== this.canon(hold.role))
+      roles[holdKey(this.st, hold.role, hold.session)] = hold.role;
     this.emit({
-      kind: "handBackAll",
-      keys,
-      named: without(
-        named,
-        Object.keys(named).filter((key) => !keys.includes(key))
-      ),
+      kind: "handBackAll", keys,
+      ...(Object.keys(roles).length === 0 ? {} : { roles }),
+      named: without(named, Object.keys(named).filter((key) => !keys.includes(key))),
     });
     this.set({ stopped: true, stopping: false, lateClaims: [] });
   }
@@ -3368,15 +4522,18 @@ class Transition {
     const sessions: Record<string, SessionRecord> = {};
     for (const session of Object.keys(this.st.sessions)) {
       const record = this.rec(session);
-      const ledger = record.saved ?? record;
       const evidence = this.rules.restartKeepsEvidence
         ? { proof: record.proof, masks: record.masks, contradicted: record.contradicted }
         : {};
       sessions[session] = {
         ...EMPTY_SESSION,
         transcript: record.transcript,
-        independent: ledger.independent,
-        unfollowed: ledger.unfollowed,
+        writer:
+          this.st.config.recordsCarryWriter === true && record.transcript !== undefined
+            ? "other"
+            : record.writer,
+        underLaunch: record.underLaunch,
+        blank: record.blank,
         unfenced: true,
         rowUnread: true,
         ...evidence,
@@ -3389,7 +4546,7 @@ class Transition {
       serial: this.st.serial,
       roleDecisions: this.st.roleDecisions,
       rolesReadOwed: true,
+      restarted: true,
     };
-    for (const subject of independentRights(this.st, this.st.host)) this.follow(subject);
   }
 }

@@ -6513,6 +6513,7 @@ describe("envoy OMP extension", () => {
           driving: false,
           self_subscribed: true,
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          interest_order: expect.any(Number),
           capabilities: ["aside", "steer"],
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
@@ -7875,7 +7876,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a lane-only role keeps its topics through an own-id refusal, and the next pass claims it again", async () => {
+  test("a soft claim refused naming its own session holds the role and keeps its topics across later passes", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const role = "legion-controller";
     const session = "ses_lane_only";
@@ -7936,12 +7937,9 @@ describe("envoy OMP extension", () => {
       const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
       if (unsubscribe === undefined) throw new Error("envoy_unsubscribe was not registered");
       const kept = await unsubscribe.execute("", { topics: [alerts] });
-      expect(JSON.stringify(kept.content)).toContain(
-        `Kept (they last while this session claims role ${role})`
-      );
+      expect(kept.details).toEqual({ removed: [], kept: [alerts] });
 
       await fixture.handlers.get("session_start")?.({}, context);
-      expect(claims).toEqual([role, role]);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
 
       rowReadFails = true;
@@ -7949,7 +7947,6 @@ describe("envoy OMP extension", () => {
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
       rowReadFails = false;
       await fixture.handlers.get("session_start")?.({}, context);
-      expect(claims.length).toBeGreaterThan(2);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
 
       rowIs404 = true;
@@ -9335,7 +9332,10 @@ describe("envoy OMP extension", () => {
 
       await tool("envoy_subscribe").execute("", { topics: [alerts, base] });
       const claimed = await tool("envoy_role_set").execute("", { role: "legion-controller" });
-      expect(claimed.details.following).toEqual([alerts, base, `${base}.>`]);
+      expect(claimed.details.following).toHaveLength(3);
+      expect(claimed.details.following).toEqual(
+        expect.arrayContaining([alerts, base, `${base}.>`])
+      );
 
       const dropped = await tool("envoy_unsubscribe").execute("", { topics: [alerts] });
       expect(dropped.details).toEqual({ removed: [], kept: [alerts] });
@@ -11380,21 +11380,22 @@ describe("envoy OMP extension", () => {
     expect(claimSessions.filter((claim) => !claim.endsWith("@ses_fn"))).toEqual([]);
   });
 
-  test("with inbound messages off, a /new still ends the outgoing role, so the heartbeat never carries it", async () => {
+  test("with inbound messages off, a role set and the next session claim no role or start a heartbeat", async () => {
     delete process.env.ENVOY_NATS_URL;
-    const { fixture, live, roleTool, claimSessions, tick } = await gatedRoleFixture(
+    const { fixture, live, roleTool, claimSessions, tick, manager } = await gatedRoleFixture(
       "inbound-off-new",
       "ses_io",
       { claimAtStart: false }
     );
-    expect((await roleTool.execute("", { role: "release-captain" })).isError).not.toBe(true);
+    expect((await roleTool.execute("", { role: "release-captain" })).isError).toBe(true);
     await fixture.handlers.get("session_switch")?.(
       { reason: "new" },
       live("ses_io_new", { fresh: true })
     );
-    tick();
+    expect(manager.id).toBe("ses_io_new");
+    expect(() => tick()).toThrow("no heartbeat was registered");
     for (let step = 0; step < 10; step += 1) await new Promise((r) => setImmediate(r));
-    expect(claimSessions).toEqual(["release-captain@ses_io"]);
+    expect(claimSessions).toEqual([]);
   });
 
   const hostMoves = async (

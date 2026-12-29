@@ -1,9 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { deliverSubject, FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/consumer-delivery";
 import * as deliveryLedger from "@legion/envoy-client/delivery-ledger";
 import { subscriptionRemovedTopics } from "@legion/envoy-client/dispatch-subscribe";
 import * as registrationLanes from "@legion/envoy-client/registration-lane";
+import * as clientTransport from "@legion/envoy-client/transport";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import * as sessionSettingsModule from "@legion/envoy-client/session-settings";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
@@ -40,6 +42,7 @@ import {
   onPassClock,
   type PassClock,
   type PiFixture,
+  rowLogSink,
   rowProbe,
   sessionContext,
   settle,
@@ -101,6 +104,7 @@ async function withOutageHost<T>(
     readonly branch?: readonly unknown[];
     readonly transcripts?: boolean;
     readonly drop?: (customType: string, data: unknown) => boolean;
+    readonly refuse?: (customType: string, data: unknown) => boolean;
     readonly records?: Readonly<Record<string, readonly unknown[]>>;
     readonly startMs: number;
     readonly answer: (
@@ -194,6 +198,8 @@ async function withOutageHost<T>(
             ...fixture.pi,
             appendEntry: (customType, data) => {
               if (options.drop?.(customType, data) === true) return;
+              if (options.refuse?.(customType, data) === true)
+                throw new Error("the session file refused the write");
               fixture.pi.appendEntry(customType, data);
               transcripts.set(hostID, [
                 ...(transcripts.get(hostID) ?? []),
@@ -282,11 +288,13 @@ interface HeldRegistration {
 }
 
 interface ToolTopics {
+  readonly clients: readonly clientTransport.EnvoyClient[];
   readonly host: OutageHost;
   readonly received: readonly Registration[];
   readonly unsubscribed: readonly string[];
   readonly unsubscribes: readonly Registration[];
   readonly hold: (topic: string, answer?: () => Answer | Response) => HeldRegistration;
+  readonly holdSettled: (topic: string, answer?: () => Answer | Response) => HeldRegistration;
   readonly answerAll: (topic: string, answer: Answer) => () => void;
   readonly tool: (name: string, parameters: Record<string, unknown>) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
@@ -304,6 +312,7 @@ interface ToolTopics {
   readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
   readonly answerHolders: (answer: "unknown" | Readonly<Record<string, string>>) => void;
   readonly removal: (topic: string, storedAt?: Date) => void;
+  readonly seedRow: (sessionID: string, topics: readonly string[]) => void;
 }
 
 async function withToolTopics<T>(
@@ -313,6 +322,7 @@ async function withToolTopics<T>(
     readonly transcripts?: boolean;
     readonly rows?: true;
     readonly drop?: (customType: string, data: unknown) => boolean;
+    readonly refuse?: (customType: string, data: unknown) => boolean;
     readonly records?: Readonly<Record<string, readonly unknown[]>>;
     readonly firstID?: string;
     readonly sessionFile?: string;
@@ -331,9 +341,12 @@ async function withToolTopics<T>(
   const holds: {
     readonly topic: string;
     readonly answer: () => Answer | Response;
+    readonly afterQueue: boolean;
+    wireAt: number;
     readonly released: PromiseWithResolvers<void>;
     at: number;
   }[] = [];
+  const subscribingCall = new AsyncLocalStorage<{ held?: (typeof holds)[number] }>();
   const answers = new Map<string, Answer>();
   const rows = new Map<string, readonly string[]>();
   const reads = new Map<string, "unknown" | "row" | readonly string[]>(
@@ -341,12 +354,44 @@ async function withToolTopics<T>(
   );
   const readWaits = new Map<string, Promise<void>>();
   const answeredReads = new Map<string, number>();
+  const clients: clientTransport.EnvoyClient[] = [];
+  const realCreateClient = clientTransport.createEnvoyClient;
+  const creatingClient = spyOn(clientTransport, "createEnvoyClient").mockImplementation((config) => {
+    const client = realCreateClient(config);
+    clients.push(client);
+    const subscribe = client.subscribe;
+    client.subscribe = async (input) => {
+      const call: { held?: (typeof holds)[number] } = {};
+      const outcome = await subscribingCall.run(call, () => subscribe(input)).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error })
+      );
+      const held = call.held;
+      if (held !== undefined) {
+        held.at = held.wireAt;
+        await held.released.promise;
+      }
+      if ("error" in outcome) throw outcome.error;
+      return outcome.result;
+    };
+    return client;
+  });
   let frames = 0;
   const answerTo = async (registration: Registration): Promise<Answer | Response> => {
-    const held = holds.find((each) => each.at === -1 && registration.topics.includes(each.topic));
+    const held = holds.find(
+      (each) => each.wireAt === -1 && registration.topics.includes(each.topic)
+    );
     if (held !== undefined) {
-      held.at = received.length - 1;
-      await held.released.promise;
+      held.wireAt = received.length - 1;
+      if (held.afterQueue) {
+        const call = subscribingCall.getStore();
+        if (call === undefined) throw new Error("a held registration has no client call");
+        call.held = held;
+      }
+      if (!held.afterQueue) {
+        held.at = held.wireAt;
+        await held.released.promise;
+      }
       return held.answer();
     }
     for (const [topic, answer] of answers) {
@@ -364,6 +409,7 @@ async function withToolTopics<T>(
         startMs: 0,
         transcripts: options.transcripts,
         drop: options.drop,
+        refuse: options.refuse,
         answer: async (registration) => {
           received.push(registration);
           const answer = await answerTo(registration);
@@ -446,11 +492,14 @@ async function withToolTopics<T>(
         },
       },
       async (host) => {
+        let nextTool = 0;
         await (options.start?.(host) ?? host.start());
         const tool = (name: string, parameters: Record<string, unknown>) => {
+          const request = `tool:${name}:${nextTool}`;
+          nextTool += 1;
           const found = host.fixture.tools.find((each) => each.name === name);
           if (found === undefined) throw new Error(`${name} was not registered`);
-          return found.execute("", parameters);
+          return found.execute(request, parameters);
         };
         const replies = (inbox: string) =>
           natsState.published
@@ -478,12 +527,32 @@ async function withToolTopics<T>(
           return inbox;
         };
         return body({
+          clients,
           host,
           received,
           unsubscribed,
           unsubscribes,
           hold: (topic, answer = () => "accept") => {
-            const held = { topic, answer, released: Promise.withResolvers<void>(), at: -1 };
+            const held = {
+              topic,
+              answer,
+              afterQueue: false,
+              wireAt: -1,
+              released: Promise.withResolvers<void>(),
+              at: -1,
+            };
+            holds.push(held);
+            return { at: () => held.at, release: () => held.released.resolve() };
+          },
+          holdSettled: (topic, answer = () => "accept") => {
+            const held = {
+              topic,
+              answer,
+              afterQueue: true,
+              wireAt: -1,
+              released: Promise.withResolvers<void>(),
+              at: -1,
+            };
             holds.push(held);
             return { at: () => held.at, release: () => held.released.resolve() };
           },
@@ -569,12 +638,16 @@ async function withToolTopics<T>(
               storedAt
             );
           },
+          seedRow: (sessionID, topics) => {
+            rows.set(sessionID, [...new Set([...(rows.get(sessionID) ?? []), ...topics])]);
+          },
         });
       }
     );
   } finally {
     for (const held of holds) held.released.resolve();
     heldClaim?.released.resolve();
+    creatingClient.mockRestore();
   }
 }
 
@@ -646,6 +719,174 @@ async function withTopicWire<T>(
 }
 
 describe("envoy OMP extension", () => {
+  test.each([false, true])(
+    "an explicit role set with inbound messages %s sends a claim only when this session can receive it",
+    (inbound) =>
+      inRow(async () => {
+        if (!inbound) delete process.env.ENVOY_NATS_URL;
+        await withRoleTopic(() =>
+          withToolTopics(`explicit-role-inbound-${inbound}`, async (session) => {
+            const previous = rowFetch();
+            const claims: string[] = [];
+            globalThis.fetch = standInFetch(async (input, init) => {
+              if (new URL(input.toString()).pathname === "/v1/roles/set")
+                claims.push(String(JSON.parse(String(init?.body)).role));
+              return previous(input, init);
+            });
+            const answer = await session.tool("envoy_role_set", { role: ROLE });
+            expect(claims).toEqual(inbound ? [ROLE] : []);
+            expect(answer.isError === true).toBe(!inbound);
+            if (inbound) {
+              expect(answer.details.role).toBe(ROLE);
+              expect(await session.followed()).toContain(ROLE_TOPIC);
+            } else {
+              expect(answer.content[0]?.text).toBe(
+                "this session takes no inbound messages, so it cannot hold a role"
+              );
+              const end = session.host.timeline.now + SESSION_HEARTBEAT_MS * 2;
+              await session.host.run(() => end);
+              expect(claims).toEqual([]);
+              expect(session.received).toEqual([]);
+            }
+          })
+        );
+      })(),
+  );
+
+  test.each(["claimed", "refused"] as const)(
+    "a heartbeat reassert answered %s after its deadline keeps only a real late grant for shutdown",
+    (answer) =>
+      inRow(() =>
+        withEnvoyTimings({ heartbeatMs: 1_000, passDeadlineMs: 1_000 }, () => {
+          const query = `heartbeat-late-reassert-${answer}`;
+          const a = `ses_${query.replaceAll("-", "_")}`;
+          const b = `${a}_next`;
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              (session) =>
+                withTopicWire(session, async (calls) => {
+                  expect(await session.followed()).toContain(ROLE_TOPIC);
+                  session.answerHolders({});
+                  const claim = session.holdClaim();
+                  const previous = rowFetch();
+                  let reassert: TopicWireCall | undefined;
+                  globalThis.fetch = standInFetch(async (input, init) => {
+                    const path = new URL(input.toString()).pathname;
+                    const request =
+                      typeof init?.body === "string" ? JSON.parse(init.body) : {};
+                    if (
+                      answer === "refused" &&
+                      path === "/v1/roles/set" &&
+                      request.session_id === a
+                    ) {
+                      await previous(input, init);
+                      const refused = Response.json(
+                        { error: "role held elsewhere", role: ROLE, holder: "ses_other" },
+                        { status: 409 }
+                      );
+                      if (reassert !== undefined) {
+                        reassert.status = refused.status;
+                        reassert.answer = await refused.clone().json();
+                      }
+                      return refused;
+                    }
+                    return previous(input, init);
+                  });
+                  try {
+                    await onPassClock(async (clock) => {
+                      const from = calls.length;
+                      const end = session.host.timeline.now + 1_000;
+                      await session.host.timeline.run(() => end, settle);
+                      await clock.hold("the heartbeat's actual reassert POST", claim.arrived);
+                      reassert = calls
+                        .slice(from)
+                        .find((call) => call.path === "/v1/roles/set");
+                      expect(reassert?.body).toMatchObject({
+                        session_id: a,
+                        role: ROLE,
+                        soft: true,
+                      });
+                      expect(reassert?.status).toBeUndefined();
+                      await clock.steppingUntil(
+                        "the heartbeat pass's deadline",
+                        () =>
+                          session.host.notes.some(({ message }) =>
+                            message.includes("reconcile pass has stalled")
+                          ),
+                        1_100
+                      );
+                      await clock.run(
+                        "the new session ending the old hold",
+                        session.host.switchTo(b, "new")
+                      );
+                      const roleLane = `notifications.role.${ROLE}`;
+                      const isOldRoleHandBack = (call: TopicWireCall): boolean =>
+                        call.path === "/v1/interests/unsubscribe" &&
+                        call.body.session_id === a &&
+                        Array.isArray(call.body.topics) &&
+                        call.body.topics.includes(roleLane);
+                      expect(calls.filter(isOldRoleHandBack)).toHaveLength(1);
+                      expect(reassert?.status).toBeUndefined();
+                      const afterEnd = calls.length;
+                      claim.release();
+                      await clock.hold("the expired reassert's actual listener answer", () =>
+                        reassert?.status !== undefined
+                      );
+                      await clock.run(
+                        "the late reassert's public no-hold check",
+                        expect(
+                          subscribeLegionNotice(
+                            b,
+                            "notifications.legion.ACME.controller",
+                            session.host.context,
+                            ROLE
+                          )
+                        ).rejects.toBeInstanceOf(RoleNotHeldError)
+                      );
+                      expect(await session.followed()).not.toContain(ROLE_TOPIC);
+                      expect(
+                        calls
+                          .slice(afterEnd)
+                          .filter((call) => call.path === "/v1/roles/set")
+                      ).toEqual([]);
+                      const stopFrom = calls.length;
+                      await clock.run(
+                        "shutdown accounting for the expired reassert",
+                        Promise.resolve(
+                          session.host.fixture.handlers.get("session_shutdown")?.(
+                            {},
+                            session.host.context
+                          )
+                        )
+                      );
+                      const stopHandBacks = calls.slice(stopFrom).filter(isOldRoleHandBack);
+                      expect(stopHandBacks).toHaveLength(answer === "claimed" ? 1 : 0);
+                      if (answer === "claimed")
+                        expect(stopHandBacks[0]?.body.client_instance_id).toBe(
+                          reassert?.body.client_instance_id
+                        );
+                    });
+                  } finally {
+                    claim.release();
+                    globalThis.fetch = previous;
+                  }
+                }),
+              {
+                firstID: a,
+                transcripts: true,
+                rows: true,
+                claims: "grant",
+                records: {
+                  [a]: [{ type: "custom", customType: "envoy-role-claim", data: { role: ROLE } }],
+                },
+              }
+            )
+          );
+        })
+      )(),
+  );
+
   describe("registrations while the listener's name does not resolve", () => {
     test.each([0, 14_000, 33_000])(
       "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again, and then by the heartbeat alone",
@@ -1865,15 +2106,10 @@ describe("envoy OMP extension", () => {
             "the tool's registration at the listener",
             rowProbe(() => first.at() >= 0)
           );
-          let unsubscribeAnswered = false;
-          const unsubscribing = session
-            .tool("envoy_unsubscribe", { topics: [FIRST] })
-            .finally(() => {
-              unsubscribeAnswered = true;
-            });
+          const unsubscribing = session.tool("envoy_unsubscribe", { topics: [FIRST] });
           await until(
-            "the unsubscribe to answer or reach the listener",
-            rowProbe(() => unsubscribeAnswered || session.unsubscribed.includes(FIRST))
+            "the unsubscribe's local cancellation before the queued listener removal",
+            rowProbe(async () => !(await session.followed()).includes(FIRST))
           );
           first.release();
           await Promise.all([asking, unsubscribing]);
@@ -3293,12 +3529,8 @@ describe("envoy OMP extension", () => {
               session.host.moveTo(row.cancel === "A" ? id : c);
               unsubscribing = session.tool("envoy_unsubscribe", { topics: [LATER] });
               await until(
-                "the bound A row's named unsubscribe before registration acceptance",
-                rowProbe(() =>
-                  session.unsubscribes.some(
-                    ({ sessionID, topics }) => sessionID === id && topics.includes(LATER)
-                  )
-                )
+                "the bound A row's local unsubscribe before registration acceptance",
+                rowProbe(async () => !(await session.followed()).includes(LATER))
               );
               expect({
                 liveU: (await session.followed()).includes(LATER),
@@ -4010,17 +4242,8 @@ describe("envoy OMP extension", () => {
                 session.host.moveTo(row.cancel === "A" ? a : c);
                 const unsubscribing = session.tool("envoy_unsubscribe", { topics: [p] });
                 await until(
-                  "the named private unsubscribe to finish its listener call before acceptance",
-                  rowProbe(() =>
-                    calls.some(
-                      (call) =>
-                        call.path === "/v1/interests/unsubscribe" &&
-                        call.status === 200 &&
-                        call.body.session_id === a &&
-                        Array.isArray(call.body.topics) &&
-                        call.body.topics.includes(p)
-                    )
-                  )
+                  "the named private unsubscribe's local cancellation before acceptance",
+                  rowProbe(async () => !(await session.followed()).includes(p))
                 );
                 await settle();
                 expect({
@@ -4296,20 +4519,10 @@ describe("envoy OMP extension", () => {
                   session.host.moveTo(c);
                   const unsubscribing = session.tool("envoy_unsubscribe", { topics: [LATER] });
                   await until(
-                    "C's unsubscribe to answer before A's parked acceptance",
-                    rowProbe(() =>
-                      calls.some(
-                        (call) =>
-                          call.path === "/v1/interests/unsubscribe" &&
-                          call.body.session_id === a &&
-                          Array.isArray(call.body.topics) &&
-                          call.body.topics.includes(LATER) &&
-                          call.status === 200
-                      )
-                    )
+                    "C's local unsubscribe before A's parked acceptance",
+                    rowProbe(async () => !(await session.followed()).includes(LATER))
                   );
-                  order.push("C-unsubscribe-answered");
-                  expect(session.unsubscribes).toContainEqual({ sessionID: a, topics: [LATER] });
+                  order.push("C-unsubscribe-local");
                   expect({
                     aRelay: natsState.controls.get(deliverSubject(a))?.active(),
                     cRelay: natsState.controls.get(deliverSubject(c))?.active() ?? false,
@@ -4378,8 +4591,8 @@ describe("envoy OMP extension", () => {
                   });
                   expect(order).toEqual(
                     row.removal === "none"
-                      ? ["C-unsubscribe-answered"]
-                      : ["C-unsubscribe-answered", "removal-processed"]
+                      ? ["C-unsubscribe-local"]
+                      : ["C-unsubscribe-local", "removal-processed"]
                   );
                   held.release();
                   const [subscribed, unsubscribed] = await Promise.all([
@@ -4403,9 +4616,26 @@ describe("envoy OMP extension", () => {
                   });
                   expect(order).toEqual(
                     row.removal === "none"
-                      ? ["C-unsubscribe-answered", "A-acceptance"]
-                      : ["C-unsubscribe-answered", "removal-processed", "A-acceptance"]
+                      ? ["C-unsubscribe-local", "A-acceptance"]
+                      : ["C-unsubscribe-local", "removal-processed", "A-acceptance"]
                   );
+                  const acceptance = calls.find(
+                    (call) =>
+                      call.path === "/v1/interests/subscribe" &&
+                      call.body.session_id === a &&
+                      Array.isArray(call.body.topics) &&
+                      call.body.topics.includes(LATER) &&
+                      call.status === 200
+                  );
+                  const cRemoval = calls.find(
+                    (call) =>
+                      call.path === "/v1/interests/unsubscribe" &&
+                      call.body.session_id === a &&
+                      Array.isArray(call.body.topics) &&
+                      call.body.topics.includes(LATER)
+                  );
+                  expect(cRemoval).toMatchObject({ hostAtSend: a, status: 200 });
+                  expect(acceptance?.answeredAt).toBeLessThan(cRemoval?.sentAt ?? 0);
                   expect(
                     session.received
                       .slice(held.at() + 1)
@@ -4414,7 +4644,7 @@ describe("envoy OMP extension", () => {
                   expect({
                     liveU: (await session.followed()).includes(LATER),
                     rowU: session.row(a).includes(LATER),
-                  }).toEqual({ liveU: false, rowU: true });
+                  }).toEqual({ liveU: false, rowU: false });
 
                   await session.host.switchTo(b, "new");
                   session.answerReads(a, "unknown");
@@ -4736,26 +4966,12 @@ describe("envoy OMP extension", () => {
                         unsubscribeAnswered = true;
                       });
                     await until(
-                      "C's completed release and queued state-only registration behind A's reconnect",
-                      rowProbe(() => queued.length > 0)
+                      "C's local cancellation before its serialized listener removal",
+                      rowProbe(async () => !(await session.followed()).includes(LATER))
                     );
-                    expect(queued).toEqual([{ sessionID: a, hostID: c, own: false }]);
-                    expect(releases).toEqual([{ hostID: c, topics: removedTopics }]);
-                    expect(session.unsubscribes).toEqual([{ sessionID: a, topics: removedTopics }]);
-                    const unsubscribeCalls = calls.filter(
-                      (call) => call.path === "/v1/interests/unsubscribe"
-                    );
-                    expect(
-                      unsubscribeCalls.map((call) => ({
-                        method: call.method,
-                        owner: call.body.session_id,
-                        host: call.hostAtSend,
-                        topics: call.body.topics,
-                        status: call.status,
-                      }))
-                    ).toEqual([
-                      { method: "POST", owner: a, host: c, topics: removedTopics, status: 200 },
-                    ]);
+                    expect(queued).toEqual([]);
+                    expect(releases).toEqual([]);
+                    expect(session.unsubscribes).toEqual([]);
                     expect({
                       hostID: session.host.context.sessionManager.getSessionId(),
                       aRelay: natsState.controls.get(deliverSubject(a))?.active(),
@@ -4775,13 +4991,11 @@ describe("envoy OMP extension", () => {
                       registrations: parkedCount,
                       liveU: false,
                       recordedU: false,
-                      rowU: false,
+                      rowU: true,
                     });
                     const beforeRemoval = [
                       "A-subscribe-and-ledger-flush-completed",
                       "A-reconnect-parked",
-                      "C-ledger-released-returned",
-                      "C-empty-registration-queued",
                     ];
                     expect(order).toEqual(beforeRemoval);
 
@@ -4796,7 +5010,7 @@ describe("envoy OMP extension", () => {
                     if (v !== undefined) {
                       expect(recordedTopics(session).includes(v)).toBe(!unwrittenV);
                       expect((await session.followed()).includes(v)).toBe(liveV);
-                      expect(session.row(a).includes(v)).toBe(liveV);
+                      expect(session.row(a).includes(v)).toBe(true);
                     }
                     if (row.removal !== "none") {
                       const storedAt =
@@ -4901,6 +5115,25 @@ describe("envoy OMP extension", () => {
                         : [...beforeRemoval, "removal-processed"]),
                       "parked-A-reconnect-accepted",
                     ]);
+                    expect(session.unsubscribes).toEqual([{ sessionID: a, topics: removedTopics }]);
+                    const removalWire = calls.find(
+                      (call) => call.path === "/v1/interests/unsubscribe"
+                    );
+                    expect(removalWire).toMatchObject({
+                      method: "POST",
+                      status: 200,
+                      body: { session_id: a, topics: removedTopics },
+                    });
+                    const parkedWire = calls.find(
+                      (call) =>
+                        call.path === "/v1/interests/subscribe" &&
+                        call.body.session_id === a &&
+                        Array.isArray(call.body.topics) &&
+                        call.body.topics.includes(LATER) &&
+                        call.sentAt < (removalWire?.sentAt ?? 0)
+                    );
+                    expect(parkedWire?.answeredAt).toBeLessThan(removalWire?.sentAt ?? 0);
+                    if (v !== undefined) expect(session.row(a).includes(v)).toBe(liveV);
                     const afterDrainV =
                       v === undefined
                         ? undefined
@@ -5636,30 +5869,22 @@ describe("envoy OMP extension", () => {
       start?: { readonly owner: string; readonly run: () => Promise<unknown> }
     ): Promise<void> => {
       const a = start?.owner ?? session.host.context.sessionManager.getSessionId();
-      const previous = rowFetch();
       const applied = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<void>();
       let paused = false;
-      globalThis.fetch = standInFetch(async (input, init) => {
-        const answer = await previous(input, init);
-        const request = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-        if (
-          !paused &&
-          new URL(input.toString()).pathname === "/v1/interests/unsubscribe" &&
-          request.session_id === a &&
-          Array.isArray(request.topics) &&
-          request.topics.includes(topic) &&
-          answer.ok
-        ) {
+      const restorables = session.clients.map((client) => {
+        const unsubscribe = client.unsubscribe;
+        return spyOn(client, "unsubscribe").mockImplementation(async (input) => {
+          await unsubscribe(input);
+          if (paused || input.sessionID !== a || !input.topics.includes(topic)) return;
           paused = true;
           applied.resolve();
           await answered.promise;
-        }
-        return answer;
+        });
       });
       const recovering = start === undefined ? session.host.switchTo(a) : start.run();
       try {
-        await settled("recovery's listener deletion before its response", applied.promise);
+        await settled("recovery's completed listener deletion before its continuation", applied.promise);
         expect(session.row(a)).not.toContain(topic);
         await body(async () => {
           answered.resolve();
@@ -5669,7 +5894,7 @@ describe("envoy OMP extension", () => {
         releaseBlocked?.();
         answered.resolve();
         await Promise.allSettled([recovering]);
-        globalThis.fetch = previous;
+        for (const restorable of restorables.reverse()) restorable.mockRestore();
       }
     };
 
@@ -6180,7 +6405,7 @@ describe("envoy OMP extension", () => {
                 const askingX = subscribe.execute("A:X", { topics: [x] });
                 const pending: Promise<unknown>[] = [askingX];
                 const heldY = session.hold(y);
-                const heldU = session.hold(y, () =>
+                const heldU = session.holdSettled(y, () =>
                   row.refuse
                     ? Response.json(projectRefusal([u], "topic_not_in_project"), { status: 403 })
                     : "accept"
@@ -6231,9 +6456,9 @@ describe("envoy OMP extension", () => {
                   const heldWire = calls.find(
                     (call) =>
                       call.path === "/v1/interests/subscribe" &&
-                      call.status === undefined &&
                       Array.isArray(call.body.topics) &&
-                      call.body.topics.includes(u)
+                      call.body.topics.includes(u) &&
+                      call.sentAt > (acceptedY?.sentAt ?? 0)
                   );
                   expect(heldWire).toBeDefined();
                   expect(acceptedY?.answeredAt).toBeLessThan(heldWire?.sentAt ?? 0);
@@ -6263,7 +6488,7 @@ describe("envoy OMP extension", () => {
                   );
                   expect(cAnswered).toBe(false);
                   expect(uAnswered).toBe(false);
-                  expect(heldWire?.status).toBeUndefined();
+                  expect(heldWire?.status).toBe(row.refuse ? 403 : 200);
                   session.host.moveTo(a);
                   session.answerReads(a, "row");
                   const recoveryFrom = calls.length;
@@ -6315,7 +6540,7 @@ describe("envoy OMP extension", () => {
                         y: true,
                       });
                       expect(uAnswered).toBe(false);
-                      expect(heldWire?.status).toBeUndefined();
+                      expect(heldWire?.status).toBe(row.refuse ? 403 : 200);
                       expect((await session.followed()).includes(u)).toBe(false);
                       const settledFrom = calls.length;
                       heldU.release();
@@ -7008,6 +7233,180 @@ describe("envoy OMP extension", () => {
           )
         )()
     );
+
+    describe("what the subscription tools answer and the ledger keeps", () => {
+      test(
+        "an unsubscribe of a registry-only topic reports none removed and leaves its row untouched",
+        inRow(() =>
+          withToolTopics(
+            "unsubscribe-registry-only",
+            async (session) => {
+              const a = session.host.context.sessionManager.getSessionId();
+              session.seedRow(a, [OWN]);
+              expect(await session.followed()).not.toContain(OWN);
+              const answer = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+              expect(answer.details.removed).toEqual([]);
+              expect(answer.content[0]?.text).toBe("Unsubscribed: (none)");
+              expect(session.unsubscribes).toEqual([]);
+              expect(session.row(a)).toContain(OWN);
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      const SHORT_OWN = "team.own";
+      const failingRemovals = () => {
+        const previous = rowFetch();
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe")
+            return Response.json({ error: "listener overloaded" }, { status: 503 });
+          return previous(input, init);
+        });
+        return () => {
+          globalThis.fetch = previous;
+        };
+      };
+      const written = (session: ToolTopics) =>
+        newestReplayState(session.host.context.sessionManager.getEntries());
+
+      test(
+        "a subscribe whose registration lands as the session stops answers that it did not save the subscription",
+        inRow(() =>
+          withToolTopics(
+            "saved-subscribe-stopping",
+            async (session) => {
+              const a = session.host.context.sessionManager.getSessionId();
+              const first = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(first.details.added).toEqual([OWN]);
+              const restore = failingRemovals();
+              let dropped: ToolResult;
+              try {
+                dropped = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+              } finally {
+                restore();
+              }
+              expect(dropped.details.registrationError).toBeDefined();
+              expect(written(session)?.unfollowed).toContain(OWN);
+              const held = session.hold(OWN);
+              const asking = session.tool("envoy_subscribe", { topics: [OWN] });
+              await until(
+                "the subscribe's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const shutdown = session.host.fixture.handlers.get("session_shutdown");
+              if (shutdown === undefined) throw new Error("the extension has no shutdown hook");
+              const stopping = Promise.resolve(shutdown({}, session.host.context));
+              held.release();
+              const answer = await asking;
+              await stopping;
+              expect(session.row(a)).toContain(OWN);
+              expect(written(session)?.unfollowed).toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Subscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a subscribe whose ledger write fails answers that it did not save the subscription",
+        inRow(() => {
+          let refusing = false;
+          return withToolTopics(
+            "saved-subscribe-refused",
+            async (session) => {
+              const a = session.host.context.sessionManager.getSessionId();
+              refusing = true;
+              const answer = await session.tool("envoy_subscribe", { topics: [OWN] });
+              refusing = false;
+              expect(session.row(a)).toContain(OWN);
+              expect(written(session)?.topics ?? []).not.toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Subscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+              const again = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(written(session)?.topics).toContain(OWN);
+              expect(again.details.saveError).toBeUndefined();
+            },
+            {
+              transcripts: true,
+              rows: true,
+              refuse: (kind) => refusing && kind === REPLAY_STATE_ENTRY,
+            }
+          );
+        })
+      );
+
+      test(
+        "an unsubscribe whose ledger write fails answers that it did not save the unsubscribe",
+        inRow(() => {
+          let refusing = false;
+          return withToolTopics(
+            "saved-unsubscribe-refused",
+            async (session) => {
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(subscribed.details.saveError).toBeUndefined();
+              expect(written(session)?.topics).toContain(OWN);
+              refusing = true;
+              const answer = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+              refusing = false;
+              expect(written(session)?.topics).toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Unsubscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+            },
+            {
+              transcripts: true,
+              rows: true,
+              refuse: (kind) => refusing && kind === REPLAY_STATE_ENTRY,
+            }
+          );
+        })
+      );
+
+      test.each(["a replayed removal", "an unsubscribe"] as const)(
+        "%s sent without the session's short-key map keeps the unfollowed mark, so the next recovery removes the short form",
+        (removal) => {
+          const query = `unmapped-removal-${removal.replaceAll(" ", "-")}`;
+          return inRow(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const a = session.host.context.sessionManager.getSessionId();
+                const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+                expect(subscribed.details.added).toEqual([OWN]);
+                session.seedRow(a, [SHORT_OWN]);
+                expect(session.row(a)).toEqual(expect.arrayContaining([OWN, SHORT_OWN]));
+                if (removal === "a replayed removal") {
+                  session.removal(OWN);
+                  await until(
+                    "the replayed removal's listener unsubscribe",
+                    rowProbe(() => session.unsubscribes.some(({ topics }) => topics.includes(OWN)))
+                  );
+                  await settle();
+                } else {
+                  const answer = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+                  expect(answer.details.removed).toEqual([OWN]);
+                }
+                expect((await session.followed()).includes(OWN)).toBe(false);
+                expect(session.row(a)).toContain(SHORT_OWN);
+                session.answerReads(a, "row");
+                await session.host.switchTo(a);
+                await settle();
+                expect(session.row(a)).not.toContain(SHORT_OWN);
+                expect(session.row(a)).not.toContain(OWN);
+                expect((await session.followed()).includes(OWN)).toBe(false);
+              },
+              {
+                transcripts: true,
+                rows: true,
+                reads: { [`ses_${query.replaceAll("-", "_")}`]: "unknown" },
+              }
+            )
+          )();
+        }
+      );
+    });
 
     describe("a switch while a pass waits, and the role a switch keeps or ends", () => {
       const REVIEWER = "legion-reviewer";
@@ -9012,6 +9411,87 @@ describe("envoy OMP extension", () => {
           })
         );
 
+        test.each([false, true])(
+          "a double project-refusal resend captures a later explicit grant without reviving an ungranted subject: grant %p",
+          (grant) =>
+            inRow(() =>
+              withRoleTopic(() =>
+                withToolTopics(
+                  `double-refusal-grant-${grant}`,
+                  (session) =>
+                    withTopicWire(session, async (calls) => {
+                      const a = session.host.context.sessionManager.getSessionId();
+                      const first = session.hold(ROLE_TOPIC, () =>
+                        Response.json(projectRefusal([ROLE_TOPIC], "topic_not_in_project"), { status: 403 })
+                      );
+                      const second = session.holdSettled(REVIEWS, () =>
+                        Response.json(projectRefusal([REVIEWS], "topic_not_in_project"), { status: 403 })
+                      );
+                      const from = calls.length;
+                      const reconnecting = session.reconnect();
+                      let claiming: Promise<ToolResult> | undefined;
+                      try {
+                        await until("the original capture before its first refusal", rowProbe(() => first.at() >= 0));
+                        expect(session.received[first.at()]?.topics).toEqual(expect.arrayContaining([ROLE_TOPIC, REVIEWS]));
+                        first.release();
+                        await until("the second refusal after the real interest queue released", rowProbe(() => second.at() >= 0));
+                        expect(session.received[second.at()]?.topics).not.toContain(ROLE_TOPIC);
+                        expect(session.received[second.at()]?.topics).toContain(REVIEWS);
+                        const grantedFrom = calls.length;
+                        if (grant) {
+                          const parked = await parkClaim(session, ROLE);
+                          parked.release();
+                          claiming = parked.claiming;
+                          await until("the genuine later role grant", rowProbe(() =>
+                            calls.slice(grantedFrom).some((call) => call.path === "/v1/roles/set" && call.status === 200)
+                          ));
+                          expect((await session.followed()).includes(ROLE_TOPIC)).toBe(true);
+                        } else {
+                          expect((await session.followed()).includes(ROLE_TOPIC)).toBe(false);
+                        }
+                        const retryFrom = session.received.length;
+                        second.release();
+                        await until("the capture after both refusal answers", rowProbe(() => session.received.length > retryFrom));
+                        const retry = session.received[retryFrom];
+                        expect(retry?.sessionID).toBe(a);
+                        expect(retry?.topics.includes(ROLE_TOPIC)).toBe(grant);
+                        expect(retry?.topics).not.toContain(REVIEWS);
+                        await reconnecting;
+                        if (claiming !== undefined) expect((await claiming).isError).not.toBe(true);
+                        const refusals = calls.slice(from).filter((call) => call.path === "/v1/interests/subscribe" && call.status === 403);
+                        expect(refusals.map((call) => call.answer)).toEqual([
+                          expect.objectContaining({ refused: [ROLE_TOPIC] }),
+                          expect.objectContaining({ refused: [REVIEWS] }),
+                        ]);
+                        const accepted = calls.slice(from).find((call) =>
+                          call.path === "/v1/interests/subscribe" && call.status === 200 &&
+                          call.sentAt > (refusals[1]?.answeredAt ?? Number.POSITIVE_INFINITY)
+                        );
+                        expect(accepted).toBeDefined();
+                        expect((accepted?.body.topics as readonly string[]).includes(ROLE_TOPIC)).toBe(grant);
+                        expect(await session.frame(ROLE_TOPIC, `${a}-after-refusals`)).toBe(grant ? 1 : 0);
+                      } finally {
+                        first.release();
+                        second.release();
+                        await reconnecting;
+                        await claiming;
+                      }
+                    }),
+                  {
+                    transcripts: true,
+                    rows: true,
+                    claims: "409self",
+                    records: { [`ses_double_refusal_grant_${grant}`]: [roleRecord(ROLE)] },
+                    start: async (host) => {
+                      await host.start();
+                      await host.subscribe([REVIEWS]);
+                    },
+                  }
+                )
+              )
+            )()
+        );
+
         test(
           "local opening obligation lifetime: alias recovery preserves replay refusal without a grant",
           inRow(async () => {
@@ -9937,9 +10417,15 @@ describe("envoy OMP extension", () => {
                             expect(sRelease).toBeDefined();
                             expect(sRelease?.body).toMatchObject({
                               session_id: a,
-                              topics: [`notifications.role.${REVIEWER}`],
                               client_instance_id: expect.any(String),
                             });
+                            expect(
+                              Array.isArray(sRelease?.body.topics)
+                                ? [...sRelease.body.topics].sort()
+                                : []
+                            ).toEqual(
+                              [`notifications.role.${REVIEWER}`, `notifications.role.${q}`].sort()
+                            );
                           } finally {
                             gate.resolve();
                             qGate.resolve();
@@ -9968,6 +10454,1030 @@ describe("envoy OMP extension", () => {
                 creating.mockRestore();
               }
             })
+          )
+        );
+
+        interface WireRequest {
+          readonly path: string;
+          readonly method: string;
+          readonly body: Record<string, unknown>;
+        }
+
+        interface HeldCall {
+          readonly arrived: () => boolean;
+          readonly release: () => void;
+        }
+
+        interface UnansweredRoot {
+          readonly session: ToolTopics;
+          readonly a: string;
+          readonly calls: TopicWireCall[];
+          readonly holders: Map<string, string>;
+          readonly hold: (match: (request: WireRequest) => boolean) => HeldCall;
+          readonly recordRole: (role: string | null) => void;
+          readonly staleCapture: (change: () => void) => Promise<void>;
+          readonly start: () => Promise<unknown>;
+          readonly stop: () => Promise<unknown>;
+        }
+
+        const roleSubjectOf = (role: string): string => `notifications.role.${role}`;
+        const roleClaimOf =
+          (role: string) =>
+          (request: WireRequest): boolean =>
+            request.path === "/v1/roles/set" && request.body.role === role;
+        const removalOf =
+          (session: string, topic: string) =>
+          (request: WireRequest): boolean =>
+            request.path === "/v1/interests/unsubscribe" &&
+            request.body.session_id === session &&
+            Array.isArray(request.body.topics) &&
+            request.body.topics.includes(topic);
+        const registrationOf =
+          (session: string) =>
+          (request: WireRequest): boolean =>
+            request.path === "/v1/interests/subscribe" && request.body.session_id === session;
+        const registrationCarrying =
+          (session: string, topic: string) =>
+          (request: WireRequest): boolean =>
+            registrationOf(session)(request) &&
+            Array.isArray(request.body.topics) &&
+            request.body.topics.includes(topic);
+
+        const premise = async <T>(what: string, check: () => T | Promise<T>): Promise<T> => {
+          try {
+            return await check();
+          } catch (error) {
+            throw new Error(
+              `setup premise failed: ${what}: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+        };
+
+        const withUnansweredRoot = async (
+          query: string,
+          topics: Readonly<Record<string, readonly string[]>>,
+          body: (root: UnansweredRoot) => Promise<void>,
+          options: { readonly rootRead?: "unknown" | "row"; readonly independent?: boolean } = {}
+        ): Promise<void> => {
+          const a = `ses_${query.replaceAll("-", "_")}`;
+          const { rootRead = "unknown", independent = true } = options;
+          const holders = new Map<string, string>();
+          const rootClaims: Record<string, unknown>[] = [];
+          const held: {
+            readonly match: (request: WireRequest) => boolean;
+            arrived: boolean;
+            readonly released: PromiseWithResolvers<void>;
+          }[] = [];
+          const lane = {
+            armed: false,
+            ready: Promise.withResolvers<void>(),
+            gate: Promise.withResolvers<void>(),
+            ended: Promise.withResolvers<void>(),
+          };
+          let starting = true;
+          let standIn: typeof globalThis.fetch | undefined;
+          const listener = (next: typeof globalThis.fetch): typeof globalThis.fetch =>
+            standInFetch(async (input, init) => {
+              const url = new URL(input.toString());
+              const method = init?.method ?? "GET";
+              const request: Record<string, unknown> =
+                typeof init?.body === "string" ? JSON.parse(init.body) : {};
+              const session = String(request.session_id);
+              if (url.pathname === "/v1/roles/set") {
+                const role = String(request.role);
+                if (starting) {
+                  holders.set(role, session);
+                  rootClaims.push(request);
+                  return Response.json({ error: "listener overloaded" }, { status: 503 });
+                }
+                await next(input, init);
+                const holder = holders.get(role);
+                if (request.soft === true && holder !== undefined) {
+                  return Response.json(
+                    { error: `role ${role} is held by ${holder}`, role, holder },
+                    { status: 409 }
+                  );
+                }
+                holders.set(role, session);
+                return claimGranted(session, role);
+              }
+              if (url.pathname.startsWith("/v1/roles/") && method === "GET") {
+                const role = decodeURIComponent(url.pathname.slice("/v1/roles/".length));
+                const holder = holders.get(role);
+                return holder === undefined
+                  ? Response.json({ error: "no live holder" }, { status: 404 })
+                  : response({ role, holder, last_seen: 1, state: "live" });
+              }
+              const waiting = held.find(
+                (each) => !each.arrived && each.match({ path: url.pathname, method, body: request })
+              );
+              if (waiting !== undefined) {
+                waiting.arrived = true;
+                await waiting.released.promise;
+              }
+              if (url.pathname === "/v1/interests/unsubscribe" && Array.isArray(request.topics)) {
+                for (const [role, holder] of holders) {
+                  if (holder === session && request.topics.includes(roleSubjectOf(role)))
+                    holders.delete(role);
+                }
+              }
+              return next(input, init);
+            });
+          const realLane = registrationLanes.registrationLane;
+          const creating = spyOn(registrationLanes, "registrationLane").mockImplementation(
+            (options) =>
+              realLane({
+                ...options,
+                register: async (sent) => {
+                  if (!lane.armed) return options.register(sent);
+                  lane.armed = false;
+                  lane.ready.resolve();
+                  await lane.gate.promise;
+                  try {
+                    return await options.register(sent);
+                  } finally {
+                    lane.ended.resolve();
+                  }
+                },
+              })
+          );
+          try {
+            await withRoleTopic(
+              () =>
+                withToolTopics(
+                  query,
+                  async (session) => {
+                    const manager = session.host.context.sessionManager;
+                    const branch = manager.getBranch;
+                    const recorded: { readonly at: number; readonly entry: unknown }[] = [];
+                    const actual = (): readonly unknown[] => branch?.call(manager) ?? [];
+                    try {
+                      await premise("the unanswered ROLE root", async () => {
+                        expect(rootClaims.length).toBeGreaterThan(0);
+                        expect(
+                          rootClaims.every(
+                            (claim) =>
+                              claim.session_id === a && claim.role === ROLE && claim.soft === true
+                          )
+                        ).toBe(true);
+                        expect(holders.get(ROLE)).toBe(a);
+                        expect(
+                          session.received.some(
+                            ({ sessionID, topics: carried }) =>
+                              sessionID === a && carried.includes(ROLE_TOPIC)
+                          )
+                        ).toBe(true);
+                        expect({
+                          rowT: session.row(a).includes(ROLE_TOPIC),
+                          liveT: (await session.followed()).includes(ROLE_TOPIC),
+                          ownT: recordedTopics(session).includes(ROLE_TOPIC),
+                        }).toEqual({ rowT: true, liveT: true, ownT: false });
+                        await expect(
+                          subscribeLegionNotice(a, NOTICE, session.host.context, ROLE)
+                        ).rejects.toBeInstanceOf(RoleNotHeldError);
+                      });
+                      if (independent) {
+                        await premise("the independent OWN subscription", async () => {
+                          const own = await session.tool("envoy_subscribe", { topics: [OWN] });
+                          expect(own.details.registrationError).toBeUndefined();
+                          expect(recordedTopics(session)).toContain(OWN);
+                        });
+                      }
+                      Object.defineProperty(manager, "getBranch", {
+                        configurable: true,
+                        value: () => {
+                          const entries = [...actual()];
+                          for (const { at, entry } of [...recorded].reverse())
+                            entries.splice(at, 0, entry);
+                          return entries;
+                        },
+                      });
+                      await withTopicWire(session, (calls) =>
+                        body({
+                          session,
+                          a,
+                          calls,
+                          holders,
+                          hold: (match) => {
+                            const each = {
+                              match,
+                              arrived: false,
+                              released: Promise.withResolvers<void>(),
+                            };
+                            held.push(each);
+                            return {
+                              arrived: () => each.arrived,
+                              release: () => each.released.resolve(),
+                            };
+                          },
+                          recordRole: (role) => {
+                            recorded.push({
+                              at: actual().length,
+                              entry: custom("envoy-role-claim", { role }),
+                            });
+                          },
+                          staleCapture: async (change) => {
+                            lane.armed = true;
+                            pushNatsStatus("reconnect");
+                            try {
+                              await settled(
+                                "the reconnect registration at its capture",
+                                lane.ready.promise
+                              );
+                              change();
+                            } finally {
+                              lane.gate.resolve();
+                            }
+                            await settled("the captured reconnect registration", lane.ended.promise);
+                          },
+                          start: () => session.host.start(),
+                          stop: () => {
+                            const shutdown = session.host.fixture.handlers.get("session_shutdown");
+                            if (shutdown === undefined)
+                              throw new Error("the extension has no shutdown hook");
+                            return Promise.resolve(shutdown({}, session.host.context));
+                          },
+                        })
+                      );
+                    } finally {
+                      for (const each of held) each.released.resolve();
+                      Object.defineProperty(manager, "getBranch", {
+                        configurable: true,
+                        value: branch,
+                      });
+                      if (standIn !== undefined) globalThis.fetch = standIn;
+                    }
+                  },
+                  {
+                    firstID: a,
+                    sessionFile: `/tmp/${a}.jsonl`,
+                    transcripts: true,
+                    rows: true,
+                    reads: { [a]: rootRead },
+                    records: { [a]: [roleRecord(ROLE)] },
+                    drop: (kind) => kind === CONSUMER_STATE_ENTRY,
+                    start: async (host) => {
+                      standIn = rowFetch();
+                      globalThis.fetch = listener(standIn);
+                      await host.start();
+                      starting = false;
+                    },
+                  }
+                ),
+              topics
+            );
+          } finally {
+            lane.gate.resolve();
+            creating.mockRestore();
+          }
+        };
+
+        const grantRole = async (
+          root: UnansweredRoot,
+          role: string
+        ): Promise<TopicWireCall | undefined> => {
+          const from = root.calls.length;
+          const parked = await parkClaim(root.session, role);
+          parked.release();
+          const answer = await settled(`the explicit ${role} grant`, parked.claiming);
+          const call = root.calls.slice(from).find(roleClaimOf(role));
+          expect(answer.isError).not.toBe(true);
+          expect(answer.details).toMatchObject({ role });
+          expect(call?.body).toMatchObject({
+            session_id: root.a,
+            client_instance_id: expect.any(String),
+          });
+          expect(call?.body.soft).toBeUndefined();
+          expect(call?.status).toBe(200);
+          expect(call?.answer).toMatchObject({ session_id: root.a, topics: [roleSubjectOf(role)] });
+          expect(root.holders.get(role)).toBe(root.a);
+          return call;
+        };
+
+        for (const refusal of ["self-conflict", "foreign refusal"] as const) {
+          test(
+            `local opening obligation lifetime: a queued obsolete pass cannot lose the explicit grant: ${refusal}`,
+            inRow(() =>
+              withUnansweredRoot(
+                `obsolete-pass-${refusal.replace(" ", "-")}`,
+                { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
+                async (root) => {
+                  const { session, a, calls, holders } = root;
+                  const foreign = `${a}_foreign`;
+                  const handBack = root.hold(removalOf(a, roleSubjectOf(REVIEWER)));
+                  const pending: Promise<unknown>[] = [];
+                  let regrant: ParkedRoleClaim | undefined;
+                  try {
+                    await premise("the first explicit REVIEWER grant", () =>
+                      grantRole(root, REVIEWER)
+                    );
+                    const clockAt = session.host.timeline.now;
+                    const passFrom = calls.length;
+                    root.recordRole(ROLE);
+                    let passSettled = false;
+                    const passing = root.start().finally(() => {
+                      passSettled = true;
+                    });
+                    pending.push(passing);
+                    await premise("the pass's accepted registration and REVIEWER hand-back", async () => {
+                      await until(
+                        "the pass's REVIEWER hand-back or its end",
+                        rowProbe(() => handBack.arrived() || passSettled)
+                      );
+                      expect(handBack.arrived()).toBe(true);
+                      expect(
+                        calls
+                          .slice(passFrom)
+                          .some((call) => registrationOf(a)(call) && call.status === 200)
+                      ).toBe(true);
+                      expect(calls.slice(passFrom).some(roleClaimOf(ROLE))).toBe(false);
+                    });
+                    const explicitFrom = calls.length;
+                    const parked = await premise(
+                      "the explicit REVIEWER claim reaches the listener while the hand-back waits",
+                      () => parkClaim(session, REVIEWER)
+                    );
+                    regrant = parked;
+                    pending.push(parked.claiming);
+                    const explicit = calls.slice(explicitFrom).find(roleClaimOf(REVIEWER));
+                    await premise("the explicit claim alone on the role lane", () => {
+                      expect(explicit?.body).toMatchObject({
+                        session_id: a,
+                        client_instance_id: expect.any(String),
+                      });
+                      expect(explicit?.body.soft).toBeUndefined();
+                      expect(explicit?.status).toBeUndefined();
+                      expect(calls.slice(passFrom).some(roleClaimOf(ROLE))).toBe(false);
+                    });
+                    handBack.release();
+                    await premise("one role-lane writer after the hand-back answers", async () => {
+                      await until(
+                        "REVIEWER's hand-back answer",
+                        rowProbe(
+                          () =>
+                            calls.slice(passFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))
+                              ?.status !== undefined
+                        )
+                      );
+                      await settle();
+                      expect(
+                        calls.slice(passFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))?.status
+                      ).toBe(200);
+                      expect(holders.has(REVIEWER)).toBe(false);
+                      expect(explicit?.status).toBeUndefined();
+                      expect(calls.slice(passFrom).some(roleClaimOf(ROLE))).toBe(false);
+                    });
+                    if (refusal === "foreign refusal") holders.set(ROLE, foreign);
+                    const entriesFrom = session.host.fixture.entries.length;
+                    parked.release();
+                    const regranted = await settled(
+                      "the explicit REVIEWER claim's answer",
+                      parked.claiming
+                    );
+                    await premise("the explicit REVIEWER grant landed", () => {
+                      expect(regranted.isError).not.toBe(true);
+                      expect(regranted.details).toMatchObject({ role: REVIEWER });
+                      expect(explicit?.status).toBe(200);
+                      expect(explicit?.answer).toMatchObject({
+                        session_id: a,
+                        topics: [roleSubjectOf(REVIEWER)],
+                      });
+                      expect(holders.get(REVIEWER)).toBe(a);
+                      expect(session.host.fixture.entries.slice(entriesFrom)).toContainEqual(
+                        expect.objectContaining({
+                          customType: "envoy-role-claim",
+                          data: expect.objectContaining({ role: REVIEWER }),
+                        })
+                      );
+                    });
+                    await settled("the obsolete pass", passing);
+                    await premise("an obsolete ROLE claim only after the explicit answer", () => {
+                      for (const old of calls.slice(passFrom).filter(roleClaimOf(ROLE))) {
+                        expect(old.sentAt).toBeGreaterThan(
+                          explicit?.answeredAt ?? Number.POSITIVE_INFINITY
+                        );
+                        expect(old.body).toMatchObject({ session_id: a, soft: true });
+                        expect(old.status).toBe(409);
+                        expect(old.answer).toMatchObject({
+                          role: ROLE,
+                          holder: refusal === "self-conflict" ? a : foreign,
+                        });
+                      }
+                    });
+                    await premise("one session, relay and clock, with OWN deliverable", async () => {
+                      expect(session.host.timeline.now).toBe(clockAt);
+                      expect(
+                        calls
+                          .slice(passFrom)
+                          .every((call) => call.hostAtSend === a && call.hostAtAnswer === a)
+                      ).toBe(true);
+                      expect(natsState.controls.get(deliverSubject(a))?.active()).toBe(true);
+                      expect(recordedTopics(session)).toContain(OWN);
+                      expect((await session.followed()).includes(OWN)).toBe(true);
+                      expect(await session.frame(OWN, `${a}-independent`)).toBe(1);
+                    });
+                    expect(holders.get(REVIEWER)).toBe(a);
+                    const stopFrom = calls.length;
+                    await settled("the real shutdown", root.stop());
+                    expect(
+                      calls.slice(stopFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))
+                    ).toMatchObject({
+                      status: 200,
+                      body: { session_id: a, client_instance_id: explicit?.body.client_instance_id },
+                    });
+                    expect(holders.has(REVIEWER)).toBe(false);
+                  } finally {
+                    handBack.release();
+                    regrant?.release();
+                    await settled(
+                      "the row's pass and claims after their gates opened",
+                      Promise.allSettled(pending)
+                    ).catch(() => undefined);
+                  }
+                }
+              )
+            )
+          );
+        }
+
+        test(
+          "local opening obligation lifetime: a current pass self-conflict still establishes its role without a competing move",
+          inRow(() =>
+            withUnansweredRoot(
+              "current-pass-self-conflict",
+              { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
+              async (root) => {
+                const { session, a, calls, holders } = root;
+                const handBack = root.hold(removalOf(a, roleSubjectOf(REVIEWER)));
+                const pending: Promise<unknown>[] = [];
+                try {
+                  await premise("the explicit REVIEWER grant", () => grantRole(root, REVIEWER));
+                  const passFrom = calls.length;
+                  root.recordRole(ROLE);
+                  let passSettled = false;
+                  const passing = root.start().finally(() => {
+                    passSettled = true;
+                  });
+                  pending.push(passing);
+                  await premise("the pass's accepted registration and REVIEWER hand-back", async () => {
+                    await until(
+                      "the pass's REVIEWER hand-back or its end",
+                      rowProbe(() => handBack.arrived() || passSettled)
+                    );
+                    expect(handBack.arrived()).toBe(true);
+                    expect(
+                      calls
+                        .slice(passFrom)
+                        .some((call) => registrationOf(a)(call) && call.status === 200)
+                    ).toBe(true);
+                    expect(calls.slice(passFrom).some(roleClaimOf(ROLE))).toBe(false);
+                  });
+                  handBack.release();
+                  await settled("the current pass", passing);
+                  const claim = calls.slice(passFrom).find(roleClaimOf(ROLE));
+                  expect(
+                    calls.slice(passFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))?.status
+                  ).toBe(200);
+                  expect(holders.has(REVIEWER)).toBe(false);
+                  expect(claim?.body).toMatchObject({
+                    session_id: a,
+                    soft: true,
+                    client_instance_id: expect.any(String),
+                  });
+                  expect(claim?.status).toBe(409);
+                  expect(claim?.answer).toMatchObject({ role: ROLE, holder: a });
+                  await subscribeLegionNotice(a, NOTICE, session.host.context, ROLE);
+                  expect({
+                    liveT: (await session.followed()).includes(ROLE_TOPIC),
+                    ownT: recordedTopics(session).includes(ROLE_TOPIC),
+                    notice: (await session.followed()).includes(NOTICE),
+                    frameT: await session.frame(ROLE_TOPIC, `${a}-current-T`),
+                    frameOwn: await session.frame(OWN, `${a}-independent`),
+                  }).toEqual({ liveT: true, ownT: false, notice: true, frameT: 1, frameOwn: 1 });
+                  const stopFrom = calls.length;
+                  await settled("the real shutdown", root.stop());
+                  expect(calls.slice(stopFrom).find(removalOf(a, roleSubjectOf(ROLE)))).toMatchObject(
+                    {
+                      status: 200,
+                      body: { session_id: a, client_instance_id: claim?.body.client_instance_id },
+                    }
+                  );
+                  expect(holders.has(ROLE)).toBe(false);
+                } finally {
+                  handBack.release();
+                  await settled(
+                    "the row's pass after its gate opened",
+                    Promise.allSettled(pending)
+                  ).catch(() => undefined);
+                }
+              }
+            )
+          )
+        );
+
+        test(
+          "local opening obligation lifetime: a replacement claim never sends with an abandoned queued claim's superseded session",
+          inRow(() =>
+            withEnvoyTimings({ heartbeatMs: 2_000, passDeadlineMs: 2_000 }, () =>
+              withUnansweredRoot(
+                "abandoned-claim-supersedes",
+                { [ROLE]: [ROLE_TOPIC] },
+                async (root) => {
+                  const { session, a, calls, holders } = root;
+                  const b = `${a}_b`;
+                  const c = `${a}_c`;
+                  const handBackOfA = removalOf(a, roleSubjectOf(ROLE));
+                  const roleClaimsSince = (from: number) =>
+                    calls.slice(from).filter(roleClaimOf(ROLE));
+                  const unansweredSince = (from: number) =>
+                    calls.slice(from).filter((call) => call.status === undefined);
+                  const grant = await premise("the explicit ROLE grant at A", () =>
+                    grantRole(root, ROLE)
+                  );
+                  const handBack = root.hold(handBackOfA);
+                  const firstRead = root.hold(
+                    (request) => request.method === "GET" && request.path === `/v1/interests/${b}`
+                  );
+                  const pending: Promise<unknown>[] = [];
+                  const treeMoves: Promise<unknown>[] = [];
+                  try {
+                    const forkFrom = calls.length;
+                    const claim = await onPassClock(async (clock) => {
+                      let forked = false;
+                      const forking = session.host.switchTo(b).finally(() => {
+                        forked = true;
+                      });
+                      pending.push(forking);
+                      await premise("the fork pass's held first read of B's row", () =>
+                        clock.hold("B's first row read", firstRead.arrived)
+                      );
+                      // Each queued task's deadline counts from its own start, so the role move
+                      // starts later than the fork pass for its queue slot to outlive that pass.
+                      await clock.advance(1_000);
+                      const moveFrom = calls.length;
+                      pending.push(session.tool("envoy_role_set", { role: REVIEWER }));
+                      await premise(
+                        "the explicit REVIEWER grant whose hand-back of A's ROLE waits",
+                        async () => {
+                          await clock.hold("A's ROLE hand-back", handBack.arrived);
+                          expect(calls.slice(moveFrom).find(roleClaimOf(REVIEWER))).toMatchObject({
+                            body: { session_id: b, client_instance_id: grant?.body.client_instance_id },
+                            status: 200,
+                            hostAtSend: b,
+                          });
+                          expect(calls.slice(moveFrom).find(handBackOfA)?.status).toBeUndefined();
+                          expect(holders.get(ROLE)).toBe(a);
+                          expect(roleClaimsSince(forkFrom)).toEqual([]);
+                          expect(forked).toBe(false);
+                        }
+                      );
+                      await premise("the tree move back to a ROLE record", () =>
+                        changeBranch(
+                          session,
+                          [...session.host.context.sessionManager.getEntries(), roleRecord(ROLE)],
+                          treeMoves,
+                          clock.hold
+                        )
+                      );
+                      const treeFrom = calls.length;
+                      firstRead.release();
+                      const lineageRead = (): TopicWireCall | undefined => {
+                        const registered = calls.findLastIndex(
+                          (call, at) =>
+                            at >= treeFrom && registrationOf(b)(call) && call.status === 200
+                        );
+                        if (registered < 0) return undefined;
+                        return calls
+                          .slice(registered + 1)
+                          .find(
+                            (call) =>
+                              call.method === "GET" &&
+                              call.path === `/v1/roles/${ROLE}` &&
+                              call.status !== undefined
+                          );
+                      };
+                      await premise(
+                        "the fork pass's claim of ROLE superseding A, queued behind the hand-back",
+                        async () => {
+                          await clock.hold(
+                            "B's settlement read of ROLE's holder",
+                            () => lineageRead() !== undefined
+                          );
+                          await clock.turns(20, "the fork pass to queue its claim");
+                          expect(lineageRead()).toMatchObject({
+                            status: 200,
+                            hostAtSend: b,
+                            answer: { role: ROLE, holder: a },
+                          });
+                          expect(unansweredSince(treeFrom)).toEqual([]);
+                          expect(roleClaimsSince(forkFrom)).toEqual([]);
+                          expect(calls.find(handBackOfA)?.status).toBeUndefined();
+                          expect(forked).toBe(false);
+                        }
+                      );
+                      await clock.advance(1_000);
+                      await premise("the abandoned fork pass, its claim still queued", async () => {
+                        await clock.run("the fork switch after its pass was abandoned", forking);
+                        await clock.run("the tree move's pass behind it", Promise.all(treeMoves));
+                        expect(roleClaimsSince(forkFrom)).toEqual([]);
+                        expect(calls.find(handBackOfA)?.status).toBeUndefined();
+                      });
+                      // A new visit lets a replacement pass decide while the abandoned pass's
+                      // claim still waits in the role-move queue.
+                      await premise("the switch to C", () =>
+                        clock.run("the switch to C", session.host.switchTo(c, "new"))
+                      );
+                      const returnFrom = calls.length;
+                      let returned = false;
+                      const returning = session.host.switchTo(b, "resume").finally(() => {
+                        returned = true;
+                      });
+                      pending.push(returning);
+                      await premise(
+                        "the replacement pass's own claim queued behind the old claim",
+                        async () => {
+                          await clock.hold("B's replacement registration", () =>
+                            calls
+                              .slice(returnFrom)
+                              .some((call) => registrationOf(b)(call) && call.status === 200)
+                          );
+                          await clock.turns(20, "the replacement pass to queue its claim");
+                          expect(returned).toBe(false);
+                          expect(unansweredSince(returnFrom)).toEqual([]);
+                          expect(roleClaimsSince(forkFrom)).toEqual([]);
+                          expect(calls.find(handBackOfA)?.status).toBeUndefined();
+                          expect(holders.get(ROLE)).toBe(a);
+                        }
+                      );
+                      const releaseFrom = calls.length;
+                      handBack.release();
+                      const handedBack = await premise(
+                        "A's answered hand-back and the replacement pass's end",
+                        async () => {
+                          await clock.run("the replacement pass after the hand-back", returning);
+                          const answered = calls.find(handBackOfA);
+                          expect(answered?.status).toBe(200);
+                          return answered;
+                        }
+                      );
+                      const sent = roleClaimsSince(releaseFrom);
+                      expect(
+                        sent
+                          .filter((call) => call.body.previous_session_id !== undefined)
+                          .map((call) => call.body)
+                      ).toEqual([]);
+                      expect(
+                        sent.map((call) => ({
+                          body: call.body,
+                          status: call.status,
+                          hostAtSend: call.hostAtSend,
+                          afterHandBack:
+                            call.sentAt > (handedBack?.answeredAt ?? Number.POSITIVE_INFINITY),
+                        }))
+                      ).toEqual([
+                        {
+                          body: {
+                            session_id: b,
+                            role: ROLE,
+                            soft: true,
+                            client_instance_id: grant?.body.client_instance_id,
+                          },
+                          status: 200,
+                          hostAtSend: b,
+                          afterHandBack: true,
+                        },
+                      ]);
+                      return sent[0];
+                    });
+                    expect(holders.get(ROLE)).toBe(b);
+                    const stopWarnings: string[] = [];
+                    rowLogSink((entry) => {
+                      if (entry.level === "warn") stopWarnings.push(entry.message);
+                    });
+                    const stopFrom = calls.length;
+                    await settled("the real shutdown", root.stop());
+                    expect(stopWarnings).not.toContain(
+                      "envoy: the listener did not answer the release of the role claims in time"
+                    );
+                    expect(
+                      calls.slice(stopFrom).find(removalOf(b, roleSubjectOf(ROLE)))
+                    ).toMatchObject({
+                      status: 200,
+                      body: { session_id: b, client_instance_id: claim?.body.client_instance_id },
+                    });
+                    expect(holders.has(ROLE)).toBe(false);
+                  } finally {
+                    firstRead.release();
+                    handBack.release();
+                    await settled(
+                      "the row's passes and moves after their gates opened",
+                      Promise.allSettled([...pending, ...treeMoves])
+                    ).catch(() => undefined);
+                  }
+                },
+                { rootRead: "row", independent: false }
+              )
+            )
+          )
+        );
+
+        const withholdReviewer = async (
+          root: UnansweredRoot
+        ): Promise<TopicWireCall | undefined> => {
+          const { session, a, calls } = root;
+          await premise("the stale capture of the old ROLE projection", async () => {
+            const reads = session.answeredReads(a);
+            const staleFrom = session.received.length;
+            await root.staleCapture(() => root.recordRole(REVIEWER));
+            expect(session.answeredReads(a)).toBe(reads);
+            expect(
+              registrationsOf(session, a, staleFrom).some((carried) =>
+                carried.includes(ROLE_TOPIC)
+              )
+            ).toBe(false);
+            expect({
+              liveT: (await session.followed()).includes(ROLE_TOPIC),
+              rowT: session.row(a).includes(ROLE_TOPIC),
+            }).toEqual({ liveT: false, rowT: true });
+          });
+          return premise("the explicit REVIEWER grant withheld behind the owed T cleanup", async () => {
+            const from = calls.length;
+            const sentFrom = session.received.length;
+            const grant = await grantRole(root, REVIEWER);
+            expect({
+              liveV: (await session.followed()).includes(REVIEWS),
+              carriedV: registrationsOf(session, a, sentFrom).some((carried) =>
+                carried.includes(REVIEWS)
+              ),
+              liveT: (await session.followed()).includes(ROLE_TOPIC),
+              ownT: recordedTopics(session).includes(ROLE_TOPIC),
+              rowT: session.row(a).includes(ROLE_TOPIC),
+              removedT: calls.slice(from).some(removalOf(a, ROLE_TOPIC)),
+            }).toEqual({
+              liveV: false,
+              carriedV: false,
+              liveT: false,
+              ownT: false,
+              rowT: true,
+              removedT: false,
+            });
+            return grant;
+          });
+        };
+
+        const replacedOpening = async (root: UnansweredRoot): Promise<Record<string, unknown>> => {
+          const { session, a } = root;
+          return {
+            rowT: session.row(a).includes(ROLE_TOPIC),
+            liveT: (await session.followed()).includes(ROLE_TOPIC),
+            ownT: recordedTopics(session).includes(ROLE_TOPIC),
+            rowV: session.row(a).includes(REVIEWS),
+            liveV: (await session.followed()).includes(REVIEWS),
+            ownV: recordedTopics(session).includes(REVIEWS),
+            ownOwn: recordedTopics(session).includes(OWN),
+            frameT: await session.frame(ROLE_TOPIC, `${a}-old-T`),
+            frameV: await session.frame(REVIEWS, `${a}-new-V`),
+            frameOwn: await session.frame(OWN, `${a}-independent`),
+          };
+        };
+        const REPLACED_OPENING = {
+          rowT: false,
+          liveT: false,
+          ownT: false,
+          rowV: true,
+          liveV: true,
+          ownV: false,
+          ownOwn: true,
+          frameT: 0,
+          frameV: 1,
+          frameOwn: 1,
+        };
+
+        test(
+          "local opening obligation lifetime: automatic replacement waits for its outgoing projection cleanup",
+          inRow(() =>
+            withUnansweredRoot(
+              "automatic-outgoing-cleanup",
+              { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
+              async (root) => {
+                const { session, a, calls, holders } = root;
+                const pending: Promise<unknown>[] = [];
+                const gates: HeldCall[] = [];
+                try {
+                  const explicit = await withholdReviewer(root);
+                  const firstCleanup = root.hold(removalOf(a, ROLE_TOPIC));
+                  const handBack = root.hold(removalOf(a, roleSubjectOf(REVIEWER)));
+                  gates.push(firstCleanup, handBack);
+                  session.answerReads(a, "unknown");
+                  root.recordRole(null);
+                  const passFrom = calls.length;
+                  const sentFrom = session.received.length;
+                  let passSettled = false;
+                  const passing = root.start().finally(() => {
+                    passSettled = true;
+                  });
+                  pending.push(passing);
+                  await premise("the pass's unknown row read reaches its T cleanup", async () => {
+                    await until(
+                      "the pass's prerequisite T cleanup or its end",
+                      rowProbe(() => firstCleanup.arrived() || passSettled)
+                    );
+                    expect(firstCleanup.arrived()).toBe(true);
+                    expect(
+                      calls
+                        .slice(passFrom)
+                        .some((call) => call.path === `/v1/interests/${a}` && call.status === 503)
+                    ).toBe(true);
+                    expect(handBack.arrived()).toBe(false);
+                    expect(calls.slice(passFrom).some(roleClaimOf(REVIEWER))).toBe(false);
+                  });
+                  firstCleanup.release();
+                  const first = calls.slice(passFrom).find(removalOf(a, ROLE_TOPIC));
+                  await premise(
+                    "the completed T cleanup, a registration without role topics and REVIEWER's hand-back",
+                    async () => {
+                      await until(
+                        "REVIEWER's hand-back or the pass's end",
+                        rowProbe(() => handBack.arrived() || passSettled)
+                      );
+                      expect(first?.status).toBe(200);
+                      expect(session.row(a)).not.toContain(ROLE_TOPIC);
+                      const registered = registrationsOf(session, a, sentFrom);
+                      expect(registered.length).toBeGreaterThan(0);
+                      expect(
+                        registered.some(
+                          (carried) => carried.includes(ROLE_TOPIC) || carried.includes(REVIEWS)
+                        )
+                      ).toBe(false);
+                      expect(
+                        calls
+                          .slice(passFrom)
+                          .some((call) => registrationOf(a)(call) && call.status === 200)
+                      ).toBe(true);
+                      expect(handBack.arrived()).toBe(true);
+                      expect(calls.slice(passFrom).some(roleClaimOf(REVIEWER))).toBe(false);
+                    }
+                  );
+                  root.recordRole(REVIEWER);
+                  const automatic = session.holdClaim();
+                  const outgoing = root.hold(removalOf(a, ROLE_TOPIC));
+                  gates.push(automatic, outgoing);
+                  handBack.release();
+                  const claims = await premise(
+                    "one automatic REVIEWER claim after the completed T cleanup and hand-back",
+                    async () => {
+                      await until(
+                        "the automatic REVIEWER claim or the pass's end",
+                        rowProbe(() => automatic.arrived() || passSettled)
+                      );
+                      const sent = calls.slice(passFrom).filter(roleClaimOf(REVIEWER));
+                      expect(automatic.arrived()).toBe(true);
+                      expect(sent.length).toBe(1);
+                      expect(sent[0]?.body).toMatchObject({
+                        session_id: a,
+                        soft: true,
+                        client_instance_id: explicit?.body.client_instance_id,
+                      });
+                      expect(first?.answeredAt).toBeLessThan(
+                        sent[0]?.sentAt ?? Number.NEGATIVE_INFINITY
+                      );
+                      expect(
+                        calls.slice(passFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))?.status
+                      ).toBe(200);
+                      expect(holders.has(REVIEWER)).toBe(false);
+                      return sent;
+                    }
+                  );
+                  automatic.release();
+                  await until(
+                    "the outgoing T cleanup or the pass's end",
+                    rowProbe(() => outgoing.arrived() || passSettled)
+                  );
+                  if (!outgoing.arrived()) await settle();
+                  const removalHeld = outgoing.arrived();
+                  if (removalHeld) {
+                    expect({
+                      liveV: (await session.followed()).includes(REVIEWS),
+                      acceptedV: calls
+                        .slice(passFrom)
+                        .some(
+                          (call) => registrationCarrying(a, REVIEWS)(call) && call.status === 200
+                        ),
+                      frameV: await session.frame(REVIEWS, `${a}-during-outgoing-T`),
+                    }).toEqual({ liveV: false, acceptedV: false, frameV: 0 });
+                  }
+                  outgoing.release();
+                  await settled("the automatic replacement's pass", passing);
+                  await until(
+                    "REVIEWS admitted for the automatic hold",
+                    rowProbe(async () => (await session.followed()).includes(REVIEWS))
+                  );
+                  await until(
+                    "an accepted registration carrying REVIEWS",
+                    rowProbe(() =>
+                      calls
+                        .slice(passFrom)
+                        .some(
+                          (call) => registrationCarrying(a, REVIEWS)(call) && call.status === 200
+                        )
+                    )
+                  );
+                  const removals = calls
+                    .slice(passFrom)
+                    .filter((call) => call !== first && removalOf(a, ROLE_TOPIC)(call));
+                  const admissions = calls
+                    .slice(passFrom)
+                    .filter(
+                      (call) => registrationCarrying(a, REVIEWS)(call) && call.status === 200
+                    );
+                  if (!removalHeld) expect(removals).toEqual([]);
+                  for (const removal of removals) {
+                    expect(
+                      admissions.every(
+                        (call) => call.sentAt > (removal.answeredAt ?? Number.POSITIVE_INFINITY)
+                      )
+                    ).toBe(true);
+                  }
+                  const own = await session.tool("envoy_subscribe", { topics: [OWN] });
+                  expect(own.details.registrationError).toBeUndefined();
+                  expect(await replacedOpening(root)).toEqual(REPLACED_OPENING);
+                  const stopFrom = calls.length;
+                  await settled("the real shutdown", root.stop());
+                  expect(
+                    calls.slice(stopFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))
+                  ).toMatchObject({
+                    status: 200,
+                    body: { session_id: a, client_instance_id: claims[0]?.body.client_instance_id },
+                  });
+                  expect(holders.has(REVIEWER)).toBe(false);
+                } finally {
+                  for (const gate of gates) gate.release();
+                  await settled(
+                    "the row's pass after its gates opened",
+                    Promise.allSettled(pending)
+                  ).catch(() => undefined);
+                }
+              },
+              { rootRead: "row", independent: false }
+            )
+          )
+        );
+
+        test(
+          "local opening obligation lifetime: explicit replacement keeps its existing cleanup semantics",
+          inRow(() =>
+            withUnansweredRoot(
+              "explicit-outgoing-cleanup",
+              { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
+              async (root) => {
+                const { session, a, calls, holders } = root;
+                await withholdReviewer(root);
+                session.answerReads(a, "unknown");
+                root.recordRole(null);
+                const passFrom = calls.length;
+                await settled("the old pass", root.start());
+                await premise(
+                  "the old pass's completed T cleanup and REVIEWER hand-back without a claim",
+                  () => {
+                    expect(calls.slice(passFrom).find(removalOf(a, ROLE_TOPIC))?.status).toBe(200);
+                    expect(
+                      calls.slice(passFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))?.status
+                    ).toBe(200);
+                    expect(calls.slice(passFrom).some(roleClaimOf(REVIEWER))).toBe(false);
+                    expect(session.row(a)).not.toContain(ROLE_TOPIC);
+                    expect(holders.has(REVIEWER)).toBe(false);
+                  }
+                );
+                const grantFrom = calls.length;
+                const granted = await session.tool("envoy_role_set", { role: REVIEWER });
+                const grant = calls.slice(grantFrom).find(roleClaimOf(REVIEWER));
+                expect(granted.isError).not.toBe(true);
+                expect(granted.details).toMatchObject({
+                  role: REVIEWER,
+                  following: expect.arrayContaining([REVIEWS]),
+                });
+                expect(grant?.body.soft).toBeUndefined();
+                expect(grant?.status).toBe(200);
+                expect(
+                  calls
+                    .slice(grantFrom)
+                    .some((call) => registrationCarrying(a, REVIEWS)(call) && call.status === 200)
+                ).toBe(true);
+                const own = await session.tool("envoy_subscribe", { topics: [OWN] });
+                expect(own.details.registrationError).toBeUndefined();
+                expect(await replacedOpening(root)).toEqual(REPLACED_OPENING);
+                const stopFrom = calls.length;
+                await settled("the real shutdown", root.stop());
+                expect(
+                  calls.slice(stopFrom).find(removalOf(a, roleSubjectOf(REVIEWER)))
+                ).toMatchObject({
+                  status: 200,
+                  body: { session_id: a, client_instance_id: grant?.body.client_instance_id },
+                });
+                expect(holders.has(REVIEWER)).toBe(false);
+              },
+              { rootRead: "row", independent: false }
+            )
           )
         );
 
@@ -11888,7 +13398,7 @@ describe("envoy OMP extension", () => {
                       await Promise.all(pending);
                       session.answerReads(a, "row");
                       session.answerHolders({ [REVIEWER]: a });
-                      const first = session.hold(agent(a));
+                      const first = session.holdSettled(agent(a));
                       try {
                         await onPassClock(async (clock) => {
                           const riderFrom = calls.length;
@@ -11943,11 +13453,9 @@ describe("envoy OMP extension", () => {
                           expect(
                             calls.find(
                               (call, index) =>
-                                index >= riderFrom &&
-                                call.path === "/v1/interests/subscribe" &&
-                                call.status !== undefined
+                                index >= riderFrom && call.path === "/v1/interests/subscribe"
                             )
-                          ).toBeUndefined();
+                          ).toMatchObject({ status: 200 });
                           const h2From = calls.length;
                           const beforeH2 = ownCalls;
                           const h2 = session.host.switchTo(a);
@@ -12401,7 +13909,7 @@ describe("envoy OMP extension", () => {
                   async (session, a, calls, interrupt, pending) => {
                     await interrupt();
                     await Promise.all(pending);
-                    const second = session.hold(agent(a), () =>
+                    const second = session.holdSettled(agent(a), () =>
                       Response.json(projectRefusal([SECOND_OTHER], "topic_not_in_project"), {
                         status: 403,
                       })
@@ -16755,37 +18263,54 @@ describe("envoy OMP extension", () => {
           for (const row of [
             {
               name: "a live confirmed hold keeps T under unknown row and holder reads",
+              branch: "no-opening",
               read: "unknown",
               grant: true,
               kept: true,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
             },
             {
               name: "a live confirmed hold keeps T under a known row without T",
+              branch: "no-opening",
               read: "known",
               grant: true,
               kept: true,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
             },
             {
               name: "removal control: T that no live hold covers is unregistered",
+              branch: "no-opening",
               read: "unknown",
               grant: false,
               kept: false,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
             },
             {
-              name: "removal control: a live confirmed hold whose target excludes T leaves T unregistered",
+              name: "removal control: a withheld confirmed hold whose target excludes T leaves T unregistered",
+              branch: "opening",
               read: "unknown",
               grant: true,
               kept: false,
+              flip: false,
+              topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
+            },
+            {
+              name: "removal control: a withheld confirmed hold whose target excludes T leaves T unregistered while the read's transcript names another role",
+              branch: "no-opening",
+              read: "known",
+              grant: true,
+              kept: false,
+              flip: true,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
             },
           ] as const) {
             test(
-              `addressed decision propagation: R1 no-opening recovery cleanup: ${row.name}`,
+              `addressed decision propagation: R1 ${row.branch} recovery cleanup: ${row.name}`,
               inRow(async () => {
-                const query = `addressed-decision-r1-${row.read}-${row.grant}-${row.kept}`;
+                const query = `addressed-decision-r1-${row.read}-${row.grant}-${row.kept}${row.flip ? "-flip" : ""}`;
                 const a = `ses_${query.replaceAll("-", "_")}`;
                 const lane = `notifications.role.${REVIEWER}`;
                 const gate = Promise.withResolvers<void>();
@@ -16824,10 +18349,15 @@ describe("envoy OMP extension", () => {
                             const manager = session.host.context.sessionManager;
                             const branch = manager.getBranch;
                             let changed = false;
+                            let flipped = false;
                             Object.defineProperty(manager, "getBranch", {
                               configurable: true,
                               value: () =>
-                                changed ? [roleRecord(REVIEWER)] : (branch?.call(manager) ?? []),
+                                flipped
+                                  ? [roleRecord(ROLE)]
+                                  : changed
+                                    ? [roleRecord(REVIEWER)]
+                                    : (branch?.call(manager) ?? []),
                             });
                             try {
                               armed = true;
@@ -16864,7 +18394,23 @@ describe("envoy OMP extension", () => {
                               session.answerReads(a, row.read === "known" ? [agent(a)] : "unknown");
                               session.answerHolders("unknown");
                               const recoverFrom = calls.length;
-                              await session.host.switchTo(a);
+                              if (row.flip) {
+                                const previous = rowFetch();
+                                globalThis.fetch = standInFetch(async (input, init) => {
+                                  if (new URL(input.toString()).pathname === `/v1/roles/${ROLE}`)
+                                    flipped = false;
+                                  return previous(input, init);
+                                });
+                                flipped = true;
+                                try {
+                                  await session.host.switchTo(a);
+                                } finally {
+                                  flipped = false;
+                                  globalThis.fetch = previous;
+                                }
+                              } else {
+                                await session.host.switchTo(a);
+                              }
                               await settle();
                               const recovered = calls.slice(recoverFrom);
                               const rowReads = recovered.filter(
@@ -16875,7 +18421,7 @@ describe("envoy OMP extension", () => {
                                 expect(rowReads[0]?.answer).toMatchObject({ topics: [agent(a)] });
                               }
                               const holderReads = recovered.filter(
-                                (call) => call.path === `/v1/roles/${REVIEWER}`
+                                (call) => call.path === `/v1/roles/${row.flip ? ROLE : REVIEWER}`
                               );
                               expect(holderReads[0]?.status).toBe(503);
                               const sentT = unsubscribesOf(recovered, a, ROLE_TOPIC).length > 0;
@@ -16935,6 +18481,152 @@ describe("envoy OMP extension", () => {
               })
             );
           }
+
+          test(
+            "a role subject a project 403 took before the claim holds the claim until the settlement's row read removes it",
+            inRow(() => {
+              const query = "refused-before-claim";
+              const a = `ses_${query.replaceAll("-", "_")}`;
+              return withRoleTopic(
+                () =>
+                  withToolTopics(
+                    query,
+                    (session) =>
+                      withTopicWire(session, async (calls) => {
+                        expect(grantsOf(calls)).toEqual([]);
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(true);
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        const refused = session.hold(ROLE_TOPIC, () =>
+                          Response.json(projectRefusal([ROLE_TOPIC], "topic_not_in_project"), {
+                            status: 403,
+                          })
+                        );
+                        refused.release();
+                        await session.reconnect();
+                        await settle();
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(false);
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        const claimFrom = calls.length;
+                        await session.host.treeTo([
+                          ...session.host.context.sessionManager.getEntries(),
+                          roleRecord(REVIEWER),
+                        ]);
+                        await settle();
+                        expect(grantsOf(calls.slice(claimFrom))[0]).toMatchObject({
+                          body: { session_id: a, role: REVIEWER },
+                        });
+                        await moveAndBeat(session, a);
+                        const sinceClaim = calls.slice(claimFrom);
+                        const removedT = sinceClaim.findIndex(
+                          (call) => unsubscribesOf([call], a, ROLE_TOPIC).length > 0
+                        );
+                        const carriedV = sinceClaim.findIndex(
+                          (call) => registrationsCarrying([call], a, REVIEWS).length > 0
+                        );
+                        expect({
+                          rowT: session.row(a).includes(ROLE_TOPIC),
+                          liveT: (await session.followed()).includes(ROLE_TOPIC),
+                          liveV: (await session.followed()).includes(REVIEWS),
+                          removedBeforeV: removedT >= 0 && carriedV > removedT,
+                        }).toEqual({ rowT: false, liveT: false, liveV: true, removedBeforeV: true });
+                        await subscribeLegionNotice(a, NOTICE, session.host.context, REVIEWER);
+                      }),
+                    {
+                      firstID: a,
+                      transcripts: true,
+                      rows: true,
+                      claims: "grant",
+                      records: { [a]: [roleRecord(ROLE)] },
+                      drop: (kind) => kind === CONSUMER_STATE_ENTRY,
+                      start: async (host) => {
+                        const previous = rowFetch();
+                        globalThis.fetch = standInFetch(async (input, init) =>
+                          new URL(input.toString()).pathname === "/v1/roles/set"
+                            ? Response.json({ error: "listener overloaded" }, { status: 503 })
+                            : previous(input, init)
+                        );
+                        try {
+                          await host.start();
+                        } finally {
+                          globalThis.fetch = previous;
+                        }
+                      },
+                    }
+                  ),
+                { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }
+              );
+            })
+          );
+
+          test(
+            "a settlement's row read leaves a role subject whose removal is still in flight to that removal and sends no second one",
+            inRow(() => {
+              const query = "settle-removal-in-flight";
+              const a = `ses_${query.replaceAll("-", "_")}`;
+              const b = `${a}_b`;
+              return withRoleTopic(
+                () =>
+                  withToolTopics(
+                    query,
+                    (session) =>
+                      withTopicWire(session, async (calls) => {
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(true);
+                        const previous = rowFetch();
+                        const reached = Promise.withResolvers<void>();
+                        const release = Promise.withResolvers<void>();
+                        let paused = false;
+                        globalThis.fetch = standInFetch(async (input, init) => {
+                          const request =
+                            typeof init?.body === "string" ? JSON.parse(init.body) : {};
+                          if (
+                            !paused &&
+                            new URL(input.toString()).pathname === "/v1/interests/unsubscribe" &&
+                            request.session_id === a &&
+                            Array.isArray(request.topics) &&
+                            request.topics.includes(ROLE_TOPIC)
+                          ) {
+                            paused = true;
+                            reached.resolve();
+                            await release.promise;
+                          }
+                          return previous(input, init);
+                        });
+                        try {
+                          const from = calls.length;
+                          await session.tool("envoy_role_set", { role: REVIEWER });
+                          await settled("the closing removal of the role moved off", reached.promise);
+                          expect(session.row(a)).toContain(ROLE_TOPIC);
+                          session.answerReads(a, "row");
+                          session.answerHolders({ [REVIEWER]: a });
+                          await session.host.switchTo(b, "new");
+                          const back = session.host.switchTo(a, "resume");
+                          await settle();
+                          release.resolve();
+                          await back;
+                          await settle();
+                          expect({
+                            rowT: session.row(a).includes(ROLE_TOPIC),
+                            removals: unsubscribesOf(calls.slice(from), a, ROLE_TOPIC).length,
+                          }).toEqual({ rowT: false, removals: 1 });
+                        } finally {
+                          release.resolve();
+                          globalThis.fetch = previous;
+                        }
+                      }),
+                    {
+                      firstID: a,
+                      transcripts: true,
+                      rows: true,
+                      claims: "grant",
+                      records: { [a]: [roleRecord(ROLE)] },
+                      drop: (kind) => kind === CONSUMER_STATE_ENTRY,
+                    }
+                  ),
+                { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }
+              );
+            })
+          );
 
           test(
             "addressed decision propagation: M5 a return voids its earlier visit's witness",
@@ -18033,6 +19725,105 @@ describe("envoy OMP extension", () => {
             { transcripts: true, rows: true }
           )
         )
+      );
+
+      test(
+        "a subscribe after a move no session event announced whose registration fails, then a move back before any pass, leaves the topic followed only where it is recorded",
+        inRow(() =>
+          withToolTopics(
+            "switch-moved-failed-back",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              session.host.moveTo(`${id}_b`);
+              const refused = session.hold(OWN, () =>
+                Response.json({ error: "refused" }, { status: 400 })
+              );
+              refused.release();
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+              session.host.moveTo(id);
+              const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+              await session.host.run(() => endsAt);
+              const followed = (await session.followed()).includes(OWN);
+              expect({
+                failed: subscribed.details.registrationError !== undefined,
+                followed,
+                recorded: recordedTopics(session).includes(OWN),
+              }).toEqual({ failed: true, followed, recorded: followed });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a subscribe after a move no session event announced, accepted for one topic and refused for another, leaves the session moved back to and stays with the session it was credited to",
+        inRow(() =>
+          withToolTopics(
+            "switch-moved-accepted-back",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const next = `${id}_b`;
+              session.host.moveTo(next);
+              const refused = session.hold(LATER, () =>
+                Response.json(projectRefusal([LATER], "topic_not_in_project"), { status: 403 })
+              );
+              refused.release();
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN, LATER] });
+              session.host.moveTo(id);
+              const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+              await session.host.run(() => endsAt);
+              const followedBack = (await session.followed()).includes(OWN);
+              await session.host.switchTo(next, "resume");
+              expect({
+                accepted: subscribed.details.added,
+                followedBack,
+                followedAtOwner: (await session.followed()).includes(OWN),
+              }).toEqual({ accepted: [OWN], followedBack: false, followedAtOwner: true });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test.each([false, true])(
+        "the first local pass after a silent-move acceptance removes only another owner's role-configured interest: local right %p",
+        (localRight) =>
+          inRow(() =>
+            withRoleTopic(
+              () =>
+                withToolTopics(
+                  `window-role-row-${localRight}`,
+                  (session) =>
+                    withTopicWire(session, async (calls) => {
+                      const c = session.host.context.sessionManager.getSessionId();
+                      const a = `${c}_a`;
+                      if (localRight) {
+                        const own = await session.tool("envoy_subscribe", { topics: [REVIEWS] });
+                        expect(own.details.added).toEqual([REVIEWS]);
+                      }
+                      session.host.moveTo(a);
+                      const subscribed = await session.tool("envoy_subscribe", { topics: [REVIEWS] });
+                      expect(subscribed.details.added).toEqual(localRight ? [] : [REVIEWS]);
+                      if (localRight) expect(subscribed.details.already).toEqual([REVIEWS]);
+                      expect(session.row(c)).toContain(REVIEWS);
+                      session.host.moveTo(c);
+                      const from = calls.length;
+                      await session.host.switchTo(c);
+                      expect((await session.followed()).includes(REVIEWS)).toBe(localRight);
+                      expect(session.row(c).includes(REVIEWS)).toBe(localRight);
+                      expect(await session.frame(REVIEWS, `${c}-after-local-pass`)).toBe(localRight ? 1 : 0);
+                      expect(calls.slice(from).some((call) => call.path === "/v1/roles/set")).toBe(false);
+                      await session.host.switchTo(a, "resume");
+                      expect(recordedTopics(session)).toContain(REVIEWS);
+                      expect((await session.followed()).includes(REVIEWS)).toBe(true);
+                      expect(session.row(a)).toContain(REVIEWS);
+                      expect(await session.frame(REVIEWS, `${a}-credited-owner`)).toBe(1);
+                    }),
+                  { transcripts: true, rows: true }
+                ),
+              { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }
+            )
+          )()
       );
 
       test(
