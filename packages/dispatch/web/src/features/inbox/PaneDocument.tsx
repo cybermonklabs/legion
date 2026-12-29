@@ -354,7 +354,6 @@ export function DocumentPane({
   label,
   loadingName,
   onAskAnswered,
-  openAt = "section",
   paneBody,
 }: {
   after?: ReactNode;
@@ -371,9 +370,9 @@ export function DocumentPane({
   label?: string;
   loadingName: string;
   onAskAnswered?: AskAnswered;
-  openAt?: "section" | "start";
   paneBody?: "ask" | "document";
 }): ReactNode {
+  const openAt = hostedBlockId === undefined ? "section" : "start";
   const document = useDocumentAtBlock({
     artifactId,
     blockId,

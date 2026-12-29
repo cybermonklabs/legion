@@ -12,6 +12,7 @@ import {
   inboxList,
   inboxPane,
   openCardMore,
+  readingViewOf,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -310,10 +311,8 @@ test("the question pane leaves the column where the reader put it, for an anchor
   await keepsTheColumn(browser, "thread");
 });
 
-// SLOW(>=2s): a long document seeded and drawn before the placement can be polled for.
-test("a question far down its document opens with its section at the top of the column", async ({
-  browser,
-}) => {
+// SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
+test("a question far down its document opens at the card's head", async ({ browser }) => {
   const seed = await seedQuestions();
   const alice = await asUser(browser, "alice");
   try {
@@ -327,16 +326,43 @@ test("a question far down its document opens with its section at the top of the 
       QUESTION
     );
 
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at the second question's section.
-test("a second question of the document the column shows opens at its own section", async ({
+// SLOW(>=2s): the same long document, drawn in the phone layout's one column.
+test("a question far down its document opens at the card's head on a phone", async ({
+  browser,
+}) => {
+  const seed = await seedQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const pane = inboxPane(page);
+
+    await page.goto(inboxAt(seed.firstAskId));
+    await expect(readingViewOf(page, seed.firstAskId)).toBeVisible();
+    await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
+      QUESTION
+    );
+
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): that long document drawn, then drawn again for the second question.
+test("a second question of the document the column shows opens at its own card's head", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -348,21 +374,23 @@ test("a second question of the document the column shows opens at its own sectio
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
     await selectRow(page, seed.secondAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`)).toContainText(
       SECOND_QUESTION
     );
-    await expect.poll(() => headingOffset(page, SECOND_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(-8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at a question with no section.
+// SLOW(>=2s): that long document drawn, then drawn again for a question with no section.
 test("a second question with no heading above it opens at the start of the column", async ({
   browser,
 }) => {
@@ -375,8 +403,7 @@ test("a second question with no heading above it opens at the start of the colum
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
     await selectRow(page, seed.plainAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${PLAIN_BLOCK}"]`)).toBeVisible();
