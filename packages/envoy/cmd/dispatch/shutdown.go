@@ -134,6 +134,7 @@ func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
 	metricsPath.Handle(mux, metrics)
 	mux.HandleFunc("/", routes.RefuseWhileStarting)
 	server := newHTTPServer(refuseContentSniffing(mux), time.Now, nil)
+	server.SetKeepAlivesEnabled(false)
 	go func() { _ = server.Serve(kept) }()
 	return nil
 }

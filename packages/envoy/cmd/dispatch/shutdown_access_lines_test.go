@@ -251,7 +251,24 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		count := metricSample(t, scrapeMetrics(t, p), abandoned)
 		return count, count > 0
 	})
-	requireRefusal(t, p.send(t, http.MethodGet, "/api/v1/issues/"+issue, "", asUser(dispatchTestLogin)), http.StatusServiceUnavailable, "NOT_READY")
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = asUser(dispatchTestLogin)
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("read the shutdown refusal: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read the shutdown refusal body: %v", err)
+	}
+	requireRefusal(t, httpAnswer{status: response.StatusCode, header: response.Header, body: body}, http.StatusServiceUnavailable, "NOT_READY")
+	if !response.Close {
+		t.Error("the shutdown refusal kept its connection available for another request")
+	}
 
 	if err := read.SetReadDeadline(time.Time{}); err != nil {
 		t.Fatalf("read Dispatch's standard error again: %v", err)

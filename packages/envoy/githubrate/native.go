@@ -259,6 +259,9 @@ func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response,
 	s := a.stream
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	if response == nil {
 		outcome := "transport"
 		var timeout net.Error
@@ -293,6 +296,9 @@ func (a *nativeAttempt) price(body []byte) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	s.open--
 	s.emit(r)
 }

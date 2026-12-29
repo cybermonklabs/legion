@@ -149,6 +149,7 @@ It emits an `open`, each attempt and its terminal records, a checkpoint every mi
 A failed receipt write still consumes its sequence, so a later record exposes the loss.
 A queue drop also consumes its sequence; a gap or missing closing coverage makes the reader's verdict `UNKNOWN`.
 Dispatch emits the stream's close before draining its diagnostic queue, but a full queue, a write failure or a forced exit can still lose that record.
+An attempt still open at close stays unfinished in that stream; a later answer or price emits no receipt.
 An abrupt exit can leave no close; retain the first checkpoint after the interval end to establish closing coverage for a process that is still running.
 An unfinished attempt cannot become a zero merely because the process stopped.
 
