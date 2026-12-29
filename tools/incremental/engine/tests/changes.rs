@@ -13,13 +13,15 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{LOOKED_AT, Maker, Record, Withdrawal};
-use incremental::world::{Moment, Since, World, digest};
+use incremental::world::{Known, Moment, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::thread::{sleep, spawn};
@@ -1895,6 +1897,41 @@ fn a_record_that_was_written_while_another_engine_collects() {
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1, "it is new, and nobody replaced it");
 }
 
+/// The time of a record is written anew at the end of a run that used it. Until then a collection beside that run goes by the
+/// time from before. So it can take a record that nobody used for longer than it allows: that costs one run later.
+#[test]
+fn a_collection_beside_a_run_that_uses_an_old_record() {
+    const DAY: u64 = 24 * 60 * 60;
+    for (days, is_taken) in [(10, false), (40, true)] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out", "made");
+            with_path(done(name, Vec::new()), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        runs_then_keeps(&scratch, &mut plugin);
+        let old = SystemTime::now() - Duration::from_secs(days * DAY);
+        let records = || names(&scratch.store_dir().join("records"));
+        for part in ["records", "objects"] {
+            for name in names(&scratch.store_dir().join(part)) {
+                let file = fs::File::options().append(true).open(scratch.store_dir().join(part).join(name)).unwrap();
+                file.set_modified(old).unwrap();
+            }
+        }
+        let before = records();
+        let mut engine = scratch.engine(&mut plugin);
+        assert!(matches!(engine.hold(&[unit("u")]).unwrap()[..], [Verdict::Keep { .. }]), "{days} days");
+        scratch.store().collect(Duration::from_secs(30 * DAY), LOOKED_AT).unwrap();
+        engine.close().unwrap();
+        drop(engine);
+        assert_eq!(records(), if is_taken { Vec::new() } else { before }, "{days} days");
+        let end = scratch.drive(&mut plugin).remove("u").unwrap();
+        assert_eq!(end == KEPT, !is_taken, "{days} days: {end:?}");
+        assert!(end.is_good());
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "{days} days");
+    }
+}
+
 /// `message.rs` says that an output is a file or a directory below the root. Nothing sees to it.
 #[test]
 fn an_output_that_is_not_below_the_root() {
@@ -1976,6 +2013,31 @@ fn the_digests_of_files_are_written_where_a_run_read_one() {
     write("2");
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
     assert_eq!(scratch.store().stamps().unwrap().files[&scratch.path("in")].content, Some(digest(b"2")));
+}
+
+/// The file of stamps has them in no order, so nothing may rest on one.
+#[test]
+fn many_stamps_come_back_as_they_were_kept() {
+    let scratch = Scratch::new();
+    let known = |number: u64| Known {
+        stamp: Stamp {
+            file: (number % 3, u64::MAX - number),
+            size: number << 20,
+            mode: 0o100644,
+            changed: (-1, 999_999_999),
+            modified: (i64::MAX, 0),
+        },
+        content: number.is_multiple_of(2).then(|| digest(&number.to_le_bytes())),
+        may: number as u8,
+    };
+    let path = |number: u64| match number {
+        0 => PathBuf::from(OsString::from_vec(b"/a name \xff\n of bytes".to_vec())),
+        _ => PathBuf::from(format!("/a/{}/file {number}", number % 7)),
+    };
+    let stamps =
+        Stamps { files: (0..500).map(|number| (path(number), known(number))).collect(), whose: "me".to_owned() };
+    scratch.store().keep_stamps(&stamps).unwrap();
+    assert_eq!(scratch.store().stamps().unwrap(), stamps);
 }
 
 #[test]

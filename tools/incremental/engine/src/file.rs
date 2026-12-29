@@ -868,11 +868,10 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
 /// These stamps as a file.
 pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     let mut to = Writer::default();
-    let mut order: Vec<_> = stamps.files.iter().collect();
-    order.sort_by_key(|(path, _)| *path);
     to.text(&stamps.whose);
-    to.count(order.len());
-    for (path, Known { stamp, content, may }) in order {
+    to.count(stamps.files.len());
+    // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
+    for (path, Known { stamp, content, may }) in &stamps.files {
         to.bytes(path.as_os_str().as_bytes());
         for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
             to.number(number);
