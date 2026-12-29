@@ -28,16 +28,33 @@ const manifest = await import(resolve(root, "packages/pi-legion/package.json"), 
 });
 const claim = request.claim;
 const args = request.args;
-const reader = { claimToken: String(claim.claimToken), secret: String(claim.secret) };
-const presenting: typeof fetch = Object.assign(
+const reader = {
+  claimToken: String(args.readClaimToken ?? claim.claimToken),
+  secret: String(args.readSecret ?? claim.secret),
+};
+let contract = 0;
+const paths: string[] = [];
+const observing: typeof fetch = Object.assign(
   (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
     const headers = new Headers(init?.headers);
     const stateRead =
       path === "/legion/v1/state" || /^\/legion\/v1\/issues\/[^/]+\/record$/.test(path);
-    if (stateRead && args.bare !== true && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${reader.secret}`);
-      headers.set("Legion-Claim", reader.claimToken);
+    contract = Number(headers.get("Legion-Plugin-Contract"));
+    paths.push(path);
+    if (stateRead) {
+      if (
+        reader.claimToken === "" ||
+        reader.secret === "" ||
+        headers.get("Legion-Claim") !== reader.claimToken ||
+        headers.get("Authorization") !== `Bearer ${reader.secret}`
+      ) {
+        throw new Error("the daemon client did not send both expected state read headers");
+      }
+      if (args.bare === true) {
+        headers.delete("Authorization");
+        headers.delete("Legion-Claim");
+      }
     }
     return fetch(input, { ...init, headers });
   },
@@ -45,7 +62,7 @@ const presenting: typeof fetch = Object.assign(
 );
 const client = clientModule.createLegionDaemonClient(request.daemon, {
   pluginContract: daemonContract(manifest.default, resolve(root, "packages/pi-legion")),
-  fetch: presenting,
+  fetch: observing,
 });
 const methods = Object.keys(client).sort();
 const told: unknown[] = [];
@@ -183,6 +200,11 @@ async function call(): Promise<unknown> {
         artifactId: args.artifactId,
         version: args.version,
       });
+    case "rerun_child":
+      return client.childRerun({
+        grantId: await phaseOps.mintClaimGrant(client, claim),
+        issue: args.issue,
+      });
     case "stop_task":
       return client.taskStop({
         grantId: await phaseOps.mintClaimGrant(client, claim),
@@ -204,7 +226,7 @@ async function call(): Promise<unknown> {
       );
     case "complete":
       return client.handoffComplete({
-        grantId: await phaseOps.mintClaimGrant(client, claim),
+        grantId: args.grantId ?? (await phaseOps.mintClaimGrant(client, claim)),
         summary: args.summary,
         verdict: args.verdict ?? "",
         ...(request.report ?? {}),
@@ -213,8 +235,11 @@ async function call(): Promise<unknown> {
       const registration = await client.register(args);
       return { role: registration.role, generation: registration.generation };
     }
+    case "record":
+      return client.record(String(args.issue), { reader });
     case "state": {
       const state = await client.state(reader);
+      if (args.project === undefined) return state.issues[String(args.issue)];
       const issue = String(args.issue);
       const held = (state.admission?.held ?? []).filter(
         (row: { issue?: string }) => row.issue === issue
@@ -246,7 +271,7 @@ function refusalOf(message: string): { status: number | null; code: string | nul
 
 try {
   const answer = await call();
-  console.log(JSON.stringify({ ok: true, answer: answer ?? null, methods, told }));
+  console.log(JSON.stringify({ ok: true, answer: answer ?? null, methods, told, contract, paths }));
 } catch (error) {
   const e = error as {
     name?: string;
@@ -262,6 +287,8 @@ try {
       error: e?.name ?? typeof error,
       status: e?.status ?? named.status,
       code: e?.code ?? named.code,
+      contract,
+      paths,
       message,
       methods,
       told,
