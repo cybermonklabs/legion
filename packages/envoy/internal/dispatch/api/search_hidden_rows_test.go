@@ -1227,6 +1227,21 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
 	}
 	var drained string
+	vacuum := func(step string, index int) {
+		if meaning == hiddenRowsArmsOff || index < 2 {
+			return
+		}
+		walk.onBoth(t, step+", vacuum the meaning vector partitions", func(t *testing.T, w *hiddenTwinWorld) {
+			removed := vacuumMeaningCopies(t, w.database)
+			if index == 3 && removed == 0 {
+				t.Errorf("%s: the delete left no dead meaning vector tuple or index entry for VACUUM", w.side)
+			}
+		})
+		walk.read(t, step+", after VACUUM", walk.reads, false)
+		if len(walk.pastReads) > 0 {
+			walk.read(t, step+", at the cut after VACUUM", walk.pastReads, false)
+		}
+	}
 	for index, step := range hiddenRowsSteps() {
 		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
 			write := step.fixture
@@ -1243,9 +1258,11 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		})
 		if stopped {
 			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
+			vacuum(step.name, index)
 			continue
 		}
 		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
+		vacuum(step.name, index)
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			drainSearchItems(t, t.Context(), w.database)
 		})
