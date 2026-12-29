@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1070,10 +1071,13 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
-	source := asksOfDocuments(ctx, `d.id = $1`, `(select d.issue_key from public.artifacts d where d.id = $1)`)
+	ofItsOwner := ""
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		ofItsOwner = ` and (a.issue_key = (select d.issue_key from artifacts d where d.id = $1) or a.artifact_id = $1)`
+	}
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`
-		from `+source+` where a.block_artifact_id = $1 and a.block_id is not null
+		from asks a where a.block_artifact_id = $1 and a.block_id is not null`+ofItsOwner+`
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask blocks: %w", err)

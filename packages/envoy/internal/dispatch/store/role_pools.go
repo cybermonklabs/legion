@@ -32,6 +32,7 @@ type PoolRow struct {
 
 	logKey          string
 	applicationName string
+	throughConn     bool
 }
 
 type poolKind int
@@ -61,26 +62,26 @@ const (
 )
 
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:                {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
-	healthPool:                {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
-	healthRetirement:          {"health retirement", roles.All, false, "", healthRetirementAllowance, 0, "", "", ""},
-	registryPool:              {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
-	horizonPool:               {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
-	roomsPool:                 {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
-	roomAppendsPool:           {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
-	compactionPool:            {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},
-	leasesPool:                {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
-	outboxPool:                {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
-	relayPool:                 {"delivery relay", roles.Set(roles.Worker), false, "", relayPoolSize, 0, "relay", "", relayApplicationName},
-	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
-	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
-	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
-	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
-	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
-	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
-	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
-	deliveryHubListener:       {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
-	outboxListener:            {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
+	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: 2, Field: "pool", logKey: "shared"},
+	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName},
+	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
+	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry"},
+	horizonPool:               {Name: "event horizon", Roles: roles.Set(roles.API | roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: horizonPoolSize, Floor: 1, Field: "horizon", logKey: "event_horizon", applicationName: "dispatch-horizon"},
+	roomsPool:                 {Name: "rooms", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOMS", Default: RoomsPoolSize, Floor: 1, Field: "rooms", logKey: "rooms", applicationName: roomsApplicationName},
+	roomAppendsPool:           {Name: "room appends", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: roomAppendsPoolSize, Floor: 1, Field: "roomAppends", logKey: "room_appends", applicationName: roomAppendsApplicationName},
+	compactionPool:            {Name: "compaction", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_COMPACTION", Default: compactionPoolSize, Floor: 1, Field: "compaction", logKey: "compaction", applicationName: compactionApplicationName},
+	leasesPool:                {Name: "lease", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_LEASES", Default: LeasePoolSize, Field: "leases", logKey: "leases", applicationName: "dispatch-leases"},
+	outboxPool:                {Name: "outbox", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_OUTBOX", Default: outboxPoolSize, Floor: 2, Field: "outbox", logKey: "outbox", applicationName: "dispatch-outbox", throughConn: true},
+	relayPool:                 {Name: "delivery relay", Roles: roles.Set(roles.Worker), Default: relayPoolSize, Field: "relay", applicationName: relayApplicationName, throughConn: true},
+	textTreesPool:             {Name: "display tree fill", Roles: roles.Set(roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: textTreePoolSize, Floor: 1, Field: "textTrees", logKey: "text_trees", applicationName: "dispatch-text-trees", throughConn: true},
+	githubGraphQLBulkPool:     {Name: "GitHub bulk GraphQL", Roles: roles.Set(roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLBulk", applicationName: "dispatch-github-graphql-bulk"},
+	githubGraphQLTargetedPool: {Name: "GitHub targeted GraphQL", Roles: roles.Set(roles.API | roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLTargeted", applicationName: "dispatch-github-graphql-targeted"},
+	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
+	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
+	roomSyncSenderListener:    {Name: "listener: room-sync sender", Roles: roles.All, Default: 1, Field: "listen", applicationName: RoomSyncSenderApplicationPrefix},
+	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
+	deliveryHubListener:       {Name: "listener: delivery hub", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: DeliveryHubListenerApplicationName},
+	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
 }
 
 func PoolTable() []PoolRow { return slices.Clone(poolTable[:]) }
