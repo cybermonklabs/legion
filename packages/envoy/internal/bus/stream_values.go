@@ -10,8 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 // StreamSummary is what a stream's leader says of it: its identity and its last sequence.
@@ -131,7 +129,6 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 		return leaderAnswer{}, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
-	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
 	}
@@ -163,7 +160,6 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
-		eventline.APIErrorCode("storedValue", "STREAM.MSG.GET", int(got.Error.ErrorCode))
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {

@@ -644,7 +644,7 @@ func bindAsPreviousBuild(t *testing.T, client *envoybustest.Client) {
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 		t.Fatalf("create the durable a process of the build before holds binds: %v", err)
 	}
-	bound, err := client.Subscribe(config.FilterSubject, testnatsstream.NotificationsStream, config.Durable, func(*natsgo.Msg) {}, natsgo.ManualAck())
+	bound, err := client.Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, config.Durable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as a process of the build before holds: %v", err)
 	}

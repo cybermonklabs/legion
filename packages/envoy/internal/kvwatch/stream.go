@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -19,7 +18,6 @@ const streamConfirmMaxAge = 4 * time.Second
 
 func (w *Watcher) Check() error {
 	stream, err := w.KV().ReadStreamState(context.Background())
-	eventline.APIError("Watcher.Check", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
@@ -56,7 +54,6 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 	w.mu.Unlock()
 	sent := w.now()
 	state, err := kv.ReadStreamState(context.Background())
-	eventline.APIError("Watcher.confirmStream", "STREAM.INFO", err)
 	gone := errors.Is(err, nats.ErrStreamNotFound)
 	w.mu.Lock()
 	w.confirming--

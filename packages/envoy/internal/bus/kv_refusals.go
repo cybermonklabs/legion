@@ -8,8 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
@@ -138,7 +136,6 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 	return streamGone(ctx, kv.owner,
 		func() error {
 			_, err := kv.streams.Stream(ctx, stream)
-			eventline.APIError("KeyValue.StreamGone", "STREAM.INFO", err)
 			return err
 		},
 		func(readCtx context.Context) (bool, error) {
@@ -151,7 +148,6 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 					}
 				}
 				if err := lister.Err(); err != nil {
-					eventline.APIError("KeyValue.StreamGone", "STREAM.NAMES", err)
 					return false, err
 				}
 				return found, nil

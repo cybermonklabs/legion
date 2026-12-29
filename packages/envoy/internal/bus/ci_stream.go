@@ -3,15 +3,12 @@ package bus
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func StreamConfig() nats.StreamConfig {
@@ -45,12 +42,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
-	epoch, err := streamEpochAnswer(stream, reply.Data)
-	eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
-	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return 0, nil
-	}
-	return epoch, err
+	return streamEpochAnswer(stream, reply.Data)
 }
 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
@@ -63,6 +55,9 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if answer.Error != nil {
+		if answer.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
+			return 0, nil
+		}
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
 	if err := answeredByLeader(answer.Cluster); err != nil {
@@ -76,7 +71,6 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
 	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
-	eventline.APIError("Client.NotificationStreamProgress", "STREAM.INFO", err)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -85,7 +79,6 @@ func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, las
 
 func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor uint64, pending, ackPending int, err error) {
 	info, err := c.JS().ConsumerInfo(Stream, DispatchDeliveryDurable, nats.Context(ctx))
-	eventline.APIError("Client.DeliveryDurableProgress", "CONSUMER.INFO", err)
 	if err != nil {
 		return false, 0, 0, 0, err
 	}
@@ -127,7 +120,6 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("Client.CIStreamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
 		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && MissingStoreRepair(stream) != RepairSessionListener {
 			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
 		}
@@ -162,9 +154,6 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 		if err := json.Unmarshal(reply.Data, &response); err != nil {
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
-		}
-		if response.Error != nil {
-			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:

@@ -8,7 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -56,7 +55,6 @@ func (s *Store) Project(ctx context.Context, project string) (record Project, fo
 		return Project{}, false, err
 	}
 	stored, err := s.bucket().Get(projectKey(project))
-	eventline.APIError("Store.Project", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Project{}, false, nil
 	}

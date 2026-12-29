@@ -187,19 +187,12 @@ func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	}
 }
 
-func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
-	t.Helper()
-	config := natsgo.ConsumerConfig{
-		Durable:        durable,
-		DeliverSubject: client.Connection().NewInbox(),
-		DeliverPolicy:  policy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		FilterSubjects: bus.StreamSubjects(),
-	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
-		t.Fatalf("create the durable %s: %v", durable, err)
-	}
-	return durable
+func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, opts ...natsgo.SubOpt) (*natsgo.Subscription, error) {
+	subOpts := append([]natsgo.SubOpt{
+		natsgo.BindStream(bus.Stream),
+		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
+	}, opts...)
+	return client.Subscribe("", handler, subOpts...)
 }
 
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
@@ -599,14 +592,14 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
+		_, err := client.Subscribe("", func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
 				markers.Add(1)
 			} else {
 				delivered.Add(1)
 			}
 			_ = msg.Ack()
-		}, natsgo.ManualAck())
+		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bindReturned.Store(true)
 		bound <- err
 	}()
@@ -773,7 +766,7 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 		info, err := holderJS.ConsumerInfo(bus.Stream, consumer)
 		return err == nil && info.PushBound
 	})
-	_, err = client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
+	_, err = client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 	if err == nil {
 		t.Fatal("bound a durable another connection holds")
 	}
@@ -850,10 +843,9 @@ func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 		t.Fatal("the client reported a healthy subscription before subscribing")
 	}
 
-	allNotificationsDurable(t, client, "sub-ok", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "sub-ok", func(msg *natsgo.Msg) {
+	_, err = subscribeAllNotifications(client, func(msg *natsgo.Msg) {
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
+	}, natsgo.DeliverNew(), natsgo.AckExplicit(), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
@@ -875,15 +867,14 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	const marker = "notifications.github.test.dedup-marker"
 	var received, markers atomic.Int32
-	allNotificationsDurable(t, client, "dedup-sub-test", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "dedup-sub-test", func(msg *natsgo.Msg) {
+	_, err = subscribeAllNotifications(client, func(msg *natsgo.Msg) {
 		if msg.Subject == marker {
 			markers.Add(1)
 		} else {
 			received.Add(1)
 		}
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
+	}, natsgo.Durable("dedup-sub-test"), natsgo.DeliverNew(), natsgo.AckExplicit(), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}

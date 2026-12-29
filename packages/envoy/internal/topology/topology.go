@@ -43,14 +43,6 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
-func answerCode(err error) int {
-	var answer *APIError
-	if errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &answer) {
-		return 0
-	}
-	return int(answer.ErrCode)
-}
-
 const peerOfflineDescription = "no suitable peers for placement, peer offline"
 
 func (e *APIError) momentary() bool {
@@ -136,27 +128,26 @@ func (e *UnansweredRead) Unwrap() error { return e.Err }
 
 var errReadBound = errors.New("the read's bound passed")
 
-func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, int, error) {
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
 	err := request(bounded, conn, subject, nil, &answer)
-	code := answerCode(err)
-	if code == int(missing) {
-		return nil, false, code, nil
+	if isAPIError(err, missing) {
+		return nil, false, nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
-		return nil, false, code, &UnansweredRead{Err: err}
+		return nil, false, &UnansweredRead{Err: err}
 	}
 	if err != nil {
-		return nil, false, code, err
+		return nil, false, err
 	}
 	if answer.Config == nil {
-		return nil, false, code, fmt.Errorf("the answer on %s holds no config", subject)
+		return nil, false, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer.Config, true, code, nil
+	return answer.Config, true, nil
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {

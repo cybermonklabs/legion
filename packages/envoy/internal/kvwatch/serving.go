@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
@@ -107,7 +105,6 @@ type Progress struct {
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
-	eventline.APIError("Watcher.WaitCaughtUp", "STREAM.INFO", err)
 	if err != nil {
 		return Progress{}, err
 	}

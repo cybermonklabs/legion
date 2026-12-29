@@ -559,7 +559,7 @@ func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pre-create the durable an earlier release left: %v", err)
 	}
-	held, err := holder.Subscribe(legacy.FilterSubjects[0], testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, func(*natsgo.Msg) {}, natsgo.ManualAck())
+	held, err := holder.Subscribe(legacy.FilterSubjects[0], func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the other process to the durable: %v", err)
 	}
