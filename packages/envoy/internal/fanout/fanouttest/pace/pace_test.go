@@ -129,16 +129,19 @@ func required(t *testing.T, name, why string) string {
 }
 
 // carried is the planted fault and the measured runs' patches that the tree under test holds,
-// each read by its path from the repository's root, which is the test's working directory.
+// each read by its path from the repository's root in the test's runfiles: Bazel runs a Go test
+// in its own package's directory, not at the root.
 func carried(t *testing.T) (string, []Excluded) {
 	t.Helper()
+	root := filepath.Join(required(t, "TEST_SRCDIR", "Bazel gives every test its runfiles"), required(t, "TEST_WORKSPACE", "Bazel names the test's workspace"))
+	read := func(path string) ([]byte, error) { return os.ReadFile(filepath.Join(root, filepath.FromSlash(path))) }
 	fault, excluded := "", []Excluded{}
 	for _, p := range runPatches {
-		patch, err := os.ReadFile(p.path)
+		patch, err := read(p.path)
 		if err != nil {
 			t.Fatalf("read the run patch %s: %v", p.path, err)
 		}
-		applied, err := Applied(patch, os.ReadFile)
+		applied, err := Applied(patch, read)
 		if err != nil {
 			t.Fatalf("judge whether the tree holds %s: %v", p.path, err)
 		}
