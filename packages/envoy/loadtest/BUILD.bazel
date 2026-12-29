@@ -1377,6 +1377,19 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "loadtest_sender_close_repeats_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        "^TestThePublisherCloseWaitsForAnAcknowledgedWrite$",
+        "-test.count",
+        "20",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "loadtest_copy_marked_seed_test",
     size = "medium",
     of = "loadtest_mix_test",

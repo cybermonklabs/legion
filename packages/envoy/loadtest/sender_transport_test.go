@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,7 @@ func (c senderTestConn) Write(b []byte) (int, error) { return c.write(b) }
 
 func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
+	server, uri := testnats.Start(t)
 	observer := testnats.Connect(t, uri)
 	js, err := observer.JetStream()
 	if err != nil {
@@ -61,6 +62,9 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	case err := <-future.Err():
 		t.Fatal(err)
 	case <-time.After(30 * time.Second):
+		stack := make([]byte, 1<<20)
+		n := runtime.Stack(stack, true)
+		t.Logf("server log:\n%s\ngoroutines:\n%s", server.Log(), stack[:n])
 		t.Fatal("the stream did not answer the held publication")
 	}
 	select {
