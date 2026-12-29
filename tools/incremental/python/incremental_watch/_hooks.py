@@ -96,6 +96,9 @@ class Listener(Protocol):
 
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
+    def looks_in(self, folder: str) -> bool:
+        """Whether a look for a module in this directory can count."""
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
@@ -859,7 +862,7 @@ def _put_before_modules() -> None:
     @functools.wraps(real)
     def _path_stat(path: str) -> os.stat_result:
         told = listening()
-        if told is None:
+        if told is None or not _can_count(told, path):
             return real(path)
         module, finder, time = None, None, -1.0  # as the finder has it where nothing is there
         try:
@@ -900,6 +903,16 @@ def _put_before_ends_of_imports() -> None:
         say(message, *args, **named)
 
     bootstrap._verbose_message = _verbose_message
+
+
+def _can_count(told: Listener, folder: str) -> bool:
+    """Asked before it is found out who looks, which takes longer than the look itself: the import
+    of one large library looks in installed places some hundred times."""
+    try:
+        return told.looks_in(whole(folder))
+    except Exception as error:
+        told.failed(error)
+        return True
 
 
 def _names_for(finder: Any, time: float) -> Collection[str] | None:

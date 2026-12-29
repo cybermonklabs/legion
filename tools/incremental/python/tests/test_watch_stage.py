@@ -989,6 +989,90 @@ def test_where_the_watch_fails_the_stage_goes_on(
     assert ["a fault of the watch" in said for said in missed] == [True]
 
 
+def test_a_look_for_a_module_in_an_installed_place_does_not_ask_who_looks(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To import one large library takes hundreds of such looks, and none is in a record."""
+    real, asked = _hooks._is_import_of_host, list[int]()
+
+    def ask(depth: int) -> bool:
+        asked.append(depth)
+        return real(depth + 1)
+
+    monkeypatch.setattr(_hooks, "_is_import_of_host", ask)
+    monkeypatch.setattr(sys, "path", [path for path in sys.path if path])
+    assert used(stage(lambda: importlib.util.find_spec("no_such_module"))) == {}
+    assert asked == []
+    monkeypatch.syspath_prepend(root)
+    assert used(stage(lambda: importlib.util.find_spec("no_such_module")))
+    assert asked
+
+
+def _in_the_project(root: pathlib.Path) -> list[str]:
+    return [str(root)]
+
+
+def _through_an_installed_place(root: pathlib.Path) -> list[str]:
+    (root.parent / "installed").mkdir()
+    return [f"{root.parent}/installed/../{root.name}", f"{root.parent}/installed"]
+
+
+def _by_a_link_in_an_installed_place(root: pathlib.Path) -> list[str]:
+    (root.parent / "installed").mkdir()
+    (root.parent / "installed/linked").symlink_to(root)
+    return [f"{root.parent}/installed/linked", f"{root.parent}/installed"]
+
+
+def _by_an_editable_install(root: pathlib.Path) -> list[str]:
+    """As `site` reads it: a file in the installed place names a directory of the project."""
+    installed = root.parent / "installed"
+    installed.mkdir()
+    (root / "src").mkdir()
+    (installed / "editable.pth").write_text(f"{root}/src\n")
+    return [str(installed), (installed / "editable.pth").read_text().strip()]
+
+
+def _in_an_environment_of_the_project(root: pathlib.Path) -> list[str]:
+    (root / ".venv/lib").mkdir(parents=True)
+    return [f"{root}/.venv/lib", str(root)]
+
+
+@pytest.mark.parametrize(
+    ("place", "is_below", "counts"),
+    [
+        (_in_the_project, False, True),
+        (_in_the_project, True, True),  # as `/usr/src/app` lies below `/usr`
+        (_through_an_installed_place, False, True),
+        (_by_a_link_in_an_installed_place, False, False),
+        (_by_an_editable_install, False, True),
+        (_by_an_editable_install, True, True),
+        (_in_an_environment_of_the_project, False, True),
+    ],
+)
+def test_the_question_for_the_place_comes_first_and_changes_no_record(
+    place: Callable[[pathlib.Path], list[str]],
+    is_below: bool,
+    counts: bool,
+    root: pathlib.Path,
+    stage: Finish,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Against a listener that lets each look through and judges it at the end."""
+    if is_below:
+        monkeypatch.setattr(_places, "_SYSTEM", (*_places._SYSTEM, str(root.parent)))
+    monkeypatch.setattr(sys, "path", [*place(root), *filter(None, sys.path)])
+
+    def look() -> None:
+        for name in ("no_such_module", "json", "pytest"):
+            importlib.util.find_spec(name)
+
+    first = used(stage(look))
+    monkeypatch.setattr(_stage.Seen, "looks_in", lambda self, folder: True)
+    sys.path_importer_cache.clear()
+    assert first == used(stage(look))
+    assert bool(first) is counts
+
+
 def test_what_stood_for_a_look_before_is_still_asked(root: pathlib.Path) -> None:
     program = """
         import os, sys

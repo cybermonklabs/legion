@@ -233,6 +233,9 @@ class Seen:
         self.links[path] = None
         _find_askers(path)
 
+    def looks_in(self, folder: str) -> bool:
+        return not _places.is_installed(folder + "/")
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         if _places.is_installed(folder + "/"):
             return
@@ -387,6 +390,9 @@ class _Forked:
 
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
+
+    def looks_in(self, folder: str) -> bool:  # the process of the stage judges what it reads
+        return True
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         self._tell(b"i", f"{folder}/{module}")

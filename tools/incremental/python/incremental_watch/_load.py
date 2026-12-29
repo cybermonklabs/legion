@@ -132,6 +132,9 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
+    def looks_in(self, folder: str) -> bool:
+        return True
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
         if module == PACKAGES or (below := self._from_root(folder)) is None:
