@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -251,7 +249,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 		t.Run(schema, func(t *testing.T) {
 			ctx := t.Context()
 			source := storetest.Open(t)
-			tools := requireR3RestoreTools(t, source)
+			clients := storetest.RequireClients(t, source)
 			if schema == "contract" {
 				if _, err := source.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
 					t.Fatal(err)
@@ -272,11 +270,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				language sql stable as $$select timestamptz '2100-01-01 00:00:00Z'$$`); err != nil {
 				t.Fatal(err)
 			}
-			archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
-			r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
-				"--no-privileges", "--file="+archive)
-			dsn := storetest.Empty(t)
-			r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
+			dsn := clients.Restore(t, clients.Dump(t, source))
 			restored, err := store.Open(ctx, dsn)
 			if err != nil {
 				t.Fatal(err)
@@ -346,7 +340,7 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 		t.Run(schema, func(t *testing.T) {
 			ctx := t.Context()
 			source := storetest.Open(t)
-			tools := requireR3RestoreTools(t, source)
+			clients := storetest.RequireClients(t, source)
 			if schema == "contract" {
 				if _, err := source.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
 					t.Fatal(err)
@@ -366,11 +360,7 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 				t.Fatal(err)
 			}
 
-			archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
-			r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
-				"--no-privileges", "--file="+archive)
-			dsn := storetest.Empty(t)
-			r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
+			dsn := clients.Restore(t, clients.Dump(t, source))
 			restored, err := store.Open(ctx, dsn)
 			if err != nil {
 				t.Fatal(err)
