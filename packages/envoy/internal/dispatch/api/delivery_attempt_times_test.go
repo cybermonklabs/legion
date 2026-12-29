@@ -543,8 +543,8 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		exec(t, stamped, refusedMessage, fmt.Sprintf(intentPastBoundFormat, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
-		exec(t, stamped, comment, mentionSupersededText(model.Comment{IssueKey: &rig.issue}, false), 1)
-		requireTimes(t, "the comment, tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
+		exec(t, stamped, comment, mentionSupersededText(model.Comment{IssueKey: &rig.issue}, true), 1)
+		requireTimes(t, "the comment, which an older build tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
 			intentTimes(t, rig.database, comment, refuses, 1))
 	})
 	t.Run("an attempt that failed after its send ended", func(t *testing.T) {

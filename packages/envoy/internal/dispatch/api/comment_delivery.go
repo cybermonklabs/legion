@@ -1123,6 +1123,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
+		dropDirectRefusal(r.Context(), comment)
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -1140,6 +1141,9 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		attempt = pinned
 	}
 	if input.CommandOutcome != nil && (!model.IsCommandLine(comment.Body) || attempt.AcceptedAt == nil || deref(attempt.SessionID) != actor.ID) {
+		if deref(attempt.SessionID) != actor.ID {
+			dropDirectRefusal(r.Context(), comment)
+		}
 		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
 		return
 	}
@@ -1151,7 +1155,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if followUp && input.Body != nil {
-			posted, resent, err := s.followUpOf(r.Context(), tx, actor, reply, input, attempt.Target)
+			posted, resent, err := s.followUpOf(r.Context(), tx, actor, reply, input)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1167,11 +1171,18 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if onMessageRoute(r.Context()) {
+				answered := []model.Comment{reply}
+				if err := loadAnswerTargets(r.Context(), tx, answered); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				reply = answered[0]
+			}
 			if err := tx.Commit(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			reply.AnswerTarget = &attempt.Target
 			answerPost(w, r, http.StatusOK, commentReplyRead{Comment: reply, Duplicate: true})
 			return
 		}
@@ -1345,13 +1356,14 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *server) followUpOf(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input commentReplyInput, target string,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input commentReplyInput,
 ) (model.Comment, bool, error) {
 	if input.ReplyToBlock != nil {
 		return model.Comment{}, false, errorf(apicode.InvalidComment,
 			"a follow-up is filed under the session's first reply, so it names no block of comment %s", answer.ID)
 	}
 	if input.CommandOutcome != nil && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+		dropDirectRefusal(ctx, answer)
 		return model.Comment{}, false, errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 	}
 	if answer.DeletedAt != nil {
@@ -1361,9 +1373,9 @@ func (s *server) followUpOf(
 		select `+inboxsql.CommentColumns+`
 		from comments
 		where (id = $1 or answers = $1) and body = $2
-		  and author->>'kind' = 'session' and author->>'id' = $3 and answer_target = $4
+		  and author->>'kind' = 'session' and author->>'id' = $3
 		order by created_at desc limit 1
-	`, answer.ID, *input.Body, actor.ID, target))
+	`, answer.ID, *input.Body, actor.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Comment{}, false, nil
 	}
