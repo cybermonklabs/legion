@@ -19,6 +19,7 @@ const kills: readonly (readonly ["session" | "person", Moment])[] = [
   ["session", "commit"],
 ];
 
+/** Runs `work` while PostgreSQL holds a save, and lets that save go at its end, also when `work` fails. */
 export async function whileHeld<Result>(
   hold: SaveHold,
   work: () => Promise<Result>
@@ -30,6 +31,7 @@ export async function whileHeld<Result>(
   }
 }
 
+/** Waits until PostgreSQL holds the save. */
 export async function untilHeld(hold: SaveHold): Promise<void> {
   await until(
     "PostgreSQL to hold the save",
@@ -107,6 +109,7 @@ async function killedInTheSave(
     : savedAtKill === 0 && kept === (moment === "commit" ? 1 : 0);
 }
 
+/** The program is killed while PostgreSQL holds the save or the commit of a message's line, or the save of its record. */
 export async function killInTheSave(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
