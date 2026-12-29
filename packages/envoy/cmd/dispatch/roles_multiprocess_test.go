@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -65,66 +65,13 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const roleBootLog = "dispatch: roles"
-const roleJobsLog = "dispatch: jobs"
 
 const floorWorkBound = 4 * time.Minute
-
-func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
-	t.Helper()
-	address := testdb.WithApplicationName(t, databaseURLOf(t, database), tag)
-	options.Env = maps.Clone(options.Env)
-	if options.Env == nil {
-		options.Env = make(map[string]string)
-	}
-	if setting == "" {
-		options.Without = append(options.Without, "DISPATCH_ROLES")
-	} else {
-		options.Env["DISPATCH_ROLES"] = setting
-	}
-	p := startDispatchProcessWith(t, address, options)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("%s (%s):\n%s", dispatchOutputHeading, tag, p.Output.String())
-		}
-	})
-	return p
-}
-
-var roleLogField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
-func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
-	t.Helper()
-	p.WaitForOutput(t, "msg="+strconv.Quote(message))
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
-		if !strings.Contains(line, " msg="+strconv.Quote(message)) {
-			continue
-		}
-		fields := make(map[string]string)
-		for _, match := range roleLogField.FindAllStringSubmatch(line, -1) {
-			value := match[2]
-			if strings.HasPrefix(value, `"`) {
-				var err error
-				value, err = strconv.Unquote(value)
-				if err != nil {
-					t.Fatalf("decode %s field in %q: %v", match[1], line, err)
-				}
-			}
-			fields[match[1]] = value
-		}
-		if fields["msg"] == message {
-			delete(fields, "time")
-			return fields
-		}
-	}
-	t.Fatalf("no %q log line", message)
-	return nil
-}
 
 func roleProcessID(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
@@ -133,26 +80,6 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 		t.Fatal("the roles line has no process id")
 	}
 	return id
-}
-
-func roleRegistryInstance(t *testing.T, database *store.Store, p *dispatchProcess) string {
-	t.Helper()
-	id := roleLogFields(t, p, "dispatch: registered this server process")["instance"]
-	if id == "" || !roleRegistryHas(t, database, id) {
-		t.Fatalf("server_processes has no row for instance %q", id)
-	}
-	return id
-}
-
-func roleRegistryHas(t *testing.T, database *store.Store, id string) bool {
-	t.Helper()
-	var present bool
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		select exists (select 1 from server_processes where $1 = '' or instance::text = $1)
-	`, id).Scan(&present); err != nil {
-		t.Fatalf("read server_processes: %v", err)
-	}
-	return present
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
@@ -187,6 +114,17 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		instances[i] = roleRegistryInstance(t, database, p)
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
+		}
+		testwait.Eventually(t, "/metrics of DISPATCH_ROLES="+setting.value+" to serve "+store.DBXidNextMetric, func() bool {
+			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
+		})
+		scrape := scrapeMetrics(t, p)
+		for name, want := range map[string]bool{
+			store.DBTableBytesMetric: setting.set&workerRole != 0,
+		} {
+			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
 		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
@@ -245,6 +183,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }
@@ -1522,13 +1464,15 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
+// requireMergeWindowOff checks that a process started without a merge window list runs no merge
+// bot. The merge window reconcile job may start there: with no list it holds no repository to
+// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
+// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
-		if name := jobs[id].name; slices.Contains(started, name) {
-			t.Fatalf("%s started without a merge window list", name)
-		}
+	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
+		t.Fatalf("%s started without a merge window list", name)
 	}
 }
 
@@ -2129,6 +2073,7 @@ var workerAloneWork = []workerAloneRow{
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
+	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2456,6 +2401,13 @@ func (r *workerAloneRig) seedLegacyReview() {
 	if err := tx.Commit(r.ctx); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+func (r *workerAloneRig) checkTableSizes() {
+	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
+		served := scrapeSizes(r.t, r.ctx, r.p)
+		return served.tables["issues"] > 0 && len(served.indexes) > 0
+	})
 }
 
 func (r *workerAloneRig) publishCICopy() {
@@ -2921,7 +2873,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayBody, []string{"Term statistics input zqxpl.", "Display tree message.", "Display tree broadcast."}},
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
-			"Display tree withdrawn question?", "Display tree resolution.", "Display tree document.",
+			"Display tree withdrawn question?", "Display tree resolution.",
 			"Display tree review.", "Display tree result.", "The coverage component prose.",
 		}},
 	} {
@@ -2932,6 +2884,10 @@ func (r *workerAloneRig) checkDisplayTrees() {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
+	}
+	document := pmdoc.TextSum("Display tree document.")
+	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
+		r.t.Error("the fill stored a display tree of a document version")
 	}
 }
 

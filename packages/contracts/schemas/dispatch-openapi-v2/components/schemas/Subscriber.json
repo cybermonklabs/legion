@@ -29,6 +29,9 @@
         "null"
       ]
     },
+    "unsubscribe_requested": {
+      "type": "boolean"
+    },
     "via": {
       "type": "string"
     }

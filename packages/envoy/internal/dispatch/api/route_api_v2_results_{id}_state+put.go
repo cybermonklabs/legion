@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var routePutResultsIdState = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
@@ -24,7 +24,7 @@ var routePutResultsIdState = declareRow(func(s *server) routeRow {
 		Resource: "state", Kind: kindState,
 		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
-		Scope: scopeProject, ProjectOf: projectPathResult,
+		Scope: scopeProject, ProjectOf: projectPathResult, HidesRow: missingResultV2,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, resultMissingRefusal,
