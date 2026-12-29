@@ -107,6 +107,10 @@ for (const [where, hasTouch, granted] of [
     test("the words of a copy button can be selected", async ({ browserName, page }) => {
       test.skip(browserName === "webkit", "WebKit selects no text inside a button");
       if (granted) await recordCopies(page, browserName);
+      else
+        await page.addInitScript(() => {
+          navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+        });
       await open(page, 1440);
       const words = page.getByTestId("narrow").getByRole("button").locator("span");
       const line = await box(words);

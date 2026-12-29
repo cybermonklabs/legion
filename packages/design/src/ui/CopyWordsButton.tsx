@@ -1,7 +1,6 @@
 import { PressButton } from "./Button";
 import { CopyNote, useCopy } from "./copy";
 import { Icon } from "./Icon";
-import { useTooltipsOn } from "./TooltipsOff";
 
 export interface CopyWordsButtonProps {
   readonly label: string;
@@ -12,7 +11,6 @@ export interface CopyWordsButtonProps {
 
 export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonProps) {
   const { copy, status } = useCopy(text);
-  const tooltips = useTooltipsOn();
   const failed = status === "failed";
   return (
     <span className="relative inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
@@ -21,7 +19,7 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
         onClick={copy}
         pending={status === "pending"}
         square={false}
-        title={tooltips ? label : undefined}
+        title={label}
         variant="ghost"
         wrap
       >
