@@ -112,6 +112,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
   Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
   `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
+  Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.

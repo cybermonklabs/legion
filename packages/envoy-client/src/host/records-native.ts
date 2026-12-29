@@ -16,6 +16,7 @@ export type NativeList = {
 export type SessionPath = "native" | "relay";
 export type MissingMailFacts = {
   readonly connectedAt?: number | "not-known" | undefined;
+  readonly connectedAtUnsure?: true | undefined;
   readonly lastHandledStoredAt?: number | undefined;
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
@@ -61,7 +62,6 @@ export type NativeSession = MissingMailFacts & {
   readonly list?: NativeList | undefined;
   readonly wholeListAsked: boolean;
   readonly pathChangeSaved?: string | undefined;
-  readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
@@ -114,6 +114,7 @@ export const NativeSessionPayloadSchema = z
             session: text,
             path: z.enum(["native", "relay"]),
             connectedAt: z.union([time, z.literal("not-known")]).optional(),
+            connectedAtUnsure: z.literal(true).optional(),
             lastHandledStoredAt: time.optional(),
             oldestOpenStoredAt: time.optional(),
             listConfirmedAt: time.optional(),
@@ -239,12 +240,16 @@ const LOSS_MARGIN_MS = 5 * 60_000;
 
 export function missingSince({
   connectedAt,
+  connectedAtUnsure,
   lastHandledStoredAt,
   oldestOpenStoredAt,
   listConfirmedAt,
   nothingMissingAt,
 }: MissingMailFacts & { readonly nothingMissingAt?: number | undefined }): MissingSince {
-  const orEarlier = connectedAt === "not-known" || listConfirmedAt === undefined;
+  const orEarlier =
+    connectedAt === "not-known" ||
+    listConfirmedAt === undefined ||
+    (lastHandledStoredAt === undefined && connectedAtUnsure === true);
   if (lastHandledStoredAt === undefined && typeof connectedAt === "number")
     return { since: Math.min(connectedAt, oldestOpenStoredAt ?? connectedAt), orEarlier };
   const known = lastHandledStoredAt ?? oldestOpenStoredAt ?? nothingMissingAt;
@@ -266,6 +271,7 @@ export function replacedChain(
       session: binding.sessionId,
       path,
       connectedAt: list === undefined && connectedAt !== "not-known" ? undefined : connectedAt,
+      connectedAtUnsure: native.connectedAtUnsure,
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,

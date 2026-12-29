@@ -341,6 +341,21 @@ describe("the sessions that this one replaced", () => {
       { since: T0 - 2 * HOUR, orEarlier: false },
     ],
     [
+      "the first opening or earlier where that one is unsure",
+      { ...connected, connectedAtUnsure: true },
+      { since: T0 - HOUR, orEarlier: true },
+    ],
+    [
+      "an open message or earlier where the first opening is unsure",
+      { ...connected, connectedAtUnsure: true, oldestOpenStoredAt: T0 - 2 * HOUR },
+      { since: T0 - 2 * HOUR, orEarlier: true },
+    ],
+    [
+      "a handled message, also where the first opening is unsure",
+      { ...connected, connectedAtUnsure: true, lastHandledStoredAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: false },
+    ],
+    [
       "a time or earlier without a confirmed list",
       { connectedAt: T0 - HOUR, lastHandledStoredAt: T0 },
       { since: T0 - 5 * MINUTE, orEarlier: true },

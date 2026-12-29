@@ -10,7 +10,7 @@ import {
   projectRecords,
   type RowReference,
 } from "./records";
-import { missingSince, replacedChain } from "./records-native";
+import { missingSince, type NativeSessionPayload, replacedChain } from "./records-native";
 import { optional } from "./records-test-fixtures";
 import { REPEAT_CASES } from "./repeat-cases";
 import { savedFollows } from "./saved-follows";
@@ -498,34 +498,50 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const handled = (
         id: string,
         times: {
-          readonly logStoredAt: number;
+          readonly logStoredAt?: number;
           readonly oldestOpenStoredAt?: number;
           readonly listConfirmedAt?: number;
-        }
+        },
+        to: Binding = binding
       ) =>
-        optional(binding, id, "completion", {
-          identity: { sessionId: binding.sessionId, source: "dispatch", eventId: id },
+        optional(to, id, "completion", {
+          identity: { sessionId: to.sessionId, source: "dispatch", eventId: id },
           confirmation: "confirmed",
           outcome: { kind: "passed-over", shown: false, reason: "late" },
           ...times,
         });
+      const ended = (sessionId: string, opening: NativeSessionPayload) => {
+        const own = { sessionId, journalId: sessionId };
+        const opened = optional(own, "opened", "native-session", { ...opening, list: numbered });
+        const role = handled("role", { listConfirmedAt: 3 * minute }, own);
+        return replacedChain(value(projectRecords(own, [opened, role])), "native");
+      };
+      const unsure = ended("unsure", { connectedAt: minute, connectedAtUnsure: true });
+      const replaces = ended("sure", { connectedAt: 2 * minute, replaces: unsure });
+      const earlier = [
+        { since: 2 * minute, orEarlier: false },
+        { since: minute, orEarlier: true },
+      ];
       const missingSinceAfter = async (saved: HostRecord) => {
         expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
         const view = value(await (await harness.open()).read(binding));
         expect(view.native.connectedAtUnsure).toBe(true);
         const since = missingSince(view.native);
-        expect(replacedChain(view, "native").map(missingSince)).toEqual([since]);
+        expect(replacedChain(view, "native").map(missingSince)).toEqual([since, ...earlier]);
         return since;
       };
       const opened = optional(binding, "opened", "native-session", {
         connectedAt: 10 * minute,
         connectedAtUnsure: true,
+        replaces,
       });
       expect((await (await harness.open()).append(binding, [opened])).kind).toBe("committed");
       const { native } = value(await (await harness.open()).read(binding));
       expect(missingSince(native)).toEqual({ since: 10 * minute, orEarlier: true });
       const listed = optional(binding, "listed", "native-session", { list: numbered });
       expect(await missingSinceAfter(listed)).toEqual({ since: 10 * minute, orEarlier: true });
+      const role = handled("role", { listConfirmedAt: 12 * minute });
+      expect(await missingSinceAfter(role)).toEqual({ since: 10 * minute, orEarlier: true });
       const newer = handled("newer", {
         logStoredAt: 30 * minute,
         oldestOpenStoredAt: 20 * minute,
