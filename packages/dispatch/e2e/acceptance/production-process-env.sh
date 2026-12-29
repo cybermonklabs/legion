@@ -49,7 +49,8 @@ run_production_reader() {
   production_session_env reader_env
   reader_fixture_env reader_env
   if [[ ${DISPATCH_CHECK_MODE:-deployment} == test && $command == wait ]]; then
-    append_process_env reader_env DISPATCH_CHECK_DATABASE_URL DATABASE_URL
+    if [[ -v DISPATCH_CHECK_DATABASE_URL ]]; then reader_env+=("DISPATCH_CHECK_DATABASE_URL=$DISPATCH_CHECK_DATABASE_URL"); fi
+    if [[ -v DATABASE_URL ]]; then reader_env+=("DATABASE_URL=$DATABASE_URL"); fi
   elif [[ ${DISPATCH_CHECK_MODE:-deployment} != test && -v DISPATCH_CHECK_DATABASE_URL ]]; then
     reader_env+=(DISPATCH_CHECK_DATABASE_URL=)
   fi

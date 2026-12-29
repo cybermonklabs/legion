@@ -1,7 +1,6 @@
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { WEB_CAPABILITIES_PARAM, WEB_CAPABILITY_DOCUMENT_DELETE } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { baseUrl, createIssue, createIssueArtifact, createProject } from "./api";
@@ -216,7 +215,7 @@ export function failedRegion(page: Page): Locator {
 }
 
 export const capableSocket = {
-  [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
+  web_capabilities: "document-delete",
   delete_count: "0",
 } as const;
 
@@ -227,7 +226,7 @@ export async function syncedProbe(
   query: Readonly<Record<string, string>> = {}
 ): Promise<RoomProbe> {
   const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
-  const name = `the raw socket on ${target}${query[WEB_CAPABILITIES_PARAM] === undefined ? "" : " with the capability"}`;
+  const name = `the raw socket on ${target}${query.web_capabilities === undefined ? "" : " with the capability"}`;
   await expect
     .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
       message: `${name} authenticated and took the room's state`,

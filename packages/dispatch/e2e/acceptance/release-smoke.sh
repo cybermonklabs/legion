@@ -181,7 +181,7 @@ readings() {
   local port=$1 host=$2 build=$3 log_dir=${4:-} page_build=${5:-$3} pids answer page
   local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN instance=UNKNOWN
   local file_exe=UNKNOWN file_commit=UNKNOWN page_commit=UNKNOWN file_entry=UNKNOWN file_entry_sum=UNKNOWN
-  local selected=${6:-null}
+  local selected=${6-} needs_selection=$(( $# >= 6 ))
   mapfile -t pids < <(
     printf '%s\0' /proc/[0-9]*/environ | uniq -z |
       xargs -0 grep -lsz -x -e "DISPATCH_PORT=$port" -- 2>/dev/null |
@@ -215,17 +215,29 @@ readings() {
     --arg commit "$commit" --arg entry "$entry" --arg entry_sum "$entry_sum" --arg file_exe "$file_exe" \
     --arg instance "$instance" --arg file_commit "$file_commit" --arg file_entry "$file_entry" \
     --arg page_commit "$page_commit" --arg file_entry_sum "$file_entry_sum" \
-    --argjson selected "$selected" '
+    --arg selected "$selected" --argjson needs_selection "$needs_selection" '
     {served: {pid: $pid, instance: $instance, exe_sha256: $exe, healthz_commit: $commit,
               entry_chunk: $entry, entry_chunk_sha256: $entry_sum},
      files: {exe_sha256: $file_exe, commit: $file_commit, page_commit: $page_commit, entry_chunk: $file_entry,
              entry_chunk_sha256: $file_entry_sum}}
     | def differs(a; b): a == "UNKNOWN" or b == "UNKNOWN" or a != b;
-      [if .served.pid == "UNKNOWN"
+      def selection_error:
+        if $needs_selection == 0 then null
+        else (try ($selected | fromjson) catch null) as $build
+          | if ($build | type != "object")
+              or ($build.server_exe_sha256 | type != "string" or (test("\\A[0-9a-f]{64}\\z") | not))
+              or ($build.server_commit | type != "string" or (test("\\A[0-9a-f]{40}\\z") | not))
+              or ($build.page_commit | type != "string" or (test("\\A[0-9a-f]{40}\\z") | not))
+            then "the selected server release and page for Dispatch B could not be read"
+            elif .served.exe_sha256 != $build.server_exe_sha256
+              or .served.healthz_commit != $build.server_commit
+              or .files.page_commit != $build.page_commit
+            then "Dispatch B does not match the selected server release and page"
+            else null end
+        end;
+      ([if .served.pid == "UNKNOWN"
          then "\($count) processes name DISPATCH_PORT=\($port) and a DISPATCH_WEB_DIST" else empty end,
-       if $selected != null and (.served.exe_sha256 != $selected.server_exe_sha256 or
-          .served.healthz_commit != $selected.server_commit or .files.page_commit != $selected.page_commit)
-         then "Dispatch B does not match the selected server release and page" else empty end,
+       selection_error,
        if differs(.served.exe_sha256; .files.exe_sha256)
          then "executable SHA-256 \(.served.exe_sha256), the build \(.files.exe_sha256)" else empty end,
        if differs(.served.healthz_commit; .files.commit)
@@ -233,7 +245,7 @@ readings() {
        if differs(.served.entry_chunk; .files.entry_chunk)
           or differs(.served.entry_chunk_sha256; .files.entry_chunk_sha256)
          then "entry chunk \(.served.entry_chunk) (SHA-256 \(.served.entry_chunk_sha256)), the build \(.files.entry_chunk) (SHA-256 \(.files.entry_chunk_sha256))"
-         else empty end] as $differences
+         else empty end] | map(select(. != null))) as $differences
     | .matches = ($differences == [])
     | .detail = if .matches
         then "process \(.served.pid) on port \($port) runs the build envoy-dispatch, reports its commit and serves its entry chunk"
@@ -419,12 +431,13 @@ in_stack() {
   local work=$1 earlier earlier_page selected digest_wanted host number=0 row
   earlier=$(<"$work/earlier")
   earlier_page=$(<"$work/earlier-page")
-  selected=$(<"$work/build-b.json")
+  selected=""
   digest_wanted=$(<"$work/digest-wanted")
   host=127.0.0.1:${DISPATCH_E2E_PORT:-}
   if [[ -z $earlier ]]; then
     readings "${DISPATCH_E2E_PORT:-}" "$host" "$work/image" >"$work/a.json"
   else
+    selected=$(<"$work/build-b.json") || selected=""
     readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
     readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" "$earlier_page" "$selected" >"$work/b.json"
   fi
@@ -447,16 +460,18 @@ in_stack() {
 }
 
 if [[ ${1:-} == --in-stack ]]; then
-  # The stack call below starts this shell under env -i, so its environment is the variables that
-  # call names and the stack's exports from with-harness.sh. A Playwright run in the stack gets
-  # them again by name, and names its own RELEASE_SMOKE_ values.
-  stack_env=()
-  while IFS= read -r name; do
-    case $name in
-      RELEASE_SMOKE_* | PWD | OLDPWD | SHLVL | _) ;;
-      *) stack_env+=("$name=${!name}") ;;
-    esac
-  done < <(compgen -e)
+  stack_env=("${child_env[@]}")
+  for name in PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME DISPATCH_E2E_PG_BIN DISPATCH_E2E_PG_IMAGE DOCKER_HOST \
+    DISPATCH_E2E_SERVER_BIN DISPATCH_E2E_WEB_DIST DISPATCH_E2E_REAL_BROKER DISPATCH_E2E_RELEASE_LOG_DIR \
+    DISPATCH_E2E_PROCESSES DISPATCH_E2E_EMBEDDER DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B \
+    DISPATCH_E2E_REUSE_SERVERS DISPATCH_E2E_STACK_COUNT DISPATCH_E2E_CONTROL_PORT DISPATCH_E2E_PROCESS_LOG_DIR \
+    DISPATCH_E2E_NATS_URLS DISPATCH_E2E_FILE_STORE_BUCKET DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET \
+    DEV_OIDC_ISSUER_PORT DISPATCH_E2E_PORT DISPATCH_E2E_PORT_A DISPATCH_E2E_PORT_B FAKE_BROKER_PORT \
+    FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT FAKE_GITHUB_PORT DISPATCH_E2E_GITHUB_LISTENER_PORT \
+    DISPATCH_E2E_PG_RELAY_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT DISPATCH_E2E_SIGNIN_ISSUER_PORT; do
+    [[ -z ${!name+set} ]] || stack_env+=("$name=${!name}")
+  done
+  if [[ -v DATABASE_URL ]]; then stack_env+=("DATABASE_URL=$DATABASE_URL"); fi
   readonly stack_env
   in_stack "$2"
   exit 0
@@ -538,12 +553,14 @@ printf '%s' "$earlier_page_schema" >"$work/earlier-page-schema"
 if [[ -n $earlier ]]; then
   server_sha=$(sha256sum <"$earlier/envoy-dispatch" | cut -d ' ' -f 1)
   [[ $server_sha =~ ^[0-9a-f]{64}$ ]] || refuse "cannot read Dispatch B's executable digest"
-  jq -cn --arg server_commit "$(<"$earlier/COMMIT")" --arg server_exe_sha256 "$server_sha" \
+  build_b=$(jq -cn --arg server_commit "$(<"$earlier/COMMIT")" --arg server_exe_sha256 "$server_sha" \
     --arg page_commit "$(<"$earlier_page/COMMIT")" \
-    '{server_commit: $server_commit, server_exe_sha256: $server_exe_sha256, page_commit: $page_commit}' >"$work/build-b.json"
+    '{server_commit: $server_commit, server_exe_sha256: $server_exe_sha256, page_commit: $page_commit}') ||
+    refuse "cannot record Dispatch B's selected release and page"
 else
-  printf 'null\n' >"$work/build-b.json"
+  build_b=null
 fi
+printf '%s\n' "$build_b" >"$work/build-b.json" || refuse "cannot save Dispatch B's selected release and page"
 
 rows_commit=$(git -C "$root" rev-parse --verify --quiet HEAD) || rows_commit=UNKNOWN
 if tracked_changes=$(git -C "$root" status --porcelain --untracked-files=no); then
@@ -598,10 +615,11 @@ else
   # The stack's inputs beside PATH, HOME and TMPDIR: where Playwright finds its browsers, and the
   # database its harness empties and serves (DATABASE_URL, a PostgreSQL this run may truncate, or a
   # provider of one: Postgres binaries, or an image on the docker host).
-  for name in PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME DATABASE_URL DISPATCH_E2E_PG_BIN \
+  for name in PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME DISPATCH_E2E_PG_BIN \
     DISPATCH_E2E_PG_IMAGE DOCKER_HOST; do
     [[ -z ${!name+set} ]] || stack+=("$name=${!name}")
   done
+  if [[ -v DATABASE_URL ]]; then stack+=("DATABASE_URL=$DATABASE_URL"); fi
   (cd "$dispatch_dir" &&
     env -i "${child_env[@]}" "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
@@ -683,7 +701,7 @@ jq -cn --arg tag "$tag" --arg commit "${commit:-UNKNOWN}" --arg rows_commit "$ro
   --argjson served "$served" --argjson image_files "$image_files" \
   --argjson earlier_commit "$earlier_commit" --argjson earlier_served "$earlier_served" \
   --argjson earlier_files "$earlier_files" --argjson earlier_detail "$earlier_detail" \
-  --argjson build_b "$(<"$work/build-b.json")" \
+  --argjson build_b "$build_b" \
   --argjson rows "$rows_json" --arg result "$result" \
   '{tag: $tag, commit: $commit, rows_commit: $rows_commit, rows_dirty: $rows_dirty, image: $image,
     digest_wanted: $digest_wanted, digest_wanted_from: $digest_wanted_from,

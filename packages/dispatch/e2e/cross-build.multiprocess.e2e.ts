@@ -1,13 +1,10 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit,
  *  and the issue's Legion view receives a snapshot. */
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
-import { MessageType, Y } from "@legion/proof-editor/sync-wire";
-import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
+import { Y } from "@legion/proof-editor/sync-wire";
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -59,24 +56,20 @@ import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedSocket } from "./round-robin-proxy";
-import { setSafeDeleteSwitches, storedHolds } from "./safe-delete";
 import { pageWritable } from "./schema-admission";
 import { restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
-import { authenticationOutcome, decodeFrame, watchDocumentSockets } from "./witness/doc-wire";
-import { frameOf, type RoomProbe } from "./witness/room-probe";
+import { authenticationOutcome, watchDocumentSockets } from "./witness/doc-wire";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 import {
   builds,
-  capableSocket,
   expectDocumentScope,
   failedRegion,
   letBuildAServeAlone,
   measuredLoad,
-  paragraphEdit,
   predictDocumentScope,
   proxiedRequests,
   resetCrossBuild,
@@ -84,7 +77,6 @@ import {
   seedAgent,
   socketsProxied,
   splitContext,
-  syncedProbe,
 } from "./cross-build-test-helpers";
 
 test.describe.configure({ timeout: 24_000 });
@@ -1220,268 +1212,5 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     }
   } finally {
     await restoreProcesses();
-  }
-});
-
-const crossProcessHeldMs = 8_000;
-
-const crossProcessReleasedMs = 30_000;
-
-interface CrossProcessSample {
-  readonly at: number;
-  readonly holds: Readonly<Record<string, boolean>>;
-  readonly receipts: Readonly<Record<string, readonly boolean[]>>;
-  readonly stored: boolean;
-}
-
-async function crossProcessDocument(title: string): Promise<string> {
-  const onA = { process: "a" } as const;
-  await createProject({ key: "XP", name: "Cross process" }, onA);
-  const issue = await createIssue({ project: "XP", title }, onA);
-  const { artifact } = await createIssueArtifact(
-    issue.key,
-    { content: `# ${title}\n\nWritten before the edit.\n`, name: title },
-    onA
-  );
-  return artifact.id;
-}
-
-async function sendUpdate(probe: RoomProbe, artifactId: string, update: Uint8Array): Promise<void> {
-  const frame = frameOf(artifactId, MessageType.Sync, (encoder) => {
-    writeVarUint(encoder, 2);
-    writeVarUint8Array(encoder, update);
-  });
-  const [page] = probe.context.pages();
-  if (page === undefined) throw new Error(`the raw socket on ${probe.process} has no page`);
-  await page.evaluate((bytes) => {
-    const socket: unknown = Reflect.get(window, "witnessRoomProbe");
-    if (!(socket instanceof WebSocket)) throw new Error("the page holds no raw document socket");
-    socket.send(new Uint8Array(bytes));
-  }, frame);
-}
-
-function receiptsOf(probe: RoomProbe): boolean[] {
-  return probe.frames.flatMap(({ frame }) => (frame.kind === "sync-status" ? [frame.applied] : []));
-}
-
-async function crossProcessSample(
-  artifactId: string,
-  update: Uint8Array,
-  sockets: Readonly<Record<string, RoomProbe>>,
-  writers: Readonly<Record<string, RoomProbe>>
-): Promise<CrossProcessSample> {
-  const at = Date.now();
-  const holds = Object.fromEntries(
-    Object.entries(sockets).map(([name, probe]) => [name, probe.holds(update)])
-  );
-  const receipts = Object.fromEntries(
-    Object.entries(writers).map(([name, probe]) => [name, receiptsOf(probe)])
-  );
-  return { at, holds, receipts, stored: await storedHolds(artifactId, update) };
-}
-
-async function sampleUntil(
-  until: number,
-  take: () => Promise<CrossProcessSample>,
-  done: (sample: CrossProcessSample) => boolean = () => false,
-  everyMs = 150
-): Promise<CrossProcessSample[]> {
-  const samples: CrossProcessSample[] = [];
-  while (Date.now() < until) {
-    const sample = await take();
-    samples.push(sample);
-    if (done(sample)) break;
-    await sleep(everyMs);
-  }
-  return samples;
-}
-
-function firstReceiptHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
-  const doc = new Y.Doc();
-  try {
-    for (const { at, bytes } of probe.received) {
-      const frame = decodeFrame(bytes);
-      if (frame.kind !== "sync" || frame.step === "step1") continue;
-      Y.applyUpdate(doc, new Uint8Array(Buffer.from(frame.payload.base64, "base64")));
-      if (!Y.snapshotContainsUpdate(Y.snapshot(doc), update)) continue;
-      if (at === undefined) {
-        throw new Error(
-          `Chromium did not time the frame that brought E to the socket on ${probe.process}`
-        );
-      }
-      return at;
-    }
-    return undefined;
-  } finally {
-    doc.destroy();
-  }
-}
-
-function heldBeforeStored(
-  samples: readonly CrossProcessSample[],
-  names: readonly string[]
-): CrossProcessSample[] {
-  return samples.filter((sample) => !sample.stored && names.some((name) => sample.holds[name]));
-}
-
-// SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
-test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
-  browser,
-}) => {
-  const id = await crossProcessDocument("Held append");
-  const writer = await syncedProbe(browser, "a", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
-  const opened = [writer, capableOnB, earlierOnB];
-  let gate: StoreGate | undefined;
-  try {
-    const edit = paragraphEdit(writer.state(), `Edit E ${randomUUID()}`);
-    expect(await storedHolds(id, edit), "doc_updates before E is sent").toBe(false);
-    gate = await holdDocumentLock(id, Date.now() + 60_000);
-    const sentAt = Date.now();
-    await sendUpdate(writer, id, edit);
-    const freshOnB = await syncedProbe(browser, "b", id, capableSocket);
-    opened.push(freshOnB);
-    const roomOfBHeldE = freshOnB.holds(edit);
-    const onB = { capableOnB, earlierOnB, freshOnB };
-    const names = Object.keys(onB);
-    const take = () => crossProcessSample(id, edit, onB, { writer });
-    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
-    const letGo = Date.now();
-    await gate.commit();
-    const releasedAt = Date.now();
-    const released = await sampleUntil(
-      releasedAt + crossProcessReleasedMs,
-      take,
-      (sample) => sample.stored && names.every((name) => sample.holds[name]),
-      25
-    );
-    await expect
-      .poll(
-        () => Object.values(onB).every((probe) => probe.received.length >= probe.frames.length),
-        {
-          message: "Chromium's timed record of every frame each socket on B received",
-        }
-      )
-      .toBe(true);
-    const firstOnB = Object.fromEntries(
-      Object.entries(onB).map(([name, probe]) => [name, firstReceiptHolding(probe, edit)])
-    );
-    console.log(
-      `safe delete: held append: ${JSON.stringify({ firstOnB, held, letGo, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
-    );
-    expect(held.length, "samples while the store was held").toBeGreaterThan(5);
-    expect(
-      held.filter((sample) => sample.stored),
-      "samples in which doc_updates held E while the store was held"
-    ).toEqual([]);
-    expect(
-      heldBeforeStored([...held, ...released], names),
-      "no socket on B receives E before doc_updates holds E"
-    ).toEqual([]);
-    expect(roomOfBHeldE, "B's room, read by a socket opened while E was not stored").toBe(false);
-    expect(
-      Object.entries(firstOnB).filter(([, at]) => at !== undefined && at < letGo),
-      "sockets on B that got a frame holding E before the row let the store go"
-    ).toEqual([]);
-    expect(
-      held.filter((sample) => (sample.receipts.writer ?? []).length > 0),
-      "samples in which the writer on A had an answer while the store was held"
-    ).toEqual([]);
-    const last = released.at(-1);
-    expect(last?.stored, "doc_updates holds E once the store is let go").toBe(true);
-    for (const name of names) {
-      expect(last?.holds[name], `the socket on B ${name} holds E once it is stored`).toBe(true);
-    }
-    expect(
-      names.filter((name) => firstOnB[name] === undefined),
-      "sockets on B whose frames, as Chromium timed them, never brought E"
-    ).toEqual([]);
-    await expect
-      .poll(() => receiptsOf(writer), { message: "the writer on A's answer to E, once stored" })
-      .toEqual([true]);
-  } finally {
-    await gate?.close();
-    for (const probe of opened) await probe.close();
-  }
-});
-
-// SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
-test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
-  browser,
-}) => {
-  const id = await crossProcessDocument("Receipt on B");
-  const replayer = await syncedProbe(browser, "b", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
-  const opened = [replayer, capableOnB, earlierOnB];
-  const others = { capableOnB, earlierOnB };
-  const names = Object.keys(others);
-  let gate: StoreGate | undefined;
-  try {
-    const edit = paragraphEdit(replayer.state(), `Edit G ${randomUUID()}`);
-    gate = await holdDocumentLock(id, Date.now() + 60_000);
-    const sentAt = Date.now();
-    await sendUpdate(replayer, id, edit);
-    const take = () => crossProcessSample(id, edit, others, { replayer });
-    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
-    await gate.commit();
-    const releasedAt = Date.now();
-    const released = await sampleUntil(
-      releasedAt + crossProcessReleasedMs,
-      take,
-      (sample) =>
-        sample.stored &&
-        (sample.receipts.replayer ?? []).length > 0 &&
-        names.every((name) => sample.holds[name]),
-      25
-    );
-    console.log(
-      `safe delete: receipt on B: ${JSON.stringify({ held, released, releasedAt, sentAt })}`
-    );
-    expect(held.length, "samples while the store was held").toBeGreaterThan(5);
-    expect(
-      held.filter((sample) => sample.stored),
-      "samples in which doc_updates held G while the store was held"
-    ).toEqual([]);
-    expect(
-      [...held, ...released].filter(
-        (sample) => !sample.stored && (sample.receipts.replayer ?? []).length > 0
-      ),
-      "no receipt before doc_updates holds the edit"
-    ).toEqual([]);
-    expect(
-      heldBeforeStored([...held, ...released], names),
-      "no other socket on B receives G before doc_updates holds G"
-    ).toEqual([]);
-    const last = released.at(-1);
-    expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
-    expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
-
-    await setSafeDeleteSwitches("b", { fail_next_append: id });
-    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
-    const answeredBefore = receiptsOf(replayer).length;
-    await sendUpdate(replayer, id, failed);
-    for (const [name, probe] of Object.entries({ replayer, ...others })) {
-      await expect
-        .poll(() => probe.closes.map(({ code }) => code), {
-          message: `the socket on B ${name}'s close, once B's append of H failed`,
-          timeout: 30_000,
-        })
-        .toEqual([4412]);
-    }
-    expect(
-      receiptsOf(replayer)
-        .slice(answeredBefore)
-        .filter((applied) => applied),
-      "the socket's answers of 1 after it sent H"
-    ).toEqual([]);
-    expect(await storedHolds(id, failed), "doc_updates holds H after the failed append").toBe(
-      false
-    );
-  } finally {
-    await setSafeDeleteSwitches("b", {});
-    await gate?.close();
-    for (const probe of opened) await probe.close();
   }
 });

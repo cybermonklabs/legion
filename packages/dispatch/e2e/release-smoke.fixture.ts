@@ -178,7 +178,16 @@ else
   serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
   echo "export DISPATCH_E2E_PORT=$port"
 fi
+if [ -n "\${STUB_BUILD_B_CHANGE:-}" ]; then
+  selected="\${DISPATCH_E2E_RELEASE_LOG_DIR%/*}/build-b.json"
+  case "$STUB_BUILD_B_CHANGE" in
+    wrong) jq '.page_commit = "1111111111111111111111111111111111111111"' "$selected" > "$selected.changed" &&
+      mv -- "$selected.changed" "$selected" || exit 65 ;;
+    missing) rm -- "$selected" || exit 65 ;;
+  esac
+fi
 echo 'export DATABASE_URL=postgresql://smoke@127.0.0.1/smoke'
+echo 'export DISPATCH_TOKEN=fixture-harness-token'
 echo 'export DISPATCH_E2E_REUSE_SERVERS=1'
 wait
 `,
@@ -278,6 +287,7 @@ interface SmokeRecord {
   readonly image_files: Readings | null;
   readonly earlier_commit: string | null;
   readonly earlier_served: Readings | null;
+  readonly earlier_detail: string | null;
   readonly earlier_files: Readings | null;
   readonly build_b: {
     readonly server_commit: string;
@@ -311,6 +321,7 @@ interface Stub {
   readonly freshLive?: string;
   readonly inheritedTagManifest?: string;
   readonly tags?: Readonly<Record<string, string>>;
+  readonly buildBChange?: "wrong" | "missing";
   readonly a?: StandInServer;
   readonly b?: StandInServer;
   readonly contracts?: number;
@@ -590,6 +601,7 @@ export function releaseSmokeFixture() {
         STUB_ROW_DELAY: String(stub.rowDelay ?? 0),
         STUB_SCHEMA_PAIRS: JSON.stringify(stub.schemaPairs ?? [JSON.stringify(writablePair())]),
         STUB_TAGS: join(dir, "tags"),
+        ...(stub.buildBChange ? { STUB_BUILD_B_CHANGE: stub.buildBChange } : {}),
         ...(stub.damage === true ? { STUB_DAMAGE: "1" } : {}),
         ...serverEnvironment("A", stub.a),
         ...serverEnvironment("B", stub.b),
