@@ -140,9 +140,13 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL())
+	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
+	outbox := p.loggedAt(t, "envoy nats reconnect attempt failed", "name=dispatch-outbox")
+	if checked := p.loggedAt(t, "dispatch: NATS did not answer at start"); outbox.After(checked) {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
+	}
 }
 
 func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
