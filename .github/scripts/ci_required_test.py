@@ -55,9 +55,9 @@ class RequiredTest(unittest.TestCase):
             entries.append(json.dumps(entry))
         self.write('results', '\n'.join(entries))
 
-    def select(self, head, rows='', *, fails=False, tags=None):
+    def select(self, head, rows='', *, fails=False, tags=None, mode=()):
         self.results(rows, tags)
-        result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head], env=self.env,
+        result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head, *mode], env=self.env,
                                 cwd=self.root, capture_output=True, text=True)
         if fails:
             self.assertNotEqual(0, result.returncode, result)
@@ -86,7 +86,7 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
-        self.assertNotIn('attr(size,', query)
+        self.assertIn('attr(size, "^small$"', query)
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
@@ -114,17 +114,18 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_non_small_shards_stay_selected(self):
+    def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
 source file //packages/envoy/internal/dispatch/api:BUILD.bazel
 go_test rule //packages/envoy/internal/dispatch/api:api_test_shard_44
 go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
-''')
-        self.assertIn('//packages/envoy/internal/dispatch/api:api_test_shard_44', result.stdout.splitlines())
-        self.assertNotIn('api_alone_test', result.stdout)
-        self.assertIn('api_alone_test', result.stderr)
-        self.assertNotIn('attr(size,', (self.root / 'query').read_text())
+''', mode=('larger',))
+        self.assertEqual(['//packages/envoy/internal/dispatch/api:api_alone_test',
+                          '//packages/envoy/internal/dispatch/api:api_test_shard_44'], result.stdout.splitlines())
+        self.assertNotIn('Omitted', result.stderr)
+        self.assertIn('attr(size, "^(medium|large|enormous)$"', (self.root / 'query').read_text())
+        self.select(self.git('rev-parse', 'HEAD'), mode=('unknown',), fails=True)
 
     def test_changed_boundary_keeps_a_surviving_old_package(self):
         self.write('pkg/promoted/old')
@@ -171,13 +172,20 @@ sh_test rule //pkg:similar
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['ci'], list(required['jobs']))
         self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
-        self.assertEqual('./.github/workflows/ci.yaml', full['jobs']['full']['uses'])
-        self.assertEqual({'full': True}, full['jobs']['full']['with'])
-        self.assertIn("inputs.full && 'full-'", required['concurrency']['group'])
+        for job_id, mode in [('full', 'affected'), ('larger', 'larger')]:
+            self.assertEqual('./.github/workflows/ci.yaml', full['jobs'][job_id]['uses'])
+            self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
+        self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
-        self.assertIn("github.event_name == 'pull_request' && !inputs.full", job['env']['LEGION_REQUIRED'])
+        self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
+                      job['env']['LEGION_PACKAGE_TESTS'])
         inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
-        self.assertEqual("env.LEGION_REQUIRED != 'yes'", inventory['if'])
+        self.assertNotIn('if', inventory)
+        for mode in ('required', 'larger'):
+            result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
+                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn('Full selection checks the test inventory.', result.stdout)
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
@@ -187,11 +195,11 @@ sh_test rule //pkg:similar
         self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
         runner = self.root / 'runner'
         runner.mkdir()
-        for status in ('7', '0'):
+        for status, mode in [('7', 'required'), ('0', 'required'), ('0', 'larger')]:
             environment = runner / 'env'
             environment.write_text('')
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_REQUIRED='yes', GITHUB_WORKSPACE=str(SCRIPT.parents[2]),
+                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode, GITHUB_WORKSPACE=str(SCRIPT.parents[2]),
                                              RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
             if status == '7':
@@ -201,3 +209,5 @@ sh_test rule //pkg:similar
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
                 self.assertEqual('//:trusted\n', (runner / 'affected-targets.txt').read_text())
+                self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
+                              (self.root / 'query').read_text())

@@ -157,16 +157,22 @@ class RecorderTest(unittest.TestCase):
 
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
-            runner, ran = self.build_and_test(f"required-{status}", LEGION_REQUIRED="yes", BAZEL_EXIT_test=str(status))
+            runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status))
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
-            self.assertIn("--test_size_filters=small,medium,large,enormous", (runner / "test.args").read_text().splitlines())
+            self.assertIn("--test_size_filters=small", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
 
+    def test_larger_package_check_runs_only_the_other_sizes(self):
+        runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+        self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
+        self.assertIn("--test_size_filters=medium,large,enormous", (runner / "test.args").read_text().splitlines())
+
     def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
         for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
-            runner, ran = self.build_and_test(f"empty-{marker}", labels="", LEGION_REQUIRED="yes",
+            runner, ran = self.build_and_test(f"empty-{marker}", labels="", LEGION_PACKAGE_TESTS="required",
                                               LEGION_SELECTION_COMPLETE=marker)
             self.assertEqual(ran.returncode, expected, ran.stderr)
             self.assertFalse(list((runner / "ci-build-and-test").glob("*.exit")))

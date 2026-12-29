@@ -13,4 +13,11 @@ jobs:
     if: github.event.pull_request.draft == false
     uses: ./.github/workflows/ci.yaml
     with:
-      full: true
+      selection: affected
+
+  larger:
+    name: Larger package tests
+    if: github.event.pull_request.draft == false
+    uses: ./.github/workflows/ci.yaml
+    with:
+      selection: larger

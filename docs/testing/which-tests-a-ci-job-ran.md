@@ -1,10 +1,12 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, the required `ci` check runs the changed modules' vets and the non-manual tests of every size in each changed Bazel package.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 Remove a label from `KNOWN_FAILURES` with its repair.
-The separate `Full CI` workflow keeps those tests in the affected selection and checks the test inventory.
+The separate `Full CI` workflow has two jobs, neither required for merging.
+`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+`Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
 It builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.

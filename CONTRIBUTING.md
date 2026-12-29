@@ -10,11 +10,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge through a pull request.
   `ci` is the required check for `main`.
 
-- On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's non-manual tests of every size.
+- On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   Remove a label from `KNOWN_FAILURES` with its repair.
   The separate `Full CI` workflow checks the test inventory, builds the affected targets and runs their small tests without these omissions.
-  Its result does not block merging.
+  It also runs the changed packages' larger tests in a separate job without these omissions.
+  Neither of its jobs blocks merging.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.

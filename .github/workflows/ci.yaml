@@ -3,9 +3,9 @@ name: CI
 on:
   workflow_call:
     inputs:
-      full:
+      selection:
         required: true
-        type: boolean
+        type: string
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
@@ -21,7 +21,7 @@ permissions:
 # cancellation of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ inputs.full && 'full-' || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
     cache-mode: read
     timeout-minutes: 100
     env:
-      LEGION_REQUIRED: ${{ github.event_name == 'pull_request' && !inputs.full && 'yes' || '' }}
+      LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
       # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
       # it downloads for no reader, beside the repository unpacked from it.
@@ -289,10 +289,13 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
-        if: env.LEGION_REQUIRED != 'yes'
         timeout-minutes: 6
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            echo 'Full selection checks the test inventory.'
+            exit 0
+          fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             exec bash bazel/check-inventory.sh
@@ -340,8 +343,8 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
-          if [[ ${LEGION_REQUIRED:-} == yes ]]; then
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" > "$RUNNER_TEMP/affected-targets.txt"
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -461,6 +464,7 @@ jobs:
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           bazel_flags=(--config=ci --remote_download_minimal
+            --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -476,15 +480,15 @@ jobs:
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
           if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
-            if [[ ${LEGION_REQUIRED:-} == yes ]]; then
-              echo '::error::The required selection did not complete for the tested commit.'
+            if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+              echo '::error::Package selection did not complete for the tested commit.'
               exit 1
             fi
             echo '::warning::No complete selection of affected targets for this head; test every target.'
             printf '//...\n' > "$selected"
           fi
-          if [[ ${LEGION_REQUIRED:-} == yes && ! -s $selected ]]; then
-            echo 'No module vet or non-manual package test is required for these changes.'
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then
+            echo "No targets in the $LEGION_PACKAGE_TESTS package selection for these changes."
             exit 0
           fi
           patterns="--target_pattern_file=$selected"
@@ -504,10 +508,9 @@ jobs:
           phases=(build test)
           test_sizes=small
           keep_going=1
-          if [[ ${LEGION_REQUIRED:-} == yes ]]; then
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            bazel_flags+=(--package_path=%workspace%)
-            test_sizes=small,medium,large,enormous
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
@@ -546,7 +549,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
-              if [[ $status == 4 && ${LEGION_REQUIRED:-} != yes ]]; then status=0; fi
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
               # Saved now, because a build that fills the disk leaves a later step no room to write it.
               recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
               if [[ ${phases[-1]} == build && -f "$recorder" ]]; then

@@ -269,10 +269,13 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
-        if: env.LEGION_REQUIRED != 'yes'
         timeout-minutes: 6
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            echo 'Full selection checks the test inventory.'
+            exit 0
+          fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             exec bash bazel/check-inventory.sh
@@ -320,8 +323,8 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
-          if [[ ${LEGION_REQUIRED:-} == yes ]]; then
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" > "$RUNNER_TEMP/affected-targets.txt"
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -533,6 +536,7 @@ jobs:
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           bazel_flags=(--config=ci --remote_download_minimal
+            --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -548,15 +552,15 @@ jobs:
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
           if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
-            if [[ ${LEGION_REQUIRED:-} == yes ]]; then
-              echo '::error::The required selection did not complete for the tested commit.'
+            if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+              echo '::error::Package selection did not complete for the tested commit.'
               exit 1
             fi
             echo '::warning::No complete selection of affected targets for this head; test every target.'
             printf '//...\n' > "$selected"
           fi
-          if [[ ${LEGION_REQUIRED:-} == yes && ! -s $selected ]]; then
-            echo 'No module vet or non-manual package test is required for these changes.'
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then
+            echo "No targets in the $LEGION_PACKAGE_TESTS package selection for these changes."
             exit 0
           fi
           patterns="--target_pattern_file=$selected"
@@ -576,10 +580,9 @@ jobs:
           phases=(build test)
           test_sizes=small
           keep_going=1
-          if [[ ${LEGION_REQUIRED:-} == yes ]]; then
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            bazel_flags+=(--package_path=%workspace%)
-            test_sizes=small,medium,large,enormous
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
@@ -618,7 +621,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
-              if [[ $status == 4 && ${LEGION_REQUIRED:-} != yes ]]; then status=0; fi
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
               # Saved now, because a build that fills the disk leaves a later step no room to write it.
               recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
               if [[ ${phases[-1]} == build && -f "$recorder" ]]; then

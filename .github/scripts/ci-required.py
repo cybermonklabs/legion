@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""From the tested checkout, run the base's ci-required.py BASE_SHA TESTED_SHA."""
+"""From the tested checkout, run the base's ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
 import json
 import os
@@ -15,7 +15,6 @@ VETS = {
 }
 
 KNOWN_FAILURES = {
-    '//bazel/go:check_go_work_sum',
     '//packages/claude-envoy:bun_test',
     '//packages/claude-envoy:bun_test_codex_working_copy',
     '//packages/contracts:check_go',
@@ -26,19 +25,13 @@ KNOWN_FAILURES = {
     '//packages/daemon/internal/runtime/sandbox:sandbox_test',
     '//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2',
     '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/dispatch:e2e_full_shard_1077',
     '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/checks/subject-order:subject_order_test',
     '//packages/envoy/checks/subject-order:subject_order_testhooks_test',
-    '//packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test',
-    '//packages/envoy/cmd/dispatch:dispatch_multiprocess_test',
-    '//packages/envoy/cmd/dispatch:dispatch_test_shard_9',
-    '//packages/envoy/internal/dispatch/api:api_alone_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_alone_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
-    '//packages/envoy/internal/dispatch/prclose:prclose_test',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//packages/pi-legion:bun_test_controller_p0_texts',
@@ -105,13 +98,14 @@ def owners(base, head):
     return packages, modules
 
 
-def tests(packages):
+def tests(packages, mode):
     if not packages:
         return set()
     patterns = ' '.join(f'//{package}:*' for package in sorted(packages))
+    sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
     query = (
         f'let pool = set({patterns}) in '
-        'kind(".*_test rule$", $pool) '
+        f'attr(size, "{sizes}", kind(".*_test rule$", $pool)) '
         r'union filter(":BUILD(\.bazel)?$", $pool)'
     )
     rows = subprocess.check_output([
@@ -140,23 +134,24 @@ def tests(packages):
     return labels
 
 
-def select(base, head):
+def select(base, head, mode='required'):
     packages, modules = owners(base, head)
-    labels = tests(packages)
+    labels = tests(packages, mode)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
-    for label in sorted(labels & KNOWN_FAILURES):
-        print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-    labels -= KNOWN_FAILURES
-    for module in sorted(modules):
-        print(f'Changed module: //{module}', file=sys.stderr)
-        labels.update(f'//{module}:{vet}' for vet in VETS[module])
-    print(f'Required: {len(labels)} targets', file=sys.stderr)
+    if mode == 'required':
+        for label in sorted(labels & KNOWN_FAILURES):
+            print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
+        labels -= KNOWN_FAILURES
+        for module in sorted(modules):
+            print(f'Changed module: //{module}', file=sys.stderr)
+            labels.update(f'//{module}:{vet}' for vet in VETS[module])
+    print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
         sys.exit(__doc__)
     select(*sys.argv[1:])
