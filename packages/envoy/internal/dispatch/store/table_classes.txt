@@ -158,7 +158,7 @@ embeddings_rate_limit none content
 embeddings_write_counts none content
 event_horizon none content
 event_recipients server content
-event_recipients_catch_up server content
+event_recipients_catch_up none content
 event_recipients_written server content
 event_write_ids project content
 events link content
