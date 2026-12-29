@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, MyAnswerRow } from "../../api/types";
+import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -12,23 +12,17 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
   linkText,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import type { DocumentOwner } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { AskCard } from "./AskCard";
-import { AskOwnerLink } from "./AskOwnerLink";
-import { DismissControl } from "./DismissControl";
+import { AskCard, type AskCardHead } from "./AskCard";
 import {
   DoneActLine,
   type DoneView,
@@ -38,9 +32,9 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
+import type { AnsweredAsk } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
-import { PaneHead } from "./reading-view-slots";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
 import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
@@ -49,27 +43,20 @@ const WORDS = DONE_WORDS.record;
 
 const PANE_LABEL = "Selected answered ask";
 
-function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
+function answeredHead(answered: AnsweredAsk): AskCardHead {
   const [newest] = answered.entries;
-  const reference = answeredReferenceRoute(answered);
-  return (
-    <PaneHead>
-      <AskOwnerLink className="min-w-0" elementTiming="inbox-content" owner={newest.owner} />
-      <WorkspaceLink
-        className={`text-sm ${linkText} ${linkHoverText}`}
-        data-inbox-owner=""
-        to={newest.ref}
-      >
-        Open page
-      </WorkspaceLink>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
-      {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
-      <DoneActLine answered={answered} change={false} className="" />
-    </PaneHead>
-  );
+  return {
+    actions: {
+      dismissThread: answered.thread,
+      oneQuestion: true,
+      openPage: newest.ref,
+    },
+    issue: { elementTiming: "inbox-content" },
+  };
 }
 
 function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+  const pane = usePaneScroll();
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
@@ -83,12 +70,14 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   }
   const owner = answered.entries[0].owner.document;
   return (
-    <div data-answer-card={answered.id}>
+    <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
       <PressedCard
         ask={thread.data}
         changing={changing}
+        head={answeredHead(answered)}
         key={`${answered.id}:${changing?.press ?? 0}`}
-        owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
+        issue={answered.entries[0].owner.issue}
+        owner={owner}
       />
     </div>
   );
@@ -97,11 +86,15 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
 function PressedCard({
   ask,
   changing,
+  head,
+  issue,
   owner,
 }: {
   ask: AskRead;
   changing: DoneView["changing"];
-  owner: DocumentOwner | undefined;
+  head: AskCardHead;
+  issue: OpenAskOwner["issue"];
+  owner: OpenAskOwner["document"];
 }): ReactNode {
   const view = useContext(DoneViewContext);
   const [opens] = useState(
@@ -117,11 +110,16 @@ function PressedCard({
   }, [changeEnded, changeOpened, press]);
   return (
     <AskCard
-      ask={ask.ask}
+      ask={{
+        ...ask.ask,
+        document: owner,
+        issue: issue === undefined ? undefined : { assignee: null, ...issue },
+      }}
+      head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}
       onChangeEnd={press === undefined ? undefined : () => changeEnded?.(press)}
-      owner={owner}
+      owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
       takeInitialChangeFocus={opens ? changing?.takeFocus : undefined}
       variant="full"
     />
@@ -287,34 +285,26 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  const head = <AnsweredPaneHead answered={answered} />;
-  const record = <DoneRecord answered={answered} />;
+  const after = (
+    <>
+      <DoneActLine answered={answered} change={false} className="mt-3" />
+      <DoneRecord answered={answered} />
+    </>
+  );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane
-          frame={{
-            after: (
-              <>
-                <DoneActLine answered={answered} change={false} className="mt-3" />
-                {record}
-              </>
-            ),
-            label: PANE_LABEL,
-          }}
-          thread={thread}
-        />
+        <AskThreadPane frame={{ after, label: PANE_LABEL }} thread={thread} />
       </div>
     );
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame head={head} label={PANE_LABEL}>
-        <div data-inbox-pane-body="answered">
+      <PaneFrame after={after} card head={null} label={PANE_LABEL}>
+        <div className={PANE_FILL} data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />
-          {record}
         </div>
       </PaneFrame>
     </div>

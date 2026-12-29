@@ -30,10 +30,12 @@ import type {
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
+  answeredAsk,
   answersPage,
   dismissedAskThread,
   replyEntry,
@@ -54,6 +56,7 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
+import { answeredReferenceRoute } from "./list-row";
 import { clearReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
@@ -758,16 +761,61 @@ test("the record draws each answer's chosen options from their trees, its text, 
       ).toBeTruthy()
     );
     expect(within(pane).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(pane.querySelector("header [data-done-agree]")).not.toBeNull();
+    expect(pane.querySelector("[data-done-act-line] [data-done-agree]")).not.toBeNull();
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );
-    const head = pane.querySelector("header") as HTMLElement;
+    const head = pane.querySelector("[data-ask-card-head]") as HTMLElement;
     expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
       "href",
       "/issues/CORE-1"
     );
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("an answered item in Done draws the card's own head and no head above the card", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const card = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("no answered card");
+      return found;
+    });
+    await waitFor(() =>
+      expect(within(card).getAllByRole("button", { name: "Change answer" })).toHaveLength(1)
+    );
+    expect(pane.querySelector("header")).toBeNull();
+    expect(pane.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    const head = card.querySelector<HTMLElement>("[data-ask-card-head]") as HTMLElement;
+    expect(head).not.toBeNull();
+    expect(card.querySelector("article[data-ask-card]")?.contains(head)).toBe(true);
+    expect(pane.querySelector('[data-inbox-pane-body="answered"]')).not.toBeNull();
+    expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1"
+    );
+    expect(head.querySelector("[data-inbox-owner]")).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-1"
+    );
+    expect(head.getAttribute("data-ask-copy")).toBe(
+      buildDispatchReference(
+        answeredReferenceRoute(
+          answeredAsk([answerEntry({ event_id: 101 })])
+        ) as DispatchReferenceRoute
+      )
+    );
+    expect(pane.querySelector("[data-done-record]")).not.toBeNull();
   } finally {
     unmount();
     widthWas();
@@ -909,7 +957,7 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
     );
-    const head = pane.querySelector("header") as HTMLElement;
+    const head = pane.querySelector("[data-ask-card-head]") as HTMLElement;
     expect(within(head).getByRole("link", { name: /Design notes/ })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
