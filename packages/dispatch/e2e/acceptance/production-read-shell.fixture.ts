@@ -80,8 +80,8 @@ export const scenario = JSON.stringify({
     health: {
       commit,
       fleet_commit: commit,
-      document_delete: "project:SDCHECK",
-      fleet_pods: [{ pod: "dispatch-fixture", commit, document_delete: "project:SDCHECK" }],
+      document_delete: "project",
+      fleet_pods: [{ pod: "dispatch-fixture", commit, document_delete: "project" }],
     },
     releases: {
       s1: { tag: "s1", digest: `sha256:${"1".repeat(64)}` },
