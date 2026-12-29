@@ -160,14 +160,15 @@ const (
 	servedPath
 )
 
-func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked) oauthwire.Introspection {
+func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked, asked time.Time) oauthwire.Introspection {
 	if answer.Session == "" {
 		return answer
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 	if asks == servedPath && notASession == nil {
-		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
+		now := p.validityNow()
+		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil
 	}
 	stored, differs := p.storedPath(ctx, answer, login, read)
 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
