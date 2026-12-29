@@ -14,15 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// directPostPayloadKeys is every key of a direct post frame's payload, sorted: a reply in a direct
-// conversation adds thread_root_id, and a body longer than an event carries adds body_truncated.
 var directPostPayloadKeys = []string{
 	"answers", "artifact_id", "artifact_name", "ask_id", "author", "body", "broadcast_id", "created_at", "deleted_at",
 	"deleted_by", "deliveries", "direct_session_id", "edited_at", "id", "issue_key", "mentions", "reply_block", "reply_to",
 	"reply_with",
 }
 
-// framedPost is a targeted frame Dispatch sent, read member by member.
 type framedPost struct {
 	Event struct {
 		ID         int64                      `json:"id"`
@@ -39,7 +36,6 @@ type framedPost struct {
 	Delivery map[string]json.RawMessage `json:"delivery"`
 }
 
-// decodeFramedPost reads raw, a frame as Dispatch sent it.
 func decodeFramedPost(t *testing.T, raw []byte) framedPost {
 	t.Helper()
 	var frame framedPost
@@ -49,14 +45,12 @@ func decodeFramedPost(t *testing.T, raw []byte) framedPost {
 	return frame
 }
 
-// text is member as a JSON string, "" where it is no string.
 func (frame framedPost) text(member json.RawMessage) string {
 	var value string
 	_ = json.Unmarshal(member, &value)
 	return value
 }
 
-// framesOf is every frame the rig's listener stand-in was sent of post, oldest first.
 func (rig *releaseOneRig) framesOf(t *testing.T, post string) []framedPost {
 	t.Helper()
 	var frames []framedPost
@@ -68,7 +62,6 @@ func (rig *releaseOneRig) framesOf(t *testing.T, post string) []framedPost {
 	return frames
 }
 
-// requireStoredHeader fails t unless frame's event header is the stored comment.created of post.
 func requireStoredHeader(t *testing.T, rig *releaseOneRig, what, post string, frame framedPost) {
 	t.Helper()
 	var (
@@ -95,12 +88,6 @@ func requireStoredHeader(t *testing.T, rig *releaseOneRig, what, post string, fr
 	}
 }
 
-// requireDirectPostFrame fails t unless frame is a direct post's frame of post to session: its
-// payload holds exactly the keys a direct post's frame holds (directPostPayloadKeys, with
-// thread_root_id where reply is set, and without reply_with where attempts is 0, a definition's
-// question, which no stored post holds and the command cannot answer), names the post and its
-// session, and lists attempts attempts; its delivery line is {attempt, mode, comment_id, target}
-// alone.
 func requireDirectPostFrame(t *testing.T, what, post, session string, reply bool, attempts int, frame framedPost) {
 	t.Helper()
 	want := slices.Clone(directPostPayloadKeys)

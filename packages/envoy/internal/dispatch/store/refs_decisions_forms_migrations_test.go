@@ -250,8 +250,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 			on conflict do nothing`, table, column, extraColumn, extraValue)
 	}
 
-	// The comment of a message owes its index by its own text, so the message's block reference owes
-	// the message alone, and the comment's own reference the comment.
 	for _, owner := range []struct{ table, column, kind, id string }{
 		{"block_refs", "artifact_id", "artifact", fixture.document},
 		{"comment_block_refs", "comment_id", "comment", fixture.comment},

@@ -1,9 +1,3 @@
-// The helpers of row 35 of the release-one rows (TestAKeptRoleCopysEndIsSettledByReleaseOne, in
-// twobuild_release_one_moved_test.go): the base's skip of the end of a kept copy that release 1
-// sent, which release 1 replaces with a settle pass and a prune of its own, run with the base as
-// the earlier build and this tree as the later one. It carries no build tag, so both inners hold
-// it.
-
 package main
 
 import (
@@ -22,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// releaseOneAttemptOf is attempt of post to target as the comment side holds it.
 func releaseOneAttemptOf(t *testing.T, database *store.Store, post, target string, attempt int) releaseOneAttempt {
 	t.Helper()
 	attempts := releaseOneAttempts(t, database, post)
@@ -35,7 +28,6 @@ func releaseOneAttemptOf(t *testing.T, database *store.Store, post, target strin
 	return releaseOneAttempt{}
 }
 
-// releaseOneAnsweredAttempt is the attempt a comment Retry's answer names.
 func releaseOneAnsweredAttempt(t *testing.T, answer httpAnswer) int {
 	t.Helper()
 	var read struct {
@@ -47,8 +39,6 @@ func releaseOneAnsweredAttempt(t *testing.T, answer httpAnswer) int {
 	return read.Attempt
 }
 
-// releaseOneKeptCopy is the copy the listener kept, for role's next holder, of a build's publish of
-// attempt of post: the envelope the attempt records, and the publish's key.
 type releaseOneKeptCopy struct {
 	post     listenerwire.DispatchPost
 	role     string
@@ -57,11 +47,6 @@ type releaseOneKeptCopy struct {
 	key      string
 }
 
-// awaitReleaseOneKeptCopy waits until sender's build published attempt of post to role, the listener
-// kept it for the role's next holder, and the attempt reads queued under the kept copy's envelope,
-// and answers the copy, keyed as that build's latest kept publish of post by then: an earlier
-// attempt's publish may be under another key. kind is the post's kind as that build's publish
-// names it.
 func awaitReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, sender, kind, post, role string, attempt int) releaseOneKeptCopy {
 	t.Helper()
 	kept := func() []releaseOneSend {
@@ -89,12 +74,6 @@ func awaitReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, sender, kind, p
 	return releaseOneKeptCopy{post: listenerwire.DispatchPost{Kind: kind, ID: post}, role: role, attempt: attempt, envelope: envelope, key: sends[len(sends)-1].key}
 }
 
-// endReleaseOneKeptCopy ends kept as a listener's walk ends a copy no session took: it stores the
-// copy on its role's kept lane, as the listener's publish route keeps one for the role's first
-// holder (bus.KeptCopyDispatchDelivery), then the copy's expiry notice (bus.KeptCopyExpiry), and
-// answers the notice's stream sequence. The listener stand-in keeps no copy on the lane, and an
-// outbox records a notice only once it has read the copy it names back from the lane
-// (noticedCopy in internal/dispatch/outbox).
 func endReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, kept releaseOneKeptCopy, forwardUnconfirmed bool) uint64 {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Kept for the role's next holder."},
@@ -108,8 +87,6 @@ func endReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, kept releaseOneKe
 	})
 }
 
-// storeReleaseOneOnStream stores value, as JSON, on subject of the roll's stream under msgID, and
-// answers its stream sequence.
 func storeReleaseOneOnStream(t *testing.T, roll *releaseOneRoll, subject, msgID string, value any) uint64 {
 	t.Helper()
 	data, err := json.Marshal(value)
@@ -123,16 +100,12 @@ func storeReleaseOneOnStream(t *testing.T, roll *releaseOneRoll, subject, msgID 
 	return ack.Sequence
 }
 
-// releaseOneKeptExpiryCursor is the stream sequence of the last expiry notice an outbox read past,
-// 0 before any.
 func releaseOneKeptExpiryCursor(t *testing.T, database *store.Store) uint64 {
 	t.Helper()
 	return uint64(releaseOneCount(t, database, "read the expiry notices' cursor",
 		`select coalesce((select sequence from outbox_kept_expiry_cursor), 0)`))
 }
 
-// releaseOneKeptRecords is the post kinds of the records kept_delivery_expiries holds of the end
-// of kept.
 func releaseOneKeptRecords(t *testing.T, database *store.Store, kept releaseOneKeptCopy) []string {
 	t.Helper()
 	return releaseOneStrings(t, database, "read the records of the end of "+kept.post.ID+"'s kept copy", `
@@ -140,8 +113,6 @@ func releaseOneKeptRecords(t *testing.T, database *store.Store, kept releaseOneK
 		kept.envelope, kept.role, kept.post.ID)
 }
 
-// releaseOneFailedReceipts is the error of each comment.delivery receipt that reports attempt of
-// post to target failed.
 func releaseOneFailedReceipts(t *testing.T, database *store.Store, post, target string, attempt int) []string {
 	t.Helper()
 	return releaseOneStrings(t, database, "read the failed receipts of attempt "+fmt.Sprint(attempt)+" of "+post, `
@@ -151,9 +122,6 @@ func releaseOneFailedReceipts(t *testing.T, database *store.Store, post, target 
 		order by id`, post, target, attempt)
 }
 
-// holdReleaseOneOwnerLock takes issue's owner lock on a transaction of the test's own, as a writer
-// of the issue holds it, and answers that transaction's backend and the function that lets the
-// lock go.
 func holdReleaseOneOwnerLock(t *testing.T, database *store.Store, issue string) (pid int, letGo func()) {
 	t.Helper()
 	ctx := context.Background()

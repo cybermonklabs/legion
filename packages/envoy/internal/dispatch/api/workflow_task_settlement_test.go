@@ -1146,7 +1146,6 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 	}
 }
 
-// retryKeyOf is the key that the second attempt of the post first is an attempt of is sent under.
 func retryKeyOf(first model.DeliveryIntent) string {
 	return model.CommentMentionIdempotencyKey(first.PostID, first.Target, first.Delivery, 2)
 }

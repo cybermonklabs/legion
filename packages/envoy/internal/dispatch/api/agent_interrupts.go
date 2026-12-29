@@ -325,7 +325,6 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
-	// A session reply can hold its attempt and need KEY SHARE on the post through its FK.
 	if err := lockWithdrawnPosts(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn posts: %w", err)
 	}

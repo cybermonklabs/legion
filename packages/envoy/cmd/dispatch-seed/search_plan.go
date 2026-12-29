@@ -82,8 +82,6 @@ func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 		}
 		counts.Kinds[commentKind] += itemWindowCount(title, itemblocks.Split(body))
 	}
-	// A post of an issue thread is an issue comment (writeMessages), so its windows are of the
-	// comment kind.
 	for _, message := range r.plan.messages {
 		if err := ctx.Err(); err != nil {
 			return searchPlan{}, err

@@ -118,8 +118,6 @@ func mainsArtifactsByUUID(sql string) string {
 	return strings.Replace(sql, "where a.ref_key = ", "where a.id::text = ", 1)
 }
 
-// withOwnerlessColumn adds the column that this build's comment loader reads after main's: whether
-// the comment has neither an issue nor a document.
 func withOwnerlessColumn(sql string) string {
 	return strings.Replace(sql, "\n\t\tfrom comments c\n", ", c.issue_key is null and c.artifact_id is null\n\t\tfrom comments c\n", 1)
 }

@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// movedFirstPost is a message no other post of movedPostsBeforeTheCopy sorts before, so the copy
-// reads it first.
 const movedFirstPost = "00000000-0000-0000-0000-000000000001"
 
-// movedPostsBeforeTheCopy answers a database migrated through the base, holding movedFirstPost and
-// one post of each shape storetest.SeedMessageShapes writes, then through every migration of this
-// release, with no batch of the copy (store.CopyMovedPosts) run, and the shapes' ids.
 func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShapes) {
 	t.Helper()
 	ctx := context.Background()
@@ -59,8 +54,6 @@ func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, w
 	return value
 }
 
-// copiedDifferences lists, for each message, the fields its comment holds another value in, and the
-// records of the message its comment has no equal record of.
 const copiedDifferences = `
 	select coalesce(array_agg(m.id || ' ' || field order by m.id, field), '{}') from messages m
 	left join comments c on c.id = m.id
@@ -149,8 +142,6 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 	}
 }
 
-// movedProbe runs statement in a transaction of its own on database under a lock_timeout of
-// bound, as a base write that waits no longer than that for a row the copy holds; "0" is no limit.
 func movedProbe(ctx context.Context, database *store.Store, bound, statement string, args ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -306,7 +297,6 @@ func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T)
 	}
 }
 
-// movedBatch is what AfterBatch received for one committed batch of the copy.
 type movedBatch struct {
 	step              store.MovedPostsCopyStep
 	batches, attempts int

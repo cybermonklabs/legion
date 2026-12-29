@@ -176,8 +176,6 @@ func TestAnAnswerTheBuildBeforeStoredHasTheTargetOfItsAttempt(t *testing.T) {
 	}
 }
 
-// requireRetriedAnswerTakesAnAnswer sends the answer that answer names again by a message Retry, and
-// has holder, which that Retry reached, answer it at the message callback.
 func requireRetriedAnswerTakesAnAnswer(t *testing.T, handler http.Handler, database *store.Store, answer, holder string) {
 	t.Helper()
 	retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")

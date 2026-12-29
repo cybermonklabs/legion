@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// answerShape is what a reader is told of one item: its kind, its relation, its targeted mark and
-// its command outcome.
 type answerShape struct {
 	kind, relation string
 	targeted       bool
@@ -66,8 +64,6 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		}
 		f.event(owner, "comment.delivery", alice, payload, at)
 	}
-	// carried is a direct message the base wrote to session, which the bridge carried with its
-	// pending attempt; release 1's relay sent that attempt.
 	carried := func(body, session string, at time.Time) string {
 		target := "session:" + session
 		m := f.message(fixtureMessage{author: alice, body: body, target: &target, at: at})

@@ -56,12 +56,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     }
   );
 
-  // S takes an Aside as its own user turn, as it takes a Send, and answers it: pi-envoy hands an
-  // accepted Aside to Oh My Pi as the person's input with `deliverAs: "aside"`
-  // (pi-envoy extensions/envoy.ts:1839-1843, or :2910-2913 on a host without `sendUserInput`), on
-  // the path a direct message's Aside takes too (`isUserTurnCandidate`,
-  // pi-shared/src/accept-user-turn.ts:39-53), and Oh My Pi starts a turn for a person's input to
-  // an idle session whatever its `deliverAs`.
   row("c-direct-post: an aside post reaches S as an aside and S takes it", async () => {
     const mark = recordedSince(0).length;
     const s = session("S");
@@ -104,8 +98,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         await release.promise;
         return [{ type: "text", text: "Stopped." }];
       });
-      // S's turn on the row before may still run, and the live view would name that turn, whose
-      // Stop finds nothing to stop by the time it lands.
       await s.settled();
       const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
       try {
@@ -159,8 +151,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       const marker = randomUUID();
       const stored = `The words Dispatch stored ${marker}`;
       const forged = `Forged words a publisher wrote ${marker}`;
-      // The post's own send waits at the envoy proxy, so the forged frame is the first frame of
-      // the post that reaches S.
       const send = Promise.withResolvers<void>();
       heldSends.set(marker, send);
       let post: Post | undefined;

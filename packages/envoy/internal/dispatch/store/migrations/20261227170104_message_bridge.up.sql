@@ -81,9 +81,6 @@ begin
 end;
 $$;
 
--- The block texts a copied index owes: the sum of the body it was made from, and the blocks that
--- stand in it. The copy's release pass records them (docs.DrainCopiedBlockTexts), since SQL cannot
--- split a body.
 create table comment_block_texts_owed (
   comment_id uuid not null references comments (id) on delete cascade,
   revision bigint not null,
@@ -116,7 +113,6 @@ begin
 end;
 $$;
 
--- A mirrored comment records no second reply, so the message's trigger must find the same head.
 create or replace function user_threads_message() returns trigger language plpgsql as $$
 begin
   if new.issue_key is null then
@@ -130,15 +126,11 @@ begin
 end;
 $$;
 
--- The session a thread with no issue belongs to: its head's target.
 create function message_thread_session(p_head uuid) returns text language sql stable as $$
   select case when h.issue_key is null and h.target like 'session:_%' then substring(h.target from 9) end
   from public.messages h where h.id = p_head
 $$;
 
--- When the attempt opened at p_attempted added the mention of the post p_id. An agent's answer goes to
--- nobody when it is written, so its mention is a Retry's. Any other post was written with its mention,
--- in the transaction that opened its first attempt, and this is null.
 create function message_retry_mention_added(p_id uuid, p_attempted timestamptz) returns timestamptz language sql stable as $$
   select p_attempted from public.comments c
   where c.id = p_id and c.answer_target is not null and c.created_at < p_attempted
@@ -149,8 +141,6 @@ declare
   v_ids uuid[];
   v_saved text;
 begin
-  -- A comment's parent and the answer an attempt names are foreign keys, so a message brings each
-  -- message it names that has no comment yet.
   with recursive need (id) as (
     select m.id from public.messages m
     where m.id = any (p_ids) and not exists (select from public.comments c where c.id = m.id)
@@ -215,8 +205,6 @@ begin
   insert into public.item_person_mentions (comment_id, login, writer)
   select p.message_id, p.login, p.writer from public.item_person_mentions p where p.message_id = any (v_ids)
   on conflict (comment_id, login) where comment_id is not null do nothing;
-  -- A post the release before indexed starts at revision 1, and next_block takes no id a block of
-  -- the message ever had.
   insert into public.comment_block_state (comment_id, revision, next_block, body_sha256, owed_at)
   select m.id, case when s.body_sha256 is not null or b.last is not null then 1 else 0 end, 1 + coalesce(b.last, 0),
          s.body_sha256, s.owed_at
@@ -240,8 +228,6 @@ begin
     from public.message_blocks b where b.message_id = m.id and b.removed_at is null) l
   where m.id = any (v_ids) and m.deleted_at is null and l.blocks is not null
   on conflict (comment_id, revision) do nothing;
-  -- The references of a post with no issue are the comment's own to write: the message's index
-  -- writes none.
   insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
   select r.message_id, r.block_id, pg_catalog.regexp_replace(r.from_node, '^message/', 'comment/'), r.to_kind, r.to_id, r.kind,
          r.created_at, r.source_seq
@@ -284,8 +270,6 @@ begin
 end;
 $$;
 
--- A delete leaves the comment as refs.TombstoneItem leaves it, without the references whose excerpt
--- is a part of its text. The body's change owes the index, which then drops the blocks.
 create function message_comment_delete(p_comment uuid, p_at timestamptz, p_by jsonb) returns void language plpgsql as $$
 begin
   update public.comments set body = '', suggestion = null, deleted_at = p_at, deleted_by = p_by
@@ -303,8 +287,6 @@ begin
 end;
 $$;
 
--- The release before keeps the text a delete replaces in the message's history, and shows none of it
--- once the message is deleted.
 create function comment_message_delete(p_message uuid, p_at timestamptz, p_by jsonb) returns void language plpgsql as $$
 begin
   insert into public.post_body_history (message_id, body, edited_by, edited_at)
@@ -328,7 +310,6 @@ begin
     if new.issue_key is not null then
       update public.comment_block_state set windows_owed_at = pg_catalog.now() where comment_id = new.id;
     end if;
-    -- A session's answer brings its conversation back, also one a person dismissed in this release.
     if new.issue_key is null and new.in_reply_to is not null and new.author->>'kind' = 'session' then
       delete from public.user_agent_comment_thread_dismissed where comment_id = public.message_thread_head(new.id);
     end if;
@@ -345,8 +326,6 @@ $$;
 create trigger write_comment_of_message after insert or update on messages
   for each row execute function write_comment_of_message();
 
--- The row a build writes before it changes a message's text holds the message's text; the comment's
--- row holds the comment's, which this release may have changed.
 create function write_comment_history_of_message() returns trigger language plpgsql as $$
 begin
   perform public.message_comments_make(array[new.message_id]);
@@ -431,9 +410,6 @@ $$;
 create trigger write_comment_attempt_of_message after insert or update on message_deliveries
   for each row execute function write_comment_attempt_of_message();
 
--- The release before opens a new attempt for a Retry in another mode only beside one that names a
--- session, and takes over one that names none. It never sends an attempt of this release, so an
--- attempt on a session names that session on the message side before anybody tried it.
 create function write_message_attempt_of_comment() returns trigger language plpgsql as $$
 declare
   v_saved text;
@@ -444,8 +420,6 @@ begin
      or not exists (select from public.messages m where m.id = new.comment_id and m.target = new.target) then
     return null;
   end if;
-  -- An answer this release stored is no message, so the message's attempt names it only where the
-  -- release before wrote it.
   select id into v_reply from public.messages where id = new.reply_id;
   v_saved := public.message_bridge_enter();
   if tg_op = 'INSERT' then
@@ -490,11 +464,7 @@ begin
     return null;
   end if;
   perform public.message_comments_make(array[new.message_id]);
-  -- A session's answer locks this row before it clears a dismissal (20261227170007), so an answer
-  -- not committed yet is either read below or clears the dismissal itself.
   perform from public.comments where id = new.message_id for update;
-  -- A dismissal hides the conversation whole, whatever its time, so it crosses only where the older
-  -- page showed every answer, or where this release has the conversation dismissed already.
   insert into public.user_agent_comment_thread_dismissed as held (comment_id, login, dismissed_at)
   select c.id, new.login, new.dismissed_at from public.comments c
   where c.id = new.message_id

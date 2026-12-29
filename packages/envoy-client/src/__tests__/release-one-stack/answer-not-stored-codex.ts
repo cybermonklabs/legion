@@ -10,7 +10,6 @@ import { createStackHarness, LEGION_TEST_CODEX, running, stackEnabled } from "./
 
 const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN: CODEX_PLUGIN } = process.env;
 
-/** Declares the row of one post in Codex, on a stack of its own. */
 export function codexIsTold(post: UnstoredPost, title: string): void {
   const harness = createStackHarness(`answer-not-stored-codex-${post}`);
   describe.skipIf(!stackEnabled)(

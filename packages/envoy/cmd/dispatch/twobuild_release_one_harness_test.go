@@ -1,11 +1,3 @@
-// What the rows of release 1 of the comment-backed posts start their processes with: the Envoy
-// listener stand-in both builds deliver through (releaseOneListener), the reads of which process
-// holds the outbox's publisher, and the person's, the session's and the agent's writes both builds
-// take. The two-build rows (twobuild_release_one_test.go, tag twobuild_release_one) and
-// dropped_schema_test.go share it. The two-build inner is compiled with its own tag alone
-// (bazel/go/defs.bzl's go_tagged_inner), so this file carries no tag, as twobuild_harness_test.go
-// carries none, and every other build of the package's tests compiles it with no caller.
-
 package main
 
 import (
@@ -37,13 +29,8 @@ import (
 
 const releaseOneBaseBuildVariable = "DISPATCH_RELEASE_ONE_BASE_BUILD"
 
-// releaseOneBrokerOrigin is the DISPATCH_SERVER_URL a process that checks broker tokens is given:
-// the origin each broker token's proof names in its htu, which the process checks against it,
-// whatever loopback port the request reaches it on.
 const releaseOneBrokerOrigin = "https://dispatch-under-test.example"
 
-// releaseOneBrokerEnv is what a process checks broker tokens with: broker as the secrets broker
-// whose introspection it asks, an account token of its own to ask with, and releaseOneBrokerOrigin.
 func releaseOneBrokerEnv(t *testing.T, broker *ciphertokentest.StubBroker) map[string]string {
 	t.Helper()
 	return map[string]string{
@@ -53,15 +40,8 @@ func releaseOneBrokerEnv(t *testing.T, broker *ciphertokentest.StubBroker) map[s
 	}
 }
 
-// releaseOneDeliverySweepLease is the lease that each sweep of the owed deliveries runs under, in
-// both builds. A row that waits for its passes fails where no process runs that sweep.
 const releaseOneDeliverySweepLease = api.DeliveryResumeLease
 
-// releaseOneAwaitPasses waits until lease's leased duty, on whichever process serving database ran
-// it, has served a period that began passes-1 of its periods after the call, as duty_passes records
-// each pass when it ends: so the duty ran whole after the call, over what the row wrote before it,
-// and through passes periods. A pass records its period under the lease's name and under
-// <name>/<period_ns> (internal/dispatch/duty's recordPass), and both are read.
 func releaseOneAwaitPasses(t *testing.T, database *store.Store, lease string, passes int, what string) {
 	t.Helper()
 	var since time.Time
@@ -83,30 +63,16 @@ func releaseOneAwaitPasses(t *testing.T, database *store.Store, lease string, pa
 	})
 }
 
-// The senders the listener stand-in tells apart: each build's processes deliver through a front
-// of their own (releaseOneListener.env), so every send is counted under the build that made it.
-// The seed's boot has a stand-in of its own (releaseOneLane).
 const (
 	releaseOneBaseSender = "base"
 	releaseOneHeadSender = "head"
 	releaseOneSeedSender = "seed"
 )
 
-// releaseOneRelayWait is how long a row waits for a delivery the build holding the outbox owes:
-// a standby takes a released hold within a second or two (outbox/lease.go), the relay's next pass
-// follows, and a sweep pass runs every releaseOneSweep.
 const releaseOneRelayWait = 120 * time.Second
 
-// releaseOneSweep is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) of
-// every process a release-one row starts, in place of a deployment's minute, so a row sees several
-// sweep passes over the other build's attempts inside its own window.
 const releaseOneSweep = 2 * time.Second
 
-// releaseOneSend is one send that reached the listener stand-in and was answered: which build's
-// front it came through, its idempotency key, the session it named (or the role it was published
-// to), whether the stand-in answered it as a repeat of a key it had answered for that recipient,
-// whether it kept it for a role's later holder, the frame it carried, and the message id it was
-// published to the stream under.
 type releaseOneSend struct {
 	sender    string
 	key       string
@@ -119,38 +85,17 @@ type releaseOneSend struct {
 	at        time.Time
 }
 
-// post is the id of the post the send delivers: its key begins with it
-// (model.CommentMentionIdempotencyKey, "<message id>:<delivery>", "definition:<id>").
 func (s releaseOneSend) post() string {
 	key := strings.TrimPrefix(s.key, "definition:")
 	id, _, _ := strings.Cut(key, ":")
 	return id
 }
 
-// releaseOneArrival is one send that reached the stand-in, answered or held: its key, its front,
-// and the channel its caller's going away closes.
 type releaseOneArrival struct {
 	sender, key string
 	gone        <-chan struct{}
 }
 
-// releaseOneListener is the Envoy listener both builds deliver through (ENVOY_URL), one front per
-// build (env), on one record. It knows every session it is asked about as live, but those a row
-// marks gone (setGone), holds each role a row names for the holder it names (setRole; a role with
-// no holder is unclaimed), answers the registry read, the live list, the role lookup, the successor
-// lookup (nobody replaced anybody), the send and the role publish, and records every send it
-// answers. A send whose key and recipient it has answered before is answered and recorded as a
-// duplicate, as the real listener answers a repeat inside contracts.DeliveryDuplicateWindow. A send
-// for a role with no live holder, and a role publish with none, is kept for the role's next holder
-// (202). Every answered send is also published onto the session's subject of the NATS stream where
-// the stand-in was given a connection, under the listener's keyed-send message id, so a row reads
-// the frames there as a session's host does; a row counts publishes from the record, since the
-// stream's duplicate window hides a repeat from the host. Every role publish it answers is also
-// published on the topic it names over that connection's core NATS, as the envelope the listener's
-// publish route mints, so a row's core subscriber to a role's topic counts each publish, a repeat
-// under one key included. While a hold stands (hold) no matching send is answered, and a held send
-// whose caller goes away is never answered and never recorded: a send a killed process made is one
-// no session took.
 type releaseOneListener struct {
 	js     natsgo.JetStreamContext
 	core   *natsgo.Conn
@@ -163,13 +108,10 @@ type releaseOneListener struct {
 	answered  []releaseOneSend
 	holds     []*releaseOneHold
 	failing   []*releaseOneHold
-	// arrivals is every send that reached the stand-in, in order, and arrival is closed and
-	// replaced at each one, so a wait for one send never takes another off the record.
-	arrivals []releaseOneArrival
-	arrival  chan struct{}
+	arrivals  []releaseOneArrival
+	arrival   chan struct{}
 }
 
-// releaseOneHold keeps every send whose key matches unanswered until it is released.
 type releaseOneHold struct {
 	matches func(sender, key string) bool
 	release chan struct{}
@@ -207,7 +149,6 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 	return l
 }
 
-// env is what a process of sender's build is started with: its front, and the sweep's period.
 func (l *releaseOneListener) env(sender string) map[string]string {
 	return map[string]string{
 		"ENVOY_URL":           l.fronts[sender],
@@ -216,31 +157,24 @@ func (l *releaseOneListener) env(sender string) map[string]string {
 	}
 }
 
-// setRole has holder hold role from now on; "" leaves the role unclaimed.
 func (l *releaseOneListener) setRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roles[role] = holder
 }
 
-// setGone has the stand-in know session as gone (true) or live (false) from now on.
 func (l *releaseOneListener) setGone(session string, gone bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gone[session] = gone
 }
 
-// setHandedOff has the stand-in answer from now on that session is gone and that a send to it goes to
-// its agent's daemon (listenerwire.NoLiveSessionRefusal.Handoff); it takes such a send.
 func (l *releaseOneListener) setHandedOff(session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.handedOff[session] = true
 }
 
-// failSends has every send matches takes answered 503 "service starting" from now on, as a
-// listener behind its starting gate answers, which the sender takes as a try to make again later,
-// until the returned function is called.
 func (l *releaseOneListener) failSends(matches func(sender, key string) bool) (stop func()) {
 	failing := &releaseOneHold{matches: matches, release: make(chan struct{})}
 	l.mu.Lock()
@@ -249,7 +183,6 @@ func (l *releaseOneListener) failSends(matches func(sender, key string) bool) (s
 	return failing.Release
 }
 
-// hold keeps every send matches takes unanswered from now on until the hold is released.
 func (l *releaseOneListener) hold(matches func(sender, key string) bool) *releaseOneHold {
 	hold := &releaseOneHold{matches: matches, release: make(chan struct{})}
 	l.mu.Lock()
@@ -258,8 +191,6 @@ func (l *releaseOneListener) hold(matches func(sender, key string) bool) *releas
 	return hold
 }
 
-// awaitArrival waits for a send matches takes to reach the stand-in, held or not, at any time
-// since the stand-in started.
 func (l *releaseOneListener) awaitArrival(t *testing.T, within time.Duration, what string, matches func(releaseOneArrival) bool) releaseOneArrival {
 	t.Helper()
 	deadline := time.After(within)
@@ -283,14 +214,12 @@ func (l *releaseOneListener) awaitArrival(t *testing.T, within time.Duration, wh
 	}
 }
 
-// sends is every send the stand-in answered, in that order.
 func (l *releaseOneListener) sends() []releaseOneSend {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.answered)
 }
 
-// sendsOf is every send the stand-in answered of post, from any sender where sender is "".
 func (l *releaseOneListener) sendsOf(post, sender string) []releaseOneSend {
 	var of []releaseOneSend
 	for _, send := range l.sends() {
@@ -301,8 +230,6 @@ func (l *releaseOneListener) sendsOf(post, sender string) []releaseOneSend {
 	return of
 }
 
-// keysOf is how many sends of post the stand-in answered under each key, duplicates included:
-// the publishes the session's subject took under each key.
 func (l *releaseOneListener) keysOf(post string) map[string]int {
 	keys := map[string]int{}
 	for _, send := range l.sendsOf(post, "") {
@@ -311,8 +238,6 @@ func (l *releaseOneListener) keysOf(post string) map[string]int {
 	return keys
 }
 
-// awaitSends waits until the stand-in has answered at least count sends of post, and fails the
-// test where that took longer than within.
 func (l *releaseOneListener) awaitSends(t *testing.T, post string, count int, within time.Duration, what string) []releaseOneSend {
 	t.Helper()
 	began := time.Now()
@@ -326,8 +251,6 @@ func (l *releaseOneListener) awaitSends(t *testing.T, post string, count int, wi
 	return sends
 }
 
-// requireNoSend fails the test when the stand-in answered a send of any of posts by the end of the
-// next span.
 func (l *releaseOneListener) requireNoSend(t *testing.T, span time.Duration, what string, posts ...string) {
 	t.Helper()
 	testwait.Span(t, span, "a send that is never made leaves no state to wait on, and the builds' relays and sweeps run on their own timers in other processes, which synctest does not reach; so only a span of their passes shows that none of them sent "+strings.Join(posts, " or "))
@@ -339,8 +262,6 @@ func (l *releaseOneListener) requireNoSend(t *testing.T, span time.Duration, wha
 }
 
 func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http.Request) {
-	// The whole body is read before anything waits, so the server sees the request end and
-	// notices its caller going away while a send is held.
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -366,9 +287,6 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
 		holder := l.holder(role)
 		if holder == "" {
-			// Answering is the listener's word that the role's project answers
-			// (listenerwire.RoleRefusal.Answering): both builds then publish a send for the role,
-			// which the stand-in keeps for the role's next holder, where with no word they fail it.
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "no session holds role " + role, Reason: roleholder.Unclaimed, Answering: true})
 			return
@@ -429,7 +347,6 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 	}
 }
 
-// record is the registry's record of a live session that takes every mode.
 func (l *releaseOneListener) record(session string) map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -458,7 +375,6 @@ func (l *releaseOneListener) handsOff(session string) bool {
 	return l.handedOff[session]
 }
 
-// isFailing reports whether a failSends that still stands takes sender's send under key.
 func (l *releaseOneListener) isFailing(sender, key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -478,15 +394,11 @@ func (l *releaseOneListener) holder(role string) string {
 	return l.roles[role]
 }
 
-// noLiveSession answers as the listener answers a session it holds no record of
-// (listenerwire.NoLiveSessionRefusal).
 func (l *releaseOneListener) noLiveSession(w http.ResponseWriter, session string) {
 	w.WriteHeader(http.StatusNotFound)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": contracts.NoLiveSession + " " + session, "state": "gone"})
 }
 
-// await keeps a send unanswered while a hold that takes it stands, and reports whether it is still
-// to be answered: false when its caller went away first.
 func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
 	l.mu.Lock()
 	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, gone: r.Context().Done()})
@@ -509,8 +421,6 @@ func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
 	return r.Context().Err() == nil
 }
 
-// answerSend records and answers a send of body to session (for role, where it was published to
-// one), publishing it on the session's subject where the stand-in has a stream.
 func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, body listenerwire.MessageBody, session, role string) {
 	item := contracts.AgentSendEnvelope(session, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, SourceSession: body.SourceSession, Text: body.Message, Payload: body.Payload,
@@ -539,8 +449,6 @@ func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, bo
 	})
 }
 
-// The core subscriber must see every publish, including one a capturing stream drops as a
-// duplicate. The post stamp and message id match the listener's publish route.
 func (l *releaseOneListener) publishOnTopic(publish listenerwire.PublishRequest) (string, error) {
 	if l.core == nil {
 		return "", nil
@@ -585,8 +493,6 @@ func (l *releaseOneListener) answerKept(w http.ResponseWriter, sender string, bo
 	})
 }
 
-// releaseOneFrame is a targeted frame {event, delivery} as a send carries it, with the members a
-// row reads.
 type releaseOneFrame struct {
 	Event struct {
 		ID        int64           `json:"id"`
@@ -600,7 +506,6 @@ type releaseOneFrame struct {
 	Delivery map[string]json.RawMessage `json:"delivery"`
 }
 
-// decodeReleaseOneFrame decodes a send's frame, failing the test on one that does not decode.
 func decodeReleaseOneFrame(t *testing.T, send releaseOneSend) (releaseOneFrame, map[string]json.RawMessage) {
 	t.Helper()
 	var frame releaseOneFrame
@@ -621,10 +526,6 @@ func decodeReleaseOneFrame(t *testing.T, send releaseOneSend) (releaseOneFrame, 
 	return frame, payload
 }
 
-// ───── which process holds the outbox ──────────────────────────────────────
-
-// releaseOnePublishing reads whether p reports it holds the outbox's publisher hold, from its
-// /healthz, whose body a 503 carries too.
 func releaseOnePublishing(p *dispatchProcess) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -646,7 +547,6 @@ func releaseOnePublishing(p *dispatchProcess) (bool, error) {
 	return health.Publisher != nil && *health.Publisher, nil
 }
 
-// awaitReleaseOnePublisher waits until p reports it holds the outbox's publisher hold.
 func awaitReleaseOnePublisher(t *testing.T, p *dispatchProcess, name string) {
 	t.Helper()
 	testwait.Until(t, name+" to hold the outbox's publisher hold", func() (withOutput[string], bool) {
@@ -655,8 +555,6 @@ func awaitReleaseOnePublisher(t *testing.T, p *dispatchProcess, name string) {
 	})
 }
 
-// killReleaseOneProcess SIGKILLs p and returns once it has exited: a process that ends for memory
-// does so, with no chance to finish anything.
 func killReleaseOneProcess(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	if err := p.Cmd.Process.Kill(); err != nil {
@@ -665,13 +563,8 @@ func killReleaseOneProcess(t *testing.T, p *dispatchProcess) {
 	<-p.Exited
 }
 
-// ───── the writes both builds take ──────────────────────────────────────────
-
-// releaseOneWriter is the session whose ask a Rewrite and a Define ask about: its host takes btw.
 const releaseOneWriter = "release-one-writer"
 
-// releaseOneModelEnv is the environment that gives a process the stand-in model Rewrite and Define
-// call (standInGroup), which answers every call with one definition of "store".
 func releaseOneModelEnv(t *testing.T) map[string]string {
 	t.Helper()
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{
@@ -680,7 +573,6 @@ func releaseOneModelEnv(t *testing.T) map[string]string {
 	return standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_MODEL_URL": stand.URL})
 }
 
-// releaseOneEnv is base with each of more added, a later one winning.
 func releaseOneEnv(base map[string]string, more ...map[string]string) map[string]string {
 	env := map[string]string{}
 	for _, one := range append([]map[string]string{base}, more...) {
@@ -691,8 +583,6 @@ func releaseOneEnv(base map[string]string, more ...map[string]string) map[string
 	return env
 }
 
-// releaseOneCall sends body (JSON-encoded unless it is a string or nil) to p under header and
-// answers what p answered, failing the test only when p cannot be reached.
 func releaseOneCall(t *testing.T, p *dispatchProcess, method, path string, body any, header http.Header) httpAnswer {
 	t.Helper()
 	text := ""
@@ -710,9 +600,6 @@ func releaseOneCall(t *testing.T, p *dispatchProcess, method, path string, body 
 	return p.send(t, method, path, text, header)
 }
 
-// releaseOneCallClosing is releaseOneCall that also answers whether the server asked to close the
-// connection: net/http's client takes a Connection: close out of the answer's header and reports
-// it as response.Close (shouldClose in net/http/transfer.go).
 func releaseOneCallClosing(t *testing.T, p *dispatchProcess, method, path string, body any, header http.Header) (httpAnswer, bool) {
 	t.Helper()
 	request, err := http.NewRequest(method, p.url(path), strings.NewReader(jsonBody(t, body)))
@@ -735,23 +622,18 @@ func releaseOneCallClosing(t *testing.T, p *dispatchProcess, method, path string
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: read}, response.Close
 }
 
-// asReleaseOnePerson is the test's person, alice, under header identity: the person scope.
 func asReleaseOnePerson() http.Header { return asUser(dispatchTestLogin) }
 
-// asReleaseOneKeyed is the test's person under an Idempotency-Key of key.
 func asReleaseOneKeyed(key string) http.Header {
 	header := asUser(dispatchTestLogin)
 	header.Set("Idempotency-Key", key)
 	return header
 }
 
-// releaseOneSessionActor is session as a body's actor.
 func releaseOneSessionActor(session string) map[string]string {
 	return map[string]string{"kind": "session", "id": session}
 }
 
-// releaseOneAs is path read as session, under the shared agent bearer, which names the session in
-// the query: a credential without the person scope that names a session.
 func releaseOneAs(path, session string) string {
 	separator := "?"
 	if strings.Contains(path, "?") {
@@ -760,7 +642,6 @@ func releaseOneAs(path, session string) string {
 	return path + separator + "session=" + session
 }
 
-// requireReleaseOneStatus fails the test unless answer has status, naming what.
 func requireReleaseOneStatus(t *testing.T, what string, answer httpAnswer, status int) httpAnswer {
 	t.Helper()
 	if answer.status != status {
@@ -769,7 +650,6 @@ func requireReleaseOneStatus(t *testing.T, what string, answer httpAnswer, statu
 	return answer
 }
 
-// releaseOneID is the id member of answer, which must have status.
 func releaseOneID(t *testing.T, what string, answer httpAnswer, status int) string {
 	t.Helper()
 	requireReleaseOneStatus(t, what, answer, status)
@@ -782,8 +662,6 @@ func releaseOneID(t *testing.T, what string, answer httpAnswer, status int) stri
 	return read.ID
 }
 
-// releaseOneDirectPost writes alice's direct post of body to session on a release-1 process, in
-// mode, a reply in its conversation where replyTo is set, and answers its id.
 func releaseOneDirectPost(t *testing.T, p *dispatchProcess, session, body, mode string, replyTo *string) string {
 	t.Helper()
 	input := map[string]any{"body": body, "delivery": mode}
@@ -794,9 +672,6 @@ func releaseOneDirectPost(t *testing.T, p *dispatchProcess, session, body, mode 
 		releaseOneCall(t, p, http.MethodPost, "/api/v1/agents/"+session+"/comments", input, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 }
 
-// releaseOneDirectMessage writes alice's direct message of body to session on the message route,
-// which a base process stores as a message and a release-1 process as a direct post, and answers
-// its id.
 func releaseOneDirectMessage(t *testing.T, p *dispatchProcess, session, body, mode string, inReplyTo *string) string {
 	t.Helper()
 	input := map[string]any{"body": body, "delivery": mode}
@@ -807,8 +682,6 @@ func releaseOneDirectMessage(t *testing.T, p *dispatchProcess, session, body, mo
 		releaseOneCall(t, p, http.MethodPost, "/api/v1/agents/"+session+"/messages", input, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 }
 
-// releaseOneIssueMessage writes alice's message of body on the issue key, to target where it is
-// set, and answers its id.
 func releaseOneIssueMessage(t *testing.T, p *dispatchProcess, key, body, target string, inReplyTo *string) string {
 	t.Helper()
 	input := map[string]any{"body": body}
@@ -822,8 +695,6 @@ func releaseOneIssueMessage(t *testing.T, p *dispatchProcess, key, body, target 
 		releaseOneCall(t, p, http.MethodPost, "/api/v1/issues/"+key+"/messages", input, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 }
 
-// releaseOneMention writes alice's comment of body on the issue key mentioning each of targets,
-// and answers its id.
 func releaseOneMention(t *testing.T, p *dispatchProcess, key, body string, targets ...string) string {
 	t.Helper()
 	mentions := make([]map[string]string, 0, len(targets))
@@ -835,8 +706,6 @@ func releaseOneMention(t *testing.T, p *dispatchProcess, key, body string, targe
 		http.StatusCreated)
 }
 
-// releaseOneBroadcast sends alice's broadcast of body to sessions, under a key of its own as the
-// dashboard sends one, and answers the broadcast's id and its copies' ids by session.
 func releaseOneBroadcast(t *testing.T, p *dispatchProcess, body string, sessions ...string) (string, map[string]string) {
 	t.Helper()
 	answer := requireReleaseOneStatus(t, "alice's broadcast", releaseOneCall(t, p, http.MethodPost, "/api/v1/broadcasts",
@@ -863,7 +732,6 @@ func releaseOneBroadcast(t *testing.T, p *dispatchProcess, body string, sessions
 	return read.ID, copies
 }
 
-// releaseOneWriterAsk opens an ask of the writer session on the issue key, and answers its id.
 func releaseOneWriterAsk(t *testing.T, p *dispatchProcess, key, question string) string {
 	t.Helper()
 	return releaseOneID(t, "the writer's ask", releaseOneCall(t, p, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
@@ -875,8 +743,6 @@ func releaseOneWriterAsk(t *testing.T, p *dispatchProcess, key, question string)
 	}, agentBearer()), http.StatusCreated)
 }
 
-// releaseOneRewrite has alice ask for a Rewrite of the writer's ask, which sends the writer its side
-// question, and answers once p has answered.
 func releaseOneRewrite(t *testing.T, p *dispatchProcess, ask string) {
 	t.Helper()
 	answer := releaseOneCall(t, p, http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil, asReleaseOnePerson())
@@ -885,8 +751,6 @@ func releaseOneRewrite(t *testing.T, p *dispatchProcess, ask string) {
 	}
 }
 
-// releaseOneDefine has alice ask what a word of the writer's ask means, which sends the writer the
-// Define side question, and answers the definition's id.
 func releaseOneDefine(t *testing.T, p *dispatchProcess, ask string) string {
 	t.Helper()
 	answer := releaseOneCall(t, p, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"store"}}, asReleaseOnePerson())
@@ -902,13 +766,10 @@ func releaseOneDefine(t *testing.T, p *dispatchProcess, ask string) string {
 	return read.ID
 }
 
-// releaseOneSessionAnswer is session's answer of body to attempt of a post.
 func releaseOneSessionAnswer(session, body string, attempt int) map[string]any {
 	return map[string]any{"actor": releaseOneSessionActor(session), "attempt": attempt, "body": body}
 }
 
-// releaseOneErrorLines is every line p logged at ERROR, and every failed sweep pass, that names
-// one of ids or names none.
 func releaseOneErrorLines(p *dispatchProcess, ids ...string) []string {
 	var lines []string
 	for line := range strings.Lines(p.Output.String()) {

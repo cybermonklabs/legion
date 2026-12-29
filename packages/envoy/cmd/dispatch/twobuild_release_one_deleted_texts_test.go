@@ -1,9 +1,5 @@
 //go:build twobuild_release_one
 
-// The row of a moved post's block texts once the post is deleted (c-rollout rows (2) and (3)): the
-// base reads a comment block's text from comment_block_texts alone, so a delete on either build must
-// leave no revision's text there, also none that only release 1 stored.
-
 package main
 
 import (
@@ -21,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneDeletedBlockRef is the comment address of block of post on issue, pinned to revision
-// where revision is above 0.
 func releaseOneDeletedBlockRef(issue, post, block string, revision int) string {
 	ref := refs.ItemBlockRef(refs.ItemComment, &issue, "", "", post, block)
 	if revision > 0 {
@@ -31,9 +25,6 @@ func releaseOneDeletedBlockRef(issue, post, block string, revision int) string {
 	return ref
 }
 
-// releaseOneDeletedBlockRead is p's answer to GET /api/v1/references?to=ref under the person scope
-// with Dispatch-Trees: 1, as the dashboard's block card reads a block reference, and the text it
-// gives: its pin's for a 200 that carries a pin, else its node's.
 func releaseOneDeletedBlockRead(t *testing.T, p *dispatchProcess, ref string) (httpAnswer, string) {
 	t.Helper()
 	header := asReleaseOnePerson()
@@ -59,7 +50,6 @@ func releaseOneDeletedBlockRead(t *testing.T, p *dispatchProcess, ref string) (h
 	return answer, read.Node.Text
 }
 
-// requireReleaseOneDeletedBlockText fails the test unless p's read of ref answers 200 with want.
 func requireReleaseOneDeletedBlockText(t *testing.T, p *dispatchProcess, ref, want, what string) {
 	t.Helper()
 	if answer, text := releaseOneDeletedBlockRead(t, p, ref); answer.status != http.StatusOK || text != want {
@@ -67,9 +57,6 @@ func requireReleaseOneDeletedBlockText(t *testing.T, p *dispatchProcess, ref, wa
 	}
 }
 
-// requireReleaseOneNoDeletedText fails the test for each read by p of a block post ever held, at
-// the present and pinned to each revision up to the post's own, that answers other than 200 or 404
-// or holds stem, a word each of the post's texts holds and no other part of an answer does.
 func requireReleaseOneNoDeletedText(t *testing.T, roll *releaseOneRoll, p *dispatchProcess, issue, post, stem, what string) {
 	t.Helper()
 	var revision int
@@ -91,8 +78,6 @@ func requireReleaseOneNoDeletedText(t *testing.T, roll *releaseOneRoll, p *dispa
 	}
 }
 
-// releaseOneDeletedRevision is the body of three paragraphs from stem with its second paragraph
-// changed in place and a fourth added, so its revision lists a changed and an added block.
 func releaseOneDeletedRevision(stem string) string {
 	paragraphs := strings.Split(releaseOneParagraphs(stem, 3), "\n\n")
 	paragraphs[1] = fmt.Sprintf("Revised %s paragraph 1 holds %srevised words.", stem, stem)
@@ -119,8 +104,6 @@ func TestAMovedPostDeletedOnTheBaseGivesNoBlockText(t *testing.T) {
 	pFirst, p2First := releaseOneParagraphs(pStem, 3), releaseOneParagraphs(p2Stem, 3)
 	pSecond, p2Second := releaseOneDeletedRevision(pStem), releaseOneDeletedRevision(p2Stem)
 
-	// The writing base process starts while the test holds the index leases, so it skips its block
-	// index's first pass; the next base process's first pass, at its start, indexes both posts.
 	release := holdWorkerLeases(t, "the writing base process's start", roll.database, append([]string{docs.BlockIndexLease}, formsLeases...))
 	writer := roll.startBase(t)
 	issue := roll.makeIssue(t, writer, "RDT")

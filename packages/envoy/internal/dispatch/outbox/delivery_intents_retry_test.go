@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The reason of an attempt that a later one delivered in the place of, over what the post is
-// (retriedPost.what): one that nobody tried was not sent, and the send of any other can have landed.
 const (
 	untriedSupersededFormat = "not sent: a later attempt of this %s superseded it"
 	triedSupersededFormat   = "superseded by a later attempt of this %s; it may already have been delivered"
@@ -107,9 +105,6 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	}
 }
 
-// retriedPost is a post to s-retry whose attempt 1 waits, by what wrote it: an issue comment's
-// mention, a direct post, or a message of the build before release 1. what is the word for it in the
-// reason of an attempt that a later one overtook.
 type retriedPost struct {
 	name  string
 	what  string
@@ -130,8 +125,6 @@ var retriedPosts = []retriedPost{
 	}},
 }
 
-// retry is alice's Retry of post in mode, and answers the intent of the attempt it opened, which it
-// holds to the number and the key of attempt 2.
 func (rig *relayRig) retry(t *testing.T, post, mode string) model.DeliveryIntent {
 	t.Helper()
 	target := "session:" + retriedSession
@@ -152,8 +145,6 @@ func (rig *relayRig) retry(t *testing.T, post, mode string) model.DeliveryIntent
 	return model.DeliveryIntent{}
 }
 
-// requireNeverSent fails t unless attempt 1 of post and its intent first are settled for reason, as
-// an attempt a later one delivered in its place, with no send the listener took.
 func (rig *relayRig) requireNeverSent(t *testing.T, post string, first model.DeliveryIntent, reason string) {
 	t.Helper()
 	target := "session:" + retriedSession

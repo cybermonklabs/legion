@@ -133,7 +133,6 @@ func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow 
 	return windows
 }
 
-// countedEmbedder embeds every text and counts each text it was asked to embed.
 type countedEmbedder struct {
 	mu    sync.Mutex
 	texts map[string]int

@@ -434,10 +434,6 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 	return s.shapeMessageThreads(ctx, roots, replies, trees), nil
 }
 
-// messageListedSQL is whether a message list holds the comments row named row, a post of an issue or
-// a document: one that was a message, or a post to a recipient that came through a message route,
-// whose attempts are marked queues_unknown_session. A page of the release before draws the comments
-// beside its message lists, so any other comment here would show twice there.
 func messageListedSQL(row string) string {
 	return `(` + row + `.moved or exists (
 		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
@@ -515,8 +511,6 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// agentMessageRootsQuery is agentCommentRoots and, as message_roots, those of its roots that a
-// message list holds: the session's direct posts, and what messageListedSQL holds of the others.
 var agentMessageRootsQuery = agentCommentRoots + `,
 	message_roots as (
 		select roots.* from roots join comments c using (id)

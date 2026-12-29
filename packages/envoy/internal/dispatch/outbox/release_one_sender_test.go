@@ -20,15 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// directPost posts alice's direct post of body to session, delivered steer, and answers its id.
 func (rig *relayRig) directPost(t *testing.T, session, body string) string {
 	t.Helper()
 	return createdID(t, "the direct post "+body, dispatchAs(t, rig.handler, "POST", "/api/v1/agents/"+session+"/comments",
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 
-// dueIntent reads intent as the intent pass reads it now, its bound on the database's clock, or
-// false where the pass does not read it.
 func dueIntentOf(t *testing.T, outbox *Outbox, id string) (model.DeliveryIntent, bool) {
 	t.Helper()
 	intents, err := outbox.loadDuePassIntents(context.Background(), true, nil)
@@ -43,8 +40,6 @@ func dueIntentOf(t *testing.T, outbox *Outbox, id string) (model.DeliveryIntent,
 	return model.DeliveryIntent{}, false
 }
 
-// dateIntent dates intent's commit, its attempt's creation and its first try the hours given ago,
-// as the database's clock moved ahead reads them; a negative first try leaves it untried.
 func dateIntent(t *testing.T, database *store.Store, id string, committed, created, firstTried float64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -81,8 +76,6 @@ func dateIntent(t *testing.T, database *store.Store, id string, committed, creat
 func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// Each row that can leave its intent pending posts to a session of its own, so that intent
-	// holds no later row's intent behind it in its lane.
 	const session, backedOff, failing = "s-bound", "s-bound-backed-off", "s-bound-failing"
 	listener := newStandInListener(t, map[string]string{
 		session: answersStored, backedOff: answersStored, failing: answersOutage,
@@ -147,8 +140,6 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 			}
 		})
 	}
-	// The pass's past-bound read: an intent past its bound is read whatever its back-off, and not
-	// left pending until the back-off runs out.
 	t.Run("an intent first tried at 1 h and backed off across IntentMaxRetryAge is settled failed at it", func(t *testing.T) {
 		post := rig.directPost(t, backedOff, "A direct post backed off across its bound")
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
@@ -164,7 +155,6 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		relay(t, due)
 		requireGaveUp(t, intent, dayHours)
 	})
-	// The relay's check before its send: an intent read inside its bound whose turn opens past it.
 	t.Run("an intent first tried at 1 h that waited for its turn across IntentMaxRetryAge", func(t *testing.T) {
 		post := rig.directPost(t, session, "A direct post that waits for its turn")
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
@@ -177,13 +167,10 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		relay(t, due)
 		requireGaveUp(t, intent, dayHours)
 	})
-	// The relay's retry rule: a send that fails inside the bound is not retried where its next try
-	// would start past it.
 	t.Run("an intent first tried at 1 h whose next try would start past IntentMaxRetryAge", func(t *testing.T) {
 		const tries = 10
 		post := rig.directPost(t, failing, "A direct post whose send fails near its bound")
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		// The bound falls halfway between this try and the next.
 		committed := (model.IntentMaxRetryAge - retry.Delay(tries+1)/2).Hours()
 		dateIntent(t, rig.database, intent.ID, committed, committed, committed-1)
 		if _, err := rig.database.Pool.Exec(ctx, `update delivery_intents set attempt_count = $2 where id = $1`,
@@ -265,14 +252,10 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 	rig := newRelayRig(t, listener)
 	outbox := New(rig.deps(t))
 	for _, row := range []struct {
-		name string
-		// commit is the comment-kind intent's commit, and claim the claim it carries, each an
-		// expression over the message intent's row.
+		name          string
 		commit, claim string
-		// commentFirst is that the comment-kind intent was committed first.
-		commentFirst bool
-		// tried is that the message intent's send went out once before, its settle lost.
-		tried bool
+		commentFirst  bool
+		tried         bool
 	}{
 		{name: "the comment intent committed first", commit: "created_at - interval '1 minute'", claim: "claimed_at", commentFirst: true},
 		{name: "the message intent committed first", commit: "created_at + interval '1 second'", claim: "claimed_at"},
@@ -330,8 +313,6 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 	}
 }
 
-// writeCommentTwin writes the comment-kind intent of the attempt the message intent id settles,
-// its claim and its commit each an expression over that intent's row, and answers its id.
 func writeCommentTwin(t *testing.T, database *store.Store, id, claim, commit string) string {
 	t.Helper()
 	var twinID string
@@ -375,8 +356,7 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 		return done
 	}
 	for _, row := range []struct {
-		name string
-		// passFirst is that the pass's relay of C takes M first, and the batch's relay of M meets it.
+		name      string
 		passFirst bool
 	}{
 		{name: "the batch's relay of M first"},
@@ -489,10 +469,8 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 		return intent
 	}
 	for _, row := range []struct {
-		name string
-		// commit is the comment-kind intent's commit, an expression over the message intent's row.
-		commit string
-		// commentFirst is that the comment-kind intent was committed first.
+		name         string
+		commit       string
 		commentFirst bool
 	}{
 		{name: "the message intent committed first", commit: "created_at + interval '1 second'"},
@@ -692,12 +670,10 @@ func TestACarriedPostsAttemptFrameIsBuiltFromItsRow(t *testing.T) {
 	}
 }
 
-// equalString reports whether a and b hold the same string, or are both nil.
 func equalString(a, b *string) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// awaitIntentSettledBy relays intent through the rig's relay until it settles, and answers it.
 func awaitIntentSettledBy(t *testing.T, rig *relayRig, intent model.DeliveryIntent) model.DeliveryIntent {
 	t.Helper()
 	for range 4 {

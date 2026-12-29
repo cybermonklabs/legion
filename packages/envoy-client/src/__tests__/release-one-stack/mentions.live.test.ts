@@ -68,9 +68,6 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       const mark = recordedSince(0).length;
       const b = session("B");
 
-      // The person writes it signed in. The `dispatch` command names its session as the writer, and
-      // Dispatch records that session, whose comment reaches no claimant (`takesClaimantRoute`,
-      // internal/dispatch/outbox/recipients.go).
       const { id } = await asPersonThroughProxy<Post>("POST", `/api/v1/issues/${issue}/comments`, {
         body: `For whoever works it ${randomUUID()}`,
       });

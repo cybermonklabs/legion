@@ -15,33 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// directPostRule is how a route that takes a comment's or a message's id answers a post of a
-// direct conversation, a rule of the closed list a direct post's routes keep.
 type directPostRule string
 
 const (
-	// ruleSessionRead is a read by id: 400 SESSION_REQUIRED to a credential without the person
-	// scope that names no session, 403 THREAD_FORBIDDEN to one that names a session outside the
-	// conversation, and the post to the conversation's session and to a person.
-	ruleSessionRead directPostRule = "the session rule of a read"
-	// ruleRefusedWrite is every other write of the post through a comment route, the follow among
-	// them: 409 NOT_AN_ISSUE_MESSAGE with no text of the post, and nothing stored.
-	ruleRefusedWrite directPostRule = "a refused write"
-	// ruleReply is an answer: the conversation's session's is taken, and a session outside it is
-	// refused 403 REPLY_FORBIDDEN.
-	ruleReply directPostRule = "the reply rule"
-	// ruleRetry is a Retry, which the conversation's session and a person make, opening an attempt
-	// and appending no event.
-	ruleRetry directPostRule = "a Retry"
-	// ruleTake is the take, the conversation's session's alone, under a bearer credential.
-	ruleTake directPostRule = "the take"
-	// ruleNotOnTheIssue is a read within an issue, which holds no direct post: 404 to everyone.
+	ruleSessionRead   directPostRule = "the session rule of a read"
+	ruleRefusedWrite  directPostRule = "a refused write"
+	ruleReply         directPostRule = "the reply rule"
+	ruleRetry         directPostRule = "a Retry"
+	ruleTake          directPostRule = "the take"
 	ruleNotOnTheIssue directPostRule = "a read within an issue"
 )
 
-// directPostRoute is one route's row: its rule, and the body a call of it sends, nil for none, with
-// the headers it needs. text marks a read whose 200 answer carries the post's words; the reads of
-// its history, its corrections, its followers and its block index answer a fresh post with none.
 type directPostRoute struct {
 	rule   directPostRule
 	body   func(text string) map[string]any
@@ -49,15 +33,10 @@ type directPostRoute struct {
 	text   bool
 }
 
-// answering is an answer to attempt 1 of the post's one mention, which the route reads where the
-// body names no target.
 func answering(text string) map[string]any {
 	return map[string]any{"attempt": 1, "body": "An answer: " + text}
 }
 
-// directPostRoutes is every route of the table that takes the id of a comment or of a message,
-// at each version and under each method, with its rule. A route the table serves and this list
-// leaves out fails TestEveryCommentIDRouteActsOnADirectPostByItsRule.
 var directPostRoutes = map[string]directPostRoute{
 	"GET /api/v1/comments/{id}":                           {rule: ruleSessionRead, text: true},
 	"GET /api/v2/comments/{id}":                           {rule: ruleSessionRead, text: true},
@@ -109,11 +88,6 @@ var directPostRoutes = map[string]directPostRoute{
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":   {rule: ruleTake, body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 }
 
-// directCaller is one of the four a direct post's route is called by: a credential without the
-// person scope that names no session, one that names a session outside the conversation, one that
-// names the conversation's session, and a person. The three without the person scope are the
-// shared agent token, which proves no session and names one in the request: its session
-// parameter, and the actor of a body.
 type directCaller struct {
 	name    string
 	session string
@@ -127,8 +101,6 @@ var directCallers = []directCaller{
 	{name: "a person", person: true},
 }
 
-// directAnswer is what one caller is answered: status, where anyStatus2xx and anyStatus4xx stand
-// for any of the class, and code, "" for any.
 type directAnswer struct {
 	status int
 	code   string
@@ -157,8 +129,6 @@ func (want directAnswer) holds(response *httptest.ResponseRecorder) bool {
 	return want.code == "" || refusalCode(response.Body.Bytes()) == want.code
 }
 
-// directPostAnswers is what each of directCallers, in order, is answered under rule on a post S
-// owns.
 var directPostAnswers = map[directPostRule][4]directAnswer{
 	ruleSessionRead:   {{400, "SESSION_REQUIRED"}, {403, "THREAD_FORBIDDEN"}, {200, ""}, {200, ""}},
 	ruleRefusedWrite:  {{409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}},
@@ -308,9 +278,6 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	})
 }
 
-// directPostReadVariants is every way a read by the session rule is asked: each one its declaration
-// gives (variantsOf), and these, whose values a declaration does not name. An option the route
-// declares and no way asks fails t.
 func directPostReadVariants(t *testing.T, route apiRoute, cut string) []readVariant {
 	t.Helper()
 	at := url.QueryEscape(cut)
@@ -326,8 +293,6 @@ func directPostReadVariants(t *testing.T, route apiRoute, cut string) []readVari
 		add("before=" + at)
 	}
 	for _, key := range declared {
-		// A log is paged by position, not by offset, and a direct post, which no route corrects, has
-		// no correction to page after.
 		if route.Kind == kindLog && (key == "offset" || key == "after") {
 			continue
 		}
@@ -362,14 +327,10 @@ func queryKeysOf(route apiRoute) []string {
 	return keys
 }
 
-// directPath is pattern with post as its {id}, issue as its {key}, attempt 1 and T as the session
-// a follow names.
 func directPath(pattern, post, issue string) string {
 	return strings.NewReplacer("{id}", post, "{key}", issue, "{attempt}", "1", "{session_id}", strangerSession).Replace(pattern)
 }
 
-// callAs calls path as caller: a person at a browser, or the shared agent token naming the
-// caller's session in the session parameter and as the body's actor.
 func (rig *directPostRig) callAs(t *testing.T, caller directCaller, method, path string, row directPostRoute, text string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body map[string]any
@@ -401,8 +362,6 @@ func (rig *directPostRig) callAs(t *testing.T, caller directCaller, method, path
 	return response
 }
 
-// directPostState is everything a write of post could change, as one line: its row, its
-// attempts, its mentions, the comments that answer it and the follows of its thread.
 func directPostState(t *testing.T, rig *directPostRig, post string) string {
 	t.Helper()
 	var state string

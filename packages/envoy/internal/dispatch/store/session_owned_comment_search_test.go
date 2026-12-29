@@ -33,8 +33,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		id        string
 		statement string
 		args      []any
-		// searched is whether the comment holds a vector and its write queued its item.
-		searched bool
+		searched  bool
 	}{
 		{"a session's direct post", direct,
 			`insert into comments (id, direct_session_id, author, body) values ($1, 'sess-1', $2, 'A direct post about tables.')`,
@@ -66,7 +65,6 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		drainSearchItems(t, store)
 	}
 
-	// held fails for each comment whose row search_items holds otherwise than want says.
 	held := func(when string, want map[string]bool) {
 		t.Helper()
 		stored := storedSearchItems(t, store)
@@ -79,14 +77,11 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	owned := map[string]bool{direct: false, onIssue: true}
 	held("after the worker drained each write", owned)
 
-	// A queue row that names a direct post, as a trigger of an earlier text wrote one.
 	seedSearchItemsExec(t, store, "a queue row of the direct post",
 		`insert into search_items_queue (kind, item_id) values ('comment', $1)`, direct)
 	drainSearchItems(t, store)
 	held("after the worker drained a queue row of the direct post", owned)
 
-	// The upsert a base build's fill or worker writes for a comment, its comment source reading
-	// every comment.
 	const baseUpsert = `
 		insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', $1, now(), 'comment', $1, 'A direct post about tables.', to_tsvector('simple', 'tables'))

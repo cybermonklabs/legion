@@ -113,7 +113,6 @@ func newShapeWriter(t testing.TB, database *store.Store, on MessageShapesOn) *sh
 	return w
 }
 
-// requestedShapes writes the shapes that a request to the base makes.
 func (w *shapeWriter) requestedShapes() {
 	w.t.Helper()
 	on, issue := w.on, &w.on.IssueKey
@@ -207,7 +206,6 @@ func (w *shapeWriter) requestedShapes() {
 		insert into item_person_mentions (message_id, login, writer) values ($1, $2, $3::jsonb)`, named, on.Login, w.sessions[0])
 }
 
-// unrequestedShapes writes the shapes that no request to the base makes (SeedUnrequestedMessageShapes).
 func (w *shapeWriter) unrequestedShapes() {
 	w.t.Helper()
 	on, issue := w.on, &w.on.IssueKey
@@ -262,9 +260,6 @@ func (w *shapeWriter) unrequestedShapes() {
 	w.exec("the going request's post", `insert into going_request_posts (request_id, message_id) values ($1, $2)`, request, going)
 }
 
-// citedBlock writes ShapeCitedBlock: an issue message the base indexed, with two blocks, a block
-// a later revision removed, a block's reference to the issue and the block's window, and a
-// second message whose reference cites the first block.
 func (w *shapeWriter) citedBlock(issue *string) {
 	w.t.Helper()
 	body := "The first block cites " + w.on.IssueKey + ".\n\nThe second block."
@@ -292,19 +287,16 @@ func (w *shapeWriter) citedBlock(issue *string) {
 		citer, message)
 }
 
-// shapeWriter is one SeedMessageShapes call: where it writes, and what it wrote.
 type shapeWriter struct {
 	t        testing.TB
 	ctx      context.Context
 	database *store.Store
 	on       MessageShapesOn
 	shapes   MessageShapes
-	// person and sessions are the authors' actors, as messages.author stores them.
 	person   string
 	sessions [3]string
 }
 
-// seededMessage is one messages row as a base writer stores it; a nil pointer is a null column.
 type seededMessage struct {
 	issue     *string
 	author    string
@@ -315,10 +307,6 @@ type seededMessage struct {
 	position  *int
 }
 
-// seededAttempt is one message_deliveries row: its state and the marks the base leaves on it.
-// envelope gives a sent, queued or kept attempt the envelope the listener answered; taken
-// records the session's acceptance as its own turn; broadcast makes a pending attempt's intent a
-// broadcast copy's.
 type seededAttempt struct {
 	delivery       string
 	session        string
@@ -334,8 +322,6 @@ type seededAttempt struct {
 	broadcast      bool
 }
 
-// actor is an actor as the base's writers store it: a person's carries proven, since the base
-// stores the actor its header identity resolves to, which is proven (api/server.go at the base pin).
 func (w *shapeWriter) actor(kind, id string) string {
 	w.t.Helper()
 	actor := map[string]any{"kind": kind, "id": id}
@@ -365,7 +351,6 @@ func (w *shapeWriter) id(what, sql string, args ...any) string {
 	return id
 }
 
-// message writes one messages row of shape and answers its id.
 func (w *shapeWriter) message(shape MessageShape, m seededMessage) string {
 	w.t.Helper()
 	id := w.id(string(shape), `
@@ -376,8 +361,6 @@ func (w *shapeWriter) message(shape MessageShape, m seededMessage) string {
 	return id
 }
 
-// attempt writes the next attempt of message to target, and a pending attempt's delivery intent,
-// whose event owner is the message's issue or, with none, the addressed agent.
 func (w *shapeWriter) attempt(message string, issue *string, target string, a seededAttempt) {
 	w.t.Helper()
 	var attempt int
@@ -415,8 +398,6 @@ func (w *shapeWriter) attempt(message string, issue *string, target string, a se
 		postKind, message, target, attempt, owner, addressee, reason, a.delivery, a.connectedOnly != nil, message+":"+a.delivery)
 }
 
-// history writes the post_body_history row an edit or a delete of message keeps of the body it
-// replaces.
 func (w *shapeWriter) history(message, body string) {
 	w.t.Helper()
 	w.exec("the body history of message "+message, `

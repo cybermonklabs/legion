@@ -46,9 +46,6 @@ const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_
 
 type failedAttemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
 
-// loadCommentAttemptTimes reads when each failed attempt was first tried and when Dispatch gave it
-// up from the intents that name it: its own, or a message's or a broadcast copy's of the release
-// before this one, or one of each, of which the first committed alone sent.
 func loadCommentAttemptTimes(ctx context.Context, q queryer, failed []failedAttempt) error {
 	if len(failed) == 0 {
 		return nil

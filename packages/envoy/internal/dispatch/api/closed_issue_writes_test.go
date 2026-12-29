@@ -98,8 +98,6 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 	}, "alice")
 	assertCreatedOnClosedIssue(t, "a person's message reply", threadReply)
 
-	// A message route's post is the comment with the same id, so each of the six writes appends
-	// one comment.created about the post it wrote.
 	posts := map[string]string{
 		decodeBody[model.Comment](t, person).ID:        "a person's comment",
 		decodeBody[model.Comment](t, agent).ID:         "an agent's comment",

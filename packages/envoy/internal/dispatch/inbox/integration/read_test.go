@@ -531,8 +531,6 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	}
 }
 
-// deliveriesScan finds each mention of the relation comment_deliveries in a plan and the alias the
-// plan gives it, if any; an index's name, which starts with the table's, is no match.
 var deliveriesScan = regexp.MustCompile(`\bcomment_deliveries\b(?: (\w+))?`)
 
 // TestReadClosedIssueAsk: an open ask on a closed issue is no ask row and in no ask count, and

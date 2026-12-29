@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// commitFixture runs write in a transaction of its own and commits it.
 func commitFixture(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,7 +72,6 @@ func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 			t.Errorf("%s = %v; want %v", what, got, want)
 		}
 	}
-	// The lists read mentions alone, so the counts leave out the post's own blocks (part_of).
 	requireCount := func(what, kind, id string, want int) {
 		t.Helper()
 		counts, err := BacklinkCounts(ctx, tx, model.Actor{}, kind, []string{id}, []string{"part_of"})

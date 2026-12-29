@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// repositoryRoot is the repository's root from this package's directory: the source tree under go
-// test, and under Bazel the test's runfiles, which hold each file the target names in its data.
 const repositoryRoot = "../../../../.."
 
 const (
@@ -57,8 +55,6 @@ func frozenCopies(t *testing.T) []frozenCopy {
 	}
 }
 
-// senderPredicates is the two parts of the base's model file that base_senders.go copies: each runs
-// from the first of its lines to the declaration that follows it.
 func senderPredicates(t *testing.T, base []byte) []byte {
 	t.Helper()
 	copied := []byte("package releaseonepin\n")
@@ -213,9 +209,6 @@ func readRepositoryFile(t *testing.T, path string) []byte {
 	return data
 }
 
-// gitBlob is path at commit, read by git from the history of the checkout that holds dir. A pod
-// hands every process GIT_* variables, which outrank the directory git runs in, so the child gets
-// none of them.
 func gitBlob(t *testing.T, dir, commit, path string) []byte {
 	t.Helper()
 	cmd := gitCommand(dir, "cat-file", "blob", commit+":"+path)

@@ -18,21 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The statements of release 1 are read off pg_stat_statements, which only api_pg_stat_test's
-// Postgres (//bazel/postgres:server_pg_stat) preloads, so this file is out of the race build and
-// that part runs its one test.
-
-// messageTableNames matches a statement's text that names a message table or column, as a whole
-// word: what the drop of release 2 removes, and what no statement of release 1 may read or write.
 var messageTableNames = regexp.MustCompile(`\b(messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys|user_agent_thread_dismissed|question_message|message_id)\b`)
 
-// sqlComments matches a comment in a statement's text, which names nothing the statement reads.
 var sqlComments = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
 
-// messageReadingObjects are the stored functions and views the server's statements call that read
-// a message table at the base, with the release that replaces each: pg_stat_statements counts
-// only the statements a client sends (track = 'top'), so a read inside one of them is none of
-// its statements, and this list names each.
 var messageReadingObjects = map[string]string{
 	"meaning_vectors_owner": "release 2, the drop, which gives it a body that reads comments alone",
 	"graph_edges":           "release 2, the drop, which gives the view comment arms alone",
@@ -48,7 +37,6 @@ var messageReadingObjects = map[string]string{
 // counts run, which holds baseWriteMarker, is none of release 1's and is left out.
 func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 	// Not parallel: it resets the statements pg_stat_statements counts for its database and reads
-	// them back, which a test beside it on the same database would add to.
 	rig := newReleaseOneRig(t)
 	rig.installAudit(t)
 	requireTopStatements(t, rig)
@@ -107,8 +95,6 @@ func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 	}
 }
 
-// requireTopStatements fails t unless the database counts its statements in pg_stat_statements,
-// the client's alone (track = 'top'), so a statement a trigger runs is not counted.
 func requireTopStatements(t *testing.T, rig *releaseOneRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -128,10 +114,6 @@ func requireTopStatements(t *testing.T, rig *releaseOneRig) {
 	}
 }
 
-// passEachJob runs one pass of each background job a server runs beside the outbox the rig runs:
-// the delivery sweep, the graph census's owed object nodes, the block-index tick, the moved posts'
-// tick, the decisions step's boot phase, the reviewer's record of an ask, the keyword fill and the
-// search items worker.
 func (rig *releaseOneRig) passEachJob(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()

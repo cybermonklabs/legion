@@ -1272,11 +1272,6 @@ dispatch_agent() {
 }
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
 answer_body() { printf '%s' "${1%$'\n'*}"; }
-# settled_mention ANSWER: the comment ANSWER answered its create with, read again
-# (GET /api/v1/comments/{id}, the agent token on standard input) until its mention's attempt has
-# left pending, or as it last read after 40 s or before a read that failed: a create may answer
-# that attempt pending, and its sender settles it after the response, within the listener's
-# take-over window and its client's.
 settled_mention() {
   local id read=$1 next deadline=$((SECONDS + 40))
   id=$(answer_body "$1" | jq -r .id)

@@ -452,10 +452,7 @@ type CommentDeliveryEventPayload struct {
 	DeliveredAsMessage bool    `json:"delivered_as_message,omitempty"`
 	Error              string  `json:"error,omitempty"`
 	ReplyID            *string `json:"reply_id"`
-	// DirectSessionID is the session of the direct conversation the comment is a post of, which
-	// owns the event where no issue and no document does (events' agent lane); absent on a receipt
-	// of an issue's or a document's comment.
-	DirectSessionID *string `json:"direct_session_id,omitempty"`
+	DirectSessionID    *string `json:"direct_session_id,omitempty"`
 }
 
 // RenamedVersion is a document version the delete of a comment renamed

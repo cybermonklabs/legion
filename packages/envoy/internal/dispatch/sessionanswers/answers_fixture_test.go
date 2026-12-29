@@ -351,8 +351,6 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
 }
 
-// sendReceipt writes the settled intent of attempt 1 of post to target, whose receipt is the event
-// written last: a relay's settle appends the receipt and names it on the intent in one transaction.
 func (f *answersFixture) sendReceipt(kind, post, target string, at time.Time) {
 	f.exec(`
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, created_at, settled_at, receipt_event_id)
@@ -474,8 +472,6 @@ type fixtureMessage struct {
 	target    *string
 	inReplyTo *writtenMessage
 	at        time.Time
-	// broadcast is the broadcast the message is a copy of (answersFixture.broadcast), "" for none, and
-	// position its place among the copies.
 	broadcast string
 	position  int
 }
@@ -486,8 +482,6 @@ type writtenMessage struct {
 	replyBody string
 }
 
-// broadcast writes a broadcast and answers its id, which each copy names from its insert, as the
-// base's broadcast route writes them.
 func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
 	id := uuid.NewString()
 	f.exec(`insert into broadcasts (id, author, body, delivery) values ($1, $2, $3, $4)`, id, f.encode(author), body, delivery)
@@ -545,8 +539,6 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 	`, m.ID, delivery, session, state, at)
 }
 
-// baseDelivery is messageDelivery with the receipt that the base's relay appends as it settles the
-// attempt's intent.
 func (f *answersFixture) baseDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
 	f.messageDelivery(m, session, delivery, state, at)
 	f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{

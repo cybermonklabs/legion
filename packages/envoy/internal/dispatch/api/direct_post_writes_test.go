@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// directPostCount is how many comments, mentions, attempts and delivery intents the database
-// holds, as one line: what a refused create must leave as it found it.
 func directPostCount(t *testing.T, rig *directPostRig) string {
 	t.Helper()
 	var count string
@@ -193,9 +191,6 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	if len(sends) == 0 || slices.ContainsFunc(sends, func(send listenerRequest) bool { return send.session != directSession }) {
 		t.Errorf("the reply was sent %+v, want to %s alone", sends, directSession)
 	}
-	// The outbox publishes the reply's events once they are committed, and a delivered mention of
-	// S leaves the reply no topic of its own: wait until the outbox has passed every event of the
-	// reply, then read every topic it went on.
 	testwait.Until(t, "the outbox to publish the reply's events", func() (int, bool) {
 		var unpublished int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -301,7 +296,6 @@ func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			text := directText("A direct post whose create waits for the relay")
 			if row.body != "" {
-				// A switch line is one value with no whitespace (isSessionSwitchCommand).
 				text = row.body + "-" + strings.TrimSpace(directText(""))
 			}
 			release := rig.listened.hold(t)

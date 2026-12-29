@@ -1,9 +1,3 @@
-// This tree's server on the schema the release after release 1 of the comment-backed posts leaves
-// (internal/dispatch/store/testdata/dropped_schema.sql): every message table and column dropped,
-// the bridge gone, and each shared function and view that read a message table reading comments
-// alone. The server reads and writes no message table, so it serves there as on the full schema.
-// Its own run on a build Job is dispatch_test --test_filter='^TestTheHeadServesOnTheDroppedSchema$'.
-
 package main
 
 import (
@@ -35,16 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// droppedSchemaScript is the dropped schema's script, from this package's directory.
 const droppedSchemaScript = "../../internal/dispatch/store/testdata/dropped_schema.sql"
 
-// droppedSchemaStamp is the commit the stamped head carries: dispatch_test's envoy-dispatch-c1
-// (_STAMPED in BUILD.bazel), as the fleet rows of the multiprocess tag stamp it.
 const droppedSchemaStamp = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 
 const (
-	messageTable = `(?:"?public"?\.)?"?(?:messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys|user_agent_thread_dismissed)\b"?`
-	// messageColumnTable is each table that holds a column naming a message beside the rows of other posts.
+	messageTable       = `(?:"?public"?\.)?"?(?:messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys|user_agent_thread_dismissed)\b"?`
 	messageColumnTable = `(?:"?public"?\.)?"?(?:post_body_history|going_request_posts|ask_rewrites|outbox_role_undelivered_notes|user_agent_thread_dismissed|item_person_mentions)\b"?`
 )
 
@@ -56,8 +46,6 @@ var (
 	namesMessageColumn = regexp.MustCompile(`(?:^|[^\w'".])(?:message_id|question_message)(?:$|[^\w'"])`)
 )
 
-// messageReaders is each function and view of the public schema whose body, lower-cased with its
-// whitespace collapsed, names a message table or a column that names a message, with that place.
 func messageReaders(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -94,7 +82,6 @@ func messageReaders(t *testing.T, database *store.Store) []string {
 	return readers
 }
 
-// applyDroppedSchema runs the dropped schema's script on database in one transaction.
 func applyDroppedSchema(t *testing.T, database *store.Store) {
 	t.Helper()
 	script, err := os.ReadFile(droppedSchemaScript)
@@ -163,8 +150,6 @@ func TestTheStampedHeadAnnouncesItReadsNoMessageTable(t *testing.T) {
 	}
 }
 
-// droppedSchemaSide is one database the dropped-schema row seeds and serves: the full schema, or
-// the dropped one.
 type droppedSchemaSide struct {
 	name     string
 	database *store.Store
@@ -175,13 +160,6 @@ type droppedSchemaSide struct {
 	sessions [3]string
 }
 
-// seedDroppedSchemaSide makes the side's issue through a process of the stamped head, writes one
-// post of each message shape by SQL as the base leaves them (storetest.SeedMessageShapes), which
-// the bridge carries, and runs the copy's release pass to done (copyMovedPosts: the copy, the drain
-// of the block texts it queued, and its done mark), so the copy is done before any message table is
-// dropped. The shapes are written after the side's migrations, where the copy's record starts done;
-// a deployment's messages precede them, so the record starts at the copy's first step, as it is set
-// here before the pass.
 func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string, env map[string]string) {
 	t.Helper()
 	side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
@@ -203,26 +181,17 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	stop(t, side.process)
 }
 
-// droppedSchemaRequest is one request the row sends both sides, built from each side's own ids.
 type droppedSchemaRequest struct {
 	what, method, path string
 	body               any
 	header             http.Header
 }
 
-// droppedSchemaDelegatedAnswer is the request of droppedSchemaRequests that answers under the
-// session's delegated token, which both sides must store. droppedSchemaSearch is its search, which
-// must find the moved issue message on both.
 const (
 	droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
 	droppedSchemaSearch          = "a search"
 )
 
-// droppedSchemaRequests is every read and write the row sends a side, in order: the reads of a
-// moved post, a side question, a history, the Agents page and a search, and each write of the
-// comment-backed message routes, a keyed repeat, a take, a direct answer, a message-route answer
-// under delegated, the headers of the session's delegated token (droppedSchemaDelegatedToken),
-// and a Retry.
 func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegated http.Header) []droppedSchemaRequest {
 	moved := side.shapes[storetest.ShapeIssueMessage][0]
 	dismissed := side.shapes[storetest.ShapeDismissedDirect]
@@ -258,9 +227,6 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 	}
 }
 
-// droppedSchemaReads is what the row reads of a side once the writes of droppedSchemaRequests and
-// their deliveries are done: each comment of the issue, the session's conversations with the
-// attempts, the taken post among them, and the taken post by itself.
 func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaRequest {
 	return []droppedSchemaRequest{
 		{"the issue's comments after the writes", http.MethodGet, "/api/v1/issues/" + side.issue + "/comments", nil, asUser(dispatchTestLogin)},
@@ -269,8 +235,6 @@ func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaReq
 	}
 }
 
-// awaitDroppedSchemaNone waits until owed, a count on side's database, is 0: until then an answer
-// shows how far the head has come with its own work.
 func awaitDroppedSchemaNone(t *testing.T, side *droppedSchemaSide, what, owed string) {
 	t.Helper()
 	testwait.Until(t, side.name+": the head to "+what, func() (int, bool) {
@@ -285,14 +249,10 @@ var (
 	droppedSchemaEnvelopes = regexp.MustCompile(`release-one-(envelope|kept)-[0-9]+`)
 )
 
-// droppedSchemaName is what a side's answers call the index-th post of shape in place of its id.
 func droppedSchemaName(shape storetest.MessageShape, index int) string {
 	return fmt.Sprintf("[%s, post %d]", shape, index+1)
 }
 
-// droppedSchemaContent is the content of what side answered request, in a form that two sides share:
-// the ids of the seed, of direct and of take by name, any other id, time and envelope by its kind
-// alone, and a write's events by their types (nameDroppedSchemaEvents).
 func droppedSchemaContent(t *testing.T, side *droppedSchemaSide, direct, take string, request droppedSchemaRequest, answer httpAnswer) any {
 	t.Helper()
 	names := []string{side.project, "[project]", direct, "[direct post]", take, "[taken post]"}
@@ -321,11 +281,6 @@ func droppedSchemaContent(t *testing.T, side *droppedSchemaSide, direct, take st
 	return droppedSchemaComparable(value, written)
 }
 
-// nameDroppedSchemaEvents puts the types of the events that recipients, the write_recipients of a
-// write's answer, names in place of their ids, which count every event of the database. An attempt's
-// receipt (comment.delivery) is among them only where the relay was done within the request's wait.
-// So it is left out, and so are the items of an answer that names no other event; the row compares
-// the receipts once the relay is done.
 func nameDroppedSchemaEvents(t *testing.T, side *droppedSchemaSide, recipients map[string]any) {
 	t.Helper()
 	listed, ok := recipients["event_ids"].([]any)
@@ -348,10 +303,6 @@ func nameDroppedSchemaEvents(t *testing.T, side *droppedSchemaSide, recipients m
 	}
 }
 
-// droppedSchemaComparable is value without what differs between two runs of one build: how long a
-// search took and its scores, and the order of a list, which can go by a time or an id. The answer
-// to a write (written) shows an attempt as sent only where the relay was done within the request's
-// wait, so it keeps no state of one that is pending or sent; droppedSchemaReads show it.
 func droppedSchemaComparable(value any, written bool) any {
 	switch value := value.(type) {
 	case map[string]any:
@@ -374,7 +325,6 @@ func droppedSchemaComparable(value any, written bool) any {
 	return value
 }
 
-// droppedSchemaText is value, decoded from JSON, as JSON.
 func droppedSchemaText(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -383,12 +333,8 @@ func droppedSchemaText(value any) string {
 	return string(encoded)
 }
 
-// droppedSchemaNothing stands for a member or an element that one side's content does not hold.
 const droppedSchemaNothing = "(nothing)"
 
-// droppedSchemaDifferences is a line for each member below path in which dropped and full, the
-// contents of the two sides' answers, differ. An element of a list that both hold is no difference,
-// wherever it stands.
 func droppedSchemaDifferences(path string, dropped, full any) []string {
 	var differences []string
 	switch got := dropped.(type) {
@@ -432,7 +378,6 @@ func droppedSchemaDifferences(path string, dropped, full any) []string {
 	return differences
 }
 
-// droppedSchemaWithout is list without the elements that other holds too, one for one.
 func droppedSchemaWithout(list, other []any) []any {
 	held := map[string]int{}
 	for _, element := range other {
@@ -449,17 +394,12 @@ func droppedSchemaWithout(list, other []any) []any {
 	return without
 }
 
-// keyedAs is the test's person under the Idempotency-Key key.
 func keyedAs(key string) http.Header {
 	header := asUser(dispatchTestLogin)
 	header.Set("Idempotency-Key", key)
 	return header
 }
 
-// droppedSchemaDelegatedToken is the token the stub broker answers, as the real broker issues one
-// (ciphertest.NewDelegationRig), for a Legion daemon of project acting for session on the
-// person's behalf, bound to caller's key, and the headers a request presents it with to path: its
-// Authorization and a fresh DPoP proof of it.
 func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroker, caller *ciphertokentest.Caller, session, project, method, path string) http.Header {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -478,8 +418,6 @@ func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroke
 	return http.Header{"Authorization": signed.Header.Values("Authorization"), "Dpop": signed.Header.Values("DPoP")}
 }
 
-// droppedSchemaPostgresLog is the test server's Postgres log (bazel/postgres/pg_server.sh), and
-// the line it holds now, so a read names only what was written after.
 func droppedSchemaPostgresLog(t *testing.T, database *store.Store) (string, int) {
 	t.Helper()
 	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
@@ -491,7 +429,6 @@ func droppedSchemaPostgresLog(t *testing.T, database *store.Store) (string, int)
 	return path, len(lines)
 }
 
-// droppedSchemaLogLines is every line of the log at path; it fails the test where there is none.
 func droppedSchemaLogLines(t *testing.T, path string) []string {
 	t.Helper()
 	file, err := os.Open(path)
@@ -526,7 +463,6 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // message table stands.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()
-	// The two sides' heads serve at once while the row sends its requests.
 	dispatchSlots.reserve(t, 2)
 	full := &droppedSchemaSide{name: "the full schema", database: storetest.Open(t)}
 	dropped := &droppedSchemaSide{name: "the dropped schema", database: storetest.Open(t)}
@@ -545,8 +481,6 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	for _, side := range sides {
 		releaseOneExecDropped(t, side.database, "owe a forms pass of a moved post",
 			`insert into refs_forms_owed (kind, id) values ('comment', $1::uuid) on conflict do nothing`, side.shapes[storetest.ShapeIssueMessage][0])
-		// The seed's process served this period of each leased loop, so the head's loops would skip
-		// their first pass and wait out a whole interval.
 		forgetReleaseOnePasses(t, side.database)
 	}
 
@@ -631,7 +565,6 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	}
 }
 
-// releaseOneExecDropped runs sql on database, failing the test on an error.
 func releaseOneExecDropped(t *testing.T, database *store.Store, what, sql string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), sql, args...); err != nil {
@@ -639,7 +572,6 @@ func releaseOneExecDropped(t *testing.T, database *store.Store, what, sql string
 	}
 }
 
-// releaseOneCountDropped is the one number sql answers on database.
 func releaseOneCountDropped(t *testing.T, database *store.Store, sql string) int {
 	t.Helper()
 	var count int

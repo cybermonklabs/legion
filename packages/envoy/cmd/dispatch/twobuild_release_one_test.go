@@ -1,9 +1,5 @@
 //go:build twobuild_release_one
 
-// The base's senders, readers and publisher must run on the shared database: frozen predicates
-// cannot prove how the earlier binary handles release 1's rows. Each top-level test runs alone
-// through its dispatch_twobuild_release_one_<snake_case_name>_test Bazel target.
-
 package main
 
 import (
@@ -41,13 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneUpdate has each row that records a half of packages/contracts/fixtures/no_route_answers.json
-// rewrite that half from the answers it reads: TestTheBaseAnswersNoRouteAtEachNewPath the base's,
-// before its assertions run, and TestTheHeadsDirectReplyAnswersAreTheFixture the head's, once its
-// assertions pass.
 var releaseOneUpdate = flag.Bool("update", false, "rewrite each row's half of packages/contracts/fixtures/no_route_answers.json from the answers it reads")
-
-// ───── (1) the base fails and doubles no release-1 post ────────────────────
 
 // TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback: release 1
 // writes a direct post, a broadcast copy and an Ask Rewrite side question while a base process
@@ -90,12 +80,6 @@ func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterAR
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (2) a base write after the migration shows at once on release 1 ─────
-
-// releaseOneBaseWrites has base write what row (1) names on issue: a comment that mentions a session,
-// a broadcast, and messages that it sends, edits (edited), deletes, answers, dismisses and withdraws.
-// Right after each write is answered the comment side holds it, a text and a delete as read answers
-// them, and base delivers each post once and on time. It answers the posts it delivered.
 func releaseOneBaseWrites(
 	t *testing.T, roll *releaseOneRoll, base *dispatchProcess, issue, edited string, read func(id string) (body string, deleted bool),
 ) []string {
@@ -135,8 +119,6 @@ func releaseOneBaseWrites(
 	if attempts := releaseOneAttempts(t, roll.database, sent); len(attempts) == 0 || attempts[0].Reply == nil || *attempts[0].Reply != answered {
 		t.Errorf("right after S's answer on the base the comment's attempt does not hold %s as its reply: %+v", answered, attempts)
 	}
-	// The base's dismissal names what the page drew in the thread: its newest session reply and
-	// the replies it drew as unread (planMessageMark in api/v2_me.go at the base pin).
 	requireReleaseOneStatus(t, "alice dismisses the direct thread on the base", releaseOneCall(t, base, http.MethodPatch, "/api/v2/me/marks/message/"+sent,
 		map[string]any{"dismissed": true, "newest_reply": answered, "unread_replies": []string{answered}}, asReleaseOnePerson()), http.StatusOK)
 	if releaseOneCount(t, roll.database, "read the comment side of the dismissal",
@@ -156,7 +138,6 @@ func releaseOneBaseWrites(
 	return []string{mention, copies[named], sent, withdrawn}
 }
 
-// releaseOneShownBy reads a comment's text and whether it is deleted at p's comment route.
 func releaseOneShownBy(t *testing.T, p *dispatchProcess) func(id string) (string, bool) {
 	return func(id string) (string, bool) {
 		t.Helper()
@@ -236,8 +217,6 @@ func TestABaseWriteAfterARollbackIsOnItsCommentAtOnce(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (2c) a base delivery is not held behind a release-1 intent in back-off ─
-
 // TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff: a release-1 intent to S in back-off,
 // its attempt aged past the claim lapse, then a base post to S: the base delivers its post on time,
 // and neither sends nor fails the release-1 attempt.
@@ -276,8 +255,6 @@ func TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (2b) the base relays a release-1 reply in a moved issue thread once ──
-
 // TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce: release 1 posts a reply in a moved
 // issue thread that mentions the claimant; while the base holds the publisher it relays it once,
 // and a later base event reaches the session on time, so no copy is held behind a skipped intent.
@@ -306,8 +283,6 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	requireReleaseOneKeysOnce(t, roll, reply, "release 1's reply in the moved thread")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
-
-// ───── a reply in a moved thread goes to its recipient on both builds ───────
 
 // TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds: an edit by either build gives a moved
 // message to one session, and one to nobody, a mention of another session. Each build's message
@@ -357,7 +332,6 @@ func TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// releaseOneTarget is the target of the message answer holds, "" for none.
 func releaseOneTarget(t *testing.T, answer httpAnswer) string {
 	t.Helper()
 	var read struct {
@@ -371,8 +345,6 @@ func releaseOneTarget(t *testing.T, answer httpAnswer) string {
 	}
 	return *read.Target
 }
-
-// ───── (26) an intent past its bound is failed and never sent ───────────────
 
 // TestAnIntentPastItsBoundIsFailedAndNeverSent: a base message intent untried past its bound,
 // written as the base's writer leaves one, is recorded failed with no publish by the base; and a
@@ -442,11 +414,6 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (9) an answer that meets a base process reaches release 1 ───────────
-
-// releaseOneBalancer is a front that hands each connection it accepts to the next of its backends
-// in turn, as a load balancer spreads load per connection: the first connection to the first
-// backend, the next to the second, and so on, the last one taking every connection after.
 type releaseOneBalancer struct {
 	addr     string
 	mu       sync.Mutex
@@ -492,9 +459,6 @@ func (b *releaseOneBalancer) connections() int {
 	return b.accepted
 }
 
-// releaseOneActsOn is what sessions did with the direct post, sorted: each take, each reply and
-// whether the post's attempt names it, each message of the post's id or to it, and each event of a
-// take or an answer.
 func releaseOneActsOn(t *testing.T, database *store.Store, post string) []string {
 	t.Helper()
 	acts := releaseOneStrings(t, database, "read the acts on "+post, `
@@ -559,8 +523,6 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 		if got.status != http.StatusNotFound || !strings.HasPrefix(refusal.Error, "no route for ") {
 			break
 		}
-		// net/http's client takes a Connection: close out of the answer's header and reports it as
-		// response.Close (shouldClose in net/http/transfer.go), so the header never holds it here.
 		if !response.Close {
 			t.Errorf("the base's no-route answer to try %d left the connection open: %s %v", try, got, response.Header)
 		}
@@ -612,8 +574,6 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (10) a base plugin's answer to a direct post is refused on the base ──
-
 // TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase: the base release's client answers a direct
 // post at the comment reply route. A base process refuses it, THREAD_FORBIDDEN under a credential
 // with no project, the project-scope refusal (403 PROJECT_SCOPE) under a broker token scoped to a
@@ -659,10 +619,6 @@ func TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (12) the base answers no route at each new path ──────────────────────
-
-// releaseOneNoRouteAnswer is one answer of the base the no-route fixture records: the request and
-// the answer's status, its Connection header and its body.
 type releaseOneNoRouteAnswer struct {
 	Method     string            `json:"method"`
 	Path       string            `json:"path"`
@@ -671,9 +627,6 @@ type releaseOneNoRouteAnswer struct {
 	Body       map[string]string `json:"body"`
 }
 
-// releaseOneHeadAnswer is one answer of the head at the direct-reply route the no-route fixture
-// records: what was answered, the request, and the answer's status and body, each named as the
-// fixture names it (releaseOneFixtureNames).
 type releaseOneHeadAnswer struct {
 	What   string `json:"what"`
 	Method string `json:"method"`
@@ -682,9 +635,6 @@ type releaseOneHeadAnswer struct {
 	Body   any    `json:"body"`
 }
 
-// releaseOneFixtureEvents names each event id the answers' write_recipients carry by its order
-// among them, from 1: an id counts every event the roll's database holds, its template's included,
-// so it moves with the template, and the order does not.
 func releaseOneFixtureEvents(rows []releaseOneHeadAnswer) {
 	named := map[float64]float64{}
 	for _, row := range rows {
@@ -704,32 +654,19 @@ func releaseOneFixtureEvents(rows []releaseOneHeadAnswer) {
 	}
 }
 
-// releaseOneNoRouteFile is packages/contracts/fixtures/no_route_answers.json, what envoy-client's
-// isNoRoute and the daemon's dispatch.NoRoute and answer loop are held to: the base's no-route
-// answers, which TestTheBaseAnswersNoRouteAtEachNewPath records, and the head's direct-reply
-// answers, which TestTheHeadsDirectReplyAnswersAreTheFixture records.
 type releaseOneNoRouteFile struct {
 	Base []releaseOneNoRouteAnswer `json:"base"`
 	Head []releaseOneHeadAnswer    `json:"head"`
 }
 
-// releaseOneNoRouteFixture is the fixture's path from this package's directory, the working
-// directory of a go test of the package and, through //packages/contracts:all_files, of the
-// Bazel target's.
 const releaseOneNoRouteFixture = "../../../contracts/fixtures/no_route_answers.json"
 
-// releaseOneFixturePost is the id the fixture names in place of each post's own, so it changes only
-// when an answer does.
 const releaseOneFixturePost = "00000000-0000-4000-8000-000000000000"
 
-// releaseOneFixtureTime is the time the fixture names in place of each time an answer holds.
 const releaseOneFixtureTime = "2026-01-01T00:00:00Z"
 
-// releaseOneFixtureLock keeps the two rows that rewrite a half of the fixture from writing over each
-// other's half.
 var releaseOneFixtureLock sync.Mutex
 
-// readReleaseOneFixture is the fixture as the checkout holds it, empty where none is recorded yet.
 func readReleaseOneFixture(t *testing.T) releaseOneNoRouteFile {
 	t.Helper()
 	var file releaseOneNoRouteFile
@@ -746,8 +683,6 @@ func readReleaseOneFixture(t *testing.T) releaseOneNoRouteFile {
 	return file
 }
 
-// recordReleaseOneFixture has set rewrite its row's half of the fixture, keeping the other half as
-// the checkout holds it.
 func recordReleaseOneFixture(t *testing.T, set func(*releaseOneNoRouteFile)) {
 	t.Helper()
 	releaseOneFixtureLock.Lock()
@@ -758,15 +693,12 @@ func recordReleaseOneFixture(t *testing.T, set func(*releaseOneNoRouteFile)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A build Job keeps the test's log and not its runfiles, so the log carries what is written.
 	t.Logf("recorded %s:\n%s", releaseOneNoRouteFixture, data)
 	if err := os.WriteFile(releaseOneNoRouteFixture, append(data, '\n'), 0o644); err != nil {
 		t.Fatalf("write %s: %v", releaseOneNoRouteFixture, err)
 	}
 }
 
-// requireReleaseOneFixtureHalf fails the test unless run, the half of the fixture a run answered,
-// is the half the fixture holds, row for row, each compared as its JSON; what names the half.
 func requireReleaseOneFixtureHalf[T any](t *testing.T, what string, run, held []T) {
 	t.Helper()
 	if len(held) == 0 {
@@ -791,8 +723,6 @@ func requireReleaseOneFixtureHalf[T any](t *testing.T, what string, run, held []
 	}
 }
 
-// releaseOneNewPaths is each path of release 1's four new route rows, for post at version, with S
-// as the session and attempt 1.
 func releaseOneNewPaths(version, post, session string) []string {
 	return []string{
 		"/api/" + version + "/comments/" + post + "/direct-replies",
@@ -801,8 +731,6 @@ func releaseOneNewPaths(version, post, session string) []string {
 	}
 }
 
-// releaseOnePatternMatches reports whether the route pattern serves path: each segment equal, or a
-// pattern segment {name} standing for any one segment.
 func releaseOnePatternMatches(pattern, path string) bool {
 	patterns, paths := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")
 	if len(patterns) != len(paths) {
@@ -908,25 +836,13 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 	}
 }
 
-// ───── (c-daemon-release-1 step 1) the head's direct-reply answers are the fixture ─
-
-// releaseOneFixtureID is the id the fixture names in place of a run's own id numbered n; an id the
-// run names nowhere is numbered 255.
 func releaseOneFixtureID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 
 var (
-	// releaseOneFixtureTimeForm is a string of an answer that is a time.
 	releaseOneFixtureTimeForm = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
-	// releaseOneFixtureIDForm is an id within a string of an answer.
-	releaseOneFixtureIDForm = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	releaseOneFixtureIDForm   = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 )
 
-// releaseOneFixtureNames is value, a decoded answer, as the fixture records it, so a fixture row
-// changes only when an answer does, and keeps each value's form, so a client decodes it as it
-// decodes the answer: within each string each of names' keys becomes its value, the longest key
-// first, and any other id releaseOneFixtureID(255); a time becomes releaseOneFixtureTime; and an
-// envelope id, which the listener stand-in numbers in the order sends reach it, becomes
-// "envelope-fixture".
 func releaseOneFixtureNames(value any, names map[string]string) any {
 	switch v := value.(type) {
 	case map[string]any:
@@ -962,7 +878,6 @@ func releaseOneFixtureNames(value any, names map[string]string) any {
 	return value
 }
 
-// releaseOneReply is the id and the body of the reply a direct-reply answer holds.
 type releaseOneReply struct {
 	ID   string `json:"id"`
 	Body string `json:"body"`
@@ -1061,9 +976,6 @@ func TestTheHeadsDirectReplyAnswersAreTheFixture(t *testing.T) {
 	requireReleaseOneFixtureHalf(t, "the head's direct-reply answers", rows, readReleaseOneFixture(t).Head)
 }
 
-// ───── (15) a base repeat of a release-1 keyed message write is retryable ───
-
-// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table.
 func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	all := releaseOneTableDigests(t, database)
@@ -1076,9 +988,6 @@ func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]strin
 	return digest
 }
 
-// awaitReleaseOneBaseSends waits until the base, which holds the publisher, has settled every send
-// it makes: of each post it holds as a message, the seeded ones among them, and of each post on an
-// issue. A direct post release 1 wrote is no send of the base's, and stays owed meanwhile.
 func awaitReleaseOneBaseSends(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the base to settle its own sends", func() (int, bool) {
@@ -1149,10 +1058,6 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (16) release 1's direct post frames are the fixtures ─────────────────
-
-// releaseOneFixtureFrames is release_one_direct_post_frames.json of cmd/listener, from this
-// package's directory, by kind.
 func releaseOneFixtureFrames(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile("../listener/testdata/release_one_direct_post_frames.json")
@@ -1173,10 +1078,6 @@ func releaseOneFixtureFrames(t *testing.T) map[string]json.RawMessage {
 	return frames
 }
 
-// releaseOneMemberDiffs names each member want and got do not share, object by object: a key one
-// holds and the other lacks, and a value that is an object in one and not in the other. An array's
-// first entries are compared where both have one. Values are not compared, so ids, times and
-// bodies are aside.
 func releaseOneMemberDiffs(path string, want, got any) []string {
 	switch w := want.(type) {
 	case map[string]any:
@@ -1360,8 +1261,6 @@ func TestTheOwnerCheckRefusesACommentWithNoOwner(t *testing.T) {
 	readings.require(t, 1)
 }
 
-// ───── (22) a base-noded direct post resolves on release 1 ──────────────────
-
 // TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus: a direct post the base's graph
 // census gave a node with no parties, and a post the base writes after release 1's migrations, each
 // resolve by reference on release 1 under the session rule before release 1's census tick, and
@@ -1372,11 +1271,6 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 3)
 	s, other := releaseOneSessionID(), releaseOneSessionID()
-	// The base's census is a pass of its block index, which runs at a process's start and a full
-	// interval (30 s) after its last pass, and which skips a period a pass of either build already
-	// served under the one lease: the test holds the lease while release 1 and the first base
-	// process start, so each skips its first pass, and a second base process's first pass gives
-	// both posts nodes.
 	releaseFirst := holdWorkerLeases(t, "the first processes' starts", roll.database, []string{docs.BlockIndexLease})
 	head := roll.startHead(t)
 	issue := roll.makeIssue(t, head, "RNC")
@@ -1387,9 +1281,6 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	t.Logf("release 1's direct post is %s, the base's post %s", post, written)
 	releaseFirst()
 	roll.startBase(t)
-	// The base's census names a comment from its comment.created event alone; the post the base
-	// writes is a message to it, whose comment the bridge makes with no node, so only release 1's
-	// census gives that one a node.
 	testwait.Until(t, "the base's census to give "+post+" a node", func() ([]string, bool) {
 		parties, ok := releaseOneParties(t, roll.database, post)
 		return parties, ok
@@ -1419,8 +1310,6 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
-
-// ───── (5) the base's search and reads give no text of a direct post ────────
 
 // TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message and a broadcast
 // copy, which are comments now, and release 1 wrote a direct post. search_items holds no row of any
@@ -1518,7 +1407,6 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// releaseOneEventOf is the id of the newest event whose payload names post.
 func releaseOneEventOf(t *testing.T, database *store.Store, post string) int64 {
 	t.Helper()
 	return testwait.Until(t, "the event of "+post, func() (int64, bool) {
@@ -1563,8 +1451,6 @@ func TestTheKeywordFillPassesADirectPostOnEitherBuild(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (33) the base alone windows both sides after a rollback ──────────────
-
 // TestTheBaseAloneWindowsBothSidesAfterARollback: with release 1's migrations applied and every
 // release-1 process stopped, a rollback, the base serves alone; it edits two moved posts, both
 // embedded before the migrations, and its window arm and embed scan give each side of each
@@ -1588,8 +1474,6 @@ func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
 	storetest.CopyMovedPosts(t, roll.database)
-	// The base's edits are windowed at a new base process's first pass, once the period the first
-	// processes served is forgotten, which no step of this row needs.
 	forgetReleaseOnePasses(t, roll.database)
 	roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
 		for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
@@ -1609,8 +1493,6 @@ func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
-
-// ───── a release-1 attempt of a post deleted on the base is settled failed ─
 
 // TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent: while a base process holds
 // the outbox, release 1 opens a pending attempt to S of three posts: an issue comment of its own
@@ -1638,8 +1520,6 @@ func TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent(t *testi
 	requireReleaseOneDeliveredOnce(t, roll, moved, s, releaseOneOnTime, "the base message's own attempt")
 	retry := requireReleaseOneStatus(t, "release 1's Retry of the moved post", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+moved+"/deliveries",
 		map[string]any{"delivery": "steer", "target": target}, asReleaseOnePerson()), http.StatusCreated)
-	// The base relays the mention attempt of a release-1 issue comment as one of its own, so the
-	// listener turns the base's sends away until the deletes, which then find the attempt pending.
 	stopFailing := roll.listener.failSends(func(sender, _ string) bool { return sender == releaseOneBaseSender })
 	direct := releaseOneDirectPost(t, head, s, "A release-1 direct post whose delete the base refuses.", "steer", nil)
 	mentioned := releaseOneMention(t, head, issue, "A release-1 comment that mentions S, which the base deletes before it is sent.", target)

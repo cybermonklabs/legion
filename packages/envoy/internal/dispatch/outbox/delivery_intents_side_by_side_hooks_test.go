@@ -228,7 +228,6 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 	const target = "session:" + session
 	for _, row := range []struct {
 		name string
-		// post writes the number'th post to s-take and answers its id.
 		post func(t *testing.T, rig *relayRig, number int) string
 	}{
 		{

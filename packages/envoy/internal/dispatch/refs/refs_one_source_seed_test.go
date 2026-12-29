@@ -180,7 +180,6 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 		t.Fatalf("the one-statement seed this one replaced owes %v, want %v", owed, oldWant)
 	}
 
-	// The comment of the issue message is read under both kinds.
 	wantParsed := map[string]int{"message": 1}
 	for _, source := range slices.Concat(want, parsedOnly) {
 		kind, _, _ := strings.Cut(source, " ")

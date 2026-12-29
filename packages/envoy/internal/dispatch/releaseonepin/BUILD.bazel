@@ -13,10 +13,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-# TestTheFrozenBaseCopiesNameThePin reads each copied file at RELEASE_ONE_BASE_COMMIT with git, from
-# the history of the live checkout (testcheckout), outside the sandbox; a blobless clone fetches
-# the pin's blobs from origin. Its file inputs are the copies, the frozen schema and the pin, and
-# the commit's files never change, so its result keeps.
 go_test(
     name = "releaseonepin_test",
     size = "small",

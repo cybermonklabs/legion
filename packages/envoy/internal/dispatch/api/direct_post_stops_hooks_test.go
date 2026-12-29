@@ -94,7 +94,6 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 		return fmt.Sprintf("withdrawn %t, accepted %t, %d comment.accepted", withdrawn, accepted,
 			len(commentEvents(t, database, "comment.accepted", post)))
 	}
-	// The rows share the one session the Stop's fake listener knows, so they run one by one.
 	for _, route := range []struct {
 		name, method, path string
 		body               map[string]any

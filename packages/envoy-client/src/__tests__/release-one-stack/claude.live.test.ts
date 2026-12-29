@@ -19,8 +19,6 @@ import {
   stackEnabled,
 } from "./stack-harness";
 
-/** What each row is owed of the lane's time: each waits on several of S2's turns, and the last
- *  two start S2 again. */
 const CLAUDE_ROW_BUDGET_MS = 6_000;
 
 const harness = createStackHarness("claude");
@@ -171,12 +169,6 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         local.push(() => serving.stop());
         const atBase = signedInAt(serving.url);
 
-        // The listener's relay frames of the post do not reach S2 past its NATS proxy, so the
-        // listener takes the post's send, the base lists it, and S2 has not received it, also once
-        // S2 starts again. Held before the listener, the send would leave the post's attempt
-        // unsent, which the base does not list; and a paused consumer would not keep the post from
-        // S2, since the listener makes the consumer of a session that comes back with frames
-        // unacknowledged again at its floor.
         const unreceivedBody = `The canary alert fired again ${marker}`;
         heldFrames.add(marker);
         const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);

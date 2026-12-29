@@ -11,30 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A message route is an adapter over comments: it runs the work of the comment route that replaces
-// it on a request marked as the message route's (asMessageRoute), which answers in a message's read
-// shape (answerPost) and refuses with the codes the message route has always answered
-// (messageRouteCode). Every post a message route reads or writes is a comment; a message a process
-// of the release before wrote is the comment of the same id the bridge made of it.
-
-// messageRouteKey is the context key of a request a message route serves with a comment route's
-// work.
 type messageRouteKey struct{}
 
-// messageRoute is how a message route answers the comment route's work it runs: shaped for the
-// dashboard where shaped holds, as a create and a reply answer, and as the bare message where it
-// does not, as an edit and a delete answer.
 type messageRoute struct {
 	shaped bool
 }
 
-// asMessageRoute is r marked as a request of a message route that answers shaped or bare.
 func asMessageRoute(r *http.Request, shaped bool) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), messageRouteKey{}, messageRoute{shaped: shaped}))
 }
 
-// messageRouteOf is the message route r is a request of, and whether it is one. The error writers
-// take a nil request where no request is at hand (requestAPIVersion), which is no message route.
 func messageRouteOf(r *http.Request) (messageRoute, bool) {
 	if r == nil {
 		return messageRoute{}, false
@@ -43,15 +29,11 @@ func messageRouteOf(r *http.Request) (messageRoute, bool) {
 	return route, ok
 }
 
-// onMessageRoute reports whether ctx is the context of a request a message route serves
-// (asMessageRoute), for work that holds the context and not the request.
 func onMessageRoute(ctx context.Context) bool {
 	_, ok := ctx.Value(messageRouteKey{}).(messageRoute)
 	return ok
 }
 
-// answerPost writes value, the answer of a comment route's work, at status: as the comment route
-// answers it, or in the message shape where a message route runs that work.
 func answerPost(w http.ResponseWriter, r *http.Request, status int, value any) {
 	if route, ok := messageRouteOf(r); ok {
 		value = route.answer(value, wantsDisplayTrees(r))
@@ -59,7 +41,6 @@ func answerPost(w http.ResponseWriter, r *http.Request, status int, value any) {
 	WriteJSON(w, status, value)
 }
 
-// answer is value, a comment route's answer, as the message route answers it.
 func (route messageRoute) answer(value any, trees bool) any {
 	switch value := value.(type) {
 	case advisedResponse:
@@ -90,8 +71,6 @@ func (route messageRoute) answer(value any, trees bool) any {
 	return value
 }
 
-// messageRouteCodes are the codes a comment route's work refuses with that a message route names
-// as it always has.
 var messageRouteCodes = map[apicode.Code]apicode.Code{
 	apicode.InvalidComment:  apicode.InvalidMessage,
 	apicode.MentionInput:    apicode.MessageInput,
@@ -99,8 +78,6 @@ var messageRouteCodes = map[apicode.Code]apicode.Code{
 	apicode.CommentIDInput:  apicode.MessageIDInput,
 }
 
-// messageRouteCode is code as r's route answers it: a message route's own name for a comment
-// route's refusal (messageRouteCodes), and code itself on every other route.
 func messageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
 	if _, ok := messageRouteOf(r); ok {
 		if named, renamed := messageRouteCodes[code]; renamed {
@@ -110,8 +87,6 @@ func messageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
 	return code
 }
 
-// shapedMessageOf is comment, shaped for the dashboard, as a shaped message: the trees its read
-// resolved are the message's.
 func shapedMessageOf(comment shapedComment) shapedMessage {
 	return shapedMessage{
 		Message: messageOfComment(comment.Comment), BodyTree: comment.BodyTree, ReplyBlock: comment.ReplyBlock,
@@ -119,12 +94,6 @@ func shapedMessageOf(comment shapedComment) shapedMessage {
 	}
 }
 
-// messageOfComment is comment in a message's read shape, for a route whose answer keeps the shape
-// it gave when the post was a message: its target is messageTargetOfComment's; in_reply_to is the
-// post it answers, else the head of its thread; and its attempts are the comment's at
-// messageMentionOf, in a message attempt's shape (messageDeliveryOf). An attempt at another mention
-// has a number of that mention's own, which a message's reader would take for one of these. The
-// attempt of a broadcast's copy names the copy's session before it goes out, as it always has.
 func messageOfComment(comment model.Comment) model.Message {
 	inReplyTo := comment.Answers
 	if inReplyTo == nil {
@@ -150,9 +119,6 @@ func messageOfComment(comment model.Comment) model.Message {
 	}
 }
 
-// messageDeliveryOf is delivery, an attempt of a comment, in a message attempt's shape: the
-// comment's id names its post, and an attempt that names no session names "", as a message
-// attempt does.
 func messageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 	return model.MessageDelivery{
 		MessageID: delivery.CommentID, Attempt: delivery.Attempt, Delivery: delivery.Delivery, SessionID: deref(delivery.SessionID),
@@ -163,8 +129,6 @@ func messageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 	}
 }
 
-// messageTargetOfComment is the target a message of comment's would name: session:<id> for a post
-// of a direct conversation, and on an issue or a document its messageMentionOf.
 func messageTargetOfComment(comment model.Comment) *string {
 	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
 		target := "session:" + *comment.DirectSessionID
@@ -173,9 +137,6 @@ func messageTargetOfComment(comment model.Comment) *string {
 	return messageMentionOf(comment)
 }
 
-// messageMentionOf is the mention a message of comment's goes to: the party it was written to,
-// whichever mentions an edit adds, as an edit never gave a message a target; and for a session's
-// answer, which its comment writes to nobody, the party of the attempt it answers.
 func messageMentionOf(comment model.Comment) *string {
 	if written := comment.WrittenTo(); written != nil {
 		return written
@@ -183,7 +144,6 @@ func messageMentionOf(comment model.Comment) *string {
 	return comment.AnswerTarget
 }
 
-// messageMention is messageMentionOf of the post id names, nil where no post has that id.
 func (s *server) messageMention(ctx context.Context, id string) (*string, error) {
 	post, err := uuid.Parse(id)
 	if err != nil {
@@ -206,8 +166,6 @@ func (s *server) messageMention(ctx context.Context, id string) (*string, error)
 	return nil, nil
 }
 
-// commentEditedAt is the time comment's edit mark names, nil on a comment nobody edited. A
-// comment's read writes the mark as RFC 3339 text (timestampPtr), which parses back whole.
 func commentEditedAt(comment model.Comment) *time.Time {
 	if comment.EditedAt == nil {
 		return nil

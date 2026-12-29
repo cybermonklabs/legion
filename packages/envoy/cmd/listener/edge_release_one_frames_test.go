@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneFrameKinds is the six frames that deliver a direct post, by the name the frames fixture
-// gives each.
 var releaseOneFrameKinds = []string{
 	"direct post",
 	"reply in a direct conversation",
@@ -27,16 +25,11 @@ var releaseOneFrameKinds = []string{
 	"carried direct post",
 }
 
-// releaseOneFrame is one entry of testdata/release_one_direct_post_frames.json, which the capture
-// of TestReleaseOneWritesNoMessage writes: the kind of frame, and the targeted frame {event,
-// delivery} as Dispatch sent it.
 type releaseOneFrame struct {
 	Kind  string          `json:"kind"`
 	Frame json.RawMessage `json:"frame"`
 }
 
-// releaseOneEdgeSend is a frame of the fixture as the listener's send route stores it on a
-// session's own agent subject, and whether the edge passes it.
 type releaseOneEdgeSend struct {
 	kind   string
 	item   contracts.Envelope
@@ -124,9 +117,6 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 	}
 }
 
-// releaseOneSent is frame as the listener's send route stores Dispatch's send of it to session
-// (contracts.AgentSendEnvelope), on the session's own agent subject, its payload compact as
-// Dispatch marshals it.
 func releaseOneSent(t *testing.T, session, kind string, frame json.RawMessage) contracts.Envelope {
 	t.Helper()
 	var compact bytes.Buffer
@@ -137,7 +127,6 @@ func releaseOneSent(t *testing.T, session, kind string, frame json.RawMessage) c
 	return contracts.AgentSendEnvelope(session, "release-one-"+id.New(), contracts.Message{Source: "dispatch", Text: kind, Payload: &payload})
 }
 
-// releaseOneDeliveryTarget is the target frame's delivery line names.
 func releaseOneDeliveryTarget(t *testing.T, frame json.RawMessage) string {
 	t.Helper()
 	var read struct {
@@ -151,7 +140,6 @@ func releaseOneDeliveryTarget(t *testing.T, frame json.RawMessage) string {
 	return read.Delivery.Target
 }
 
-// releaseOneDirectSession is the direct_session_id frame's payload names, "" for none.
 func releaseOneDirectSession(t *testing.T, frame json.RawMessage) string {
 	t.Helper()
 	var read struct {

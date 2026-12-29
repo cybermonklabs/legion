@@ -81,8 +81,6 @@ export const ASK_QUESTION = "Should the canary roll back before the merge freeze
 export const ASK_OPTIONS = [{ label: "Roll back" }, { label: "Keep it" }];
 export const DEFINED_WORD = "canary";
 export const BASE_ANSWER_LIMIT_MS = 30_000;
-/** What a row that starts the base's Dispatch from an empty database, the head's beside it and a
- *  session on them is owed of its lane's time. */
 export const BASE_FIRST_ROW_BUDGET_MS = 25_000;
 export const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
 export const STOPPED: readonly Block[] = [{ type: "text", text: "Stopped." }];
@@ -128,45 +126,23 @@ export function running<T>(value: T | undefined, what: string): T {
   return value;
 }
 
-/** What a lane's stack starts before its rows run. */
 interface LaneSetup {
-  /** The Oh My Pi sessions it starts, by label. */
   readonly omp?: readonly string[];
-  /** The Claude Code sessions it starts, by label. */
   readonly claude?: readonly string[];
-  /** Whether its rows start Oh My Pi sessions of their own. */
   readonly ompRows?: boolean;
-  /** Whether its rows start Claude Code sessions of their own. */
   readonly claudeRows?: boolean;
-  /** Whether its rows start the base's Dispatch first and the head's beside it, so the lane
-   *  starts no Dispatch of its own. */
   readonly baseFirst?: boolean;
-  /** Whether it keeps every frame stored on a session's subject. */
   readonly frames?: boolean;
-  /** Whether Dispatch reaches the listener through a recording proxy that holds the sends a row
-   *  names in `heldSends`. */
   readonly listenerProxy?: boolean;
-  /** Whether its sessions reach NATS through a proxy that keeps from them the relay frames holding
-   *  a text a row names in `heldFrames`. */
   readonly frameHold?: boolean;
-  /** Whether Dispatch asks the stand-in model for Rewrite and Define. */
   readonly rewriteDefine?: boolean;
-  /** Whether it makes the project and its issue. */
   readonly issue?: boolean;
-  /** The session that claims the issue, by label. */
   readonly claimant?: string;
-  /** The session that holds the issue's reviewer role, by label. */
   readonly reviewer?: string;
-  /** Whether its rows start a base process beside the lane's Dispatch: every server process of a
-   *  database must sign cookies with the keys the others hold, so the lane's share one. */
   readonly baseProcess?: boolean;
-  /** Whether its sessions run published plugins from before a plugin took a direct post of release 1
-   *  as its session's own turn, as a session does that has not started again since. Their card of a
-   *  direct post names no way to answer, so the stand-in model answers none there. */
   readonly olderPlugins?: boolean;
 }
 
-/** Each lane, by the name its file carries: `<lane>.live.test.ts`. */
 const LANES = {
   mentions: { omp: ["A", "B"], frames: true, issue: true, claimant: "B" },
   "mentions-reviewer": { omp: ["B", "C"], frames: true, issue: true, reviewer: "C" },
@@ -201,58 +177,35 @@ type PersonRequest = <T>(method: string, route: string, body?: unknown) => Promi
 const AnswerItem = z.object({ id: z.string(), kind: z.string(), targeted: z.boolean().optional() });
 type AnswerItem = z.infer<typeof AnswerItem>;
 
-/** The rollout's stack that `startRollout` started. */
 interface Rollout {
-  /** The base's stack: its first process is the base's, and every process shares its database. */
   readonly base: DispatchStack;
   readonly release1Process: DispatchProcess;
-  /** The person's requests at release 1's process. */
   readonly release1: PersonRequest;
-  /** The person's requests at the base's first process. */
   readonly atBase: PersonRequest;
-  /** The issue the rollout's posts are on. */
   readonly issue: string;
-  /** S5's recording proxy. */
   readonly proxy: RecordingProxy;
   readonly s5: OmpSession;
 }
 
-/** The longest attempt a lane may take outside `bazel/sh/deadline.sh`, from this process's start. */
 const LANE_ATTEMPT_MS = 45_000;
-/** What a lane's attempt takes after its last row: the stack's stop and the runner's own end. */
 const LANE_STOP_MS = 3_000;
-/** The time a row is owed when it names no budget of its own. */
 const ROW_BUDGET_MS = 4_000;
-/** How long before Bun's own timeout of the setup or of a row (the runner's `--timeout`) their
- *  waits end, so each fails at what it waited for. */
 const BUN_TIMEOUT_MARGIN_MS = 2_000;
-/** How much of a session's requests a failed wait for that session shows. */
 const TRAIL_REQUESTS = 4;
 const TRAIL_CHARACTERS = 600;
 
-/**
- * When the target's deadline ends, on `performance.now()`'s clock: the end of the budget
- * `bazel/sh/deadline.sh` gives the target, its services' start included (`LEGION_DEADLINE_END`,
- * epoch seconds, 5 s before its TERM); outside it, LANE_ATTEMPT_MS after this process began. Its
- * `TEST_TIMEOUT` would not give the start: rules_itest's service runner lowers it by the time the
- * services took to start.
- */
 function deadlineEnd(): number {
   const end = Number(process.env.LEGION_DEADLINE_END);
   return end > 0 ? end * 1_000 - performance.timeOrigin : LANE_ATTEMPT_MS;
 }
 
-/** When the lane's rows must have ended, so that its stop fits before the deadline's end too. */
 const laneEnd = (): number => deadlineEnd() - LANE_STOP_MS;
 
-/** The guard (`restartRowGuard`) under which a wait gives up `ms` from now: `deadlineFor` keeps
- *  a margin of the larger of 1 s and a twentieth of the guard. */
 function guardFor(ms: number): number {
   const span = Math.max(0, ms);
   return Math.ceil(span <= 19_000 ? span + 1_000 : (span * 20) / 19);
 }
 
-/** The pattern `bun test -t` (`--test-name-pattern`) runs rows by. */
 function rowPattern(args: readonly string[]): RegExp | undefined {
   const at = args.findIndex((arg) => arg === "-t" || arg === "--test-name-pattern");
   const named =
@@ -264,15 +217,11 @@ function rowPattern(args: readonly string[]): RegExp | undefined {
   return named === undefined ? undefined : new RegExp(named);
 }
 
-/** The longest span the setup's or a row's waits may take: Bun's own timeout of each, the
- *  runner's `--timeout` (none at 0), less BUN_TIMEOUT_MARGIN_MS. */
 function longestSpan(args: readonly string[]): number {
   const { guardMs } = runnerFrom(args, undefined);
   return guardMs === 0 ? Number.POSITIVE_INFINITY : guardMs - BUN_TIMEOUT_MARGIN_MS;
 }
 
-/** Runs `starts` side by side and throws the first failure once every one has ended, so the
- *  stack's stop finds each process the others started. */
 async function together(starts: readonly (() => Promise<void>)[]): Promise<void> {
   const ended = await Promise.allSettled(starts.map((start) => start()));
   const failed = ended.find((each): each is PromiseRejectedResult => each.status === "rejected");
@@ -303,7 +252,6 @@ export function createStackHarness(lane: Lane) {
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
-  /** The texts of `heldSends` whose send waits at the listener's proxy. */
   const waitingSends = new Set<string>();
   const heldFrames = new Set<string>();
   const omp = new Map<string, OmpSession>();
@@ -316,17 +264,10 @@ export function createStackHarness(lane: Lane) {
     : process.argv;
   const pattern = rowPattern(args);
   const longest = longestSpan(args);
-  /** The rows this run runs: those `bun test -t` names, or every row where it names none. */
   function selectedRows(): typeof rows {
     const selected = rows.filter((each) => pattern?.test(each.title) ?? true);
     return selected.length > 0 ? selected : rows;
   }
-  // Each row is owed its budget: the setup must end by the lane's end less the budgets of the rows
-  // it runs, or it fails as the setup (`start`). A row's waits end at its share of what the lane
-  // has left, its budget against the budgets of the rows still to run. So a row that ends inside
-  // its share leaves each later row at least its budget, and what the setup leaves beyond the
-  // budgets goes to the rows in proportion. Bun runs a file's rows one at a time in the order they
-  // were registered.
   beforeEach(() => {
     const ahead = selectedRows().slice(rowsBegun);
     rowsBegun += 1;
@@ -336,13 +277,10 @@ export function createStackHarness(lane: Lane) {
     shareEnd = now + Math.min(longest, ((laneEnd() - now) * budget) / Math.max(budget, owed));
     restartRowGuard(guardFor(shareEnd - now));
   });
-  /** Registers a row of the lane, owed `budget` ms of the lane's time however long its setup took. */
   function row(title: string, body: () => Promise<void>, budget = ROW_BUDGET_MS): void {
     rows.push({ title, budget });
     test(title, body);
   }
-  /** Makes the row's waits end within `ms`, or at its share's end where that comes first, and
-   *  answers the span it set. */
   function limitRow(ms: number): number {
     const span = Math.max(0, Math.min(ms, shareEnd - performance.now()));
     restartRowGuard(guardFor(span));
@@ -391,10 +329,6 @@ export function createStackHarness(lane: Lane) {
       select id::text from comments where direct_session_id = ${sid} order by created_at, id`
       )
     ).map(({ id }) => id);
-  /** `error`, with the newest message of each of the last requests session `label` sent the
-   *  stand-in since request `mark`, which hold a shell step's output where one ran, and the
-   *  requests the host's broker stand-in took: a wait for what a session should have done then
-   *  names what it did. */
   function withTrail(error: unknown, label: string | undefined, mark = 0): Error {
     const lines = [error instanceof Error ? error.message : String(error)];
     if (label !== undefined) {
@@ -411,13 +345,6 @@ export function createStackHarness(lane: Lane) {
       lines.push(`requests at the host's secrets broker: ${traded.join(", ")}`);
     return new Error(lines.join("\n"), { cause: error });
   }
-  /**
-   * Asserts that session `label` took attempt `attempt` of `post` as its own turn: Dispatch
-   * recorded the take (the post's `comment_acceptances` row, which holds a post to one take, and a
-   * `comment.accepted` event of that attempt), in `at`'s database (the lane's stack, or a stack the
-   * row started), and a request of the session brings the body the take returned as the person's
-   * own message, not a card of the post.
-   */
   async function expectTaken(
     post: string,
     label: string,
@@ -447,11 +374,6 @@ export function createStackHarness(lane: Lane) {
         .join("\n")}`
     ).toBe(true);
   }
-  /**
-   * Asserts that a Stop withdrew attempt `attempt` of `post`: Dispatch set the attempt's
-   * `withdrawn_at` and recorded one `comment.withdrawn` event of it, in `at`'s database (the lane's
-   * stack, or a stack the row started).
-   */
   async function expectWithdrawn(
     post: string,
     at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack"),
@@ -473,11 +395,6 @@ export function createStackHarness(lane: Lane) {
       `the withdrawal of attempt ${attempt} of ${post}: its withdrawn_at and its comment.withdrawn event`
     ).toEqual({ withdrawn: true, events: 1 });
   }
-  /**
-   * Asserts that no Stop withdrew `post` from session `sid`: the post has an attempt to the session,
-   * none of its attempts there holds a `withdrawn_at`, and no `comment.withdrawn` event names it, in
-   * `at`'s database.
-   */
   async function expectNotWithdrawn(
     post: string,
     sid: string,
@@ -500,8 +417,6 @@ export function createStackHarness(lane: Lane) {
       `${what}: its attempts that hold a withdrawn_at, and its comment.withdrawn events`
     ).toEqual({ withdrawn: 0, events: 0 });
   }
-  /** Asserts that no request of session `label` since request `mark` brings `body` outside its
-   *  lists of people's answers: the session never injected it. */
   function expectNotInjected(label: string, mark: number, body: string, what: string): void {
     const turns = turnsOf(label, mark);
     expect(
@@ -582,8 +497,6 @@ export function createStackHarness(lane: Lane) {
       delivery: "steer",
       ...input,
     });
-  /** The person's own session cookie at the Dispatch server at `url`, from its dev sign-in, as
-   *  `live.asPerson` signs in. */
   async function cookieAt(url: string): Promise<string> {
     const answer = await fetch(`${url}/auth/_dev/signin?login=${encodeURIComponent(PERSON)}`, {
       redirect: "manual",
@@ -604,8 +517,6 @@ export function createStackHarness(lane: Lane) {
     signedIn ??= cookieAt(running(stack, "the Dispatch stack").url);
     return signedIn;
   };
-  /** A write of the person's own, signed in, sent through the recording proxy, so a row records it
-   *  beside the requests of the sessions and of the `dispatch` command. */
   async function asPersonThroughProxy<T>(method: string, route: string, body: unknown): Promise<T> {
     const answer = await fetch(`${running(proxy, "the recording proxy").url}${route}`, {
       method,
@@ -767,12 +678,8 @@ export function createStackHarness(lane: Lane) {
       if (!answer.ok) throw new Error(`${method} ${url}${route}: ${answer.status} ${text}`);
       return (text === "" ? undefined : JSON.parse(text)) as T;
     };
-  /** The person's requests at the Dispatch server at `url` of a stack that trusts its identity
-   *  header. */
   const personAt = (url: string): PersonRequest =>
     requestAt(url, async () => ({ "X-Dispatch-User": PERSON }));
-  /** The person's requests at the Dispatch server at `url` of a cookie stack, signed in there: a
-   *  process under the dev sign-in signs its cookies with a key of its own. */
   const signedInAt = (url: string): PersonRequest => {
     let cookie: Promise<string> | undefined;
     return requestAt(url, async () => {
@@ -834,18 +741,11 @@ export function createStackHarness(lane: Lane) {
     }
     return base;
   }
-  /** Waits until the Dispatch process whose log is `log` has taken the outbox's publisher hold. */
   const holdsPublisher = (log: string, who: string): Promise<true> =>
     until(`${who} to take the outbox's publisher hold`, () =>
       readFileSync(log, "utf8").includes("dispatch outbox: took the publisher hold")
     );
 
-  /**
-   * Starts the rollout beside a base process: the base's Dispatch first, which takes the outbox's
-   * publisher hold, release 1's process on its database, a project with an issue, and Oh My Pi
-   * session S5, which reaches release 1 through its own recording proxy (a pi-envoy of this head
-   * reads no answers list). Each stop goes on `local`.
-   */
   async function startRollout(local: Cleanup): Promise<Rollout> {
     const listener = running(envoy, "the Envoy stack");
     const head = await phase("S5 declared Dispatch binary", dispatchServer);
@@ -905,8 +805,6 @@ export function createStackHarness(lane: Lane) {
     }
   }
 
-  /** Starts the lane's stack, which must end by the lane's end less the budgets of the rows the
-   *  run runs, and within Bun's timeout of the hook. */
   async function start(): Promise<void> {
     const began = performance.now();
     const owed = selectedRows().reduce((sum, each) => sum + each.budget, 0);
@@ -987,12 +885,8 @@ export function createStackHarness(lane: Lane) {
         );
       });
     }
-    // The test's own environment names a broker, as a pod's does, so a process the stack started
-    // from it rather than from its own settings would trade there.
     hostBroker = startHostBroker(scratch);
     Object.assign(process.env, hostBroker.env);
-    // The plugin copies read and write files while the servers start, which wait on their
-    // processes most of that time.
     await together([...copies, startServers]);
     if (setup.baseFirst) return;
 
@@ -1011,8 +905,6 @@ export function createStackHarness(lane: Lane) {
         role = `legion-${PROJECT.toLowerCase()}-${issue.toLowerCase()}-reviewer`;
       });
     }
-    // One at a time: omp gives up when loading its extensions takes 10 s, and sessions that start
-    // side by side on a lane's four CPUs take longer than that.
     for (const label of ompLabels) {
       omp.set(
         label,
@@ -1054,8 +946,6 @@ export function createStackHarness(lane: Lane) {
     ]);
   }
 
-  /** Starts what the stack runs before its sessions: the listener, the stand-in model and, but in a
-   *  lane whose rows start the base first, the lane's Dispatch and the proxies in front of them. */
   async function startServers(): Promise<void> {
     identity = await phase("listener identity", () => startListenerIdentity(scratch));
     envoy = await phase("Envoy stack", () =>

@@ -57,8 +57,6 @@ func definitionVisible(alias, viewer string) string {
 		else ` + definitionDocumentLive(alias+".artifact_id") + ` end)`
 }
 
-// definitionSourceVisible passes a definition whose project and whose ask or document viewer sees,
-// also once that ask or document is deleted: the session that Define asked still answers it then.
 func definitionSourceVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (

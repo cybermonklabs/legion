@@ -30,9 +30,7 @@ const (
 var readinessCases = []struct {
 	name, change, missing string
 	configure             func(*readiness.Build)
-	// copy runs the copy of the moved posts to its last batch, as its release pass does before
-	// the drain and the mark that record the copy done.
-	copy bool
+	copy                  bool
 }{
 	{name: "every prerequisite met"},
 	{name: "moved posts copy record absent", change: `drop table moved_posts_copy`, missing: "pass moved-posts-copy"},

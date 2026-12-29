@@ -17,19 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The session that wrote a post in S's conversation and is neither S nor its successor.
 const conversationWriter = "s-delta"
 
-// gatedRoute is one route on which a session answers or takes a delivery of the post its path names.
 type gatedRoute struct {
 	apiRoute
-	answers bool
-	// forbidden is the code of its 403 to a session the delivery is not for, and notFound of its 404.
+	answers             bool
 	forbidden, notFound string
 }
 
-// unknown is what the route answers for an id nobody holds to a token bound to one project: the
-// project check's refusal where the route writes in a project, and its 404 elsewhere.
 func (route gatedRoute) unknown() directAnswer {
 	if route.Scope == scopeProject {
 		return directAnswer{http.StatusForbidden, "PROJECT_SCOPE"}
@@ -45,8 +40,6 @@ func (route gatedRoute) path(post string, attempt int) string {
 	return strings.NewReplacer("{id}", post, "{attempt}", strconv.Itoa(attempt)).Replace(route.Pattern)
 }
 
-// body is a request of attempt that names no actor: an answer whose kind member, body or error, is
-// text, or a take.
 func (route gatedRoute) body(kind, text string, attempt int) map[string]any {
 	if !route.answers {
 		return map[string]any{"state": "accepted"}
@@ -54,8 +47,6 @@ func (route gatedRoute) body(kind, text string, attempt int) map[string]any {
 	return map[string]any{"attempt": attempt, kind: text}
 }
 
-// gatedRoutes is every route of the table the gate holds, which is every route directPostRoutes
-// gives the rule of an answer or of a take.
 func (rig *directPostRig) gatedRoutes(t *testing.T) []gatedRoute {
 	t.Helper()
 	var gated []gatedRoute
@@ -86,7 +77,6 @@ func (rig *directPostRig) gatedRoutes(t *testing.T) []gatedRoute {
 	return gated
 }
 
-// writtenIn puts a post of conversationWriter in the conversation that post heads.
 func (rig *directPostRig) writtenIn(t *testing.T, post string) {
 	t.Helper()
 	seedExec(t, rig.database, "write a post of W in S's conversation", `
@@ -114,8 +104,6 @@ func (rig *directPostRig) keyRows(t *testing.T) int {
 	return rows
 }
 
-// requireStopped fails t unless request is refused status with code, holding none of secrets,
-// changing nothing of post and claiming no request key.
 func (rig *directPostRig) requireStopped(
 	t *testing.T, what, post string, request func() *httptest.ResponseRecorder, status int, code string, secrets ...string,
 ) {
@@ -504,7 +492,6 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	}
 }
 
-// issueOf is the issue that the comment post is on.
 func (rig *directPostRig) issueOf(t *testing.T, post string) string {
 	t.Helper()
 	var issue string

@@ -13,56 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// commentPassBatches bounds the batches one run of the object pass's comment pass writes across
-// its arms (writeCommentPass), beside the batches the three kinds share: at the backfill's batch
-// size of 200, the nodes of up to 800 comments a run. The copy carries every message to a comment
-// with no node, and a first deploy's whole backlog would otherwise hold the block-index lease in
-// one tick, so a pass that stops with comments left answers More, and the next tick reads on.
 const commentPassBatches = 4
 
-// writeCommentPass is the object pass's comment pass (WriteOwedObjectNodes): the bridge makes the
-// comment of every message with no node and no facts, in the copy and in a base build's write
-// alike, since a trigger writes no node, so the pass reads rows, not events, and states them
-// through the comment backfill's own statements. It runs two arms, neither of which holds back the
-// other: a failure is answered joined with the rest, and the next run reads again what the failed
-// one left.
-//
-//   - The comments naming no node (writeCommentRows): each one's node, facts and author, caused by
-//     the event that stored it.
-//   - The direct posts whose node holds no parties (fillDirectPostParties): a build before this one
-//     states the node of a comment naming none with no parties, and names it on the row, so no
-//     other arm reads it again.
-//
-// The first spends budget, each batch that writes one of its batches, nil being no bound, and
-// answers more where it stopped with rows left; the second reads one batch a run from a cursor of
-// its own. It answers how many comments it wrote the node or the parties of.
 func writeCommentPass(ctx context.Context, database *store.Store, budget *int) (rows int64, more bool, err error) {
 	written, more, commentsErr := writeCommentRows(ctx, database, budget)
 	filled, fillErr := fillDirectPostParties(ctx, database)
 	return written.Rows + filled, more, errors.Join(commentsErr, fillErr)
 }
 
-// fillDirectPostParties reads one batch of the direct posts, in the order of
-// comments_direct_session_created (migration 20261227170001), from where the last run stopped
-// (comment_parties_cursor, migration 20261227170059), and gives the node of each that names its
-// node and whose node holds no project and no parties the parties of its conversation
-// (graphstore.FillScopes over refs.CommentScopeRow's scope), stated as the node's own write would
-// have stated them. A build before this one states the node of a comment naming none with no
-// parties (refs.CommentsNamingNoNode at that build) and names it on the row, so no walk of the
-// comments naming no node reads it again, and no index finds such a node by what it lacks: the
-// walk reads every direct post in turn, and starts again from the first once it has read the last.
-// It answers how many nodes it filled.
-//
-// The reads take no lock and open no transaction: FillScopes reads each node's scope again under
-// its row lock, and fills only one that holds none. A batch that fills opens the one transaction
-// that fills and moves the cursor; one that fills nothing moves the cursor in a statement of its
-// own, and neither writes the cursor where it would not move, so a walk that reads every post in
-// one batch from the start writes nothing once each node holds its parties. Two runs at once may
-// each move the cursor, and the later write wins: a batch read twice fills nothing the second time,
-// and one passed over is read on the next round.
 func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, error) {
 	var session, id string
-	// The cursor's first value is -infinity, which sorts before every post and no time.Time holds.
 	var at pgtype.Timestamptz
 	if err := database.Pool.QueryRow(ctx, `
 		select direct_session_id, created_at, id::text from comment_parties_cursor where singleton

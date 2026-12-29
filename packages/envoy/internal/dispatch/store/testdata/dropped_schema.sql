@@ -18,7 +18,6 @@ drop trigger name_question_comment_of_message on ask_rewrites;
 drop trigger write_message_attempt_of_comment on comment_deliveries;
 drop trigger delete_message_of_comment on comments;
 
--- graph_edges, its arms over messages, message_blocks and message_block_refs left out.
 do $$
 declare
   v_arms text[];
@@ -346,7 +345,6 @@ begin
 end;
 $function$;
 
--- The message tables, their side tables, and the columns that name a message.
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
   user_agent_thread_dismissed, message_deliveries, messages cascade;
 alter table post_body_history drop column message_id;
@@ -355,7 +353,6 @@ alter table ask_rewrites drop column question_message;
 alter table outbox_role_undelivered_notes drop column message_id;
 alter table item_person_mentions drop column message_id;
 
--- The bridge's functions, and every function that served only the message side.
 drop function write_comment_of_message(), write_comment_history_of_message(), write_comment_person_of_message(),
   write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
   write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),

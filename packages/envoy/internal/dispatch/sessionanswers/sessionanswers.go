@@ -64,8 +64,6 @@ func destinationTest(since, topic string) string {
 		  and e.published_destinations @> array[` + topic + `::text]`
 }
 
-// destinationPredicate holds that arm to the events of the queries' S1 (destinationTest). queries
-// and cutQueries name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
@@ -102,7 +100,6 @@ func formsDestination(columns, since, forms, extra string) string {
 		where f.created_at >= ` + since + extra
 }
 
-// formsProbeKinds names each event's item by the key itemKeyOf gives it.
 const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
 		else 'comment' end, f.id`
 
@@ -302,10 +299,6 @@ const deliveredSince = `$2 - interval '1 hour'`
 const presentAnswerEvents = `events e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
 
-// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4
-// (cutQueries): the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested
-// outside it. queries keep presentAnswerEvents, since only a read at a cut may take
-// events_ask_state (migration 20261120004316).
 var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$4::timestamptz`) + `
 		where e.type = 'ask.answered'`
 
@@ -367,9 +360,6 @@ type sourceFilter struct {
 	mentions, failedReceipts, attempts string
 }
 
-// The accept route already checks the thread root. For an unaccepted reply, read the first post
-// of its thread (reply_to) before treating it as a direct Send; a broadcast thread is not a direct
-// Send.
 const directCommandThread = `exists (
 		select from comments h
 		where h.id = c.reply_to and h.direct_session_id = $1 and h.broadcast_id is null
@@ -411,17 +401,10 @@ func readablePost(viewer string, atCut bool) string {
 	return access.ConversationFilePostClause(project, session, viewer)
 }
 
-// readableComment is readablePost for a comment, which a post of a direct conversation passes as
-// well, as a direct message did: no project owns it, and the session took it from an attempt to it.
 func readableComment(viewer string, atCut bool) string {
 	return `(c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)`
 }
 
-// deliveredAsMessage is the SQL expression that holds where a message frame brought the comment c to
-// the session $1: the receipt of the send of the session's latest attempt of it is a
-// message.delivery, which only a build before release 1 appends, or says that the send repeated
-// that build's (model.CommentDeliveryEventPayload.DeliveredAsMessage). The receipt's id is a value of
-// its own rather than a join, so the planner reads events by that one id.
 var deliveredAsMessage = `coalesce((
 		select sent.type = 'message.delivery' or coalesce((sent.payload->>'delivered_as_message')::boolean, false)
 		from events sent
@@ -438,9 +421,6 @@ var deliveredAsMessage = `coalesce((
 		)
 	), false)`
 
-// postKind is the SQL expression of the kind reader is told of the comment c, a post of the
-// session's list: a comment, but a message to a reader that does not declare targetedComments
-// where a message frame brought it.
 func postKind(reader readerFlags) string {
 	if reader.targetedComments {
 		return `'` + model.SessionAnswerKindComment + `'`
@@ -687,8 +667,6 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 
 type itemKey struct{ kind, id string }
 
-// itemKeyOf is item's key in the list. A post is one comment, whichever kind its reader is told it
-// is (postKind).
 func itemKeyOf(item model.SessionAnswer) itemKey {
 	kind := item.Kind
 	if kind == model.SessionAnswerKindMessage {
@@ -829,8 +807,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		// the comment is in such a thread. Any other session reads the reason that delivered it.
 		case owns:
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
-		// A post of a direct conversation reaches the session through its own mention of it, so it
-		// reads as the direct message it is rather than as a mention.
 		case repliesToSession:
 			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
 		case direct:

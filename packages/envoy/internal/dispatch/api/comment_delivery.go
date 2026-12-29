@@ -407,9 +407,6 @@ func commentDeliveryReceipt(
 	)
 }
 
-// mentionSupersededText is the reason of an attempt of comment that a later attempt delivered in the
-// place of. The first send of an attempt can arrive and lose its answer, so only one that nobody
-// tried (attemptUntriedSQL) reads "not sent".
 func mentionSupersededText(comment model.Comment, untried bool) string {
 	what := "mention"
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
@@ -421,9 +418,6 @@ func mentionSupersededText(comment model.Comment, untried bool) string {
 	return "superseded by a later attempt of this " + what + "; it may already have been delivered"
 }
 
-// attemptUntriedSQL is true of the comment_deliveries row named row while each intent that names it
-// shows no try. A build before the intents left no record of its tries, so it is false of an attempt
-// that no intent names.
 func attemptUntriedSQL(row string) string {
 	return `coalesce((select bool_and(tried.first_tried_at is null and tried.attempt_count = 0)
 		from delivery_intents tried where ` + model.IntentAttemptSQL("tried", row) + `), false)`
@@ -573,9 +567,6 @@ func directPostPayloadOf(comment model.Comment) directPostPayload {
 	return payload
 }
 
-// directPostFramePayload is a direct post as its session's frame carries it. A plugin that reads no
-// direct posts shows the payload as a card, and reply_with is all that tells its agent how to
-// answer. The edge listener passes the frame only where its directPostKeys hold the member.
 type directPostFramePayload struct {
 	directPostPayload
 	ReplyWith directPostReplyWith `json:"reply_with"`
@@ -600,21 +591,6 @@ func directPostFrame(created model.Event, stored model.Comment, deliveries []mod
 	return created, nil
 }
 
-// loadCommentCreatedEvent reads comment's comment.created event within the comment's owner, so
-// the read walks that owner's events by its (issue_key, seq) or (artifact_id, seq) index instead
-// of matching the payload id across the whole log. A comment has one comment.created event, and
-// every caller asks about a recent comment, so the walk starts from the owner's newest event. A
-// comment of no issue and no document, which no owner's events hold, is read by its id
-// (loadDirectPostCreatedEvent).
-//
-// The event names its owner's project as every reader of the log reads it (eventSelect, and the
-// outbox's readBatchSQL): the issue's or the document's, the value the append read from the same
-// row (events.Broker's lockEventOwner), which no route changes afterwards (project_scope.go). The
-// event row cannot hold it, since its project_key names a project's own event alone
-// (events_one_owner, migration 0027). Each caller builds a mention's frame from this event (a
-// retry, the delivery sweep, a keyed repeat), as the comment's create builds its first one from the
-// event it appended, and a frame of a document's comment has no issue: its event's project is all a
-// reader of the frame has to tell whose document it is.
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		return s.loadDirectPostCreatedEvent(ctx, q, comment.ID)
@@ -665,9 +641,6 @@ func (s *server) loadDirectPostCreatedEvent(ctx context.Context, q queryer, id s
 	return event, nil
 }
 
-// commentFrameEvent is the comment.created that a frame of comment carries. The log holds none for
-// an answer, whose event is a comment.answered, nor for a carried post, whose event is a message's,
-// so theirs is built from the comment as the create route builds one.
 func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
 	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -845,9 +818,6 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	answerPost(w, r, http.StatusCreated, attempt)
 }
 
-// retryTargetOf is the mention of comment that a Retry naming target opens an attempt of. A message
-// route takes no target: its Retry is one at messageMentionOf, and a post with none has nothing to
-// retry there.
 func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
 	if onMessageRoute(r.Context()) {
 		if target = messageMentionOf(comment); target == nil {
@@ -984,9 +954,6 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentDelivery(w, r, input, followUp, followUpErr)
 }
 
-// answeredTargetOf is the mention, of a comment's mentions, whose attempt a reply naming target
-// answers. A message route has named the post's messageMention: a post with none has no attempt
-// there, and neither has an agent's answer that nobody sent again, whose target is no mention yet.
 func answeredTargetOf(r *http.Request, mentions []model.Mention, target *string) (string, error) {
 	switch {
 	case target == nil && onMessageRoute(r.Context()):

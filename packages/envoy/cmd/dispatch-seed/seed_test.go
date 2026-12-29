@@ -521,9 +521,6 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 }
 
-// rollBackToTheBase runs, newest first, the down file of every migration above the base's newest
-// (storetest.MovedPostsBaseMigration), each statement on its own as an operator's psql runs it, so
-// a concurrent index's drop runs outside a transaction.
 func rollBackToTheBase(t *testing.T, database *store.Store) {
 	t.Helper()
 	const directory = "../../internal/dispatch/store/migrations"

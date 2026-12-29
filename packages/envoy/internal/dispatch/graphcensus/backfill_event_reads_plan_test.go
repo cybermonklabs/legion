@@ -43,9 +43,6 @@ const (
 // eventPlanEditedRole begins the name of each role an edit of the seed mentions.
 const eventPlanEditedRole = "bev-edited-"
 
-// eventPlanRead is one of the backfill's reads of events, each index it must probe for the events
-// it reads, and how many times the plan must run each probe for the seed: once for each row of the
-// first batch it reads an event for.
 type eventPlanRead struct {
 	name      string
 	probes    map[string]float64
@@ -130,8 +127,6 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 		probes:    map[string]float64{"events_artifact_version_number": eventPlanIssues * eventPlanVersions},
 		statement: explaintest.Statement{SQL: BlockRowsStatement, Args: []any{"", backfillBatch, graphstore.NoEvent}},
 	}, {
-		// The comment.created probe runs for every comment of the batch, and the message.created
-		// probe for each moved post among them, which has no comment.created.
 		name: "the comment batch's read of each comment's comment.created event and each moved post's message.created event",
 		probes: map[string]float64{
 			"events_comment_created_id": eventPlanComments + eventPlanMovedPosts,
@@ -300,8 +295,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
 		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
 	}
-	// The moved posts, as the copy writes the comment of a message: under dispatch.mirroring,
-	// marked moved and naming no node, each beside the message.created its message's writer appended.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
 			return err

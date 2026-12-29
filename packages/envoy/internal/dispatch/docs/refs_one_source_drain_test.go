@@ -120,9 +120,6 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
-// requireFormsQueuesEmpty fails unless each queue the forms duty drains holds no row but a message's,
-// which the duty leaves to the release before. The queues are named here rather than read from
-// newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	for _, queue := range []string{
@@ -148,10 +145,6 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-// writeMessageByTheRuleBefore writes and indexes a message as the release before does while the
-// bridge does not stand yet, then makes its comment as the copy does, with the message's edges and
-// what it still owes, and answers its id. A comment the bridge made at the insert would owe the forms
-// queue a row of its own, which no comment of the copy owes once the message is indexed.
 func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
 	ctx := context.Background()

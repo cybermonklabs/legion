@@ -262,8 +262,6 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 	return nil
 }
 
-// readerConversation is the reader's k-th direct conversation: its session, when the reader posted
-// its root, and the ids of the root and of the session's reply a minute later.
 func readerConversation(k int) (session string, at time.Time, root, reply string) {
 	session = inboxReaderReadSession
 	if k < inboxReaderUnreadConversations {
@@ -272,10 +270,6 @@ func readerConversation(k int) (session string, at time.Time, root, reply string
 	return session, timeAt(k, inboxReaderConversations), uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
 }
 
-// readerConversationNodes is what the store holds of the reader's direct posts, as the server's
-// direct post states it (queueDirectPost): each post's node between the reader, who wrote the
-// conversation's root, and its session (graphstore.CommentScope), its authored_by tuple, and each
-// author's node once, restating what the store may already hold of it.
 func readerConversationNodes(reader model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
 	nodes := make([]graphstore.Node, 0, inboxReaderDirectPosts+3)
 	tuples := make([]graphstore.Tuple, 0, inboxReaderDirectPosts)

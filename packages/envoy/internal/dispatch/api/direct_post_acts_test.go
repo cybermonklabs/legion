@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// take is session's take, under the shared agent token, of attempt of post at version, with
-// extra members beside the state and the actor.
 func (rig *directPostRig) take(t *testing.T, version, post string, attempt int, session string, extra map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"state": "accepted", "actor": sessionActorOf(session)}
@@ -30,14 +28,12 @@ func (rig *directPostRig) take(t *testing.T, version, post string, attempt int, 
 	return bearerRequest(t, rig.handler, http.MethodPut, fmt.Sprintf("/api/%s/comments/%s/deliveries/%d/state", version, post, attempt), body)
 }
 
-// retry is login's Retry of post's mention of S in mode, which a person makes from the card.
 func (rig *directPostRig) retry(t *testing.T, post, mode, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
 		map[string]any{"target": "session:" + directSession, "delivery": mode}, login)
 }
 
-// requireRetried fails t unless response is a Retry's 201, and waits for its attempt to settle.
 func (rig *directPostRig) requireRetried(t *testing.T, what, post string, response *httptest.ResponseRecorder) model.CommentDelivery {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -47,8 +43,6 @@ func (rig *directPostRig) requireRetried(t *testing.T, what, post string, respon
 	return decodeBody[model.CommentDelivery](t, response)
 }
 
-// directAnswer is session's answer at direct-replies of attempt of post, under the shared agent
-// token, with input's members.
 func (rig *directPostRig) directAnswer(t *testing.T, version, post, session string, input map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"actor": sessionActorOf(session)}
@@ -56,9 +50,6 @@ func (rig *directPostRig) directAnswer(t *testing.T, version, post, session stri
 	return bearerRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/comments/"+post+"/direct-replies", body)
 }
 
-// carriedMessage writes, as a base process writes it, a message of body from author to target
-// with no issue, and its attempt 1 in mode steer to session, settled state and requested by alice
-// now, and answers its id: the bridge carries both into a comment and its attempt.
 func (rig *directPostRig) carriedMessage(t *testing.T, author model.Actor, target, session, state, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -79,8 +70,6 @@ func (rig *directPostRig) carriedMessage(t *testing.T, author model.Actor, targe
 	return id
 }
 
-// acceptedOf is what a take of post could leave, as one line: its attempts' acceptances and its
-// comment.accepted events.
 func acceptedOf(t *testing.T, database *store.Store, post string) string {
 	t.Helper()
 	var state string
@@ -94,8 +83,6 @@ func acceptedOf(t *testing.T, database *store.Store, post string) string {
 	return state
 }
 
-// commentEventPayloads is every event of eventType whose payload names post as comment_id, oldest
-// first, with its owner columns.
 type commentEventRow struct {
 	payload    map[string]any
 	issue      *string
@@ -289,7 +276,6 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 	})
 }
 
-// uuidSuffix is a token name no other row of a test mints.
 func uuidSuffix() string {
 	return strings.ReplaceAll(directText(""), " ", "")
 }
@@ -772,15 +758,12 @@ func TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt(t *testin
 	}
 }
 
-// awaitCopiesOf waits until the outbox has published every event of eventType whose payload names
-// id, and answers its copies by topic.
 func awaitCopiesOf(t *testing.T, rig *directPostRig, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()
 	awaitPublished(t, rig.database, id)
 	return rig.published.copiesOf(t, eventType, id)
 }
 
-// awaitPublished waits until no event whose payload names id is left unpublished.
 func awaitPublished(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	testwait.Until(t, "the outbox to publish the events of "+id, func() (int, bool) {

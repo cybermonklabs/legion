@@ -195,19 +195,6 @@ const postHistoryMigration = "20261110224508"
 // post's history rows with its edit and delete events from this time on.
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
 
-// historyEventsCount is the number of the edit and delete events (rewrites, a SQL list) that
-// events, the read of a post's state events (postEvents, or commentStates for a comment), gives
-// that began at or after post_body_history began and at or before the cut cut (a timestamptz
-// literal or parameter), read from public.events, the log as it is now, by the post's id in their
-// payload. It tests the type and the times outside that read, so only the post's own index serves
-// it. The time post_body_history began is a subquery's value, which the planner prices as a range
-// of a fixed share of the log, so a comparison with it beside the post's id can read as the cheaper
-// scan through events_created_at, every event between the history's start and the cut for each
-// post, as a comparison with the cut can (ownEvents). The transaction of each such event wrote one
-// history row, and the rows of a post in edited_at, id order are the rows of those events in their
-// order. An edit's transaction begins before it takes the post's lock, so a row's edited_at does
-// not pair it with its event: two edits can overlap, and the first then writes its row after the
-// second began.
 func historyEventsCount(events, rewrites, cut string) string {
 	return `(select count(*) from (` + events + `) r
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`

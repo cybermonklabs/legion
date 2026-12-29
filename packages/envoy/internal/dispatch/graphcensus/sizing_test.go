@@ -453,9 +453,6 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, document).Scan(&comment); err != nil {
 		t.Fatalf("write the comment: %v", err)
 	}
-	// A direct message, with the post the copy carried from it, both written under
-	// dispatch.mirroring as the copy writes them: the comment pass states the post's node between
-	// alice and the session.
 	if _, err := database.Pool.Exec(ctx, `
 		select set_config('dispatch.mirroring', 'on', true);
 		with carried as (
@@ -836,9 +833,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Database: database, Drive: backfill(backfillBlockRefs),
 		Counts: map[StoredKind][]string{{refs.BlockNodeKind, "mentions"}: {"block_ref"}},
 	}, {
-		// The comment pass states the comment, the two the bridge carried from the message and its
-		// session's reply, and the direct post the copy carried, between alice and the session, each
-		// with its author, the session's node among them.
 		Name: commentBatchDrive, Sites: []string{"refs/comment_nodes.go#Queue"},
 		Database: database, Drive: backfill(backfillComments),
 		Counts: map[StoredKind][]string{
@@ -917,10 +911,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
-		// The comment pass's walk of the direct posts: the direct post the copy carried is put back
-		// as a build before this one's census stated its node, with no parties on its row
-		// and no parties tuple in its log, and the walk states them, as the comment's own node
-		// write would have, which the term comment counts.
 		Name: partiesFillDrive, Sites: []string{"graphcensus/comment_pass.go#fillDirectPostParties"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -1235,9 +1225,6 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
-		// The comment, the message and its session's reply, which the bridge carries to two
-		// comments, and the direct post the copy carried, each of which the comment pass states with
-		// its author.
 		"comment": {tuples: 3, writes: 4}, "authored_by": {tuples: 1, writes: 4}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
@@ -1262,8 +1249,6 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// person it waits on.
 		"message_delivery": {tuples: 1, writes: 1}, "read_mark": {tuples: 1, writes: 2}, "clear": {tuples: 1, writes: 1},
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
-		// The message to the sizer on CORE-1, the session's reply and the direct message, the
-		// messages to the sizer and to the session each with its target.
 		"message": {tuples: 3, writes: 3}, "message_relation": {tuples: 2, writes: 3}, "message_pointer": {tuples: 1, writes: 2},
 		"reply": {tuples: 2, writes: 1},
 		// The comment's mention and those an edit gave the message and the session's reply, each one

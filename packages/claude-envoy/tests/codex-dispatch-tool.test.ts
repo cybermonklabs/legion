@@ -1041,8 +1041,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(sentToOther.isError).toBe(false)
     expect(sentToOther.text).toContain("[exit 0]")
 
-    // `comment --session` names the session a direct post goes to; the acting credential stays
-    // CALLING_THREAD.
     const postedToOther = await dispatchAnswer(server?.client, [
       "comment",
       "--session",

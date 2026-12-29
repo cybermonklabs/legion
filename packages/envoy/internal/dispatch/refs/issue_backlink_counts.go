@@ -2,10 +2,6 @@ package refs
 
 import "github.com/sjawhar/envoy/internal/dispatch/store"
 
-// issueCommentBlockArm leaves the links of a post of no issue and no document out after the join
-// and its visibility test, over the rows they keep, behind an `offset 0` that keeps the planner
-// from pulling that test into the join: the join's plan, and the order in which it reads the links
-// and tests their visibility, is the one it has without the test.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (

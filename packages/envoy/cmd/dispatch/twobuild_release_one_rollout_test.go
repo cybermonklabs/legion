@@ -1,13 +1,5 @@
 //go:build twobuild_release_one
 
-// The rows of c-rollout that the bridge (migration 20261227170104) decides: what an act of the base
-// carries to a comment release 1 changed (2), what a release-1 delete leaves the base (3), one number
-// for each attempt (4), what a rollback does with release 1's Retries and what a Retry of the base
-// does with one that waits (5), and the ordinary copy of a comment whose mention failed (7).
-//
-// TestBothBuildsNumberTheAttemptsOfAMessageAlike, TestARollbackSendsNoRetryOfReleaseOneAgain and
-// TestABaseRetryTakesAWaitingRetryOfReleaseOneOver need a base that sends no attempt of release 1.
-
 package main
 
 import (
@@ -26,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneRollAndRollback runs act on the posts that prepare writes, twice: while release 1 holds
-// the publisher and a base process serves beside it, and once release 1 has stopped, as a rollback
-// leaves the base. The second time prepare writes before release 1 stops, and act's head is nil.
 func releaseOneRollAndRollback[P any](
 	t *testing.T, roll *releaseOneRoll,
 	prepare func(base, head *dispatchProcess, when string) P,
@@ -50,12 +39,6 @@ func releaseOneRollAndRollback[P any](
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (2) an act of the base on a post release 1 changed carries the act alone ─
-
-// releaseOneChangedPosts is two messages of the base that release 1 changed: edited, on an issue,
-// whose text release 1 replaced with one that holds stem, with a reply that quotes stem; and
-// answered, a direct message to s whose attempt holds s's answer on release 1, in a conversation
-// that release 1 dismissed.
 type releaseOneChangedPosts struct {
 	stem, s          string
 	edited, quoting  string
@@ -192,16 +175,10 @@ func TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone(t *testing.T) {
 	})
 }
 
-// ───── (3) a release-1 delete reads on the base as its own ──────────────────
-
-// releaseOneDeletedMessage is one message of the base that holds the word stem, to session, its attempt
-// pending after a send that the listener turned away.
 type releaseOneDeletedMessage struct {
 	id, stem, session string
 }
 
-// releaseOneDeletedPair is two such messages: deleted, which release 1 deleted, and own, which the base
-// deleted. resume lets their sends through.
 type releaseOneDeletedPair struct {
 	deleted, own releaseOneDeletedMessage
 	resume       func()
@@ -209,9 +186,6 @@ type releaseOneDeletedPair struct {
 
 var releaseOneTimestamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)`)
 
-// releaseOneDeleteOwn is what the reads of two messages deleted alike still differ in: the id of a
-// history row, which is a serial, and whether the message's blocks are indexed, which the base's own
-// delete writes and a delete of release 1 leaves to the base's next index pass.
 var releaseOneDeleteOwn = regexp.MustCompile(`"id":\d+|"indexed":(?:true|false)`)
 
 // TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn: the base writes and edits two messages, each to a
@@ -237,7 +211,6 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 		write := func(stem string) releaseOneDeletedMessage {
 			session := releaseOneSessionID()
 			post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+session, nil)
-			// The relay stores the attempt's session before it tries the send.
 			roll.listener.awaitArrival(t, releaseOneRelayWait, "the send of "+post, func(a releaseOneArrival) bool { return strings.HasPrefix(a.key, post) })
 			requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
 				map[string]any{"body": "An edited message of " + stem + ".\n\nIts second paragraph."}, asReleaseOnePerson()), http.StatusOK)
@@ -289,9 +262,6 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 	})
 }
 
-// ───── (4) both builds number the attempts of a message alike ───────────────
-
-// releaseOneNumbers is each attempt of post on side ("comment" or "message") as its number and mode.
 func releaseOneNumbers(t *testing.T, database *store.Store, side, post string) []string {
 	t.Helper()
 	return releaseOneStrings(t, database, "read the attempts of "+post+" on the "+side+" side",
@@ -307,8 +277,6 @@ func requireReleaseOneNumbers(t *testing.T, database *store.Store, post, when st
 	}
 }
 
-// releaseOneRetry has alice retry the message post in mode on a process of the base (its message
-// route) or, where target is set, of release 1 (the comment route), and answers the number.
 func releaseOneRetry(t *testing.T, p *dispatchProcess, post, target, mode string) int {
 	t.Helper()
 	path, body := releaseOneRetryRequest(post, target, mode)
@@ -323,9 +291,6 @@ func releaseOneRetryRequest(post, target, mode string) (path string, body map[st
 	return "/api/v1/comments/" + post + "/deliveries", map[string]any{"delivery": mode, "target": target}
 }
 
-// requireReleaseOneLaterAttemptRefused has insert write an attempt of post in a transaction that
-// stays open, as the other build opens one, sends p alice's Retry of post in mode, commits the
-// transaction once p's own insert waits for it, and requires p's answer to be an error.
 func requireReleaseOneLaterAttemptRefused(t *testing.T, roll *releaseOneRoll, what, insert string, args []any, p *dispatchProcess, post, target, mode string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -393,7 +358,6 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 		requireReleaseOneDeliveredOnce(t, roll, posts[name], s, releaseOneOnTime, "the "+name+" message")
 	}
 	overtaken, waiting, raced := posts["overtaken"], posts["waiting"], posts["raced"]
-	// Each message was written in steer, the mode that release 1's key of its attempt 2 names.
 	retryKey := func(post string) string { return model.CommentMentionIdempotencyKey(post, target, "steer", 2) }
 
 	for _, post := range []string{overtaken, waiting} {
@@ -571,11 +535,6 @@ func testEachWayTheBaseOpensAnAttempt(t *testing.T, rollback bool) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (5) a rollback sends none of release 1's Retries again ───────────────
-
-// releaseOneStoredMessage writes alice's message of body as the base's writer leaves one: on issue
-// where that is set, and to session where that is set, its attempt 1 sent and not taken. It answers
-// the message's id.
 func releaseOneStoredMessage(t *testing.T, database *store.Store, issue, session, body string) string {
 	t.Helper()
 	var id string
@@ -591,8 +550,6 @@ func releaseOneStoredMessage(t *testing.T, database *store.Store, issue, session
 	return id
 }
 
-// requireReleaseOneTakeRefused requires p, a base process, to refuse session's take of attempt 2 of
-// the message post with code.
 func requireReleaseOneTakeRefused(t *testing.T, p *dispatchProcess, post, session, code, what string) {
 	t.Helper()
 	answer := releaseOneCall(t, p, http.MethodPost, "/api/v1/messages/"+post+"/deliveries/2/accept",
@@ -768,9 +725,6 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// requireReleaseOneOtherModeGoesOut has alice retry post in btw on base while release 1's Retry in
-// aside, attempt 2, waits with its claim lapsed, and requires the base to fail attempt 2 on both sides
-// and to send attempt 3 to session once.
 func requireReleaseOneOtherModeGoesOut(t *testing.T, roll *releaseOneRoll, base *dispatchProcess, post, session, what string) {
 	t.Helper()
 	ageReleaseOneAttempts(t, roll.database, post)
@@ -884,8 +838,6 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
-
-// ───── (7) a failed mention of release 1 leaves the session its copy ────────
 
 // TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy: release 1 writes a comment that mentions the
 // issue's claimant while the base holds the publisher, and the listener loses the session before it

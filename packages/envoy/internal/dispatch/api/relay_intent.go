@@ -214,9 +214,6 @@ func (s *server) relayFirstOfPair(
 	if waiting {
 		return s.deferHeldIntent(ctx, intent, *first.NextAttemptAt, fence)
 	}
-	// Two relays of one intent both send it, so the first intent is relayed only where no other
-	// relay of the outbox runs it; where one does, this intent is left pending, and a later relay
-	// settles it with the attempt's outcome.
 	release, taken := fence.Take(first.ID)
 	if !taken {
 		return model.IntentOutcome{}, nil
@@ -656,9 +653,6 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 		select att.*, (select first_tried_at from upd) from att`
 }
 
-// intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send. It answers, after
-// columns, whether no relay that sends every post as a comment has tried the intent yet
-// (delivery_intents.comment_relay_first_tried_at).
 func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
 	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
 		select att.*, tried.comment_relay_first_tried_at is null

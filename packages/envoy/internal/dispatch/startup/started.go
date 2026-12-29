@@ -380,8 +380,6 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 			}
 			if latest == nil || *latest != commit {
 				var seq int64
-				// This build reads no message table, which the release that drops those tables
-				// reads off the announcement of every build a rollback could reach.
 				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields, reads_no_message_table)
 					values ($1, $2, $3, $4, true) returning seq`,
 					commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {

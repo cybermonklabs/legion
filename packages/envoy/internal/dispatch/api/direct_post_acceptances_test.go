@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The direct messages to S that the release before this one stored: one S took, which the copy
-// carries with its accepted attempt, and one nobody took.
 const (
 	copiedTakenMessage   = "7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e01"
 	copiedUntakenMessage = "7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e02"
 )
 
-// acceptanceSets is the comments comment_acceptances holds and the comments with an accepted
-// attempt, each sorted by id.
 func acceptanceSets(t *testing.T, database *store.Store) (held, accepted []string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

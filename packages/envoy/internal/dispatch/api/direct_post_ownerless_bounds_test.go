@@ -87,9 +87,6 @@ func TestADirectPostNamesNoOwnedItem(t *testing.T) {
 	}
 }
 
-// privateProject makes the project key, owned by alice and private, holding an issue with one
-// comment, whose id it answers: with it in the deployment every caller that does not see every row
-// is held to main's sight gate (access.SeesEveryRow).
 func (rig *directPostRig) privateProject(t *testing.T, key string) string {
 	t.Helper()
 	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
@@ -117,9 +114,6 @@ func (rig *directPostRig) privateProject(t *testing.T, key string) string {
 	return comment
 }
 
-// privateConversations makes the project PRSG private, as privateProject does, with S tied to alice
-// alone and S having acted in the project, and answers the comment privateProject answers: from then
-// on S and alice read S's direct posts, and no other session or person does.
 func (rig *directPostRig) privateConversations(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
@@ -138,21 +132,13 @@ func (rig *directPostRig) privateConversations(t *testing.T) string {
 	return private
 }
 
-// sightReader is one caller a read of a direct post is made as.
 type sightReader struct {
 	name string
 	read func(t *testing.T, path string) *httptest.ResponseRecorder
 }
 
-// directPostRead is one read of a direct post: its path, the text its 200 holds ("" for a read that
-// answers none of the post's words), and the code of the 404 its route answers for a comment it
-// does not hold, the gate's answer to a caller it refuses: v1's NOT_FOUND, v2's COMMENT_NOT_FOUND.
 type directPostRead struct{ path, holds, notFound string }
 
-// directPostReads are the reads by id of the direct post post, whose text is text (v1 GET
-// /comments/{id}, its blocks and its history; v2 GET /comments/{id}, its body, its corrections and
-// its followers), the thread read by the id of reply, whose text is replyText, at each version, and
-// the read of the post through the id-prefix answer at each version.
 func directPostReads(post, text, reply, replyText string) []directPostRead {
 	return []directPostRead{
 		{"/api/v1/comments/" + post, text, "NOT_FOUND"},
@@ -169,9 +155,6 @@ func directPostReads(post, text, reply, replyText string) []directPostRead {
 	}
 }
 
-// requireDirectPostReads holds each of reads, made as reader, to want, a 404 to the code its route
-// answers (directPostRead.notFound): a refusal holds none of secrets, the words of the
-// conversation, and a 200 holds the text its read answers.
 func requireDirectPostReads(t *testing.T, reader sightReader, reads []directPostRead, want directAnswer, secrets ...string) {
 	t.Helper()
 	for _, read := range reads {
@@ -196,9 +179,6 @@ func requireDirectPostReads(t *testing.T, reader sightReader, reads []directPost
 	}
 }
 
-// requireReferenceRead holds the reads by reference of the comment reference names (v1 and v2 GET
-// /references, and v2 GET /reference-reads naming the v1 read), made as reader, to 200 where
-// resolves is set and to the route's 404 where it is not.
 func requireReferenceRead(t *testing.T, reader sightReader, reference string, resolves bool) {
 	t.Helper()
 	want := http.StatusNotFound
@@ -228,8 +208,6 @@ func requireReferenceRead(t *testing.T, reader sightReader, reference string, re
 	}
 }
 
-// requireNoReferenceTarget holds GET /reference-targets at each version, made as reader, to name
-// each of references gone: the batched read resolves its prefixes through refs.ResolvePrefixes.
 func requireNoReferenceTarget(t *testing.T, reader sightReader, references ...string) {
 	t.Helper()
 	targeted := url.Values{"ref": references}.Encode()
@@ -267,10 +245,6 @@ func requireNoReferenceTarget(t *testing.T, reader sightReader, references ...st
 	}
 }
 
-// frozenMessagePartiesSQL and frozenMessageClause are main's MessagePartiesSQL and MessageClause
-// (access/items.go at aaa0a38a), which the merge of main removed: main's sight rule of a message
-// (sightMessageStatement), which a direct post's conversation held as a message is read by, and
-// which this test holds the rule under test to.
 func frozenMessagePartiesSQL(idExpr string) string {
 	return `(select message_node.parties from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
@@ -281,10 +255,6 @@ func frozenMessageClause(alias, viewerParam string) string {
 		else ` + access.PartyClause(frozenMessagePartiesSQL(alias+`.id::text`), viewerParam) + ` end), false)`
 }
 
-// baseShapedPost writes, by SQL as a base process writes them, alice's direct message to S and S's
-// answer to it, which the bridge makes comments of S's conversation with the same ids, and
-// the root's graph node as a base process's block-index tick writes it, naming no project and no
-// parties. It answers both ids and both texts.
 func (rig *directPostRig) baseShapedPost(t *testing.T) (post, text, reply, replyText string) {
 	t.Helper()
 	ctx := context.Background()
@@ -322,8 +292,6 @@ func (rig *directPostRig) baseShapedPost(t *testing.T) (post, text, reply, reply
 	return post, text, reply, replyText
 }
 
-// requireBaseShapedNode fails t unless the graph node of the comment post names no project and no
-// parties, as a base process wrote it and before the comment pass restates it.
 func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 	t.Helper()
 	var shaped bool
@@ -396,8 +364,6 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 		t.Fatalf("W's answer in the conversation: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 	}
 	reply := decodeBody[model.Comment](t, answered).ID
-	// W stays in the conversation by its post alone: the listener now names another successor,
-	// under the principal the successor's token acts for.
 	named := ciphertoken.Caller{Person: brokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{brokerTestProject}}.Principal()
 	rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{successorSession}, principal: named})
 
@@ -444,7 +410,6 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 		return rig.asSession(t, agentToken, http.MethodGet, path, nil)
 	}}
 	unscoped := sightReader{"alice's personal token without the person scope", byPersonalToken("direct-post-settings", []string{model.ScopeSettings})}
-	// Each reader that names no session in a query parameter, which a reference read takes none of.
 	referenceReaders := []sightReader{alice, bob, aliceToken, aliceAgent, unscoped, s, w, successor, outside, shared}
 
 	reads := directPostReads(post, text, reply, replyText)
@@ -533,7 +498,6 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			requireReferenceRead(t, aliceAgent, reference, true)
 		})
 		t.Run("an ambiguous id-prefix answer", func(t *testing.T) {
-			// A post of S's conversation whose id shares post's first eight digits.
 			digits := "0000"
 			if post[9:13] == digits {
 				digits = "ffff"
@@ -544,8 +508,6 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 				twin, directSession, directText("Another direct post to S")); err != nil {
 				t.Fatalf("write the post %s beside %s: %v", twin, post, err)
 			}
-			// The successor while the listener cannot answer is answered the list as refs reads it,
-			// the post's line left out: the answer fails closed.
 			for _, row := range []struct {
 				reader sightReader
 				down   bool

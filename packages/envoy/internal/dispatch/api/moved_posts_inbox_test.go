@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// baseStoreThenReleaseOne is a store a build before release 1 wrote: a database migrated through
-// that build's migrations (openMovedPostsBase), base writes made there by SQL (base), each as that
-// build stored it, and then release 1's migrations, whose copy carries each stored message to the
-// comment with its id.
 func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store {
 	t.Helper()
 	database := openMovedPostsBase(t)
@@ -32,10 +28,6 @@ func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store
 	return database
 }
 
-// openMovedPostsBase is a store on a clone of the database the base release's runner migrated
-// through its newest migration (storetest.MovedPostsBaseMigration), before release one's
-// migrations. Every test that writes the base's rows clones one template under one key, so a test
-// binary migrates it once.
 func openMovedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, "the base release's schema, before release one's migrations", func(databaseURL string) error {
@@ -49,7 +41,6 @@ func openMovedPostsBase(t *testing.T) *store.Store {
 	})
 }
 
-// execAll runs each statement on database with its arguments, failing t on the first refusal.
 func execAll(t *testing.T, database *store.Store, what string, statements ...[]any) {
 	t.Helper()
 	for _, statement := range statements {
@@ -59,9 +50,6 @@ func execAll(t *testing.T, database *store.Store, what string, statements ...[]a
 	}
 }
 
-// appendBaseEvent appends to the log of issue, or of project where issue is "", an event of kind
-// with payload as the build before release 1 appended it: the owner's next seq, and its last_seq
-// moved to the event.
 func appendBaseEvent(t *testing.T, database *store.Store, issue, project, kind string, payload any) {
 	t.Helper()
 	encoded, err := json.Marshal(payload)
@@ -90,8 +78,6 @@ func appendBaseEvent(t *testing.T, database *store.Store, issue, project, kind s
 	}
 }
 
-// The base's posts these tests carry: a thread of an issue, and a direct conversation alice began
-// with session s1, each a root and a reply.
 const (
 	movedIssueRoot   = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a01"
 	movedIssueReply  = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a02"

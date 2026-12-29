@@ -174,11 +174,6 @@ func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.L
 	duty.RunLeasedPassesAfterEachTo(ctx, s.logger, leases, cmp.Or(interval, BlockIndexReconcileInterval), passes...)
 }
 
-// runWokenPasses runs each of passes once, in turn on the loop's one lease connection, under its own
-// lease as a leased duty.WokenLoop runs its pass: mutual exclusion, with no period. It answers the
-// earliest time one of them asked to run again. A pass whose lease another process holds asks for
-// blockIndexStep, as a leased loop's Retry would, since that process's pass may have read before
-// the change that woke this one.
 func (s *Service) runWokenPasses(ctx context.Context, leases duty.Leases, passes []duty.LeasedPass) time.Time {
 	var next time.Time
 	for _, leased := range passes {

@@ -989,8 +989,6 @@ func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables i
 	return scanItemState(q.QueryRow(ctx, itemStateStatement(tables), itemID), kind, tables, itemID)
 }
 
-// itemStateStatement is readItemState's read over tables, $1 the item's id: its revision, next
-// block, sum and whether the item was edited.
 func itemStateStatement(tables itemTables) string {
 	return `
 		select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,

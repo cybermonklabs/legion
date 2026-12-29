@@ -26,19 +26,11 @@ func TestTheCommentPassTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("fillDirectPostParties takes no owner lock and no comments row, then the node row and the parties tuple", requireTheDirectPartiesFillLockOrder)
 }
 
-// fillDirectPostPartiesRun is the comment pass's walk of the direct posts alone, as a run
-// followTheRun follows.
 func fillDirectPostPartiesRun(ctx context.Context, database *store.Store) (BackfillReport, error) {
 	_, err := fillDirectPostParties(ctx, database)
 	return BackfillReport{}, err
 }
 
-// requireTheDirectPartiesFillLockOrder holds fillDirectPostParties to its steps over a direct post
-// whose node a build before this one stated with no parties, caused by its message's event: the
-// walk takes no owner lock and no lock of the comments row, then the node row (FillScopes' lock in
-// ascending order) and the parties tuple, under the node's own cause, which gives the tuple a
-// repeat key a hold stands on. An issue's owner lock is held beside them, which the walk must
-// never queue behind.
 func requireTheDirectPartiesFillLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database

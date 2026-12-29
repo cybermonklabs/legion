@@ -197,8 +197,6 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		if index >= phraseBoundChaff {
 			holding = phraseBoundTogether
 		}
-		// The cut's comment leg is the only leg that reads a moved post, so every other post of
-		// the corpus is one: a message the base wrote, edited through the message route.
 		var id string
 		if index%2 == 1 {
 			id = w.movedPost(t, phraseBoundText(random, phraseBoundChars, holding))

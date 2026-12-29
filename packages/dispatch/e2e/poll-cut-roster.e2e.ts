@@ -91,7 +91,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const claimHolder = agentIn(page.getByTestId("issue-claim"), builder.session_id);
-    // Each message draws its agent once its thread is open.
     const builderTurn = agentIn(
       await openedTurnThread(page, messageTurn(page, built.id)),
       builder.session_id

@@ -214,10 +214,6 @@ func intentPassPlaceOf(row string) string {
 // loadDuePassIntents passes from $2 on.
 const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
-// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound
-// (model.IntentBoundSQL) on the database's clock, whether or not the relay ever tried it: the
-// rule the relay's own check before a send and its retry rule read
-// (model.DeliveryIntent.RetryDeadline), so the two cannot differ.
 func intentPastBoundOf(row string) string {
 	return `(` + model.IntentBoundSQL(row) + ` <= now())`
 }
@@ -375,13 +371,6 @@ func (o *Outbox) relayPassIntents(
 	roleHolders := o.resolveIntentPassRoles(ctx, intents)
 	var lanes []intentLane
 	at := map[string]int{}
-	// A relay of either intent of an attempt that holds two publishes the one committed first and
-	// settles the other with its outcome (relayFirstOfPair in internal/dispatch/api), so the pass
-	// relays the first alone and leaves the other to a later pass, which the first's settle makes
-	// due at once. Relayed side by side, the later one's take of the first intent meets the
-	// first's own relay (Deps.relaying) and is refused, and where the later one is ahead in the
-	// lane, its turn, released as not sent, stops the first's too: nothing is sent, and with no
-	// back-off written no timer is armed for either.
 	firstOfAttempt := make(map[intentAttempt]int, len(intents))
 	for i, intent := range intents {
 		attempt := attemptOf(intent)
@@ -443,8 +432,6 @@ func (o *Outbox) relayPassIntents(
 	return settledAny, failed, fenced
 }
 
-// intentAttempt is the attempt row a delivery intent settles, which each intent of that attempt
-// names: one intent of each post kind at most (delivery_intents_attempt).
 type intentAttempt struct {
 	post, target string
 	attempt      int
@@ -454,8 +441,6 @@ func attemptOf(intent model.DeliveryIntent) intentAttempt {
 	return intentAttempt{post: intent.PostID, target: intent.Target, attempt: intent.Attempt}
 }
 
-// committedBefore reports whether a was committed before b, in the order relayFirstOfPair (in
-// internal/dispatch/api) takes a pair's first intent by: created_at, then id.
 func committedBefore(a, b model.DeliveryIntent) bool {
 	if !a.CreatedAt.Equal(b.CreatedAt) {
 		return a.CreatedAt.Before(b.CreatedAt)

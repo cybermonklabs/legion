@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// messageBridge writes to both records of a post as the two builds do, by the statements each one
-// runs, on a database at this tree's schema: the release before writes messages, this one comments.
-// Each function that a migration of this release makes runs with an empty search_path there, as a
-// data-only restore runs the triggers of the rows it writes, so a name one leaves without its schema
-// fails the write that reaches it.
 type messageBridge struct {
 	*testing.T
 	database *store.Store
@@ -81,8 +76,6 @@ func (b *messageBridge) exec(statement string, args ...any) {
 	}
 }
 
-// message writes a message of the release before and answers its id: a person's to target on issue,
-// or a session's answer where to is set.
 func (b *messageBridge) message(issue, target any, body, to string) string {
 	b.Helper()
 	id := uuid.NewString()
@@ -338,8 +331,6 @@ func TestASessionsAnswerBringsBackADismissedConversation(t *testing.T) {
 	b.want("the dismissals after it took its own back", "0", dismissed, id)
 }
 
-// answerOfThisRelease stores a session's answer to post, in a direct conversation with s1, as this
-// release alone stores one, names it on the post's first attempt, and answers its id.
 func (b *messageBridge) answerOfThisRelease(post, body string) string {
 	b.Helper()
 	id := uuid.NewString()
@@ -348,16 +339,12 @@ func (b *messageBridge) answerOfThisRelease(post, body string) string {
 	return id
 }
 
-// copyEvery runs the whole copy from its first message, over the posts whose comments stand too: a
-// database that was made with no message counts its copy as done.
 func (b *messageBridge) copyEvery() {
 	b.Helper()
 	b.exec(`update moved_posts_copy set step = '', cursor = null, done = false`)
 	storetest.CopyMovedPosts(b.T, b.database)
 }
 
-// The statements of the release before, as its routes run them (api/message_delivery.go,
-// api/inbox_dismiss.go).
 const (
 	olderOutcome = `update message_deliveries set command_outcome = $2, command_outcome_at = now()
 		where message_id = $1 and attempt = 1 and command_outcome is null`
@@ -603,7 +590,6 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	ctx := testwait.Context(t)
 	b := newMessageBridge(t)
 	copied := `select count(*) from comments where moved`
-	// The release before wrote these before the triggers stood.
 	b.exec(`alter table messages disable trigger write_comment_of_message`)
 	b.exec(`alter table message_deliveries disable trigger write_comment_attempt_of_message`)
 	b.exec(`alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message`)
@@ -626,7 +612,6 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	if _, err := batch.Exec(ctx, `select message_comments_make(array(select id from messages))`); err != nil {
 		t.Fatalf("the copy batch: %v", err)
 	}
-	// Each write is one transaction of the older build, its statements in the order that build runs them.
 	writes := []struct {
 		id         string
 		statements []string
@@ -678,7 +663,6 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	b.want("the comments after the copy", "7", copied)
 }
 
-// awaitLockWaits waits until count sessions of the test's database wait for a lock.
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d writes to wait for a lock", count), func() (int, bool) {

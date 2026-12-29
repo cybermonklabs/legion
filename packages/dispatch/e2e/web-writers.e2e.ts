@@ -61,7 +61,6 @@ import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
-// The live view requires a UUID session ID.
 const AGENT: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/kestrel",
@@ -161,8 +160,6 @@ test("an epic merge that resumes finds its reason among the merged-from issue's 
     await page.setViewportSize({ height: 1000, width: 1600 });
     const messageRoutes = messageRouteRequests(page);
     const reasons = watchWrites(page, "POST", `/api/v1/issues/${source}/comments`);
-    // The reload must find the merge interrupted after its reason landed, so the source's close
-    // is held until then and refused once.
     let close: "hold" | "refuse" | "through" = "hold";
     await page.route(`**/api/v1/issues/${source}`, async (route) => {
       if (route.request().method() !== "PATCH" || close === "through") return route.fallback();
@@ -304,7 +301,6 @@ test("the search bar's send to an agent posts a direct post to that session in m
 });
 
 // SLOW(>=2s): New thread opened, sent and read back, the agent's answer written through the API,
-// and a reply under it sent and read back.
 test("New thread in the Threads view is a comment that mentions its agent in the mode its slash picks, and a reply in it names its head and the post it answers", async ({
   browser,
 }) => {
@@ -466,7 +462,6 @@ function switchReplay(): Record<string, unknown> {
 }
 
 // SLOW(>=2s): two switches, each a round trip through the fake listener, and the session's take
-// and answer of the first.
 test("the live view's switch to a running session is a direct post with connected_only in mode steer that records its command outcome, and to a stopped session fails and is not queued", async ({
   browser,
 }) => {
@@ -534,7 +529,6 @@ test("the live view's switch to a running session is a direct post with connecte
 
 async function failedMention(): Promise<{ id: string; issue: string }> {
   await setLiveSessions([AGENT]);
-  // A 404 fails a mention; a 503 would leave it pending.
   await setSessionSendStatus(AGENT.session_id, 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A delivery to retry" });
@@ -595,12 +589,10 @@ test("Retry from the Agents page makes a new attempt of the comment in the mode 
 });
 
 // SLOW(>=2s): the copy's first try fails at the listener, and its next try, on the relay's
-// back-off, finds the agent no longer takes the copy's mode.
 test("Retry from the broadcast page makes a new attempt of the copy in the mode chosen", async ({
   browser,
 }) => {
   await setLiveSessions([AGENT]);
-  // A 404 queues direct copies; a 503 keeps this copy pending until its mode is refused.
   await setSessionSendStatus(AGENT.session_id, 503);
   const broadcast = await createBroadcast({
     body: "Report status.",
@@ -690,7 +682,6 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
 
 type KeptStanding = "went out" | "re-pressed" | "stale" | "never out";
 
-// Omitting commentRoutes restores the send as an old tab's message-route write.
 function keptAgentSend(key: string, body: string, standing: KeptStanding): KeptWrite {
   const out = standing === "went out" || standing === "stale";
   return {
@@ -734,7 +725,6 @@ function keptAgentSend(key: string, body: string, standing: KeptStanding): KeptW
   };
 }
 
-// addInitScript runs on reload too; replanting would overwrite the store's resumed write.
 async function plantKept(page: Page, kept: KeptWrite): Promise<void> {
   await page.addInitScript(
     ({ name, value }) => {
@@ -765,7 +755,6 @@ function keyedAnswer(
 
 for (const standing of ["went out", "re-pressed"] as const) {
   // SLOW(>=2s): the first post made through the API, then the Agents page loaded over the kept
-  // write, which the store takes up as the person signs in.
   test(`a send an old tab kept ${standing === "went out" ? "out" : "as a re-pressed Retry"} under a key that carried a message-route request resumes on that route and is answered with the first post`, async ({
     browser,
   }) => {
@@ -801,7 +790,6 @@ for (const standing of ["went out", "re-pressed"] as const) {
 }
 
 // SLOW(>=2s): the first post made through the API, the Agents page loaded over the kept write,
-// and the row's Retry of the send that came back not confirmed.
 test("a send an old tab kept out past the resume window comes back for Retry, which goes on its message route and is answered with the first post", async ({
   browser,
 }) => {
@@ -840,7 +828,6 @@ test("a send an old tab kept out past the resume window comes back for Retry, wh
 });
 
 // SLOW(>=2s): the Agents page loaded over the kept write, which the store takes up as the person
-// signs in, and the post it makes read back.
 test("a send an old tab kept under a key that carried nothing goes on the direct-post route", async ({
   browser,
 }) => {

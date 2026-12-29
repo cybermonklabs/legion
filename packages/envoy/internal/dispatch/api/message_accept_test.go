@@ -179,8 +179,6 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	// The server's clock is held, so the Send's one-second bound on the relay's outcome never ends:
-	// it answers the attempt the relay settled, however slowly the run goes.
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true, clock: clocktest.Held()})
 	const body = "The private body of the test Send"
 	var sum float64

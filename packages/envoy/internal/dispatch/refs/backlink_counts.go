@@ -209,10 +209,6 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	if !ok {
 		return "", false
 	}
-	// An ask and a comment are each read with the edges at their current blocks, so the count
-	// adds the arms that point at a block of the counted item, each counted under the item that
-	// holds it. A block kind whose arms are not declared would count those edges low, so it is
-	// refused for the same reason the counted kind's own are.
 	if item := ItemKind(toKind); slices.Contains(itemKinds, item) {
 		tables, _ := item.tables()
 		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
@@ -222,9 +218,6 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 		}
 		arms = append(arms, atBlocks...)
 	}
-	// A comment's read lists, beside its own, the links written at the message the comment is and
-	// at that message's blocks, and a comment block's read the links written at the message's block
-	// of the same id (readEdgeRows), so their counts read the mention arms of those too.
 	switch toKind {
 	case string(ItemComment):
 		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds)...)
@@ -276,9 +269,6 @@ type backlinkTarget struct {
 	one bool
 }
 
-// partAddress is the address an edge at the block of the item's blocks table aliased part names:
-// the block's node id, or, over the blocks of the message a comment is, the node id of the
-// message's block of the same id (movedPostBlockNode).
 func (t backlinkTarget) partAddress() string {
 	if t.movedBlocks {
 		return messageBlockSpelling(`part.node_id`)
@@ -346,8 +336,6 @@ func (t backlinkTarget) addressed() string {
 	return ` = any($1)`
 }
 
-// countedAt is the address an arm counts for the target address the SQL expr names: expr itself,
-// or, for a target of moved nodes, the comment block's spelling of a message block's address.
 func (t backlinkTarget) countedAt(expr string) string {
 	if t.movedNodes {
 		return commentBlockSpelling(expr)
@@ -355,14 +343,10 @@ func (t backlinkTarget) countedAt(expr string) string {
 	return expr
 }
 
-// messageBlockSpelling is the node id of the message's block that the comment block the SQL expr
-// names is (movedPostBlockNode), the address a link written at that message's block names.
 func messageBlockSpelling(expr string) string {
 	return `'` + string(ItemMessage) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemComment)+2) + `)`
 }
 
-// commentBlockSpelling is the node id of the comment block that the message's block the SQL expr
-// names is, messageBlockSpelling's inverse.
 func commentBlockSpelling(expr string) string {
 	return `'` + string(ItemComment) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemMessage)+2) + `)`
 }
@@ -539,34 +523,20 @@ func liveNode(kindExpr, address, visible string) string {
 		offset 0)`
 }
 
-// directPost is true of the comment whose uuid the SQL id names where it is of no issue and no
-// document: a direct post, one the bridge made of a message among them. No arm counts an
-// edge whose source is one or one of its blocks, for any reader: the count is the same for every
-// reader, and a reader the post's sight rule refuses (loadCommentNodes) would learn from it that
-// the post names the node. A comment no row holds is none. It is a scalar subquery, as
-// visibleWhere is, so the planner keeps it a probe of comments_pkey.
 func directPost(id string) string {
 	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
 		from comments direct_post where direct_post.id = ` + id + `), false)`
 }
 
-// ownedComment is directPost's complement over a comments row an arm reads anyway, aliased alias:
-// the comment is of an issue or a document.
 func ownedComment(alias string) string {
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
 }
 
-// directPostSource is directPost of an edge's source whose kind and id the SQL kindExpr and idExpr
-// name: a comment, or the message every stored message's comment shares its id with. An id that is
-// no uuid's canonical text names no comment (store.CanonicalUUID).
 func directPostSource(kindExpr, idExpr string) string {
 	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
 		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
 }
 
-// directPostsAmong is the ids of the comments of no issue and no document among the uuids the SQL
-// query ids selects, read as one probe of comments_pkey for the set, for an arm that holds many
-// sources and leaves those out (directPost).
 func directPostsAmong(ids string) string {
 	return `select direct_post.id from comments direct_post
 		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`
@@ -813,8 +783,6 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
-	// A message's count is its comment's (backlinkCountSQL reads movedPostTarget), so its kind
-	// holds no arm of its own, and neither does a message's block.
 	"message": {},
 	"component": {
 		// components_parent_node, on the same expression the arm selects.
@@ -945,11 +913,6 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if target.kind == BlockNodeKind {
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
-	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to (to_kind, to_id,
-	// (<item>::text)), then the blocks table's primary key for the join. The join keeps the view's
-	// position filter (itemBlockLinks, itemBlockCurrent): a link a block holds is listed while that
-	// block is one of the item's current ones, and the count copies the view's answer rather than
-	// correcting it.
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))

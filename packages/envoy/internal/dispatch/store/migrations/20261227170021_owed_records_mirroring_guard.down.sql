@@ -1,5 +1,9 @@
 -- The rollback an operator runs by hand: each owed-record function takes back the body it had
 -- before 20261227170021, which owes under the mirroring guard too.
+--
+-- The last function's body holds a comment line of its own. It is sent as a string the do block
+-- executes, so a reader that blanks a body's comments (pgmigrate.Statements, which the down-file test
+-- applies statements through) leaves it whole and the function comes back byte for byte.
 create or replace function item_blocks_owe() returns trigger language plpgsql as $function$
 begin
   if tg_argv[0] = 'comment' then
@@ -42,9 +46,6 @@ begin
 end;
 $function$;
 
--- This body holds a comment line of its own. It is sent as a string the do block executes, so a
--- reader that blanks a body's comments (pgmigrate.Statements, which the down-file test applies
--- statements through) leaves it whole and the function comes back byte for byte.
 do $restore$
 begin
 execute $sql$

@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// baseIssueMessage writes body as a message of issueKey by login as a build before release 1
-// writes one, and answers its id. This build writes no message, so a test of what search finds of
-// a moved post writes the base's own write by SQL: the message row, whose comment the
-// bridge makes under its id and marks moved; its message.created, from which this build's keyword
-// fill starts the comment's versions; and its block index and windows (storetest.IndexBaseMessage,
-// storetest.WindowBaseMessage), whose message_block rows serve that build's search. The comment is
-// indexed from its own text, as the block-index tick indexes it, and owes windows of its own, which
-// that tick writes as it writes any comment's (windowOwedItems).
 func baseIssueMessage(t *testing.T, database *store.Store, issueKey, login, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -70,8 +62,6 @@ func baseIssueMessage(t *testing.T, database *store.Store, issueKey, login, body
 	return message.ID
 }
 
-// movedPost writes body as a message of the world's issue as alice, as the base writes one
-// (baseIssueMessage), and answers its id.
 func (w *searchAtCutWorld) movedPost(t *testing.T, body string) string {
 	t.Helper()
 	return baseIssueMessage(t, w.database, w.issue, "alice", body)

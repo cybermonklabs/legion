@@ -510,8 +510,6 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A message the fixture writes is the comment with the same id, which the after read touches as
-	// a comment.
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID, f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
 		answersReader, since, agentTopic(answersReader),

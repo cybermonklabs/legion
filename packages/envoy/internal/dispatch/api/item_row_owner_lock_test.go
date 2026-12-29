@@ -28,10 +28,8 @@ import (
 )
 
 type lockedItemWrite struct {
-	database *store.Store
-	owner    store.Owner
-	// post is the direct post the writer writes the rows of, which no owner holds: the holder
-	// takes its row (refs.LockCommentOwners) where it takes owner's lock for every other row.
+	database  *store.Store
+	owner     store.Owner
 	post      string
 	pid       uint32
 	writes    string
@@ -928,17 +926,12 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	}
 }
 
-// readyDirectPost is alice's direct post to directSession on a direct-post rig of its own, its
-// attempt sent and its blocks indexed: the post whose rows each direct-post row of
-// itemRowLockTable writes.
 func readyDirectPost(t *testing.T) (*directPostRig, string) {
 	t.Helper()
 	rig := newDirectPostRig(t)
 	return rig, rig.post(t, "v1", directSession, directText("The direct post the held row delays."))
 }
 
-// directPostRouteWrite is the write send makes, through a handler on one connection of rig's
-// server, of the rows of rig's direct post post.
 func directPostRouteWrite(
 	t *testing.T,
 	rig *directPostRig,
@@ -1011,9 +1004,6 @@ func readyDirectPostTake(t *testing.T) lockedItemWrite {
 		})
 }
 
-// directPostDrain is the write drain makes, on one connection of rig's database, of the rows of
-// rig's direct post post: a drain of refs, which reads the post under its lock
-// (readSourceUnderOwner, LockItemOwner) in a transaction of its own.
 func directPostDrain(t *testing.T, rig *directPostRig, post, writes string, drain func(ctx context.Context, pool *store.Pool) (bool, error)) lockedItemWrite {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, rig.served.deps)

@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keptRecord is one kept_delivery_expiries row as these tests read it: its key and its
-// forward_unconfirmed.
 type keptRecord struct {
 	envelope, role, kind, post string
 	forward                    bool
 }
 
-// keptRecords is every kept_delivery_expiries row of database, in key order.
 func keptRecords(t *testing.T, database *store.Store) []keptRecord {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -41,7 +38,6 @@ func keptRecords(t *testing.T, database *store.Store) []keptRecord {
 	return records
 }
 
-// keptExec runs statement on database, failing t with what.
 func keptExec(t *testing.T, database *store.Store, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -49,7 +45,6 @@ func keptExec(t *testing.T, database *store.Store, what, statement string, args 
 	}
 }
 
-// keptIssue writes issue KEPT-1, which the posts of these tests are on.
 func keptIssue(t *testing.T, database *store.Store) {
 	t.Helper()
 	keptExec(t, database, "write the project", `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'alice')`)

@@ -224,7 +224,6 @@ _TEST_MEMBERSHIP = {
     ]
 }
 
-# The parts of release one's tests, one for each directory of test_membership/release_one/.
 _RELEASE_ONE = glob(["test_membership/release_one/*/*"])
 
 _RELEASE_ONE_PARTS = {

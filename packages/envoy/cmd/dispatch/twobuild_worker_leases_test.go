@@ -1,8 +1,3 @@
-// The worker leases a two-build row holds from the test, so that only the build it lets run drains
-// the block index and the forms queues. This file carries no tag, as twobuild_harness_test.go
-// carries none: the twobuild rows and the twobuild_release_one rows both hold these leases, and
-// each tag's inner is compiled with its own tag alone.
-
 package main
 
 import (

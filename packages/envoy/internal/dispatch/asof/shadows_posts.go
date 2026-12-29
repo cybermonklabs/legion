@@ -41,9 +41,6 @@ var (
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
 )
 
-// The type lists of the posts' shadows as SQL lists (sqlList), each quoted once. A moved post's
-// edits and deletes are of both families (movedRewriteList): the base appends message.edited and
-// message.deleted under its id, and release 1 comment.edited and comment.deleted.
 var (
 	commentStateList   = sqlList(commentStateTypes)
 	messageStateList   = sqlList(messageStateTypes)
@@ -52,13 +49,6 @@ var (
 	commentReceiptList = sqlList(commentReceiptTypes)
 )
 
-// commentStates is the read of the state events of the comment whose row the alias post names:
-// its comment state events through events_comment_state, and, where it is a moved post
-// (comments.moved), its message's state events through events_message_state, which a build before
-// release 1 appends under the same id for each write of the message that the bridge carries to the
-// comment. Each family is read by its index's whole list of types, so the planner proves each
-// predicate (TestEachEventIndexNamesTheTypesItsShadowReads), and the second read runs only for a
-// moved post, whose test of the row PostgreSQL makes once before it reads.
 func commentStates(post string) string {
 	return `select * from (` + postEvents(post+".id", commentStateList) + `) comment_states
 		union all

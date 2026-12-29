@@ -84,7 +84,6 @@ test("an agent that registers while the page names it shows its name within 25 s
   await setLiveSessions([]);
   const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
-    // The message's card draws its agent once its thread is open.
     const turn = agentIn(await openedTurnThread(page, messageTurn(page, messageId)), newcomer);
     await expect(turn).toHaveAttribute("data-agent-state", "not-running");
     await expect(turn).toContainText(stamped);

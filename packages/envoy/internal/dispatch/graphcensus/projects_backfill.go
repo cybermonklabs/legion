@@ -866,9 +866,6 @@ func writeScopeBatch(ctx context.Context, database *store.Store, kind string, sc
 	return filled, nil
 }
 
-// readScopes reads one batch of kind's nodes naming no project and no parties (scopeKinds), each
-// with the scope its row gives it: a comment's by graphstore.CommentScope, a block's its
-// document's (graphstore.SessionScope).
 func readScopes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]graphstore.Scope, error) {
 	rows, err := database.Pool.Query(ctx, read, after, limit)
 	if err != nil {

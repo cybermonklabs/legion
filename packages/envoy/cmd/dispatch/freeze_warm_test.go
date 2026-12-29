@@ -86,8 +86,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
 
-	// The server indexes the comment that the bridge made of the message, under the message's id. What the
-	// message itself owes stands for the whole test, and no Warm below waits for it.
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
 		var done bool
 		if err := database.Pool.QueryRow(ctx, `select

@@ -1875,8 +1875,6 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifactRefSources != 3 {
 		t.Fatalf("artifact reference sources = %d; want ask, comment, and message", artifactRefSources)
 	}
-	// A message route's post is the comment with the same id: a session's message appends its
-	// comment.created, which notifies nobody.
 	messageID := decodeBody[model.Message](t, message).ID
 	if event := commentCreatedEventOf(t, handler, issue.Key, messageID); event.Notify {
 		t.Fatalf("the session message's comment.created = %+v, want notify false", event)
@@ -2840,9 +2838,6 @@ func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T)
 	}
 }
 
-// commentCreatedEventOf is the one comment.created event about the post id that GET
-// /api/v1/issues/{key}/events gives, failing t on any other count. A message route's post is the
-// comment with the same id, so this is a message's own event too.
 func commentCreatedEventOf(t *testing.T, handler http.Handler, issueKey, id string) model.Event {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")

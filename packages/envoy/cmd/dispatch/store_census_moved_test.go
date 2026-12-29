@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of TestTheStoreCensusCountsMovedPostsInTheirOwnClass: the two base messages the copy
-// carries, by a person and by a session no other row names; a comment the store holds; and the two
-// rows the test writes as differences, one naming no node with no moved mark and one moved row
-// naming the held comment's node.
 const (
 	movedCensusByPerson  = "7c0e5a10-6d1f-4b2a-9e33-1a2b3c4d5e01"
 	movedCensusBySession = "7c0e5a10-6d1f-4b2a-9e33-1a2b3c4d5e02"
@@ -126,12 +122,6 @@ func TestTheStoreCensusCountsMovedPostsInTheirOwnClass(t *testing.T) {
 	}
 }
 
-// movedCensusStore is a database where release 1's copy has run and its comment pass has not: two
-// messages a build before release 1 stored (copiedPostsBase), one by a person and one by a session
-// no other row names, migrated through release 1 and copied (storetest.CopyMovedPosts), beside an
-// issue routed to a role, a document whose block cites the issue, a person's comment and a
-// session's, each of whose nodes the store holds, written before the copy through the block index
-// and the backfill.
 func movedCensusStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -196,7 +186,6 @@ func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Serv
 	}
 }
 
-// drainMovedCensusBlockIndex runs block-index ticks until none indexes or owes a document.
 func drainMovedCensusBlockIndex(t *testing.T, service *docs.Service) {
 	t.Helper()
 	cursor := ""
@@ -213,8 +202,6 @@ func drainMovedCensusBlockIndex(t *testing.T, service *docs.Service) {
 	t.Fatal("the block index still owes a document after 64 ticks")
 }
 
-// movedCensusReport runs `census --store` over db as the command runs it, answering its exit code
-// and its report.
 func movedCensusReport(t *testing.T, db *store.Store) (int, string) {
 	t.Helper()
 	var out, errOut strings.Builder
@@ -225,8 +212,6 @@ func movedCensusReport(t *testing.T, db *store.Store) (int, string) {
 	return code, out.String()
 }
 
-// requireCensusCount fails t unless the report holds one line that starts with prefix, a regular
-// expression, followed by the count want.
 func requireCensusCount(t *testing.T, report, prefix string, want int) {
 	t.Helper()
 	found := regexp.MustCompile(`(?m)^`+prefix+`(\d+)\b`).FindAllStringSubmatch(report, -1)
@@ -235,7 +220,6 @@ func requireCensusCount(t *testing.T, report, prefix string, want int) {
 	}
 }
 
-// censusRows is how many rows the report says the census checked of kind.
 func censusRows(t *testing.T, report, kind string) int {
 	t.Helper()
 	found := regexp.MustCompile(`(?m)^census: store kind=` + kind + ` nodes=\S+ rows=(\d+) `).FindStringSubmatch(report)

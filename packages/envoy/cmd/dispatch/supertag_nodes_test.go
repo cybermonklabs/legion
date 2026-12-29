@@ -247,7 +247,6 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// One statement, run outside a transaction, as the runner runs a concurrent build.
 		if _, err := database.Pool.Exec(ctx, build); err != nil {
 			t.Fatalf("build %s by its migration %d: %v", index.Name, index.Version, err)
 		}

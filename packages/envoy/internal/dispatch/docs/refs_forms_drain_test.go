@@ -110,8 +110,6 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	// The message is a comment with the same id, which owes what the message owes: five rows, of which
-	// the drain lists four, the comment's and not the message's.
 	if owed := formsOwedRows(t, database); len(owed) != 5 {
 		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's comment", owed)
 	}

@@ -423,9 +423,6 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 	}
 }
 
-// copiedPostsBase is a database as the base release this one stands on leaves it, migrated through
-// its newest migration (storetest.MovedPostsBaseMigration), holding project REL and its issue
-// REL-1 (migrateProject).
 func copiedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
 	base := storetest.MovedPostsBaseMigration
@@ -442,8 +439,6 @@ func copiedPostsBase(t *testing.T) *store.Store {
 	return db
 }
 
-// indexBasePost indexes the blocks of message id from the body its row holds, in a transaction of
-// its own, as the base's message route does (storetest.IndexBaseMessage).
 func indexBasePost(t *testing.T, db *store.Store, id string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -460,22 +455,18 @@ func indexBasePost(t *testing.T, db *store.Store, id string) {
 	}
 }
 
-// copiedQueue is the revisions comment_block_texts_owed holds of post, in order.
 func copiedQueue(t *testing.T, db *store.Store, post string) []int32 {
 	t.Helper()
 	return migrateRead[[]int32](t, db, `
 		select coalesce(array_agg(revision order by revision), '{}') from comment_block_texts_owed where comment_id = $1`, post)
 }
 
-// copiedTexts is how many block texts comment_block_texts records of post at revision.
 func copiedTexts(t *testing.T, db *store.Store, post string, revision int) int {
 	t.Helper()
 	return migrateRead[int](t, db, `
 		select count(*) from comment_block_texts where comment_id = $1 and revision = $2`, post, revision)
 }
 
-// copiedSecondSection is the text comment_block_texts records of the block at position 3 of post,
-// the second section's paragraph, at revision, and nil where it records none.
 func copiedSecondSection(t *testing.T, db *store.Store, post string, revision int) *string {
 	t.Helper()
 	return migrateRead[*string](t, db, `
@@ -597,8 +588,6 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 	})
 }
 
-// stepOffCopyPauseKey is the advisory key the copy of TestAStepOffBootRunsTheCopyPassBeforeItListens
-// waits on at its first written comment while the test holds it.
 const stepOffCopyPauseKey = 7074
 
 // TestAStepOffBootRunsTheCopyPassBeforeItListens starts a step-off process over a database the base
@@ -616,7 +605,6 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	message := migrateRead[string](t, db, `
 		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
 		returning id::text`)
-	// The pause waits with no lock_timeout of its own, so the batch's 500 ms does not end it.
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin
@@ -627,8 +615,6 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 		end $$;
 		create trigger step_off_copy_pause before insert on comments for each row execute function step_off_copy_pause()`,
 		stepOffCopyPauseKey))
-	// A session lock on a connection of its own: a transaction held open would hold a snapshot,
-	// which a concurrent index build of the boot's migrations waits out.
 	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the holder of the copy's pause: %v", err)

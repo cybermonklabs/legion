@@ -1,9 +1,5 @@
 //go:build twobuild_release_one
 
-// The row of release 1's migrate step that records the block texts the copy queued
-// (drainCopiedBlockTexts in migrate.go): the base reads a copied post's block by the comment's
-// address with its text, and takes a quote of it, before any process of release 1 serves.
-
 package main
 
 import (
@@ -19,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneBlockCardText is the text of the node that p answers for ref to GET
-// /api/v1/references?to=ref with Dispatch-Trees: 1, as the dashboard's block card reads a block
-// reference (readBlockCard, of the twobuild rows).
 func releaseOneBlockCardText(t *testing.T, p *dispatchProcess, ref string) string {
 	t.Helper()
 	header := asReleaseOnePerson()
@@ -56,8 +49,6 @@ func TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	const body = "# Copied\n\nThe copied post's paragraph holds limarelease words."
 	const quote = "limarelease words"
-	// The first base process starts while the test holds the index leases, so it skips its block
-	// index's first pass; the second one's first pass, at its start, indexes the post.
 	release := holdWorkerLeases(t, "the writing base process's start", roll.database, append([]string{docs.BlockIndexLease}, formsLeases...))
 	writer := roll.startBase(t)
 	issue := roll.makeIssue(t, writer, "RTD")

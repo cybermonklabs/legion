@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
 )
 
-// releaseOneFrameKinds is the six frames that deliver a direct post, by the name the frames fixture
-// gives each.
 var releaseOneFrameKinds = []string{
 	"direct post",
 	"reply in a direct conversation",
@@ -21,8 +19,6 @@ var releaseOneFrameKinds = []string{
 	"carried direct post",
 }
 
-// releaseOneFrame is one entry of the frames fixture: the kind of frame, and the targeted frame
-// {event, delivery} as Dispatch sent it.
 type releaseOneFrame struct {
 	Kind  string          `json:"kind"`
 	Frame json.RawMessage `json:"frame"`

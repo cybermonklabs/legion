@@ -93,9 +93,6 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-// oneSourceEdges is the edges of the stored texts by the rule that writes them: this release's
-// (head), and the rule before's for the ask, for code, for the message's comment (moved), which this
-// release takes out, and for the message itself, which it leaves to the release before.
 type oneSourceEdges struct{ head, ask, code, moved, message []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {

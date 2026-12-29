@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// directPostEvent is an event of a post of s-alpha's direct conversation, which names no issue, no
-// document and no project.
 func directPostEvent(eventType string, payload any) model.Event {
 	return model.Event{Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload}
 }

@@ -4,7 +4,6 @@ import { until } from "@legion/test-fixtures/wait";
 import { bringsAsOwnTurn, newInputText } from "../../../test/release-one-stack";
 import { createStackHarness, type Post, running, stackEnabled } from "./stack-harness";
 
-/** What each row is owed of the lane's time: it waits on two cards and on a side question. */
 const OLDER_ROW_BUDGET_MS = 6_000;
 
 const harness = createStackHarness("older-plugins");
@@ -27,8 +26,6 @@ describe.skipIf(!stackEnabled)("release 1 and the older plugins on a local stack
   beforeAll(() => harness.start());
   afterAll(() => harness.stop(), 5_000);
 
-  /** Asserts that session `label`, on the older plugin, shows a Send and an Aside of release 1 as
-   *  cards, runs a side question, whose answer Dispatch stores on it, and refuses none of them. */
   async function takesWhatItCanRead(label: string, sid: string): Promise<void> {
     const mark = recordedSince(0).length;
     const turnMark = stand().turns.length;

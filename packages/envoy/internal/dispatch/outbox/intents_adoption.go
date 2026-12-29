@@ -195,9 +195,6 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 	})
 }
 
-// attemptHasIntentSQL is whether a delivery_intents row of any kind names the comment_deliveries
-// row named d: a comment's (comment, target, attempt), or a carried post's message or broadcast
-// intent, whose target is the attempt's too.
 var attemptHasIntentSQL = `exists (
 			      select 1 from delivery_intents i
 			      where ` + model.IntentAttemptSQL("i", "d") + `
@@ -213,11 +210,6 @@ const intentEventOwnerSQL = `case
 			when e.artifact_id is not null then 'artifact:' || e.artifact_id::text
 		end as owner`
 
-// owedCarriedAttemptOf is what an owed attempt of a carried post is, read as the comment_deliveries
-// row named row, with windowSeconds the statement's parameter holding
-// contracts.DeliveryDuplicateWindow in seconds: as the base's sweep owes a message's attempt, its
-// latest attempt to the target, pending, no sender holding it, opened more than
-// model.DeliveryClaimLapse ago and less than the duplicate window ago.
 func owedCarriedAttemptOf(row, windowSeconds string) string {
 	return `(` + row + `.state = 'pending' and ` + model.DeliveryClaimFreeRowSQL(row) + `
 			  and ` + row + `.created_at < now() - ` + model.DeliveryClaimLapseInterval + `

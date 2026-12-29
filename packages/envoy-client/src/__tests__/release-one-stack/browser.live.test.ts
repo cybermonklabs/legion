@@ -13,23 +13,13 @@ import {
   TEST_TMPDIR,
 } from "./stack-harness";
 
-/** The host's settings the browser step's toolchain reads: the test's own directories (Bazel's
- *  `TEST_*` and `RUNFILES_*`), Bun's and Playwright's settings, the browser the target declares and
- *  the e2e harness's own `DISPATCH_E2E_*`. No credential of the host is among them, so the step
- *  trades at no secrets broker of the host's. */
 const BROWSER_HOST_SETTING =
   /^(?:HOME|TMPDIR|LANG|TZ|CI|NO_COLOR|DO_NOT_TRACK|PWTEST_CACHE_DIR|BUN_INSTALL_CACHE_DIR|(?:TEST|RUNFILES|PLAYWRIGHT|DISPATCH_E2E|LC|FONTCONFIG)_\w+)$/;
 
-/** The browser step's row is owed this much of the lane's time: Playwright, Chromium and the e2e
- *  harness start inside it. */
 const BROWSER_ROW_BUDGET_MS = 20_000;
 
-/** What the browser row takes after Playwright's run: its exit, and the reads of S's take and
- *  answer. */
 const BROWSER_STEP_END_MS = 2_500;
 
-/** How long before Playwright's global timeout the e2e row's own timeout ends it, so Playwright
- *  reports the step it was in and writes the page it showed (`error-context.md`). */
 const BROWSER_ROW_REPORT_MS = 1_500;
 
 interface ReportStep {
@@ -151,9 +141,6 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
           "--retries=0",
           "--workers=1",
           "--reporter=line,json",
-          // Playwright ends its own run before the row's waits do, and the e2e row's deadline ends
-          // the row before that, so its report and its line reporter say which step of the browser
-          // row the time went to.
           `--global-timeout=${Math.max(1_000, runEnd)}`,
           "--output",
           output,
@@ -203,7 +190,6 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
         `the browser step's report, which must hold ${BROWSER_ROW} passed alone`
       ).toEqual([{ title: BROWSER_ROW, status: "expected" }]);
 
-      // The e2e row waits for S's answer, so S's direct conversation also holds that reply now.
       const added = await Promise.all(
         (await directPosts(s.sid))
           .filter((id) => !before.has(id))

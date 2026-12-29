@@ -148,7 +148,6 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 }
 
-// carryMessages makes the comment of every message, as the copy does.
 func carryMessages(t testing.TB, tx pgx.Tx) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `select message_comments_make(array(select id from messages))`); err != nil {

@@ -36,16 +36,12 @@ func TestTheShadowsReadAMovedPostAtACut(t *testing.T) {
 	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
 		MessageID: id, Attempt: 1, Delivery: "btw", SessionID: "s1", State: "sent",
 	}, at("09:10"))
-	// The base's edit: the history row of the body it replaces, the row's body and edited_at, and
-	// its message.edited.
 	edited := message
 	edited.Body, edited.EditedAt = "The second words.", new(at("10:00"))
 	w.keepReplacedBody("message_id", id, message.Body, at("10:00"))
 	w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, id, edited.Body, *edited.EditedAt)
 	w.event(issueOwned(key), "message.edited", alice, messagePayload(edited), at("10:00"))
 
-	// The session's answer, written to nobody, which a person sent again at 09:30: its mention has that
-	// time, and its receipt names no target either.
 	const answer = "9d4a5f6e-7b8c-4d9e-8f10-2b3c4d5e6f70"
 	replied := model.Message{ID: answer, IssueKey: &key, Author: model.Actor{Kind: "session", ID: "s1"}, Body: "The answer.",
 		Target: &target, InReplyTo: new(id), CreatedAt: at("09:20"), Deliveries: []model.MessageDelivery{}}

@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// The block index of a message that a base build writes and release 1 no longer does: release 1
-// indexes and windows a moved post as its comment alone. A test of the moved posts that needs the
-// base's own write of a message's index writes it by SQL here, as the base's message
-// arm of refs wrote it: its block state, its blocks and their links, its windows, and what its
-// delete clears. Each write answers its error rather than failing the test, since it runs in the
-// caller's transaction, which a test that stopped here would leave holding its connection.
-
 // BaseMessageWriter is what the base's writes of a message's index run on: a transaction or a
 // pool.
 type BaseMessageWriter interface {
@@ -38,8 +31,6 @@ type BaseMessageMention struct {
 	BlockID, Kind, ToKind, ToID string
 }
 
-// baseBlockExcerptRunes is how many runes of a block's text the base stored as its excerpt
-// (refs.BlockExcerptRunes).
 const baseBlockExcerptRunes = 480
 
 // IndexBaseMessage writes in w the block index a base build writes of message id for the body its
@@ -209,8 +200,6 @@ func TombstoneBaseMessage(ctx context.Context, w BaseMessageWriter, id string) e
 	return writeBaseWindows(ctx, w, id, nil)
 }
 
-// writeBaseWindows is the one statement a base build's window write of message id sends: the
-// windows given, of kind message_block under the owner key message/<id>.
 func writeBaseWindows(ctx context.Context, w BaseMessageWriter, id string, windows []itemblocks.Window) error {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -249,9 +238,6 @@ func writeBaseWindows(ctx context.Context, w BaseMessageWriter, id string, windo
 	return nil
 }
 
-// storedBaseBlocks is every block message id ever held, as the base's index read them - current
-// ones first in body order, then removed ones, the most recently removed first - and the next
-// block number past the highest it holds.
 func storedBaseBlocks(ctx context.Context, w BaseMessageWriter, id string) ([]itemblocks.Stored, int, error) {
 	rows, err := w.Query(ctx, `
 		select block_id, type, text_sha256, coalesce(position, -1) from message_blocks
@@ -277,12 +263,10 @@ func storedBaseBlocks(ctx context.Context, w BaseMessageWriter, id string) ([]it
 	return stored, counter, nil
 }
 
-// baseBlockExcerpt is the excerpt the base stored of a block's text (refs.BlockExcerpt).
 func baseBlockExcerpt(markdown string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(markdown, baseBlockExcerptRunes, "", origins)
 }
 
-// baseMentionColumns is mentions as the four arrays the base's statements unnest.
 func baseMentionColumns(links []BaseMessageMention) (blockIDs, kinds, toKinds, toIDs []string) {
 	for _, link := range links {
 		blockIDs, kinds = append(blockIDs, link.BlockID), append(kinds, link.Kind)

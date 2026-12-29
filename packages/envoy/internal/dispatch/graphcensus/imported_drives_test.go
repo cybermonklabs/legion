@@ -176,10 +176,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		// A message the issue message route stores on the issue, targeted at a session the listener
-		// takes the send of at once: a comment of the issue's project, its node and who wrote it, and
-		// the session's node the relay's settle of its attempt records. The session's answer at the
-		// message reply route is the comment reply drive's writer (answerCommentDelivery).
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
 		Sites: comment("api/relay_intent.go#settleRelayIntent", "api/comment_create.go#queueCommentRow",
 			"api/comment_create.go#queueCommentCreated", "graphstore/people.go#QueueReached",
@@ -197,9 +193,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 		}),
 	}, {
-		// A broadcast to the message's session: the copy it stores for that session, a direct post
-		// on no issue, written as a comment is: its node, between alice and the session, who wrote
-		// it, and its mention's attempt, whose settle finds the session's node there already.
 		Name: "api/comment_create.go#queueCommentRow, a broadcast's copy to a session", Database: r.database,
 		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
 		Drive: func(t *testing.T) {

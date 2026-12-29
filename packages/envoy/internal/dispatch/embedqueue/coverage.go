@@ -80,17 +80,6 @@ var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.w
 // same test their own way (search_coverage_issue_refresh's has_text).
 var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
 
-// windowCoverageKinds is every kind whose rows the writers of windows own: one row per window of a
-// document's, a comment's, a message's blocks or of an ask's parts. Migration
-// 20261102233626 and the three after it dropped the whole-text triggers these replace, so every
-// such row is written by the block-index tick's window arm, which writes the windows of every
-// comment, ask and document whose blocks a write recorded and whose windows it left to that tick, a
-// message's by the arm of a build before release 1 alone. No statement of this pass may invent one:
-// the pass has no way to window an owner, and a row it inserted for a window that no longer exists
-// would be embedded for ever at a text no reader can reach. So no statement here builds a window
-// row (insertMissingIssues and repairStaleIssues are the issue's alone), a window kind takes the
-// settling and the identity steps alone (coverPass), and it is counted in the report from its own
-// rows (windowEmbedded, windowUnembedded).
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
 // WindowCoverageKinds is the set of window kinds the coverage pass counts separately.

@@ -25,11 +25,8 @@ const STACK_ROW = "c-direct-post: a person's Send from the Agents page reaches t
 
 const stackRun = process.env.DISPATCH_E2E_RELEASE_ONE_STACK === "1";
 
-/** The body the stack row sends, which the live test finds the stored post by. */
 const STACK_BODY = "Which release branch ships tonight?";
 
-/** Opens `session`'s row on the Agents page by the label its button carries (`title`, or the short
- *  session id the page shows for a session with no title), and answers the row and its comment box. */
 async function openConversation(
   page: Page,
   session: string,
@@ -37,7 +34,6 @@ async function openConversation(
 ): Promise<{ readonly card: Locator; readonly field: Locator }> {
   await test.step("the Agents page", () => openAgents(page));
   const card = agentRow(page, session);
-  // Dispatch's copy of the listener's list is up to 5 s old.
   await test.step("the session's row", () => expect(card).toBeVisible({ timeout: 30_000 }));
   const field = card.getByRole("textbox", { name: "Comment" });
   await test.step("the session's comment box", async () => {
@@ -47,8 +43,6 @@ async function openConversation(
   return { card, field };
 }
 
-/** Sends `body` from the open comment box with the keyboard, and answers the post Dispatch
- *  stored for it. */
 async function send(
   page: Page,
   session: string,
@@ -66,7 +60,6 @@ async function send(
   return (await stored).json();
 }
 
-/** The root posts of `session`'s conversations that hold `body`. */
 async function rootsHolding(session: string, body: string) {
   return (await listAgentComments(session)).filter((post) => post.body === body);
 }
@@ -113,7 +106,6 @@ test("Send from the Agents page stores one direct post to the chosen session, sh
 
 test.describe("on the release-one stack", () => {
   test.use({
-    // Playwright refuses a first argument that is not a destructuring pattern.
     // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
     freshDatabase: async ({}, use) => {
       await use(undefined);
@@ -126,8 +118,6 @@ test.describe("on the release-one stack", () => {
       !stackRun,
       "only release-one-stack/browser.live.test.ts runs this row, on its own stack"
     );
-    // The live test's deadline ends this row before Playwright's global timeout ends the run, so
-    // the report names the step the row was in and the page it showed.
     const deadline = Number(process.env.DISPATCH_E2E_RELEASE_ONE_DEADLINE_MS);
     test.setTimeout(Number.isFinite(deadline) ? Math.max(1_000, deadline - Date.now()) : 180_000);
     const session = process.env.DISPATCH_E2E_RELEASE_ONE_SESSION;
@@ -136,7 +126,6 @@ test.describe("on the release-one stack", () => {
         "the stack row needs DISPATCH_E2E_RELEASE_ONE_SESSION, the session it sends to"
       );
     }
-    // Each step is named so the run's report gives its time: the live test logs them.
     const listed = await test.step("the session in the agents list", async () =>
       (await listAgents()).find((agent) => agent.session_id === session));
     if (listed === undefined) throw new Error(`the stack lists no live session ${session}`);

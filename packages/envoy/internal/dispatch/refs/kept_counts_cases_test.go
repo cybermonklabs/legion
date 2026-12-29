@@ -48,7 +48,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 					insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
 			})
-			// The count reads a moved post's citation from its comment alone.
 			for i, count := range w.liveOfEach(w.ids.ask) {
 				if count != before[i]+1 {
 					w.t.Fatalf("after a moved post cites a part of the ask, %+v counts %d, want %d: its citation counted once", w.readers[i], count, before[i]+1)
@@ -872,7 +871,6 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	// The message-side triggers still mark for the base build's count.
 	for _, relation := range slices.Concat(keptCountedRelations, []string{"message_block_refs", "message_blocks"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)

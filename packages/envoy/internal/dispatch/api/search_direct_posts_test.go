@@ -111,8 +111,6 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	for what, id := range posts {
 		named[id] = what
 	}
-	// Each search sends its statements one after another for 100 to 300 ms, and no search reads
-	// what another wrote, so each caller searches each word at once with the others.
 	if !t.Run("by words", func(t *testing.T) {
 		for caller, search := range callers {
 			t.Run(caller, func(t *testing.T) {
@@ -211,9 +209,6 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	})
 }
 
-// baseDirectMessage writes, as a base process writes it, alice's direct message of body to
-// session with its attempt sent there, and answers its id: the bridge carries it as session's
-// direct post.
 func (rig *directPostRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -230,9 +225,6 @@ func (rig *directPostRig) baseDirectMessage(t *testing.T, session, body string) 
 	return id
 }
 
-// giveSearchableText gives each comment of posts what a comment of the rig's issue holds for
-// search: its search vector, as comments_search makes it, and a version in the keyword table at
-// its creation, as the fill writes a comment's, under the project REL.
 func (rig *directPostRig) giveSearchableText(t *testing.T, posts map[string]string) {
 	t.Helper()
 	for what, id := range posts {
@@ -249,17 +241,12 @@ func (rig *directPostRig) giveSearchableText(t *testing.T, posts map[string]stri
 	}
 }
 
-// searchPhraseTarget is a keyword search of REL at the present for body as one phrase, deep
-// enough that a post holding it is on the page.
 func searchPhraseTarget(body string) string {
 	return "/api/v1/search/results?" + url.Values{
 		"q": {`"` + body + `"`}, "project": {"REL"}, "keywords_only": {"true"}, "limit": {"50"},
 	}.Encode()
 }
 
-// searchHitsAsComment is answer, a search's, where every hit that names the post id is a comment
-// hit, and the kinds of the hits that name it where one is not: a moved post is found once, as
-// its comment, and never as a message.
 func searchHitsAsComment(answer any, id string) any {
 	var kinds []any
 	walkJSON(answer, func(value any) {
@@ -278,7 +265,6 @@ func searchHitsAsComment(answer any, id string) any {
 	return answer
 }
 
-// drainSearchItems drains the search items queue to its end, as the worker beside a server does.
 func (rig *releaseOneRig) drainSearchItems(t *testing.T) {
 	t.Helper()
 	for {
@@ -292,10 +278,6 @@ func (rig *releaseOneRig) drainSearchItems(t *testing.T) {
 	}
 }
 
-// baseEditOfAMovedPost writes body as the new body of the moved post id, as a base process edits
-// a message, whose comment the bridge makes; a post of this build, which has no message
-// side, it leaves as it is. The related-item check lists one item of each issue, so a reader of
-// it singles a post out by words no other post of the rig's issue holds.
 func (rig *releaseOneRig) baseEditOfAMovedPost(t *testing.T, id, body string) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(),

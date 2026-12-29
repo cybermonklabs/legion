@@ -47,8 +47,6 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         const { base, release1Process, release1, atBase, s5 } = rollout;
         const sid = encodeURIComponent(s5.sid);
 
-        // The conversation's root is the person's direct message on the base, whose comment the
-        // bridge makes, and which S5 takes as its turn.
         await s5.settled();
         const rootMark = stand().turns.length;
         const rootBody = `Watch the canary through the rollout ${randomUUID()}`;
@@ -60,9 +58,6 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         );
         await takingTurn("S5", rootMark, rootBody);
 
-        // A base process that holds the outbox leaves a direct post, a reply in a moved direct
-        // conversation among them, to release 1 (the guard's rule), so release 1 takes the hold
-        // while another base process runs, whose delivery sweep reads the same attempts.
         await s5.settled();
         await phase("the outbox's publisher hold handed to release 1", async () => {
           await base.stopFirst();
@@ -122,8 +117,6 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         await takingTurn("S5", takeMark, next.body);
         await expectTaken(next.id, "S5", 1, base);
 
-        // The older build opens the command's attempt and release 1, which holds the outbox, sends
-        // it: S5 takes a command only within a minute of its send.
         await s5.settled();
         const { id: command } = CreatedPost.parse(
           await personAt(otherBase.url)("POST", `/api/v1/agents/${sid}/messages`, {

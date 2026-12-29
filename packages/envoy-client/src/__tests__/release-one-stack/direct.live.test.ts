@@ -4,7 +4,6 @@ import { until } from "@legion/test-fixtures/wait";
 import { framesOf, listenerGet, startClaudeSession } from "../../../test/release-one-stack";
 import { createStackHarness, LEGION_TEST_CLAUDE, running, stackEnabled } from "./stack-harness";
 
-/** What the first row is owed of the lane's time: Claude Code session U starts inside it. */
 const U_START_BUDGET_MS = 12_000;
 
 const harness = createStackHarness("direct");

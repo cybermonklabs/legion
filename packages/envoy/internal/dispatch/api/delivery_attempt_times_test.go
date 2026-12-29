@@ -661,8 +661,6 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 			}
 			target := commentListOf(rig.issue)
 			before := commentListValidator(t, rig.handler, target, "GET "+target+" with the attempt failed")
-			// The list decodes the requester too, so the attempt has one that nobody can decode only
-			// while the relay reads it. The table's triggers would mark the list for these writes.
 			setRequester := func(requester string) {
 				t.Helper()
 				for _, statement := range []string{

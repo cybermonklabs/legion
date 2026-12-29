@@ -20,8 +20,6 @@ func DirectPostReader(who model.Actor) (person bool, session string) {
 	return false, ""
 }
 
-// confirmedSuccessorKey is the context key of the sessions whose successor the listener confirmed
-// a read's proven session as (WithConfirmedSuccessorOf).
 type confirmedSuccessorKey struct{}
 
 // WithConfirmedSuccessorOf is ctx carrying owner, the session of a direct conversation whose
@@ -34,21 +32,11 @@ func WithConfirmedSuccessorOf(ctx context.Context, owner string) context.Context
 	return context.WithValue(ctx, confirmedSuccessorKey{}, owners)
 }
 
-// confirmedSuccessorsOf is every owner ctx carries (WithConfirmedSuccessorOf), never nil, so the
-// statement it is bound to reads an empty array where it carries none rather than a null.
 func confirmedSuccessorsOf(ctx context.Context) []string {
 	owners, _ := ctx.Value(confirmedSuccessorKey{}).([]string)
 	return append([]string{}, owners...)
 }
 
-// directPostParty is the party rule of the comments row alias names, which the reference reads
-// apply beside the node's stored visibility, for the reader bound at person (whether it holds the
-// person scope), session (the session it proved, or ”) and successorOf (the sessions whose
-// successor the listener confirmed that session as, confirmedSuccessorsOf). A comment of an issue
-// or a document passes it, its project's rule being the reads' own. A comment of neither is decided
-// by its owner row, not by the parties its node stores: the person scope reads it; and a session
-// reads it where it owns the post (direct_session_id), wrote a post of its conversation, the
-// thread's head or a reply to it, or is its owner's confirmed successor.
 func directPostParty(alias, person, session, successorOf string) string {
 	head := `coalesce(` + alias + `.reply_to, ` + alias + `.id)`
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null or ` + person + `::boolean

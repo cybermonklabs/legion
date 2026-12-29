@@ -203,15 +203,11 @@ func (s *server) commitRetryIntent(
 	return committed, s.beforeDeliveryCommit(ctx, tx, committed.write)
 }
 
-// retryOrigin is the event that orders a Retry of a mention.
 type retryOrigin struct {
 	eventID  *int64
 	eventSeq int64
 }
 
-// loadFindingOrigin reads the first attempt of the finding of a failed CI run that comment is: its
-// key, which names the fix that the finding is about (taskFixFindingIntentKey), and the event it
-// waited for. The key is "" for every other post.
 func loadFindingOrigin(ctx context.Context, q queryer, comment model.Comment, target string) (string, retryOrigin, error) {
 	var key string
 	var origin retryOrigin
@@ -230,11 +226,6 @@ func loadFindingOrigin(ctx context.Context, q queryer, comment model.Comment, ta
 	return key, origin, err
 }
 
-// loadRetryOrigin reads the origin of a Retry of comment's mention of target. The event of a finding is
-// the one that its first attempt waited for. That of any other post is its comment.created; else the
-// event of the mention's first attempt, which is the edit's where an edit added the mention to an
-// answer or to a carried post; else the event of the message a carried post was; and none where the
-// log holds none of them.
 func (s *server) loadRetryOrigin(ctx context.Context, q queryer, comment model.Comment, target string) (retryOrigin, error) {
 	finding, origin, err := loadFindingOrigin(ctx, q, comment, target)
 	if err != nil || finding != "" {

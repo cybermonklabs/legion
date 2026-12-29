@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// commentTakeInput is the body of PUT /comments/{id}/deliveries/{attempt}/state: the state
-// accepted, the session in actor, the token the listener recorded with the attempt's first
-// handoff to that session (first_handling), and the plugin's timing fields, left unparsed so a bad
-// sample refuses no take, as the message accept takes them (acceptDeliveryInput).
 type commentTakeInput struct {
 	State                   string          `json:"state"`
 	Actor                   *model.Actor    `json:"actor"`
@@ -48,10 +44,8 @@ type acceptReceipt struct {
 }
 
 type commentTake struct {
-	actor   model.Actor
-	comment model.Comment
-	// target is the mention whose attempt a message route names, nil at the comment route, whose
-	// attempt is the caller's own.
+	actor     model.Actor
+	comment   model.Comment
 	target    *string
 	number    int
 	storedAt  time.Time
@@ -59,17 +53,11 @@ type commentTake struct {
 	missing   func()
 }
 
-// acceptedCommentDelivery is the take's answer: the attempt it accepted and the post's body as
-// Dispatch stored it.
 type acceptedCommentDelivery struct {
 	model.CommentDelivery
 	Body string `json:"body"`
 }
 
-// acceptDirectComment is the take's check that the post is the one kind a session takes as its
-// turn: a post of a direct conversation written to that session ($3) itself - on no issue and no
-// document, neither a broadcast's copy nor in a broadcast copy's thread, its one mention and its
-// thread head's one mention session:<id>. $1 is the post.
 const acceptDirectComment = `coalesce((
 	select c.issue_key is null and c.artifact_id is null and c.broadcast_id is null and head.broadcast_id is null
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = c.id) = array['session:' || $3::text]
@@ -78,29 +66,14 @@ const acceptDirectComment = `coalesce((
 	where c.id = $1
 ), false)`
 
-// acceptCommentByAuthor is the take's check that the person who asked for the attempt is the
-// person who wrote post $1, compared as model.CanonicalLogin compares people.
 const acceptCommentByAuthor = `coalesce(
 	lower(requested_by ->> 'id') = (select lower(author ->> 'id') from comments where id = $1),
 	false)`
 
-// takeCommentDelivery is PUT /comments/{id}/deliveries/{attempt}/state at both versions: the
-// session an attempt of a direct post went to records that it took the post as its user's own
-// turn, and is answered the post's stored body. It keeps each check the take of a message made,
-// in its order and with its code, holding the take to a post written to the session
-// (acceptDirectComment). An attempt a Stop of the session withdrew, which no other check refuses,
-// is 409 ACCEPT_WITHDRAWN, since the session dropped the post at that Stop.
-// The attempt it already accepted for the same session answers the attempt
-// and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
-// DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
-// comment.accepted event takes, so a read at a cut dates both alike.
 func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
 }
 
-// takeCommentDeliveryOf is the take input asks of the attempt the path names, by a caller already
-// held to a bearer credential: the work of the take at both versions and of the message accept
-// routes.
 func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, input commentTakeInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -146,10 +119,6 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}, acceptReceipt{token: input.FirstHandling})
 }
 
-// takeCommentDeliveryLocked is the take's transaction. An attempt requested more than a minute ago
-// is taken only on the listener's record that it first handed the attempt to this session within
-// the past minute: the read of that record waits on the bus, so it runs with no transaction open,
-// and the take then runs again with what it read.
 func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
 	actor, comment, number, missing := take.actor, take.comment, take.number, take.missing
 	ctx := r.Context()
@@ -159,8 +128,6 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(ctx)
-	// A Stop records its withdrawal under this lock too (recordWithdrawals takes the owner's lock and
-	// the post's row), so the attempt read below holds a withdrawal that committed before the take.
 	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -199,8 +166,6 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A repeat of the take is answered the attempt and writes nothing, but at the message accept of
-	// /api/v1, which refuses it 409 ACCEPT_ALREADY_ACCEPTED.
 	_, messageRoute := messageRouteOf(r)
 	repeatRefused := messageRoute && requestAPIVersion(r) == apiV1
 	if !repeatRefused && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
@@ -284,16 +249,11 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	// After every other refusal, so a take one of them answers keeps the code the plugins already
-	// read, and before the first write.
 	if attempt.WithdrawnAt != nil {
 		writeError(w, r, apicode.AcceptWithdrawn,
 			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number))
 		return
 	}
-	// The release before takes a moved post on its message, under the message's lock and not this
-	// comment's, and the bridge carries that take here, so it can commit after the check above read
-	// the attempts: the key of comment_acceptances refuses this take then.
 	acceptance, err := tx.Exec(ctx, `insert into comment_acceptances (comment_id) values ($1) on conflict (comment_id) do nothing`, comment.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

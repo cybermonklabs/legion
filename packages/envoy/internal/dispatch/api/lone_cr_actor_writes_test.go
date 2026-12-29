@@ -55,7 +55,6 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 						}
 						return sessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
 					}
-					// A message route stores its post as a comment and appends the comment's events.
 					table := kind
 					if kind == "messages" {
 						table = "comments"

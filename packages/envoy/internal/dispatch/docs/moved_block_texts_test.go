@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordedProcess is blockIndexProcess with a logger of its own, whose records it answers.
 func recordedProcess(t *testing.T, database *store.Store) (*Service, *logtest.Recorder) {
 	t.Helper()
 	records := &logtest.Recorder{}
@@ -33,8 +32,6 @@ func recordedProcess(t *testing.T, database *store.Store) (*Service, *logtest.Re
 	return service, records
 }
 
-// recordsAt is the records of records at level whose attribute key, where key is not empty, holds
-// value.
 func recordsAt(records *logtest.Recorder, level slog.Level, key, value string) []slog.Record {
 	var found []slog.Record
 	for _, record := range records.Records() {
@@ -55,7 +52,6 @@ func recordsAt(records *logtest.Recorder, level slog.Level, key, value string) [
 	return found
 }
 
-// queuedRevisions is the revisions comment_block_texts_owed holds of post, in order.
 func queuedRevisions(t *testing.T, q store.Queryer, post string) []int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select revision from comment_block_texts_owed where comment_id = $1 order by revision`, post)
@@ -69,8 +65,6 @@ func queuedRevisions(t *testing.T, q store.Queryer, post string) []int {
 	return revisions
 }
 
-// recordedTexts is how many block texts comment_block_texts records of post at revision: the
-// one the copy queued, apart from the revisions the comment's own index records.
 func recordedTexts(t *testing.T, q store.Queryer, post string, revision int) int {
 	t.Helper()
 	var recorded int
@@ -81,27 +75,18 @@ func recordedTexts(t *testing.T, q store.Queryer, post string, revision int) int
 	return recorded
 }
 
-// editBaseMessage edits message id to body as the base's message route does: the body it
-// replaces kept in post_body_history, the new body written, and the message's blocks indexed in
-// the route (indexBaseMessage, the base's own index).
 func editBaseMessage(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
 	writeBaseEdit(t, database, id, body)
 	indexBaseMessage(t, database, id, false)
 }
 
-// writeBaseEdit writes the edit of message id to body by SQL as the base writes it, the body it
-// replaces kept in post_body_history first, and indexes nothing: the edit leaves the message owed
-// its block index, as an edit the base's route did not index does.
 func writeBaseEdit(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
 	keepBaseBody(t, database.Pool, id)
 	movedExec(t, database.Pool, `update messages set body = $2, edited_at = now() where id = $1`, id, body)
 }
 
-// keepBaseBody keeps the body message id has now in post_body_history. The base writes it in a
-// statement of its own, before the one that changes the body, and the bridge reads the comment's
-// body at that moment.
 func keepBaseBody(t *testing.T, q movedExecer, id string) {
 	t.Helper()
 	movedExec(t, q, `
@@ -109,8 +94,6 @@ func keepBaseBody(t *testing.T, q movedExecer, id string) {
 		select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1`, id)
 }
 
-// deleteBaseMessage deletes message id as the base's message route does: the body it clears kept
-// in post_body_history, the delete mark and the empty body written.
 func deleteBaseMessage(t *testing.T, q movedExecer, id string) {
 	t.Helper()
 	keepBaseBody(t, q, id)
@@ -118,8 +101,6 @@ func deleteBaseMessage(t *testing.T, q movedExecer, id string) {
 		update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id)
 }
 
-// reconcileMovedPosts runs one moved posts' tick of service, failing t on its error, and answers how
-// many copied posts it marked owed their windows.
 func reconcileMovedPosts(t *testing.T, service *Service) int {
 	t.Helper()
 	owed, err := service.ReconcileMovedPosts(context.Background())
@@ -129,9 +110,6 @@ func reconcileMovedPosts(t *testing.T, service *Service) int {
 	return owed
 }
 
-// secondSectionText is the text comment_block_texts records of the block at position 3 of moved
-// post post, the second section's paragraph of the bodies these tests write, at revision, and nil
-// where it records none.
 func secondSectionText(t *testing.T, q store.Queryer, post string, revision int) *string {
 	t.Helper()
 	var text *string
@@ -296,7 +274,6 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	post := movedID(81)
 	writeIndexedBaseMessage(t, database, post, twoSections)
 	migrateMovedPosts(t, database)
-	// The tick marks no old post while an embedding waits, and the issue of these posts has one.
 	embedPendingBatch(t, database, &countedEmbedder{texts: map[string]int{}})
 	movedExec(t, database.Pool, `
 		insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)`,

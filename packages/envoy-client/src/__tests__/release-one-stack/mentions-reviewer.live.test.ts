@@ -104,10 +104,6 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
     }
   );
 
-  // The person's direct posts below are the person's own, signed in: Dispatch records a post that
-  // an agent's token writes for the person with that token's act, and B shows such a post as a
-  // card and never takes it as its turn (409 ACCEPT_WRITTEN_BY_AGENT, `takeCommentDeliveryOf`,
-  // internal/dispatch/api/direct_post_take.go).
   row(
     "c-agent-mention: a person's direct post to B is answered by B and read back whole",
     async () => {

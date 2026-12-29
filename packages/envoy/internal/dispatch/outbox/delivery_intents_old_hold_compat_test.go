@@ -290,9 +290,6 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	}
 }
 
-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is stored on the real
-// stream as the listener's keyed send stores it (listenertest.StoreSend); its response reflects
-// JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
 func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

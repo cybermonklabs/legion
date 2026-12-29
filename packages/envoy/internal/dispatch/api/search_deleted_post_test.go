@@ -12,7 +12,6 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true})
 	ctx := t.Context()
 	issue := createInteractionIssue(t, handler, "RDELS", "Instrument survey", "")
-	// Both posts are comments: the message route writes the comment with the message's id.
 	posts := map[string]string{
 		"comment": searchComment(t, handler, issue.Key, "alice", "A remark about the "+word+", to withdraw."),
 		"message": searchIssueMessage(t, handler, issue.Key, "alice", "A message about the "+word+", to withdraw."),

@@ -68,8 +68,6 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
   })
   .sort((left, right) => left.name.localeCompare(right.name));
 
-// Only a delete answers the contract's `Comment`. Every read answers `CommentWithTrees`, whose
-// members beyond it these are.
 const READ_OF_A_COMMENT = ["moved"];
 
 const BUS_ONLY: Record<string, readonly string[]> = {

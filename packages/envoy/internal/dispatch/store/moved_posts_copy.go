@@ -14,28 +14,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The copy of the moved posts makes the comment of each message that a build before release 1
-// stored (message_comments_make, 20261227170104), and has each shared record that names a message
-// name its comment too. It runs after every migration of release 1, in committed batches, as the
-// release pass moved-posts-copy (cmd/dispatch's releasePasses), so no batch holds a write of the
-// build before for longer than that batch.
-//
-// The bridge's triggers stand before it, so a message written after them has its comment at once,
-// and a write of a message that no batch has reached makes its comment before it carries what it
-// changed. A batch makes only the comments that do not stand yet and locks no message: a write of a
-// message whose comment a batch has made and not committed waits for that comment, then changes it.
-//
-// A batch takes the copy's record (moved_posts_copy) `for update` before any other row, which orders
-// batches of processes that run the pass at once, and reads its step and cursor there. It records its
-// last key in the same transaction, so a process stopped between two batches leaves the next one to
-// the next run. Half a second of lock_timeout, shorter than deadlock_timeout, ends a lock cycle with
-// a transaction of the build before as a lock timeout (55P03), not a deadlock. The batch rolls back
-// and runs again.
-//
-// No step marks a comment owed its embedding windows. The moved posts' tick does once the copy is
-// done, a small group at a time (docs.ReconcileMovedPosts), so the text written now waits behind no
-// old post.
-
 // MovedPostsCopyStep names one step of the copy, as moved_posts_copy.step records it.
 type MovedPostsCopyStep string
 
@@ -47,10 +25,6 @@ const MovedPostsCopyComments MovedPostsCopyStep = "comments"
 // there (ErrLockBound).
 const MovedPostsLockBound = 500 * time.Millisecond
 
-// A batch that meets a held lock (55P03 past its lock_timeout, or ErrLockBound past
-// MovedPostsLockBound) or ends a deadlock (40P01) rolls back and runs again from the copy's last commit, after movedPostsCopyLockRetry, doubled for each further
-// try up to movedPostsCopyLockRetryMax. A batch that fails so copyBatchRetries times in a row, or
-// fails any other way, fails the run.
 const (
 	movedPostsCopyLockRetry    = 20 * time.Millisecond
 	movedPostsCopyLockRetryMax = time.Second
@@ -58,16 +32,8 @@ const (
 	movedPostsBatchLockTimeout = "500ms"
 )
 
-// movedPostsCopyHold is how long a batch of the copy is to hold its rows, since a write of the build
-// before to a post whose comment a batch makes waits for that batch to commit. Each step's first
-// batch reads its measured size (copyStep.batch), the most any of its batches reads; each later
-// batch's size follows the hold of the one before (nextMovedPostsCopyBatch), never below the step's
-// floor (movedPostsCopyFloor).
 const movedPostsCopyHold = 500 * time.Millisecond
 
-// nextMovedPostsCopyBatch is the size of a step's next batch after one of rows rows held them for
-// held: half after a hold past target, never below floor, or rows where that is less already; up to
-// double after a hold under half of target, never above ceiling; and rows after any other.
 func nextMovedPostsCopyBatch(rows int, held, target time.Duration, floor, ceiling int) int {
 	switch {
 	case held > target:
@@ -78,19 +44,10 @@ func nextMovedPostsCopyBatch(rows int, held, target time.Duration, floor, ceilin
 	return rows
 }
 
-// movedPostsCopyFloor is the floor of the batch size of a step whose measured size is ceiling: a
-// sixteenth of it, four halvings, and at least one row. A hold past the target that four halvings
-// do not end is a wait for another writer's lock, which the batch's lock_timeout ends, not a cost a
-// smaller batch saves.
 func movedPostsCopyFloor(ceiling int) int {
 	return max(ceiling/16, 1)
 }
 
-// copyStep is one step of the copy. It runs its statement in batches by keyset: the statement takes
-// the cursor's keys as $1..$n (all null before the first batch) and the batch's size as $n+1, and
-// answers one row, the count of the batch's source rows with the batch's last key as text, or no row
-// where the batch read none. A batch that read fewer rows than its size ends the step: a source row
-// past its snapshot was written after the bridge's triggers stood, which name the comment for it.
 type copyStep struct {
 	name  MovedPostsCopyStep
 	keys  int
@@ -98,12 +55,7 @@ type copyStep struct {
 	sql   string
 }
 
-// movedPostsCopySteps is the copy, in order. Each step's batch size is its first batch's and the
-// most any of its batches reads; nextMovedPostsCopyBatch sizes each later batch by the hold of the
-// one before.
 var movedPostsCopySteps = []copyStep{
-	// 200 messages take about 600 ms on 2 CPUs at about 3 ms a message (store README, "Every stored
-	// message is a comment with the same id").
 	{name: MovedPostsCopyComments, keys: 1, batch: 200, sql: `
 		with batch as (
 		  select m.id from messages m
@@ -137,7 +89,6 @@ var movedPostsCopySteps = []copyStep{
 		  update ask_rewrites a set question_comment = question_message from batch b where a.ask_id = b.ask_id
 		)
 		select count(*) over (), ask_id::text from batch order by ask_id desc limit 1`},
-	// Nothing reads which post a word question answers, so the row itself changes.
 	{name: "word_questions", keys: 1, batch: 5000, sql: `
 		with batch as (
 		  select q.id from word_questions q
@@ -154,15 +105,8 @@ var movedPostsCopySteps = []copyStep{
 // MovedPostsCopy is how CopyMovedPosts runs. The zero value is production's: each step's batches
 // sized by their holds from its measured size (movedPostsCopyHold), to the copy's end, with no hook.
 type MovedPostsCopy struct {
-	// BatchRows, where above zero, is the most source rows each batch of every step reads, the
-	// same for every batch.
-	BatchRows int
-	// StopAt, where its Step is set, stops the run inside that step: after StopAt.Batches batches
-	// of it, or once it has ended where Batches is zero. A step already passed runs no batch.
-	StopAt MovedPostsCopyStop
-	// AfterBatch, where set, runs after each committed batch with the step it ran, the count of
-	// that step's batches this run has committed, and the attempts the batch took (1 where its first
-	// try committed); its error ends the run.
+	BatchRows  int
+	StopAt     MovedPostsCopyStop
 	AfterBatch func(ctx context.Context, step MovedPostsCopyStep, batches, attempts int) error
 }
 
@@ -173,8 +117,6 @@ type MovedPostsCopyStop struct {
 	Batches int
 }
 
-// movedPostsCopyEnded is the step moved_posts_copy records once every step of the copy has ended,
-// until the release pass marks the copy done (MarkMovedPostsCopyDone).
 const movedPostsCopyEnded = "ended"
 
 // CopyMovedPosts runs the copy of the moved posts on pool, as options say: each step in order, each
@@ -259,9 +201,6 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
 	}
 }
 
-// movedPostsCopyStepRun is what a run of the copy did in the step its last batch ran: the step,
-// its batches, their smallest and largest size, the longest hold among them, and the size of the
-// step's next batch.
 type movedPostsCopyStepRun struct {
 	name              MovedPostsCopyStep
 	batches           int
@@ -295,7 +234,6 @@ func MarkMovedPostsCopyDone(ctx context.Context, pool *Pool) error {
 	return nil
 }
 
-// movedPostsCopyIndex is the place of the step named name in the copy, or -1 for none.
 func movedPostsCopyIndex(name string) int {
 	if name == movedPostsCopyEnded {
 		return len(movedPostsCopySteps)
@@ -308,9 +246,6 @@ func movedPostsCopyIndex(name string) int {
 	return -1
 }
 
-// copyBatchResult is what one batch did: the step it ran, none where every step had ended before
-// it, the source rows it read, whether it ended its step, how long its transaction held its locks,
-// the most source rows it could read, and its step's measured size.
 type copyBatchResult struct {
 	step          MovedPostsCopyStep
 	rows          int64
@@ -319,11 +254,6 @@ type copyBatchResult struct {
 	size, ceiling int
 }
 
-// copyMovedPostsBatch runs the next batch of the copy, of size(step) rows for the step it runs, and
-// answers it with the attempts it took. An attempt after one that MovedPostsLockBound ended reads
-// half as many rows. A batch of one row that it ended runs again under its lock_timeout alone: the
-// row's own work, such as a long conversation, can take longer than the bound with no lock to wait
-// for, and a smaller batch does not exist.
 func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (result copyBatchResult, attempts int, err error) {
 	bounded := true
 	attempts, err = retryMovedPostsBatch(ctx, "the copy of the moved posts", func() error {
@@ -394,9 +324,6 @@ func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (att
 	}
 }
 
-// tryCopyMovedPostsBatch runs one batch in a transaction of its own: it takes the copy's record,
-// runs the batch of the step the record names from its cursor, and records the batch's last key, or
-// the next step where the batch read no row, or that every step has ended after the last one.
 func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int, bounded bool) (copyBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := pool.Begin(ctx)
@@ -404,8 +331,6 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 		return copyBatchResult{}, fmt.Errorf("begin a batch of the copy of the moved posts: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// The record before the batch's lock_timeout: a second runner waits here for the first's batch
-	// however long its statement runs, and the timeout bounds only the waits on other rows.
 	var current string
 	var cursor []*string
 	var done bool
@@ -415,9 +340,6 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	if done || current == movedPostsCopyEnded {
 		return copyBatchResult{}, nil
 	}
-	// One round trip sets the batch up: its 500 ms lock_timeout, and a custom plan for each statement,
-	// which is prepared once and run with each batch's cursor, so its plan reads the keys past the
-	// cursor at hand through the key's index.
 	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true),
 		set_config('plan_cache_mode', 'force_custom_plan', true)`, movedPostsBatchLockTimeout); err != nil {
 		return copyBatchResult{}, fmt.Errorf("set up a batch of the copy of the moved posts: %w", err)

@@ -84,10 +84,8 @@ func TestReleaseOneWritesNoMessage(t *testing.T) {
 	}
 }
 
-// releaseOneFramesFixture is the frames fixture of cmd/listener, from this package's directory.
 const releaseOneFramesFixture = "../../../cmd/listener/testdata/release_one_direct_post_frames.json"
 
-// The kinds of frame the fixture holds, in its order: the six kinds of a direct post's frame.
 const (
 	frameDirectPost        = "direct post"
 	frameDirectReply       = "reply in a direct conversation"
@@ -102,9 +100,6 @@ var releaseOneFrameKinds = []string{
 	frameCarriedDirectPost,
 }
 
-// The sessions and the role the rig's listener stand-in knows besides s-alpha and s-beta: the
-// writer session of an ask, whose host takes btw (askWriter); a session whose id is a uuid, which
-// a Stop names; and a session the listener holds no record of, whose message Dispatch queues.
 const (
 	releaseOneStopped = interruptTestSession
 	releaseOneGone    = "s-gone"
@@ -116,15 +111,6 @@ const (
 	releaseOneDaemonToken = "release-one-daemon"
 )
 
-// releaseOneRig is the server the release-1 capture drives every writer and reader of a post on:
-// newIntentRig's server, as newInventoryRig builds it, with the inventory's sessions, role and
-// project document; its listener stand-in reached through a front that keeps every send whole
-// (sends); Rewrite and Define on a stand-in model; the agent stream a Stop asks (stream); the
-// recorder of the queue's direct publishes (queued); what the outbox beside it publishes once it
-// runs (published); the kept lanes and expiry notices that outbox reads (keptLanes); one moved
-// post of each shape (moved); and the moved direct conversations the Inbox dismissal writers each
-// take one of (dismissable). kept is the post whose frame stands for each kind in the frames
-// fixture.
 type releaseOneRig struct {
 	*inventoryRig
 	daemon      *brokerCaller
@@ -141,12 +127,6 @@ type releaseOneRig struct {
 	kept map[string]string
 }
 
-// baseWriteMarker is written into each statement a releaseOneRig sends in a base process's place
-// once the rig serves (expireKeptCopy, baseEditOfAMovedPost), after its first word, since
-// pg_stat_statements records a statement from its first token and drops a comment before it: a
-// write of a message table that only a build before release 1 makes, which
-// TestReleaseOneSendsNoStatementThatNamesAMessageTable leaves out of the statements release 1
-// sends.
 const baseWriteMarker = "/* a base process's write */"
 
 func newReleaseOneRig(t *testing.T) *releaseOneRig {
@@ -191,10 +171,6 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 	return rig
 }
 
-// seedDirectThreadsToAnswer writes, by SQL as the release before wrote them, count direct
-// messages of alice's to s-alpha, each with its attempt 1 sent to s-alpha, and answers their ids:
-// moved conversations the Inbox draws once s-alpha answers one (answeredThread), which its
-// dismissal writers dismiss.
 func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -214,9 +190,6 @@ func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []st
 	return roots
 }
 
-// queueMessageWindow leaves a message_block window of the cited moved post's first block pending
-// and due, as the base's window arm leaves one: either build's queue takes any pending row, so
-// release 1's embed scan embeds it.
 func (rig *releaseOneRig) queueMessageWindow(t *testing.T) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
@@ -233,8 +206,6 @@ func (rig *releaseOneRig) queueMessageWindow(t *testing.T) {
 	}
 }
 
-// requireMessageWindowsEmbedded fails t unless release 1's queue embedded every message_block
-// window, so the audit saw the writes embedQueueColumns allows.
 func (rig *releaseOneRig) requireMessageWindowsEmbedded(t *testing.T) {
 	t.Helper()
 	var windows, pending int
@@ -248,9 +219,6 @@ func (rig *releaseOneRig) requireMessageWindowsEmbedded(t *testing.T) {
 	}
 }
 
-// startRelay starts the outbox beside the server, as relayBesideOnce starts it, publishing to
-// published and reading the expiry notices off keptLanes: from then on it relays every delivery
-// intent, the moved posts' pending attempts among them, and publishes every event.
 func (rig *releaseOneRig) startRelay(t *testing.T) {
 	t.Helper()
 	name := rig.database.Pool.Config().ConnConfig.Database
@@ -266,15 +234,12 @@ func (rig *releaseOneRig) startRelay(t *testing.T) {
 	runOutboxUntil(deps, func(stop func()) { testcleanup.Add(t, stop) })
 }
 
-// keep records post as the post whose frame stands for kind in the frames fixture.
 func (rig *releaseOneRig) keep(kind, post string) {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	rig.kept[kind] = post
 }
 
-// sendLog stands in front of the listener stand-in and keeps the body of every send that reaches
-// it whole, then lets the call through.
 type sendLog struct {
 	url string
 
@@ -289,8 +254,6 @@ func newSendLog(t *testing.T, upstream string) *sendLog {
 		t.Fatalf("parse the stand-in listener's address %q: %v", upstream, err)
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	// A transport of its own, so no other test server's Close reaches the connections it holds
-	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	forward.Transport = &http.Transport{}
 	l := &sendLog{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +280,6 @@ func newSendLog(t *testing.T, upstream string) *sendLog {
 	return l
 }
 
-// capturedFrame is one targeted frame Dispatch sent: to the session a send named, or on the
-// subject of the session the queue published it for. raw is the frame as it was sent.
 type capturedFrame struct {
 	to    string
 	raw   json.RawMessage
@@ -334,7 +295,6 @@ type capturedFrame struct {
 	} `json:"delivery"`
 }
 
-// post is the post the frame carries: its delivery's comment, or its event's post.
 func (frame capturedFrame) post() string {
 	if frame.Delivery.CommentID != "" {
 		return frame.Delivery.CommentID
@@ -342,8 +302,6 @@ func (frame capturedFrame) post() string {
 	return frame.Event.Payload.ID
 }
 
-// capturedFrames is every frame the listener stand-in was sent and every frame the queue
-// published, in that order.
 func (rig *releaseOneRig) capturedFrames(t *testing.T) []capturedFrame {
 	t.Helper()
 	rig.sends.mu.Lock()
@@ -368,13 +326,11 @@ func (rig *releaseOneRig) capturedFrames(t *testing.T) []capturedFrame {
 	return frames
 }
 
-// waitFrameOf waits until a frame of post has been sent, and answers the first.
 func (rig *releaseOneRig) waitFrameOf(t *testing.T, post string) capturedFrame {
 	t.Helper()
 	return rig.waitFrame(t, "a frame of post "+post, func(frame capturedFrame) bool { return frame.post() == post })
 }
 
-// waitFrame waits until a frame that matches has been sent, and answers the first.
 func (rig *releaseOneRig) waitFrame(t *testing.T, what string, matches func(capturedFrame) bool) capturedFrame {
 	t.Helper()
 	return testwait.Until(t, what, func() (capturedFrame, bool) {
@@ -387,8 +343,6 @@ func (rig *releaseOneRig) waitFrame(t *testing.T, what string, matches func(capt
 	})
 }
 
-// writeFrames writes the frames fixture: for each kind, in releaseOneFrameKinds' order, the first
-// frame of the post kept for it.
 func (rig *releaseOneRig) writeFrames(t *testing.T, frames []capturedFrame) {
 	t.Helper()
 	type fixtureFrame struct {
@@ -418,18 +372,10 @@ func (rig *releaseOneRig) writeFrames(t *testing.T, frames []capturedFrame) {
 	}
 }
 
-// releaseOneUUID matches a post's id inside the text a row names it in ('message/<id>#<block>',
-// 'pinned_items:message:<id>', 'message:<id>').
 const releaseOneUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
-// embedQueueColumns are the columns of embeddings the embed queue and its coverage pass write
-// (package embedqueue). A window's text, hash, covers and project are its window arm's, and
-// release 1 has none for a message.
 const embedQueueColumns = `{embedding,model,embedded_hash,embedded_at,attempt_count,confirmed_failures,next_attempt_at,pending_since,dead,dead_model}`
 
-// auditedRows is how the audit watches each table that holds a message's rows: post is SQL over $1,
-// the row as jsonb, that holds the id of the post the row is of, and of, where it is set, is SQL
-// over $1 that holds for every row of a message in a table that holds other rows too.
 var auditedRows = map[string]struct{ post, of string }{
 	"messages":                       {post: `$1->>'id'`},
 	"message_deliveries":             {post: `$1->>'message_id'`},
@@ -464,10 +410,6 @@ var auditedRows = map[string]struct{ post, of string }{
 	},
 }
 
-// installAudit installs the test's audit: a table of the writes it saw, and a trigger on each
-// audited table that records each insert, update and delete of a message's row (auditedRows) but
-// an update of embedQueueColumns alone, with the post it names and the trigger depth it was
-// written at, which is 1 for a statement a client sent and 2 or more for a write a trigger made.
 func (rig *releaseOneRig) installAudit(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -514,19 +456,15 @@ func (rig *releaseOneRig) installAudit(t *testing.T) {
 	}
 }
 
-// sqlLiteral is text as an SQL string literal.
 func sqlLiteral(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 }
 
-// auditedWrite is one write the audit saw: the table, the operation, the post the row names and
-// the trigger depth it was written at.
 type auditedWrite struct {
 	table, op, post string
 	depth           int
 }
 
-// audited is every write the audit saw, in the order they were made.
 func (rig *releaseOneRig) audited(t *testing.T) []auditedWrite {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(),
@@ -544,8 +482,6 @@ func (rig *releaseOneRig) audited(t *testing.T) []auditedWrite {
 	return writes
 }
 
-// movedPosts is every post the audit may name: each moved post, the seeded threads the dismissal
-// writers take among them.
 func (rig *releaseOneRig) movedPosts() map[string]bool {
 	moved := map[string]bool{}
 	for _, id := range append(rig.moved.IDs(), rig.dismissable...) {
@@ -554,7 +490,6 @@ func (rig *releaseOneRig) movedPosts() map[string]bool {
 	return moved
 }
 
-// newestEvent is the id of the newest event the database holds.
 func (rig *releaseOneRig) newestEvent(t *testing.T) int64 {
 	t.Helper()
 	var newest int64
@@ -564,12 +499,10 @@ func (rig *releaseOneRig) newestEvent(t *testing.T) int64 {
 	return newest
 }
 
-// appendedMessageEvent is one message.* event: its type and the post its payload names.
 type appendedMessageEvent struct {
 	kind, post string
 }
 
-// messageEventsAfter is every message.* event above since, oldest first.
 func (rig *releaseOneRig) messageEventsAfter(t *testing.T, since int64) []appendedMessageEvent {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -588,9 +521,6 @@ func (rig *releaseOneRig) messageEventsAfter(t *testing.T, since int64) []append
 	return events
 }
 
-// settleEveryIntent waits until no delivery intent of a post the writers wrote is pending: each
-// the relay backed off is run out of its retries (relayOutOfItsRetries), which queues a message
-// to a session no store holds. The moved posts' intents are the relay writer's (postWriters).
 func (rig *releaseOneRig) settleEveryIntent(t *testing.T) {
 	t.Helper()
 	for range 3 {

@@ -455,8 +455,6 @@ func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadreach.LeavesQuery, ids, threadreach.MaxDepth)
 }
 
-// loadMessageAuthors reads the author of each post in ids that a message.* event replies to: every
-// stored message is a comment with the same id, so the author is read from comments.
 func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil

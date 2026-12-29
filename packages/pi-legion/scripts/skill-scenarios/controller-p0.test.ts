@@ -4241,8 +4241,6 @@ test("controller-p0 T42: report-shaped text is marked only on a successful direc
   ]);
 });
 
-// Every plain-text post is a comment, so a controller posts its daily report as a comment on the
-// report issue, which earns the rubric's exception as the report message does.
 test("controller-p0 T42: a successful top-level comment on the report issue is the daily report", () => {
   const reportKey = `${project}-2`;
   const reportBody = {

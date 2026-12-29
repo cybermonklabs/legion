@@ -21,6 +21,5 @@ alter table outbox_role_undelivered_notes add column comment_id uuid;
 alter table outbox_role_undelivered_notes add constraint outbox_role_undelivered_notes_posted_check
   check ((posted_at is null) = (message_id is null and comment_id is null)) not valid;
 
--- The check above admits every row this one does.
 -- squawk-ignore ban-drop-constraint
 alter table outbox_role_undelivered_notes drop constraint outbox_role_undelivered_notes_check;

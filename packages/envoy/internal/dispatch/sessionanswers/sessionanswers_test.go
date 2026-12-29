@@ -23,8 +23,6 @@ import (
 
 const serverVisibility = `{"all":true}`
 
-// legacyReader and commandReader are the readers of a plugin built before release 1, without and
-// with command outcomes, whose statements the plan tests explain.
 var legacyReader, commandReader = readerFlags{}, readerFlags{commandOutcomes: true}
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -312,8 +310,6 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "The private plan", "status": "backlog"}, at.Add(-time.Second))
 	private := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The plan is ready.", at: at})
 	f.commentCreated(private, agentTopic(answersReader))
-	// The receipt of a post with no owner is an event of no owner, and a read at a cut takes the
-	// attempt's session and state from it.
 	receipt := func(id, target, session, state string, at time.Time) {
 		f.event(eventOwner{}, "comment.delivery", alice, model.CommentDeliveryEventPayload{
 			CommentID: id, Target: target, Attempt: 1, Delivery: "btw", SessionID: &session, State: state,
@@ -338,8 +334,6 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 		receipt(post.ID, target, answersReader, state, at)
 		return post.ID
 	}
-	// The bridge carries the base's message and its pending attempt to the comment side, and release
-	// 1's relay then sends that attempt.
 	carried := func(body, session string, at time.Time) string {
 		target := "session:" + session
 		m := f.message(fixtureMessage{author: alice, body: body, target: &target, at: at})
@@ -908,8 +902,6 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	query, commandQuery := queries.of(legacyReader), queries.of(commandReader)
 	requireCommentDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), 1, "custom plan")
 	requireCommentDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), 2, "capable custom plan")
-	// Move the post test outside the ordered subquery: the result is the same, but every command
-	// reads the recipient's window again before checking post IDs.
 	control := strings.NewReplacer(
 		"select attempt, delivery, session_id, state, created_at",
 		"select comment_id, attempt, delivery, session_id, state, created_at",
@@ -937,10 +929,6 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 		2, "capable generic plan")
 }
 
-// requireCommentDeliveryPlan permits only window scans of the session's comment deliveries, each
-// through comment_deliveries_session under both the session and the window's start, its own index
-// condition or its bitmap's, and three probes keyed by the post's ID, two of a command's attempts
-// and one of the attempt that reached the session, not a window scan for each post.
 func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int, subject string) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)

@@ -310,8 +310,6 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// directPostLinks is the ids of the comment nodes of no project among lists that are direct posts
-// (directPostIDs).
 func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.ReferenceLink) (map[string]bool, error) {
 	var ids []string
 	for _, links := range lists {
@@ -324,10 +322,6 @@ func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.Refe
 	return directPostIDs(ctx, q, ids)
 }
 
-// directPostIDs is the ids among ids of comments of no issue and no document. Such a post has no
-// project to hold a reader to: the graph read resolved it only for a reader its conversation's
-// session rule admits (refs' loadCommentNodes), so it stays where every other node of no project
-// leaves a reader who does not see every row.
 func directPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
 	if len(ids) == 0 {
 		return nil, nil

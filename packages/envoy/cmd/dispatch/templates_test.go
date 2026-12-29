@@ -34,11 +34,6 @@ func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// baseFillMessageRow puts the row of the fixture's message.created in place as a build before
-// release 1 wrote it, of kind message, with the vector that build's fill made (search_vector over
-// search_text of its body). This build's fill writes that version under kind comment, so only a
-// table such a build filled holds a row of kind message, and the restore must leave it as it is.
-// The fill's cursor stands past the event, so no later fill writes the event's row again.
 const baseFillMessageRow = `
 	with written as (
 		delete from search_text_versions v using events e

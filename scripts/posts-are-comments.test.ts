@@ -4,15 +4,9 @@ import { resolve } from "node:path";
 
 const SCRIPTS = import.meta.dir;
 
-/** A document, a recording and a fixture's data post nothing, so only these files are read. */
 const SOURCES = new Bun.Glob("**/*.{go,js,mjs,py,sh,ts}");
 const NO_SCRIPT = /(^|\/)(node_modules|__fixtures__|fixtures|testdata)\//;
 
-/**
- * What a step names when it writes text as a message: a message route of Dispatch, spelled whole or
- * through a script's path helper, or a `dispatch` command or tool that writes there. The listener's
- * `/v1/messages/send` and a model provider's `/v1/messages` are none of them.
- */
 const MESSAGE_ROUTES = [
   /\/api\/v[12]\/messages\b/g,
   /\b(?:issues|agents)\/[^\s"'`]*\/messages\b/g,
@@ -24,11 +18,8 @@ const MESSAGE_ROUTES = [
   /["']message["'],\s*["']--[a-z]/g,
 ];
 
-/** What the scripts name on purpose, by script. */
 const LEFT_OUT = {
-  // A kind of write of the daemon, in the list of them all.
   "e2e/daemon-writes.ts": ["dispatch_message"],
-  // It starts the build before this one, and searches for a message that build stores.
   "e2e/dispatch-historical-search-two-builds.sh": ["issues/$meaning_key/messages"],
 };
 
@@ -51,7 +42,6 @@ test("no script posts at a message route, but the one that starts an older build
   expect(Object.fromEntries(named.filter(([, routes]) => routes.length > 0))).toEqual(LEFT_OUT);
 });
 
-// Each is a step that posts text as a message.
 for (const step of [
   "const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;",
   "return asPerson('POST', `/api/v1/agents/${encodeURIComponent(session)}/messages`, {",

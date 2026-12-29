@@ -33,7 +33,6 @@ set local lock_timeout = '500ms';
 
 alter table comments add column direct_session_id text;
 alter table comments add column broadcast_id uuid;
--- messages.broadcast_position, whose value a carried copy keeps, is an integer.
 -- squawk-ignore prefer-bigint-over-int
 alter table comments add column broadcast_position integer;
 
@@ -43,6 +42,5 @@ alter table comments add constraint comments_broadcast_id_fkey
 alter table comments add constraint comments_one_owner_or_session
   check (num_nonnulls(issue_key, artifact_id, direct_session_id) = 1) not valid;
 
--- The check above admits every row this one does.
 -- squawk-ignore ban-drop-constraint
 alter table comments drop constraint comments_one_owner;

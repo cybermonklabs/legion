@@ -261,7 +261,6 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			}
 		}
 		readPage("/api/v1/inbox", "question", "approval")
-		// A message route's post is a comment, so the "message" rows' threads are comments'.
 		readPage("/api/v1/me/replies?state=inbox", "ask", "comment")
 		readPage("/api/v2/me/threads?state=inbox", "ask", "comment")
 		if got := dismissRows(t, handler, database, "alice", threads...); got != len(threads) {

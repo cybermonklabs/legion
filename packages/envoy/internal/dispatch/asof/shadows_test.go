@@ -631,8 +631,6 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
-		// The bridge takes the replaced text from the comment, so the message's text changes after its
-		// history row, as the release before writes the two.
 		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
 	}
 

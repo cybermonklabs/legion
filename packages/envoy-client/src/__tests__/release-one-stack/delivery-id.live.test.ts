@@ -19,8 +19,6 @@ import {
   stackEnabled,
 } from "./stack-harness";
 
-/** What each row is owed of the lane's time: the create waits out Dispatch's one second for the
- *  send the row holds, and the row then waits on four of F's cards. */
 const DELIVERY_ID_ROW_BUDGET_MS = 6_000;
 
 const Interests = z.array(z.object({ session_id: z.string(), topics: z.array(z.string()) }));
@@ -77,14 +75,11 @@ describe.skipIf(!stackEnabled)("release 1 comments that reach a session again", 
     await f.settled();
   }
 
-  /** The most cards of comment `id` that a request of F holds. */
   const cardsOfF = (id: string): CommentCard[] =>
     turnsOf("F", 0)
       .map((turn) => commentCards(turn, id))
       .reduce((most, cards) => (cards.length > most.length ? cards : most), []);
 
-  /** Asserts what F's cards of one comment show, which `write` stores with a mention of F: its two
-   *  copies, the mention's of which reaches F after an edit, the edit, and a Retry. */
   async function showsWhichCopyIsWhich(
     write: (input: Record<string, unknown>) => Promise<Post>
   ): Promise<void> {

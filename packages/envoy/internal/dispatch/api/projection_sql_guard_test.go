@@ -661,10 +661,6 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
-// bridgeProjectionWrites holds, by where each stands, the writes of a comment row that make its node
-// no part of their transaction: release 1's bridge runs in triggers, and a trigger writes no graph
-// node. The comment pass of the block-index tick states the node of each comment they leave without
-// one (graphcensus.WriteOwedObjectNodes).
 var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261227170104_message_bridge.up.sql: insert into comments",

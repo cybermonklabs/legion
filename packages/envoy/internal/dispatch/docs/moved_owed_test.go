@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// auditIndexes installs on database a trigger only this test holds, which records each write that
-// sets body_sha256 on a comment's or a message's block state with dispatch.mirroring off: an index
-// a build's drain or route makes, since the bridge makes a comment's state under the guard.
 func auditIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	movedExec(t, database.Pool, `
@@ -32,7 +29,6 @@ func auditIndexes(t *testing.T, database *store.Store) {
 		  for each row execute function moved_indexes_audit('message');`)
 }
 
-// indexesOf is how many audited indexes each kind's block state of post took.
 func indexesOf(t *testing.T, database *store.Store, post string) (comment, message int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

@@ -208,9 +208,6 @@ func (rig *answersRig) requireCommentAnswersPendingAtOnce(t *testing.T, body, ta
 
 func (rig *answersRig) requireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	const body = "a broadcast whose copies' attempts answer pending at once"
-	// The relay pins the copy's session from its own lookup of s-connected before it sends, so a
-	// stall at the send leaves the read below racing that pin. The create's lookup comes before its
-	// write, so a hold set inside the write's transaction holds the relay's lookup alone.
 	var release func()
 	rig.served.beforeDeliveryCommit = func(context.Context, pgx.Tx, deliveryWrite) error {
 		if release == nil {

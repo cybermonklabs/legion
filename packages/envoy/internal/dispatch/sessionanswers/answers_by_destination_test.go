@@ -35,8 +35,6 @@ const destinationsIndex = "events_person_words_destinations"
 // send, by its id (readsAReceipt).
 const askPayloadIndex = "events_ask_payload_id"
 
-// readsAReceipt is whether node reads events by the id of the receipt of one attempt's send
-// (deliveredAsMessage).
 func readsAReceipt(node explaintest.Node) bool {
 	return node.Type == "Index Scan" && strings.HasPrefix(node.Alias, "sent") && node.Index == "events_pkey" && strings.Contains(node.IndexCond, "(id = ")
 }
@@ -454,15 +452,6 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	}
 }
 
-// sameAnswerRows holds got, what the legacy reader's query answered as subject, to want, what
-// mainQuery answered, as release 1 answers main's rows (releaseOneRows): the same columns, and the
-// same rows in the same order, each column the same bytes the server sent and null only where
-// main's is, but each column release 1 sets itself, which holds the value it sets. The command
-// outcome column has no counterpart in main's query, and the direct and targeted columns hold
-// release 1's marks. row_answer, the ask row's own answer beside answer, is held to main's answer
-// before it is removed: the query reads answer off the ask's node (R3) where main's read the
-// row's. It fails t through Errorf for each difference, and answers false where no row can be
-// compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies map[string]bool) bool {
 	t.Helper()
 	outcome := got.column("command_outcome")
@@ -527,22 +516,11 @@ func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies 
 	return true
 }
 
-// releaseOneRow is a row release 1 answers in place of main's row main: the bytes of main's row in
-// each column but those set names, which hold the values release 1 sets.
 type releaseOneRow struct {
 	main int
 	set  map[string]any
 }
 
-// releaseOneRows is main's rows, want, as release 1 answers them to a reader that does not declare
-// targetedComments. Every message the base writes is a comment with the same id, which the read
-// lists once. Where main's read answers that id as a comment too, which its mention arm reads
-// through the attempts the bridge carried to the comment, the base delivered the message to the
-// session, and that row stands for both: a message, targeted, which replies to the session where
-// its message replies to one the session wrote. Otherwise the message's row turns into its
-// comment's, which no mention delivered and which is in a comment thread where the message replies
-// to another (replies, messageReplies). A post of no issue and no document is direct, and no other
-// row is targeted or replies to the session.
 func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 	kind, id := want.column("kind"), want.column("id")
 	issue, project, repliesToSession := want.column("issue_key"), want.column("project_key"), want.column("replies_to_session")
@@ -577,9 +555,6 @@ func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 	return rows
 }
 
-// messageReplies is which of the messages rows answer reply to another message, as the base's own
-// record holds it (messages.in_reply_to): release 1 reads each as a reply in a comment thread, since
-// the bridge sets its comment's reply_to to its thread's first post.
 func messageReplies(database *store.Store, rows ...answerRows) (map[string]bool, error) {
 	var ids []string
 	for _, answered := range rows {
@@ -944,9 +919,6 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	return &reads[0]
 }
 
-// failedReceiptScans counts plan's reads of the session's failed attempts (failed_receipt_ids, the
-// alias failed), and fails t for each that reads them under no index condition, its own or its
-// bitmap's, on both the session and the window's start.
 func failedReceiptScans(t testing.TB, plan json.RawMessage, subject string) int {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)

@@ -176,7 +176,6 @@ async function openCompose(page: Page, session: FakeSession): Promise<Locator> {
   await listTrigger(dialog, "Recipients").click();
   const list = page.getByRole("listbox", { name: "Recipients options" });
   const option = list.getByRole("option", { exact: true, name: session.title });
-  // Dispatch's copy of the listener's list is up to 5 s old.
   await expect(option).toBeVisible({ timeout: 30_000 });
   await option.click();
   await page.keyboard.press("Escape");
@@ -327,7 +326,6 @@ for (const rows of groups()) {
     try {
       if (driver.outline === true) await withIssuePage(alice, "alice");
       const page = await alice.newPage();
-      // Wide enough for the Inbox's reading pane beside its list.
       await page.setViewportSize({ height: 900, width: 1440 });
       const messageRoutes = messageRouteRequests(page);
       for (const row of rows) {

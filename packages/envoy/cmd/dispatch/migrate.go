@@ -152,12 +152,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	return nil
 }
 
-// copyMovedPosts is the copy's release pass: the copy of the moved posts (store.CopyMovedPosts),
-// then the drain of the block texts it queued (docs.DrainCopiedBlockTexts), then the copy's done
-// mark, which readiness reads, so no process of this build serves before every text is recorded.
-// The copy and the drain commit in batches, so a run after a failed one goes on from where it
-// stopped. A copy already done costs the one read of its record and sends no other statement, on a
-// message table or on the drain's queue, so the pass runs on a schema that has dropped either.
 func copyMovedPosts(ctx context.Context, database *store.Store) error {
 	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
 	if err != nil || done {

@@ -578,8 +578,6 @@ envoy_bun_test(
 
 _RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
 
-# Plugins published before a plugin took a direct post of release 1 as its session's own turn: they
-# show it as a card.
 _RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
 
 _RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
@@ -637,9 +635,6 @@ bun_output(
     ],
 )
 
-# pi-envoy as `bun pm pack` ships it (packages/pi-envoy/scripts/pack-check.sh packs it the same
-# way), unpacked under package/: the stack's Oh My Pi sessions load its dist/envoy.js, so the
-# `dispatch` their shells run is its bin/dispatch and dist/dispatch.js.
 bun_output(
     name = "release_one_pi_envoy_plugin",
     srcs = [

@@ -31,10 +31,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// postReader is one reader of a post or its attempts: a GET route, by its method and pattern as
-// the route table serves it, or a background reader, whose method is empty and whose pattern
-// names it. posts is the kind of post it reads, and read answers what the reader gives for the
-// post id on rig.
 type postReader struct {
 	method, pattern string
 	posts           readPost
@@ -45,8 +41,6 @@ func (reader postReader) name() string {
 	return strings.TrimSpace(reader.method + " " + reader.pattern)
 }
 
-// readPost is a kind of post a reader reads: the moved shape of that kind, empty where no moved
-// post is of it, and how the test writes a release-1 post of it.
 type readPost struct {
 	moved storetest.MessageShape
 	write func(t *testing.T, rig *releaseOneRig) string
@@ -84,8 +78,6 @@ var (
 	}}
 	pinnedPosts = readPost{storetest.ShapePinned, func(t *testing.T, rig *releaseOneRig) string {
 		message := rig.untargetedMessage(t)
-		// A pin writes the issue's whole list, so it keeps the pins already there, the moved
-		// post's among them.
 		held := decodeBody[markV2](t, rig.alice(t, http.MethodGet, "/api/v2/me/marks/issue/"+rig.issue, nil))
 		pinned := []string{"pinned_items:comment:" + message}
 		if held.PinnedItems != nil {
@@ -101,8 +93,6 @@ var (
 		rig.sent(t, comment)
 		return comment
 	}}
-	// threadPosts are posts of the issue whose thread a session wrote in: a person's root and a
-	// session's reply to it.
 	threadPosts = readPost{storetest.ShapeReplyToAReply, func(t *testing.T, rig *releaseOneRig) string {
 		root := rig.untargetedMessage(t)
 		rig.answered(t, "s-alpha's reply", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
@@ -111,9 +101,6 @@ var (
 	}}
 )
 
-// postReaders is every GET route that reads a post or its attempts, at each version it serves,
-// and every background reader of a post. TestEveryReaderOfAMovedPostReadsItsComment reads a moved
-// post and a release-1 post through each.
 var postReaders = []postReader{
 	{http.MethodGet, "/api/v1/agents/{session_id}/messages", directPosts, readPath("/api/v1/agents/s-alpha/messages")},
 	{http.MethodGet, "/api/v2/agents/{session_id}/messages", directPosts, readPath("/api/v2/agents/s-alpha/messages")},
@@ -154,14 +141,10 @@ var postReaders = []postReader{
 		}
 		return known
 	}},
-	// A person's pins stay as they were written, so a moved post's marker names the message. The page
-	// reads it as the comment's (web/src/features/issue/pins.ts).
 	{"", "state", pinnedPosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		read := readNaming(t, rig.read(t, "/api/v1/me/state"), id, "pinned_items:comment:"+id)
 		return readNaming(t, read, id, "pinned_items:message:"+id)
 	}},
-	// The badge counts replies and names none, so the row reads the post by its own reply: marking
-	// that reply read by id takes one from s-alpha's count only where the count held it.
 	{"", "unread_replies", directPosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		var reply string
 		if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -195,8 +178,6 @@ var postReaders = []postReader{
 		}
 		return rig.read(t, "/api/v2/comments/"+id)
 	}},
-	// The rig resolves no event destinations, so the row reads the recipients the reply's own
-	// records name (addRecordedWriteRecipients): alice, whose Inbox holds the post's thread.
 	{"", "write_recipients", issuePosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		reply := rig.answeredID(t, "bob's reply in the post's thread", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
 			map[string]any{"body": inventoryBody("A reply whose recipients are read"), "reply_to": id}, "bob"))
@@ -272,8 +253,6 @@ var postReaders = []postReader{
 	{"", "the publisher's routing", threadPosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		reply := rig.answeredID(t, "a person's reply in the post's thread", rig.alice(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
 			map[string]any{"body": inventoryBody("A person's reply the publisher routes"), "reply_to": id}))
-		// The reply reaches s-alpha because s-alpha wrote in the post's thread, which the
-		// publisher reads off the post's comment; each of its copies names the post as reply_to.
 		return rig.publishedAboutOn(t, reply, contracts.LegacyAgentSubject("s-alpha"))
 	}},
 	{"", "textversions", issuePosts, func(t *testing.T, rig *releaseOneRig, id string) any {
@@ -366,12 +345,8 @@ func TestEveryReaderOfAMovedPostReadsItsComment(t *testing.T) {
 	}
 }
 
-// comparedCommentFields are the fields of a comment a reader's answer must give as the comment
-// holds them, wherever the answer gives the post with them.
 var comparedCommentFields = []string{"author", "body", "created_at", "issue_key", "deleted_at"}
 
-// commentFields is the comment of id as GET /api/v2/comments/{id} answers it to alice: what every
-// reader of the post holds its answer to.
 func (rig *releaseOneRig) commentFields(t *testing.T, id string) map[string]any {
 	t.Helper()
 	response := rig.alice(t, http.MethodGet, "/api/v2/comments/"+id, nil)
@@ -381,9 +356,6 @@ func (rig *releaseOneRig) commentFields(t *testing.T, id string) map[string]any 
 	return decodeBody[map[string]any](t, response)
 }
 
-// requireReadAsComment fails t unless read, what a reader gave for the post id, names the post,
-// and each object of it that is the post (its id is id) gives each compared field of the comment
-// as the comment holds it.
 func requireReadAsComment(t *testing.T, id string, read any, comment map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(read)
@@ -422,7 +394,6 @@ func requireReadAsComment(t *testing.T, id string, read any, comment map[string]
 	}
 }
 
-// walkJSON calls visit on value and on every value inside it.
 func walkJSON(value any, visit func(any)) {
 	visit(value)
 	switch inner := value.(type) {
@@ -437,8 +408,6 @@ func walkJSON(value any, visit func(any)) {
 	}
 }
 
-// sameField reports whether a reader's value of a field is the comment's: equal JSON, or two
-// times at the same instant however each is written.
 func sameField(given, held any) bool {
 	if reflect.DeepEqual(given, held) {
 		return true
@@ -456,8 +425,6 @@ func sameField(given, held any) bool {
 	return err == nil && givenTime.Equal(heldTime)
 }
 
-// readNaming is {"id": id} where the reader's answer holds words, which is how that answer names
-// the post, and the answer itself where it does not.
 func readNaming(t *testing.T, answer any, id, words string) any {
 	t.Helper()
 	encoded, err := json.Marshal(answer)
@@ -470,7 +437,6 @@ func readNaming(t *testing.T, answer any, id, words string) any {
 	return answer
 }
 
-// decodeAs is answer decoded as T.
 func decodeAs[T any](t *testing.T, answer any) T {
 	t.Helper()
 	encoded, err := json.Marshal(answer)
@@ -484,34 +450,27 @@ func decodeAs[T any](t *testing.T, answer any) T {
 	return decoded
 }
 
-// read is what GET path answers alice, which must be a 2xx.
 func (rig *releaseOneRig) read(t *testing.T, path string) any {
 	t.Helper()
 	return decodeBody[any](t, rig.answered(t, "GET "+path, rig.alice(t, http.MethodGet, path, nil)))
 }
 
-// readPath reads path, whatever the post.
 func readPath(path string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, _ string) any { return rig.read(t, path) }
 }
 
-// readIssue reads the path format names with the rig's issue key.
 func readIssue(format string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, _ string) any {
 		return rig.read(t, fmt.Sprintf(format, rig.issue))
 	}
 }
 
-// readOnDocument reads the path format names with the rig's project document.
 func readOnDocument(format string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, _ string) any {
 		return rig.read(t, fmt.Sprintf(format, rig.document))
 	}
 }
 
-// readByID reads the path format names with the post's id: an answer about that one post, which
-// names it by its id, and gives the member field of the answer as the post's own where field is
-// set.
 func readByID(format, field string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, id string) any {
 		answer := rig.read(t, fmt.Sprintf(format, id))
@@ -523,17 +482,12 @@ func readByID(format, field string) func(*testing.T, *releaseOneRig, string) any
 	}
 }
 
-// readBroadcastOf reads, under prefix, the broadcast whose copy the post is.
 func readBroadcastOf(prefix string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, id string) any {
 		return rig.read(t, prefix+rig.broadcastOf(t, id))
 	}
 }
 
-// readBroadcastCounting reads the broadcast list at path, whose summary of a broadcast counts its
-// copies rather than naming them: it answers {"id": id} where the summary of the broadcast whose
-// copy the post is counts as many recipients as the comment side holds copies of it, and the list
-// where it does not.
 func readBroadcastCounting(path string) func(*testing.T, *releaseOneRig, string) any {
 	return func(t *testing.T, rig *releaseOneRig, id string) any {
 		broadcast := rig.broadcastOf(t, id)
@@ -555,7 +509,6 @@ func readBroadcastCounting(path string) func(*testing.T, *releaseOneRig, string)
 	}
 }
 
-// broadcastOf is the broadcast whose copy the post id is, as its comment names it.
 func (rig *releaseOneRig) broadcastOf(t *testing.T, id string) string {
 	t.Helper()
 	broadcast, _ := rig.commentFields(t, id)["broadcast_id"].(string)
@@ -565,22 +518,17 @@ func (rig *releaseOneRig) broadcastOf(t *testing.T, id string) string {
 	return broadcast
 }
 
-// bodyOf is the body of the post id, as its comment holds it.
 func (rig *releaseOneRig) bodyOf(t *testing.T, id string) string {
 	t.Helper()
 	body, _ := rig.commentFields(t, id)["body"].(string)
 	return body
 }
 
-// publishedAbout waits until the outbox beside the server has published an event about the post
-// id, and answers each such event's payload.
 func (rig *releaseOneRig) publishedAbout(t *testing.T, id string) []map[string]any {
 	t.Helper()
 	return rig.publishedAboutOn(t, id, "")
 }
 
-// publishedAboutOn is publishedAbout of the envelopes published on topic alone, or on any topic
-// where topic is empty.
 func (rig *releaseOneRig) publishedAboutOn(t *testing.T, id, topic string) []map[string]any {
 	t.Helper()
 	return testwait.Until(t, "the outbox to publish an event about "+id+" on "+cmp.Or(topic, "any topic"), func() ([]map[string]any, bool) {
@@ -606,15 +554,6 @@ func (rig *releaseOneRig) publishedAboutOn(t *testing.T, id, topic string) []map
 	})
 }
 
-// expireKeptCopy ends, with no session taking it, a copy of the post's delivery to the rig's role
-// that the listener's publish route kept for the role's first holder, and answers what the
-// outbox's expiry pass made of the attempt the copy carried. That attempt is written queued under
-// the copy's envelope with no session, as the build that sent it records a kept delivery: on the
-// message side for a moved post, which a base process sent before the release, and on the comment
-// side for a post of this build. The copy and its expiry notice go on the rig's stand-in stream,
-// and a comment wakes the outbox, whose pass after its scan reads the notice. It answers
-// {"id": id} once the attempt reads failed with the kept delivery's error and no envelope, and one
-// failed comment.delivery receipt names it; and the attempt as it reads otherwise.
 func (rig *releaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	t.Helper()
 	ctx := context.Background()
@@ -682,15 +621,11 @@ func (rig *releaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	return settled
 }
 
-// keptLaneStandIn is the notification stream as the outbox's expiry pass reads it
-// (outbox.KeptLaneReader): the messages stored on it, in the one sequence a stream numbers them
-// by. No lane of it has been drained.
 type keptLaneStandIn struct {
 	mu     sync.Mutex
 	stored []bus.StoredMessage
 }
 
-// store stores data on subject under msgID, and answers the message as the stream holds it.
 func (s *keptLaneStandIn) store(subject, msgID string, data []byte) bus.StoredMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()

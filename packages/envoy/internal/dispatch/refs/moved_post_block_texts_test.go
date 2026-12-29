@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// basePost is an issue message as the release before this one writes it: by SQL into messages,
-// message_block_state and message_blocks, each write in a transaction of its own. The bridge
-// carries the message and its text to the comment with the same id, and no block of it.
 type basePost struct {
 	t        *testing.T
 	database *store.Store
@@ -41,8 +38,6 @@ func (p *basePost) commit(what string, write func(ctx context.Context, tx pgx.Tx
 	}
 }
 
-// newBasePost writes the message and the base's index of its body, one block for each block the
-// body splits into, b1 onwards.
 func newBasePost(t *testing.T, database *store.Store, issueKey, body string) *basePost {
 	t.Helper()
 	p := &basePost{t: t, database: database}
@@ -64,7 +59,6 @@ func newBasePost(t *testing.T, database *store.Store, issueKey, body string) *ba
 	return p
 }
 
-// newBaseMessage writes the message alone, as the base stored one before its index read blocks.
 func newBaseMessage(t *testing.T, database *store.Store, issueKey, body string) *basePost {
 	t.Helper()
 	p := &basePost{t: t, database: database}
@@ -79,8 +73,6 @@ func (p *basePost) insertMessage(ctx context.Context, tx pgx.Tx, issueKey, body 
 		issueKey, body).Scan(&p.id)
 }
 
-// copy makes the message's comment anew, as the copy makes one of a message the base wrote, indexed
-// and linked before this release's migrations: with the message's blocks and references.
 func (p *basePost) copy() {
 	p.t.Helper()
 	p.commit("copy the message", func(ctx context.Context, tx pgx.Tx) error {
@@ -92,8 +84,6 @@ func (p *basePost) copy() {
 	})
 }
 
-// cite writes the base's mention of the node toKind toID: the message's own refs row, and the
-// link of its block block where block is not "".
 func (p *basePost) cite(block, toKind, toID string) {
 	p.t.Helper()
 	p.commit("write the base's mention", func(ctx context.Context, tx pgx.Tx) error {
@@ -109,9 +99,6 @@ func (p *basePost) cite(block, toKind, toID string) {
 	})
 }
 
-// writeBlocks writes one message_blocks row for each block of body, under the id ids holds at its
-// position: a new block, or one whose text changed, takes the write's time as its changed_at, and
-// every other moves its position alone, as the base's index writes them.
 func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids []string) error {
 	for index, block := range itemblocks.Split(body) {
 		if _, err := tx.Exec(ctx, `
@@ -128,7 +115,6 @@ func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids 
 	return nil
 }
 
-// edit is the base's edit of the message to body.
 func (p *basePost) edit(body string) {
 	p.t.Helper()
 	p.commit("edit the base's message", func(ctx context.Context, tx pgx.Tx) error {
@@ -137,7 +123,6 @@ func (p *basePost) edit(body string) {
 	})
 }
 
-// index is the comment's own index of body, as the block-index tick makes it.
 func (p *basePost) index(body string) {
 	p.t.Helper()
 	p.commit("index the comment", func(ctx context.Context, tx pgx.Tx) error {
@@ -146,16 +131,12 @@ func (p *basePost) index(body string) {
 	})
 }
 
-// blockReads is what each of the three readers of a block's text gives for a block, at a revision
-// for the pinned one: CurrentItemBlockText, ItemBlockAt (nil where the revision does not hold the
-// block) and BlockTexts (nil where it has no entry).
 type blockReads struct {
 	current string
 	pinned  *string
 	batched *string
 }
 
-// read is block's reads under kind: by the comment's address, or by the message's.
 func (p *basePost) read(kind ItemKind, block string, revision int) blockReads {
 	p.t.Helper()
 	ctx := context.Background()
@@ -181,7 +162,6 @@ func (p *basePost) read(kind ItemKind, block string, revision int) blockReads {
 	return reads
 }
 
-// revision is the comment's current revision.
 func (p *basePost) revision() int {
 	p.t.Helper()
 	at, err := ItemBlockAt(context.Background(), p.database.Pool, ItemComment, p.id, "b1", 0)
@@ -198,8 +178,6 @@ func textOrNone(text *string) string {
 	return fmt.Sprintf("%q", *text)
 }
 
-// requireTexts fails unless, at the comment's current revision, which is revision, every reader
-// gives each block of want its text by either address, and gives a block want maps to "" none.
 func (p *basePost) requireTexts(step string, revision int, want map[string]string) {
 	p.t.Helper()
 	if got := p.revision(); got != revision {

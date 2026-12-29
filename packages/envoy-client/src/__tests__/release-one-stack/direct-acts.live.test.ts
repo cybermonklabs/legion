@@ -64,7 +64,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       const copy = running(broadcast.recipients?.[0], "the broadcast's copy to S").message.id;
       await answerOfAttempt(copy, `session:${s.sid}`);
       expect((await attemptsOf(copy)).map((each) => each.target)).toEqual([`session:${s.sid}`]);
-      // T's answer to a later post of its own shows that T has read everything sent it before.
       const later = await directPost(t.sid, { body: `Is the freeze on ${randomUUID()}` });
       const answer = await answerOfAttempt(later.id, `session:${t.sid}`);
       expect((await directPosts(t.sid)).filter((id) => !before.includes(id))).toEqual([

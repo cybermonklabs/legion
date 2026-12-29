@@ -469,9 +469,6 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 
 	direct, onIssue := uuid.NewString(), uuid.NewString()
 	const absent = "<absent>"
-	// comment is the text search_items holds for the message's comment. A build deletes a message by
-	// clearing its row, which clears the comment's text too; the rows after that delete are writes no
-	// build makes, which queue the message by its issue and bring no deleted text back.
 	for _, row := range []struct {
 		name      string
 		id        string

@@ -104,7 +104,6 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		project := fmt.Sprintf("OR%03d", index)
 		issue := createInteractionIssue(t, handler, project, "Search source capture", "Source capture owner.")
 		var id string
-		// A message is written as the comment with its id, and found as that comment.
 		found := fixture.Kind
 		if found == "message" {
 			found = "comment"

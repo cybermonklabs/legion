@@ -16,7 +16,6 @@ import { running, type StackHarness } from "./stack-harness";
 
 export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
-/** A post whose answer the older build does not store: a side question, or a typed command. */
 export type UnstoredPost = "btw" | "typed";
 
 interface ToldSession {

@@ -245,10 +245,6 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 	}
 }
 
-// declareClickHouseDurable declares on js's server the durable a deployment's listener declares
-// for ClickHouse (bus.EnsureClickHouseDurable). At its stop a process of any build waits up to
-// githubrateevents.ShutdownGrace for that durable to read its GitHub rate lane, so without it each
-// stop takes that grace.
 func declareClickHouseDurable(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	durable := bus.ClickHouseDurableConfig()

@@ -42,8 +42,6 @@ func OpenWithoutVersionForm(t testing.TB) *store.Store {
 	})
 }
 
-// beforeVersionFormSet is the embedded migrations but for the version form's and, from
-// readRoleColumnsVersion on, those that leaveOut names.
 func beforeVersionFormSet(leaveOut func(name string) bool) (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")

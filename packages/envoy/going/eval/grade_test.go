@@ -93,8 +93,6 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	tx, execute := evalPlanTables(t, database)
 	handoff := taskByID(t, tasks, "handoff-02")
 	message := uuid.NewString()
-	// The message route writes a message on an issue to a session as the issue's comment whose
-	// one mention is the session.
 	execute(
 		`insert into comments (id, issue_key, author, body, created_at) values ('`+message+
 			`', 'DEMO-3', '{"kind": "user", "id": "`+evalPerson+`"}', 'Please review the spec of DEMO-3.', now())`,

@@ -492,8 +492,6 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The seed's sites, each a drive of its own: three over one run of the seed, and the inbox
-// reader's over another.
 const (
 	seedDocumentsDrive   = "cmd/dispatch-seed/write_docs.go#writeDocument"
 	seedFollowersDrive   = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
@@ -659,18 +657,8 @@ func startSeed(t *testing.T, binary string, database *store.Store, arguments ...
 	return cmdtest.Start(t, "dispatch-seed", seed)
 }
 
-// inboxReaderLogin is the reader whose heavy Inbox inboxReaderDrive's run of the seed writes.
 const inboxReaderLogin = "inbox-reader@example.com"
 
-// inboxReaderDrive is the seed's inbox reader (writeReaderConversations), over a run of the seed of
-// its own on an empty database of its own: --inbox-reader takes the expert-press profile, whose
-// data set is another than the one seedRunDrives' run was measured on. Ready holds the comments
-// table, as that run's holds do, and runs the seed until it queues at its first insert into
-// comments; the drive lets it go and waits for the seed to exit. So it appends what that run's
-// comments drive appends - its comments, the posts of its issue threads, and the deliveries'
-// answers of asks, none of which this data set declines - and then the reader's direct posts: each
-// post's node between the reader and its conversation's session, its parties, and the nodes of
-// the reader and of the two sessions, who wrote them.
 func inboxReaderDrive(t *testing.T) StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -720,8 +708,6 @@ func inboxReaderDrive(t *testing.T) StoreDrive {
 	}
 }
 
-// holdSeedTable holds table of database in share mode until the test lets it go or ends: no read
-// and no row lock conflicts with that mode, and every insert does.
 func holdSeedTable(t *testing.T, database *store.Store, table string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -736,8 +722,6 @@ func holdSeedTable(t *testing.T, database *store.Store, table string) pgx.Tx {
 	return tx
 }
 
-// seedQueuedAt waits for the seed's process to queue behind holder, and fails if it exits first
-// or waits at any statement but one that starts as statement does.
 func seedQueuedAt(t *testing.T, database *store.Store, process *cmdtest.Process, holder pgx.Tx, table, statement string) {
 	t.Helper()
 	ctx := context.Background()
@@ -766,9 +750,6 @@ func seedQueuedAt(t *testing.T, database *store.Store, process *cmdtest.Process,
 	}
 }
 
-// seedQueue is one read of the wait for the seed to queue behind a hold (seedQueuedAt): how many
-// backends wait behind the hold, and the seed's output, the buffer itself, which only the wait's
-// give-up copies.
 type seedQueue struct {
 	waiters int
 	output  *cmdtest.LockedBuffer

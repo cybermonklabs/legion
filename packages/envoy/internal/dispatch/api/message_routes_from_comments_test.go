@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// messageRouteRig is the server the message routes are called on: a direct post's rig with its
-// test hooks on, and the two documents each answer is held to.
 type messageRouteRig struct {
 	*directPostRig
 	contracts map[apiVersion]*tourContract
@@ -42,10 +40,6 @@ func newMessageRouteRig(t *testing.T) *messageRouteRig {
 	}
 }
 
-// postKind is how a post the message routes are called on was written: as a base process wrote
-// a message, which the bridge makes a comment under its id, or by release 1, through a comment
-// route, and through a message route where the row reads a message list, which holds no post that
-// a comment route wrote.
 type postKind string
 
 const (
@@ -56,13 +50,10 @@ const (
 
 var postKinds = []postKind{movedPost, releaseOnePost}
 
-// written is one post a row is called on: its id and its body.
 type written struct {
 	id, body string
 }
 
-// issuePost writes, as kind says, a post of a fresh body on the rig's issue to S, whose attempt 1
-// in mode steer S was sent and alice asked for.
 func (rig *messageRouteRig) issuePost(t *testing.T, kind postKind) written {
 	t.Helper()
 	body := directText("An issue post to S")
@@ -103,8 +94,6 @@ func (rig *messageRouteRig) listedPost(t *testing.T, kind postKind) written {
 	return written{id: id, body: body}
 }
 
-// directPost writes, as kind says, alice's direct post of a fresh body to session, whose attempt
-// 1 in mode steer was sent to it and alice asked for, now.
 func (rig *messageRouteRig) directPostTo(t *testing.T, kind postKind, session string) written {
 	t.Helper()
 	body := directText("A direct post to " + session)
@@ -122,7 +111,6 @@ func (rig *messageRouteRig) directPostTo(t *testing.T, kind postKind, session st
 	return written{id: rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "session:"+session, session, "sent", body), body: body}
 }
 
-// decodedAnswer decodes response's body as JSON.
 func decodedAnswer(t *testing.T, what string, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any
@@ -132,7 +120,6 @@ func decodedAnswer(t *testing.T, what string, response *httptest.ResponseRecorde
 	return answer
 }
 
-// member is the member at path of answer, nil where it holds none.
 func member(answer any, path ...string) any {
 	for _, name := range path {
 		object, ok := answer.(map[string]any)
@@ -144,9 +131,6 @@ func member(answer any, path ...string) any {
 	return answer
 }
 
-// requireMessageFields fails t unless message, a message of an answer, is the comment id holds
-// as a message: its id, its body, its issue, its author, and the target and in_reply_to want
-// names ("" for none).
 func (rig *messageRouteRig) requireMessageFields(t *testing.T, what string, message any, id, body, target, inReplyTo string) {
 	t.Helper()
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")
@@ -176,7 +160,6 @@ func (rig *messageRouteRig) requireMessageFields(t *testing.T, what string, mess
 	}
 }
 
-// instantOf is a time member of an answer as an instant, "" for none.
 func instantOf(value any) string {
 	text, _ := value.(string)
 	at, err := time.Parse(time.RFC3339Nano, text)
@@ -186,9 +169,6 @@ func instantOf(value any) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// requireHeld fails t unless response is a 2xx that holds to the response route declares at
-// version at its status. A write's advice is left out of what is held: it is the write's own,
-// the object the comment route answers beside a comment, and no part of a message's shape.
 func (rig *messageRouteRig) requireHeld(t *testing.T, version apiVersion, method, pattern string, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	if response.Code < 200 || response.Code > 299 {
@@ -212,7 +192,6 @@ func (rig *messageRouteRig) requireHeld(t *testing.T, version apiVersion, method
 	return decodedAnswer(t, method+" "+pattern, response)
 }
 
-// messageRouteRow is one of the 25 message route files, called on the posts of kind.
 type messageRouteRow struct {
 	version         apiVersion
 	method, pattern string
@@ -220,7 +199,6 @@ type messageRouteRow struct {
 	check           func(t *testing.T, rig *messageRouteRig, answer any)
 }
 
-// messageRouteFiles is every message route file of the table, each with a call and a check.
 func messageRouteFiles() []messageRouteRow {
 	var rows []messageRouteRow
 	for _, version := range []apiVersion{apiV1, apiV2} {
@@ -443,8 +421,6 @@ func messageRouteFiles() []messageRouteRow {
 	return rows
 }
 
-// requireAttemptOf fails t unless attempt, an attempt of an answer, is attempt number of post in
-// mode, in a message attempt's shape.
 func requireAttemptOf(t *testing.T, what string, attempt any, post string, number int, mode string) {
 	t.Helper()
 	if member(attempt, "message_id") != post || fmt.Sprint(member(attempt, "attempt")) != fmt.Sprint(number) || member(attempt, "delivery") != mode {
@@ -452,7 +428,6 @@ func requireAttemptOf(t *testing.T, what string, attempt any, post string, numbe
 	}
 }
 
-// sessionAnswerOf is session's answer of body to attempt 1.
 func sessionAnswerOf(session, body string) map[string]any {
 	return map[string]any{"actor": sessionActorOf(session), "attempt": 1, "body": body}
 }
@@ -501,9 +476,6 @@ func TestEachMessageRouteAnswersInItsShapeFromComments(t *testing.T) {
 	})
 }
 
-// requireMessageReadsAsCommentReads holds each read of a post by its id at a message route, and each
-// list of an issue's messages, to the answer its comment route gives the same caller, for a comment
-// on a private project's issue and on its document and for a direct post.
 func (rig *messageRouteRig) requireMessageReadsAsCommentReads(t *testing.T) {
 	t.Helper()
 	const private = "PRMR"
@@ -571,8 +543,6 @@ func (rig *messageRouteRig) requireMessageReadsAsCommentReads(t *testing.T) {
 	}
 }
 
-// compareReads fails t unless message, a message route's answer, has the status of comment, the
-// comment route's answer to the same caller, and holds text only where comment holds it.
 func compareReads(t *testing.T, reader, text string, message, comment *httptest.ResponseRecorder) {
 	t.Helper()
 	if message.Code != comment.Code {
@@ -583,8 +553,6 @@ func compareReads(t *testing.T, reader, text string, message, comment *httptest.
 	}
 }
 
-// keyedMessageWrite is one keyed write of a message route: what it sends, the recovery point's
-// member names its row holds, and the id of what it made.
 type keyedMessageWrite struct {
 	name    string
 	path    string
@@ -602,7 +570,6 @@ func postID(t *testing.T, response *httptest.ResponseRecorder) string {
 	}](t, response).ID
 }
 
-// commentsCounted is how many comments hold the body of post id: one where the write stored it once.
 func commentsCounted(t *testing.T, rig *messageRouteRig, id string) int {
 	t.Helper()
 	var count int
@@ -641,7 +608,6 @@ func keyedMessageWrites() []keyedMessageWrite {
 	}
 }
 
-// sendKeyed sends body to path as alice under key, with header's members.
 func (rig *messageRouteRig) sendKeyed(t *testing.T, method, path string, body any, key string, header map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, path, body, "alice")
@@ -654,7 +620,6 @@ func (rig *messageRouteRig) sendKeyed(t *testing.T, method, path string, body an
 	return response
 }
 
-// keptKeyRow is the request_keys row of key, as a test reads it.
 type keptKeyRow struct {
 	login, method, path, digest string
 	recovery                    map[string]json.RawMessage
@@ -919,7 +884,6 @@ func TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead(t *testing.T) {
 	}
 }
 
-// agentRepliesRead is every reply of session that login has read by id (user_agent_reply_read).
 func agentRepliesRead(t *testing.T, database *store.Store, login, session string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -1036,8 +1000,6 @@ func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testin
 	}
 }
 
-// postEventCount counts the events of eventType whose payload is the comment post, the flat
-// comment a comment.created or comment.answered carries (model.CommentEventPayload).
 func postEventCount(t *testing.T, database *store.Store, eventType, post string) int {
 	t.Helper()
 	var count int
@@ -1117,8 +1079,6 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 				t.Fatalf("%s's delivery receipts = %#v, want one carrying queued", row.name, receipts)
 			}
 
-			// Its Retry in another mode keeps the mark, so its attempt is queued too, under a key of
-			// its own.
 			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
 			if retry.Code != http.StatusCreated || decodeBody[model.MessageDelivery](t, retry).Attempt != 2 {
 				t.Fatalf("%s's Retry: status=%d body=%s, want attempt 2", row.name, retry.Code, retry.Body.String())

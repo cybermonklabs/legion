@@ -36,22 +36,14 @@ import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
-/** The `dispatch` command's source entry, which the sessions' shells run. */
 const DISPATCH_ENTRY = path.join(CHECKOUT, "packages", "envoy-client", "bin", "dispatch.ts");
 
-/** Dispatch's principal at the listener: the subject of the token it presents there. */
 const DISPATCH_PRINCIPAL = "system:serviceaccount:dispatch:release-one-stack";
 const LISTENER_AUDIENCE = "release-one-stack-listener";
 
-/** The identity Dispatch presents to the listener, and the settings the listener trusts it by. */
 export interface ListenerIdentity {
-  /** The file of Dispatch's token, as `ENVOY_ACCOUNT_TOKEN_FILE` takes it. */
   readonly tokenFile: string;
-  /** The bearer every other caller presents (`ENVOY_API_TOKEN`): a listener that takes any
-   *  credential refuses a request that carries none, so a session needs one to register. */
   readonly sessionToken: string;
-  /** The listener's settings that admit Dispatch's token as its own principal and the session
-   *  bearer as every other caller's credential. */
   readonly listenerEnv: Readonly<Record<string, string>>;
   stop(): Promise<void>;
 }
@@ -60,12 +52,6 @@ function base64url(bytes: Uint8Array | string): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
-/**
- * An OIDC issuer of the test's own on loopback, and a token it signed for Dispatch's principal,
- * written to a file under `directory`. A listener given `listenerEnv` takes that principal's sends
- * with the source `dispatch`, which every send of a Dispatch post carries and which a listener
- * with no `ENVOY_DISPATCH_PRINCIPAL` refuses from any caller.
- */
 export async function startListenerIdentity(directory: string): Promise<ListenerIdentity> {
   const pair = await crypto.subtle.generateKey(
     {
@@ -116,7 +102,6 @@ export async function startListenerIdentity(directory: string): Promise<Listener
     new TextEncoder().encode(unsigned)
   );
   const tokenFile = path.join(directory, "dispatch-identity");
-  // fixture-secret-next-line: a token this file's issuer signs for the listener to check against its keys, which only the Dispatch server reads; no client holds it, and its signature is made with a key drawn for this run
   writeFileSync(tokenFile, `${unsigned}.${base64url(new Uint8Array(signature))}\n`, {
     mode: 0o600,
   });
@@ -137,21 +122,12 @@ export async function startListenerIdentity(directory: string): Promise<Listener
   };
 }
 
-/** A stand-in for the secrets broker of the host the test runs on. */
 export interface HostBroker {
-  /** The settings a pod gives its own processes to trade credentials at its broker
-   *  (`AGENT_SECRETS_*`, `DISPATCH_TOKEN_BROKER`), naming this stand-in. */
   readonly env: Readonly<Record<string, string>>;
-  /** Every request it took, as `<method> <path>`. */
   readonly calls: readonly string[];
   stop(): Promise<void>;
 }
 
-/**
- * Starts a stand-in for the host's secrets broker on loopback, which records each request and
- * answers 503. With the test's own environment naming it, a process the stack started from the
- * host's environment rather than its own trades there, and the stand-in records the call.
- */
 export function startHostBroker(directory: string): HostBroker {
   const calls: string[] = [];
   const server = Bun.serve({
@@ -163,7 +139,6 @@ export function startHostBroker(directory: string): HostBroker {
     },
   });
   const machineTokenFile = path.join(directory, "host-machine-token");
-  // fixture-secret-next-line: a made-up machine token the stand-in broker never checks, so a call that presents it is only recorded
   writeFileSync(machineTokenFile, `${fixtureSecret("host")}\n`, { mode: 0o600 });
   return {
     env: {
@@ -179,7 +154,6 @@ export function startHostBroker(directory: string): HostBroker {
   };
 }
 
-/** One request a recording proxy forwarded, and what its upstream answered. */
 export interface RecordedRequest {
   readonly method: string;
   readonly path: string;
@@ -189,40 +163,23 @@ export interface RecordedRequest {
   readonly status: number;
 }
 
-/** A proxy in front of one Dispatch server that records every request it forwards. */
 export interface RecordingProxy {
-  /** `http://127.0.0.1:<port>`, the URL a client reaches the server at through the proxy. */
   readonly url: string;
-  /** Every request so far, oldest first. */
   readonly requests: readonly RecordedRequest[];
-  /** Resolves once each request it is forwarding now is recorded with its upstream's answer: a
-   *  server commits a write before its answer reaches the proxy. */
   settled(): Promise<void>;
   stop(): Promise<void>;
 }
 
-/** A request the proxy took, as its holds and its upstream choice read it. */
 export interface ProxiedRequest {
   readonly method: string;
   readonly path: string;
   readonly body: string;
 }
 
-/** Where a proxy keeps a request back. Each answers undefined to let the request pass. */
 export interface ProxyHolds {
-  /** Holds a request before it is forwarded until the promise settles: `drop` then answers 503
-   *  and forwards nothing. */
   readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
 }
 
-/**
- * Starts a proxy on loopback that forwards each request to `upstream(request)`, a server's own
- * `http://127.0.0.1:<port>`, and records it with the status the server answered. The forwarded
- * request names the server's own address as its `Host`, which a cookie stack requires of every
- * request, and carries no forwarding header. An answer passes back as the server sent it, gzip and
- * all, so the client decodes it once. While that server does not run, the proxy answers 502, as the
- * proxy in front of a stopped Dispatch does. `holds` keeps a request back.
- */
 export function startRecordingProxy(
   upstream: (request: ProxiedRequest) => string,
   holds: ProxyHolds = {}
@@ -294,52 +251,35 @@ export function startRecordingProxy(
   };
 }
 
-/** Whether `route`, a request's path, is one of Dispatch's message routes, at either version. */
 export function isMessageRoute(route: string): boolean {
   return /^\/api\/v[12]\/(messages|issues\/[^/]+\/messages|agents\/[^/]+\/messages)(\/|$)/.test(
     route
   );
 }
 
-/** One Messages request a session or its host sent the stand-in model. */
 export interface ModelTurn {
-  /** The session the request came from, by the label its base URL names. */
   readonly label: string;
   readonly request: Request;
-  /** The newest message the turn was started on, as JSON (`newestMessage`). */
   readonly newest: string;
-  /** Whether that message is a tool's result, which ends a step the model asked for. */
   readonly afterTool: boolean;
 }
 
-/** What the stand-in answers a turn with, or undefined to leave it to the next answerer. */
 export type ModelAnswer = (
   turn: ModelTurn
 ) => readonly Block[] | undefined | Promise<readonly Block[] | undefined>;
 
-/** The label of the stand-in's turns Dispatch itself asks, for Rewrite and Define. */
 export const DISPATCH_MODEL_LABEL = "dispatch";
 
-/** The stand-in model every session of the stack reads its turns from. */
 export interface StubModel {
-  /** The base URL a session labelled `label` reads its model at: Oh My Pi's provider takes it
-   *  with `/anthropic` after it, Codex's with `/openai/v1`, and Claude Code's `ANTHROPIC_BASE_URL`
-   *  takes it as it is. */
   baseFor(label: string): string;
-  /** The base URL Dispatch's own model calls go to (`DISPATCH_TEST_MODEL_URL`), whose turns are
-   *  labelled {@link DISPATCH_MODEL_LABEL}. */
   readonly root: string;
-  /** Every model request so far, oldest first; one of Codex's Responses API holds its items as
-   *  `messages` too, in the shape of the Messages API. */
   readonly turns: readonly ModelTurn[];
-  /** Adds an answerer, asked before every earlier one. */
   answer(answer: ModelAnswer): void;
   stop(): Promise<void>;
 }
 
 const MessagesBody = z.record(z.string(), z.unknown());
 
-/** Every string `value` holds, in order, its JSON escapes undone. */
 export function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(stringsIn);
@@ -347,12 +287,10 @@ export function stringsIn(value: unknown): string[] {
   return [];
 }
 
-/** The text a turn's newest message holds, its JSON escapes undone. */
 export function newestText(turn: ModelTurn): string {
   return stringsIn(JSON.parse(turn.newest)).join("\n");
 }
 
-/** A message's text: its string, or its text blocks one per line, as pi-envoy places a list. */
 function messageText(message: unknown): string {
   if (typeof message !== "object" || message === null || !("content" in message)) return "";
   const { content } = message;
@@ -370,9 +308,6 @@ function messageText(message: unknown): string {
     .join("\n");
 }
 
-/** Whether a message of `turn`'s request other than a list of people's answers holds `text`: the
- *  newest message, or an earlier one, such as a card the session showed with no turn of its own
- *  and read in its next. */
 export function readsOutsideLists(turn: ModelTurn, text: string): boolean {
   return ownMessages(turn.request.body).some((message) => {
     const said = messageText(message);
@@ -380,7 +315,6 @@ export function readsOutsideLists(turn: ModelTurn, text: string): boolean {
   });
 }
 
-/** The messages of `turn`'s request after the model's last reply. */
 function sinceReply(turn: ModelTurn): unknown[] {
   const messages = ownMessages(turn.request.body);
   const reply = messages.findLastIndex(
@@ -393,10 +327,6 @@ function sinceReply(turn: ModelTurn): unknown[] {
   return messages.slice(reply + 1);
 }
 
-/** What `turn`'s request brings the model since its last reply, its JSON escapes undone: each
- *  message after that reply but the lists of people's answers. Inputs that reach a session at one
- *  step, such as cards folded in beside a tool's result, are messages of their own there, and the
- *  newest message can be one that holds no text. */
 export function newInputText(turn: ModelTurn): string {
   return sinceReply(turn)
     .filter((message) => !messageText(message).startsWith(SESSION_ANSWERS_MARKER))
@@ -404,16 +334,8 @@ export function newInputText(turn: ModelTurn): string {
     .join("\n");
 }
 
-/** Oh My Pi's notice before a person's input that reaches a turn already running. */
 const INTERJECTION_NOTICE = /^(?:<system-notice>[\s\S]*?<\/system-notice>\s*)+/;
 
-/**
- * Whether `turn`'s request brings post `post`, whose stored body is `body`, after the model's last
- * reply as the person's own words, as a session injects a post it took: Oh My Pi's user message is
- * the body itself, behind its notice of an interjection where a turn was running, and Claude Code's
- * is claude-envoy's quote of a Dispatch message as the person's own words (`quotedUnread`,
- * claude-envoy hooks/mod-protocol.ts). A card of the post is neither.
- */
 export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): boolean {
   const words = body.trim();
   return sinceReply(turn).some((message) => {
@@ -436,10 +358,8 @@ export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): bo
   });
 }
 
-/** What one card of a comment shows an agent of it. */
 export interface CommentCard {
   readonly type: string;
-  /** The attempt of the mention it delivers; undefined in the comment's ordinary copy. */
   readonly attempt: number | undefined;
   readonly editedAt: string | undefined;
   readonly body: string | undefined;
@@ -464,9 +384,6 @@ const ShownCard = z.object({
   }),
 });
 
-/** The cards in `turn`'s request that name comment `post` as the comment they carry, oldest first:
- *  a reply on an ask names it as `comment`, any other comment as its payload's `id`. Oh My Pi's
- *  request holds each card as a message of its own, the card's text alone. */
 export function commentCards(turn: ModelTurn, post: string): CommentCard[] {
   return ownMessages(turn.request.body).flatMap((message) => {
     const text = messageText(message);
@@ -486,14 +403,10 @@ export function commentCards(turn: ModelTurn, post: string): CommentCard[] {
   });
 }
 
-/** How many times `text` stands in `list`. */
 export function timesIn(list: string, text: string): number {
   return list.split(text).length - 1;
 }
 
-/** The list of people's answers a Claude Code session's start hook added to `turn`'s request
- *  (`hookSpecificOutput.additionalContext`): the newest text of the request from the list's
- *  marker on, or undefined where the request holds none. */
 export function sessionStartList(turn: ModelTurn): string | undefined {
   const holding = stringsIn([turn.request.body.system, turn.request.body.messages]).findLast(
     (text) => text.includes(SESSION_ANSWERS_MARKER)
@@ -572,12 +485,6 @@ function responsesStream(blocks: readonly Block[], id: string): string {
     .join("");
 }
 
-/**
- * Starts the stand-in model on loopback. A turn is answered by the newest answerer that answers
- * it; a turn none answers gets `Done.` after a tool's result and `Noted.` otherwise, so every
- * session's turn ends and no turn reaches a real model. A request whose body asks no stream is
- * answered whole, as Claude Code's side calls and Dispatch's own ask.
- */
 export function startStubModel(): StubModel {
   const turns: ModelTurn[] = [];
   const answers: ModelAnswer[] = [];
@@ -645,19 +552,12 @@ export function startStubModel(): StubModel {
   };
 }
 
-/** A shell command step, in the tool shape each host runs it: Oh My Pi's `bash` with the intent
- *  every tool of its takes, and Claude Code's `Bash`. */
 export function shellStep(host: "omp" | "claude", command: string): Block {
   return host === "omp"
     ? { type: "tool_use", name: "bash", input: { i: "Answering the post", command } }
     : { type: "tool_use", name: "Bash", input: { command, description: "Answer the post" } };
 }
 
-/**
- * A directory holding the `dispatch` command a session's shell runs where its plugin ships none
- * (this checkout's source entry on the Bun that runs the test), and `bun`, which the `dispatch` an
- * Oh My Pi session's pi-envoy ships runs its CLI with.
- */
 export function dispatchCommandBin(directory: string): string {
   const bin = path.join(directory, "bin");
   mkdirSync(bin, { recursive: true });
@@ -676,26 +576,17 @@ export function dispatchCommandBin(directory: string): string {
   return bin;
 }
 
-/** What every session of the stack is started against. */
 export interface SessionStack {
-  /** The Envoy listener's URL. */
   readonly envoyUrl: string;
-  /** The bearer the session presents to the listener (`ListenerIdentity.sessionToken`). */
   readonly envoyToken: string;
-  /** The NATS the listener and the sessions share. */
   readonly natsUrl: string;
-  /** The Dispatch the session reaches: a recording proxy's URL. */
   readonly dispatchUrl: string;
-  /** The bearer the session presents to Dispatch. */
   readonly token: string;
   readonly model: StubModel;
-  /** The directory holding the `dispatch` command (`dispatchCommandBin`). */
   readonly bin: string;
-  /** The pi-envoy bundle every Oh My Pi session loads (`builtPiEnvoy`). */
   readonly extension: string;
 }
 
-/** GETs `route` from the stack's listener with the bearer a session presents there. */
 export function listenerGet(stack: SessionStack, route: string): Promise<Response> {
   return fetch(`${stack.envoyUrl}${route}`, {
     headers: { Authorization: `Bearer ${stack.envoyToken}` },
@@ -706,7 +597,6 @@ const RegistryEntry = z.object({
   capabilities: z.array(z.string()).nullish(),
 });
 
-/** The listener's entry for `session` while it is live, or undefined before it registers. */
 export async function liveEntry(
   stack: SessionStack,
   session: string
@@ -716,27 +606,16 @@ export async function liveEntry(
   return RegistryEntry.parse(await response.json());
 }
 
-/** A real Oh My Pi session with this checkout's pi-envoy. */
 export interface OmpSession {
   readonly label: string;
-  /** Its session id, as it registered with the listener. */
   readonly sid: string;
-  /** Sends one RPC command. */
   send(command: Record<string, unknown>): void;
-  /** Resolves once omp says its session is settled: no turn runs and none is queued, so a prompt
-   *  sent next starts a turn of its own. */
   settled(): Promise<void>;
-  /** Ends it, as a session that closes does. */
   end(): Promise<void>;
 }
 
 const OmpState = z.object({ sessionId: z.string(), isSettled: z.boolean().optional() });
 
-/**
- * Starts the real Oh My Pi (`binary`) in RPC mode with the stack's pi-envoy build alone loaded,
- * its model the stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through
- * the stack's proxy, and resolves once the listener lists the session live.
- */
 export async function startOmpSession(
   binary: string,
   label: string,
@@ -797,19 +676,11 @@ export async function startOmpSession(
   };
 }
 
-/**
- * A copy of the plugin at `plugin` at `copy`, each file its own. Every file of a Bazel test's
- * runfiles is a link into the output tree: Claude Code loads no hooks module that resolves outside
- * the plugin's directory ("Path escapes plugin directory"), so a session given the runfile itself
- * runs without the mod and never takes BTW; and pi-envoy runs the `dispatch` beside its bundle.
- */
 export async function ownPluginCopy(plugin: string, copy: string): Promise<string> {
   await cp(plugin, copy, { recursive: true, dereference: true });
   return copy;
 }
 
-/** The bundle Oh My Pi loads of the pi-envoy package at `root`, as its manifest names it
- *  (`omp.extensions`). */
 export async function builtPiEnvoy(root: string): Promise<string> {
   const manifest = z
     .object({ omp: z.object({ extensions: z.tuple([z.string()]) }) })
@@ -817,9 +688,6 @@ export async function builtPiEnvoy(root: string): Promise<string> {
   return path.join(root, manifest.omp.extensions[0]);
 }
 
-/** The lines of Claude Code's debug log at `log` that say why a part of a plugin did not run: a
- *  module it refused to load, and what the plugin's MCP server wrote to its standard error. Each
- *  is told once, without the time Claude Code wrote it at. */
 async function pluginComplaints(log: string): Promise<string> {
   const lines = (await readFile(log, "utf8").catch(() => ""))
     .split("\n")
@@ -830,28 +698,14 @@ async function pluginComplaints(log: string): Promise<string> {
     : [...new Set(lines)].join("\n");
 }
 
-/** A real Claude Code session with this checkout's claude-envoy, driven in stream-json. */
 export interface ClaudeSession {
   readonly label: string;
   readonly sid: string;
-  /** The directory holding its home, its configuration (and the plugin's data in it), its work
-   *  directory and its state, which a resumed session takes over. */
   readonly root: string;
-  /** Sends one user turn on its input. */
   turn(message: string): void;
   end(): Promise<void>;
 }
 
-/**
- * Starts the real Claude Code (`binary`) under session id `sid` with the plugin `plugin`, its
- * model the stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through
- * `stack.dispatchUrl`, and resolves once the listener lists it live with its mod connected (it
- * takes BTW only then). Its root is under /tmp, where the mod's socket path fits. Given `resumed`,
- * an ended session of `sid`, it resumes that conversation in its root, so the plugin's records of
- * it are the ones that session kept and its start hook runs again. Claude Code writes its debug
- * log in the root, and a session that never registers so names what Claude Code and the plugin's
- * channel server refused.
- */
 export async function startClaudeSession(
   binary: string,
   plugin: string,
@@ -902,8 +756,6 @@ export async function startClaudeSession(
         ENVOY_URL: stack.envoyUrl,
         ENVOY_TOKEN: stack.envoyToken,
         ENVOY_NATS_URL: stack.natsUrl,
-        // The mod's shortest poll pass (`POLL_FLOOR_MS`, claude-envoy hooks/mod.ts), so a turn
-        // queued behind another starts without waiting out the default hold.
         CLAUDE_ENVOY_MOD_POLL_HOLD_MS: "250",
       },
       stdin: "pipe",
@@ -1117,13 +969,9 @@ export async function startCodexSession(
   }
 }
 
-/** One frame stored on a session's own subject. */
 export interface StoredFrame {
   readonly subject: string;
-  /** The session whose subject it is. */
   readonly session: string;
-  /** The Dispatch event the frame carries, read from its envelope; undefined for a frame that
-   *  carries no Dispatch event. */
   readonly event: { readonly type: string; readonly payload: Record<string, unknown> } | undefined;
   readonly delivery: Record<string, unknown> | undefined;
 }
@@ -1135,18 +983,11 @@ const DispatchFrame = z.object({
   delivery: z.record(z.string(), z.unknown()).nullish(),
 });
 
-/** Every frame stored on a session's subject since the capture began. */
 export interface FrameCapture {
   readonly frames: readonly StoredFrame[];
   stop(): Promise<void>;
 }
 
-/**
- * Subscribes `notifications.agent.>` on `natsUrl`, the subjects the listener stores each session's
- * frames on, and keeps every frame, with the Dispatch event and delivery its envelope carries: a
- * delivery's frame carries `{event, delivery}`, and a copy Dispatch's outbox publishes itself
- * carries the event alone (`envelope`, internal/dispatch/outbox/publisher.go).
- */
 export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
   const connection: NatsConnection = await connect({
     servers: natsUrl,
@@ -1170,9 +1011,7 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
         } else if (alone.success) {
           event = alone.data;
         }
-      } catch {
-        // A frame that is no Dispatch envelope is kept with no event.
-      }
+      } catch {}
       frames.push({ subject: message.subject, session, event, delivery });
     },
   });
@@ -1185,7 +1024,6 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
   };
 }
 
-/** The frames of `capture` stored for `session` that carry post `post`. */
 export function framesOf(capture: FrameCapture, session: string, post: string): StoredFrame[] {
   return capture.frames.filter(
     (frame) =>
@@ -1194,22 +1032,11 @@ export function framesOf(capture: FrameCapture, session: string, post: string): 
   );
 }
 
-/** A proxy in front of the stack's NATS that keeps some relay frames from the sessions behind it. */
 export interface RelayFrameHold {
-  /** `nats://127.0.0.1:<port>`, the URL a session reaches the stack's NATS at through the proxy. */
   readonly url: string;
   stop(): Promise<void>;
 }
 
-/**
- * Starts a proxy on loopback in front of the NATS at `upstream` (`host:port`) that passes every
- * byte on but a message on a session's relay subject (`DELIVER_SUBJECT_PREFIX`) whose bytes hold a
- * text of `held`: a session behind the proxy is not sent that frame. The proxy drops such a frame
- * rather than keeping it back, since a connection's messages are one ordered stream and a frame
- * kept in it would keep every later one too. The listener sends again each frame the session did
- * not answer (after its receipt wait and the relay's pause, and at the session's next
- * registration), so the session is sent it once its text has left `held`.
- */
 export async function startRelayFrameHold(
   upstream: string,
   held: ReadonlySet<string>
@@ -1241,8 +1068,6 @@ export async function startRelayFrameHold(
         const [op, subject = ""] = line.split(" ", 2);
         let next = lineEnd + 2;
         if (op === "MSG" || op === "HMSG") {
-          // The line's last field is the size of what follows it: the payload, or the headers and
-          // the payload.
           next += Number(line.slice(line.lastIndexOf(" ") + 1)) + 2;
           if (next > unread.length) break;
           const message = unread.subarray(at, next);
@@ -1280,12 +1105,6 @@ export async function startRelayFrameHold(
   };
 }
 
-/**
- * Publishes, on `session`'s own subject of the stack's NATS, a frame forged to look like a direct
- * post's: a targeted `comment.created` that names `post`'s real attempt 1 to the session, carrying
- * `body` in place of the words Dispatch stored, as any publisher on the subject could write it. The
- * stream stores it, and the listener relays it to the session as it relays any frame there.
- */
 export async function publishForgedPost(
   natsUrl: string,
   session: string,
@@ -1350,17 +1169,11 @@ export async function publishForgedPost(
   }
 }
 
-/** A session's live view, read as Dispatch's relay reads it. */
 export interface AgentStream {
-  /** The id of the turn the session's newest turn frame says runs and can be stopped. */
   runningTurn(): string | undefined;
   stop(): Promise<void>;
 }
 
-/**
- * Arms `session`'s live view as a viewer does: a `replay` on its control subject, then a `watch`
- * inside each watch window, and keeps its turn frames, so a row can name the turn a Stop is for.
- */
 export async function watchAgentStream(natsUrl: string, session: string): Promise<AgentStream> {
   const connection = await connect({ servers: natsUrl, name: "release-one-live-view" });
   let running: string | undefined;

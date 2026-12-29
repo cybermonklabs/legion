@@ -29,8 +29,6 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Receipts of repeated sends", "before")
 
 	const target = "session:s1"
-	// carried is alice's message to s1 as the base wrote it, a copy of a broadcast where kind says so,
-	// with its pending attempt and the intent the base committed beside it.
 	carried := func(t *testing.T, kind string) string {
 		t.Helper()
 		var post string
@@ -76,8 +74,6 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 		defer sends.mu.Unlock()
 		sends.delivered[frame] = struct{}{}
 	}
-	// taken is how many of release 1's sends of post the session took, each of them checked to be a
-	// comment's frame.
 	taken := func(t *testing.T, post string) int {
 		t.Helper()
 		count := 0

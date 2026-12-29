@@ -88,8 +88,6 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
           for (const post of posts) await deliveredTo(s5.sid, post.id);
           return posts;
         };
-        /** Waits for the request of S5 since request `mark` that shows `post`, and asserts that it
-         *  shows it as a card: no request of S5 brings it as the person's own words. */
         const shownAsCard = async (mark: number, post: RolloutPost): Promise<void> => {
           await takingTurn("S5", mark, post.body);
           expect(
@@ -103,10 +101,6 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         const shown = await rolloutPosts("as cards");
         for (const post of shown) await shownAsCard(cardMark, post);
 
-        // A stop withdraws only what S5 holds as a person's pending turn (`withdrawForStop`,
-        // pi-envoy extensions/envoy.ts), never a card. The base holds the outbox here, and it
-        // leaves a release-1 direct post to release 1, so the person's post that S5 accepts as a
-        // pending turn is the base's direct message.
         const behindStop = async (
           round: string,
           send: () => Promise<RolloutPost[]>,
@@ -125,8 +119,6 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
                 })
               );
               accepted = { name: "the direct message S5 accepted as a pending turn", id, body };
-              // A message's take is `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`
-              // (`acceptMessageDelivery`, envoy-client src/dispatch-http.ts).
               const take = new RegExp(`^/api/v[12]/messages/${id}/deliveries/1/accept$`);
               await until("S5's take of the direct message into its queue", () =>
                 proxy.requests.some(

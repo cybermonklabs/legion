@@ -666,8 +666,6 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(decodeBody[model.Message](t, replied).ID, "CALLBACK_MESSAGE_REPLY")
 	f.write(t, "POST /api/v1/messages/{id}/reply", "message-reply-duplicate", http.MethodPost, "/api/v1/messages/"+callbackMessage.ID+"/reply",
 		messageCallback, true, http.StatusOK)
-	// An issue's message list holds what was a message (messageListedSQL), and these two went
-	// through a message route with no recipient.
 	seedExec(t, database, "the messages of the message lists", `
 		update comments set moved = true where id = any($1::uuid[])
 	`, []string{f.message, callbackMessage.ID})

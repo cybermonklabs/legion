@@ -20,12 +20,6 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
-// movedClass is the class of moved rows, a predicate over a comments row c: a row that names no
-// node and carries the mark of a moved post (comments.moved). The bridge makes such a row with no
-// node, and release 1's comment pass (WriteOwedObjectNodes) states its node, and its author's
-// beside it, so until then the census counts it apart from its differences and from the project census's findings, in every read that counts a comment row:
-// the comment kind's (projection.moved), the person and session kinds' (commentWriters) and the
-// project census's (scopedRows). A row that names no node and carries no mark stays a difference.
 const movedClass = `(c.node_kind is null and c.moved)`
 
 // projection is one kind of the store held against what projects it.
@@ -650,8 +644,6 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", CountsMoved: held.moved != "",
 		EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	// pastBound, unmarked and moved are each a scalar `select count(*)`, so each is read directly
-	// rather than wrapped in a count of its own row; a kind without the class reads zero.
 	pastBound, unmarked, moved := held.pastBound, held.unmarked, held.moved
 	if pastBound == "" {
 		pastBound = "select 0"

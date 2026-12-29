@@ -110,11 +110,6 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
 }));
 
-/**
- * A comment as a read gives it. `added_at` of a mention is the time of the edit that added it, or on
- * an agent's answer of the Retry that did, absent on one the comment was written with. `moved` is true on a comment that was a message: a
- * reply in its thread goes to the mentions it was written with. No event and no frame carries either.
- */
 export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
   z
     .strictObject({

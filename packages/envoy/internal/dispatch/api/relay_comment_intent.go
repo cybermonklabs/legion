@@ -20,20 +20,17 @@ import (
 )
 
 type commentRelay struct {
-	s                    *server
-	intent               model.DeliveryIntent
-	comment              model.Comment
-	read                 model.CommentDelivery
-	actor                model.Actor
-	superseded           bool
-	queuesUnknownSession bool
-	target               ResolvedMention
-	recorded             model.CommentDelivery
-	renewed              attemptClaim
-	send                 resolvedDelivery
-	// firstTry is whether this is the first try a relay that sends every post as a comment makes of
-	// the intent, and repeatsMessageFrame whether the listener answered it as the repeat of an
-	// earlier send, which then was the message frame of the release before this one.
+	s                             *server
+	intent                        model.DeliveryIntent
+	comment                       model.Comment
+	read                          model.CommentDelivery
+	actor                         model.Actor
+	superseded                    bool
+	queuesUnknownSession          bool
+	target                        ResolvedMention
+	recorded                      model.CommentDelivery
+	renewed                       attemptClaim
+	send                          resolvedDelivery
 	firstTry, repeatsMessageFrame bool
 }
 
@@ -291,9 +288,6 @@ func (c *commentRelay) refuseStale(ctx context.Context, target ResolvedMention) 
 	}, nil
 }
 
-// checkFixFinding refuses the finding of a failed CI run (loadFindingOrigin) with errStaleFixFinding
-// once target no longer holds the fix that it is about, and passes every other post. Only the
-// finding's first attempt is sent under the key that names the fix.
 func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key, _, err := loadFindingOrigin(ctx, c.s.deps.Store.Pool, c.comment, c.intent.Target)
 	if err != nil || key == "" {
@@ -330,9 +324,6 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
 }
 
-// stampFirstTry dates the attempt's first try right before its send, so a relay that its turn
-// stopped leaves none. It answers when the attempt was first tried, and nil where another process
-// tried or ended it since this relay's claim.
 func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState) (*time.Time, error) {
 	tried := state.firstTry(c.intent)
 	if !c.firstTry {
@@ -417,10 +408,6 @@ func commentDeletedSQL(param string) string {
 	return `coalesce((select deleted.deleted_at is not null from comments deleted where deleted.id = ` + param + `::uuid), true)`
 }
 
-// failedSessionSQL is the session_id of the comment_deliveries row named row once its attempt failed:
-// recorded, and on a direct post at least the session the post is for. `dispatch message
-// --in-reply-to` always answers a post's first attempt, so that attempt names the session also where
-// only a Retry reached it.
 func failedSessionSQL(row, recorded string) string {
 	return `(case when exists (
 			select from comments direct where direct.id = ` + row + `.comment_id and direct.direct_session_id is not null)

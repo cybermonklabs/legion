@@ -10,7 +10,6 @@ interface DispatchServerSettings {
   readonly port: number;
   readonly webDist: string;
   readonly identity?: DispatchIdentity | undefined;
-  /** The NATS the server publishes its events to (`NATS_URLS`); unset, NATS is off. */
   readonly nats?: string | undefined;
 }
 

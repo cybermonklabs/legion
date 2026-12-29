@@ -42,8 +42,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           async () => (await attemptsOf(id))[0]?.accepted_at ?? undefined
         );
       };
-      /** Waits for the request of S since request `since` that shows the issue post, and asserts
-       *  that it shows it as a card: no request of S brings it as the person's own words. */
       const shownAsCard = async (since: number, id: string, body: string): Promise<void> => {
         await takingTurn("S", since, body);
         expect(
@@ -58,8 +56,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       const cardBody = `The canary dashboard moved ${randomUUID()}`;
       let takenId = "";
       let cardId = "";
-      // S's first request waits at the stand-in until the direct post and the issue post reached
-      // S, so both arrive while S runs a turn.
       await withHeldTurn(s, [shellStep("omp", "true")], async () => {
         const taken = await directPost(s.sid, { body: takenBody });
         takenId = taken.id;
@@ -72,9 +68,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       await expectTaken(takenId, "S");
       await shownAsCard(takeMark, cardId, cardBody);
 
-      // Stop withdraws what S holds as a person's turn and no card (`withdrawForStop`, pi-envoy
-      // extensions/envoy.ts), so the issue post's card behind the stopped turn is shown in the next
-      // turn, as a message's card is today.
       await s.settled();
       const stopMark = stand().turns.length;
       const withdrawnBody = `Withdraw this queued post ${randomUUID()}`;

@@ -32,8 +32,6 @@ export interface DispatchStack {
   readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
   startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
-  /** Stops the first server, the one `url` and `log` name; the database and each server
-   *  `startProcess` started go on. */
   stopFirst(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -152,14 +150,11 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     throw error;
   }
   const token = fixtureSecret("dsp");
-  // Every server the stack runs, the first one last: a later one stops before the server whose
-  // database it shares, and all of them before the database goes.
   const children: Subprocess[] = [];
   const stopChild = async (child: Subprocess): Promise<void> => {
     const at = children.indexOf(child);
     if (at === -1) return;
     children.splice(at, 1);
-    // SIGINT is the stop the server takes: it closes its listener and its pool on it.
     await stopProcess(child, "SIGINT");
   };
   const stop = async (): Promise<void> => {
@@ -169,7 +164,6 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       await database.drop();
     }
   };
-  /** Starts `server` in `directory` (its home and its log) and resolves once it answers. */
   const serve = async (
     server: string,
     directory: string,

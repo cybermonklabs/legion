@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// statementLog records every statement run on the pool it traces (testServerOptions.tracer), with
-// the arguments it was given.
 type statementLog struct {
 	mutex sync.Mutex
 	ran   []sentStatement
@@ -32,29 +30,22 @@ func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// reset drops what the log holds, so the statements after it are one pass's own.
 func (l *statementLog) reset() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	l.ran = nil
 }
 
-// statements is every statement the log has recorded, in the order they started.
 func (l *statementLog) statements() []sentStatement {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	return slices.Clone(l.ran)
 }
 
-// releaseOneRows is one of each kind of post a base sender meets beside release 1: a direct post and
-// a broadcast copy that release 1 wrote; and three messages of the base, each with its comment and a
-// waiting attempt, which no intent names (carried), the message intent of a base Retry names
-// (retried), or an intent of each build names (both).
 type releaseOneRows struct {
 	direct, broadcastCopy, carried, retried, both string
 }
 
-// seedMovedIntent writes the intent of kind that names attempt 1 of the carried post, due after wait.
 func seedMovedIntent(t *testing.T, rig *directPostRig, post, kind, wait string) {
 	t.Helper()
 	seedExec(t, rig.database, "the "+kind+" intent of "+post, `
@@ -114,12 +105,8 @@ func TestABaseSenderTakesNoReleaseOneAttempt(t *testing.T) {
 	}
 }
 
-// messageTables names a statement that reads or writes a message table.
 var messageTables = regexp.MustCompile(`\b(messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys)\b`)
 
-// baseRecordedKeptAttempt writes a carried post of rig's issue to directRole whose attempt 1 is queued under the
-// copy the listener kept for the role, and the record of that copy's end a base process's expiry
-// pass writes for a post it tells apart, settling nothing. It answers the post's id.
 func baseRecordedKeptAttempt(t *testing.T, rig *directPostRig) string {
 	t.Helper()
 	var post string

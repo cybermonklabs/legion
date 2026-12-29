@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writeBaseIssue writes, by SQL as the build before release 1 stored them, the project of key and
-// the issue key, the issue numbered 1 of it, each with its created event.
 func writeBaseIssue(t *testing.T, database *store.Store, project, key string) {
 	t.Helper()
 	execAll(t, database, "write the base's project and issue",
@@ -42,8 +40,6 @@ func writeBaseIssue(t *testing.T, database *store.Store, project, key string) {
 	appendBaseEvent(t, database, key, "", "issue.created", model.NewIssueEventPayload(issue, model.ReferenceChanges{}))
 }
 
-// referencedTargets is each of key and ask that post's references name, from its own refs rows and
-// the links its blocks hold, as "<kind> <id>", sorted.
 func referencedTargets(t *testing.T, database *store.Store, post, key, ask string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -64,14 +60,11 @@ func referencedTargets(t *testing.T, database *store.Store, post, key, ask strin
 	return targets
 }
 
-// backlinkCountReader is one caller K's counts and references are read as.
 type backlinkCountReader struct {
 	name string
 	read func(path string) *httptest.ResponseRecorder
 }
 
-// issueBacklinkCounts is what one read of issue key answers as reader at each version: the issue's
-// referenced_by_count and that of ask among its open_asks, keyed by version.
 func issueBacklinkCounts(t *testing.T, reader backlinkCountReader, key, ask string) map[string][2]int {
 	t.Helper()
 	counts := map[string][2]int{}
@@ -99,8 +92,6 @@ func issueBacklinkCounts(t *testing.T, reader backlinkCountReader, key, ask stri
 	return counts
 }
 
-// issueReferenceNodes is each node of reader's reference list of issue key that holds one of ids,
-// as "<kind> <id>", once per entry of the list, and the list's body.
 func issueReferenceNodes(t *testing.T, reader backlinkCountReader, key string, ids ...string) ([]string, string) {
 	t.Helper()
 	path := "/api/v1/issues/" + key + "/references"
@@ -118,8 +109,6 @@ func issueReferenceNodes(t *testing.T, reader backlinkCountReader, key string, i
 	return nodes, response.Body.String()
 }
 
-// documentReferencedBy is each source of reader's referenced-by list of the document id, as
-// "<kind> <id>", keyed by version.
 func documentReferencedBy(t *testing.T, reader backlinkCountReader, id string) map[string][]string {
 	t.Helper()
 	sources := map[string][]string{}
@@ -295,8 +284,6 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	}
 	requireCounts("read live")
 
-	// From here every caller that does not see every row is held to main's sight gate, and S is
-	// tied to alice and has acted in the private project, as in c-direct-post's fixture.
 	rig.privateProject(t, "PRBC")
 	seedExec(t, rig.database, "the filled session pairs", `insert into session_projects_filled default values`)
 	seedExec(t, rig.database, "S's act in the private project", `insert into session_projects (session_id, project_key) values ($1, 'PRBC')`, directSession)

@@ -179,13 +179,11 @@ type azureEmbeddingsFake struct {
 	holds []azureEmbeddingsHold
 }
 
-// azureEmbeddingsCall is one call the fake answered: the key it came with and its texts.
 type azureEmbeddingsCall struct {
 	key   string
 	texts []string
 }
 
-// azureEmbeddingsHold keeps each call one of whose texts matches unanswered until release closes.
 type azureEmbeddingsHold struct {
 	matches func(text string) bool
 	held    chan struct{}
@@ -255,7 +253,6 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 	return f
 }
 
-// holdsOf is each hold standing now that one of texts matches.
 func (f *azureEmbeddingsFake) holdsOf(texts []string) []azureEmbeddingsHold {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -273,8 +270,6 @@ func (f *azureEmbeddingsFake) holdsOf(texts []string) []azureEmbeddingsHold {
 	return holding
 }
 
-// hold keeps every call one of whose texts matches unanswered from now on: held receives once a
-// first such call has arrived, and release lets each held call through and ends the hold.
 func (f *azureEmbeddingsFake) hold(matches func(text string) bool) (held <-chan struct{}, release func()) {
 	h := azureEmbeddingsHold{matches: matches, held: make(chan struct{}, 1), release: make(chan struct{})}
 	f.mu.Lock()
@@ -284,7 +279,6 @@ func (f *azureEmbeddingsFake) hold(matches func(text string) bool) (held <-chan 
 	return h.held, func() { once.Do(func() { close(h.release) }) }
 }
 
-// callsOf is every call the fake answered, in order, made with key; every call where key is "".
 func (f *azureEmbeddingsFake) callsOf(key string) []azureEmbeddingsCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -297,8 +291,6 @@ func (f *azureEmbeddingsFake) callsOf(key string) []azureEmbeddingsCall {
 	return of
 }
 
-// textCalls is how many times each text was embedded by a call made with key, every key where key
-// is "".
 func (f *azureEmbeddingsFake) textCalls(key string) map[string]int {
 	counts := map[string]int{}
 	for _, call := range f.callsOf(key) {
@@ -313,9 +305,6 @@ func (f *azureEmbeddingsFake) settings(deployment string) map[string]string {
 	return f.settingsKeyed(deployment, fakeAzureEmbedKey)
 }
 
-// settingsKeyed is settings with key as the process's DISPATCH_AZURE_EMBED_KEY, which the fake
-// records on each call and checks for nothing; the key is no part of the embedder's identity, so
-// processes given one deployment under different keys share one active identity.
 func (f *azureEmbeddingsFake) settingsKeyed(deployment, key string) map[string]string {
 	return map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",

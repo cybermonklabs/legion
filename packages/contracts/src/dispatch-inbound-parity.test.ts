@@ -1233,45 +1233,29 @@ const LOOSER: readonly Sample[] = [
   },
 ];
 
-/** The session every direct post below is a post of, and the one target each names. */
 const DIRECT_SESSION = "ses_direct";
 const DIRECT_TARGET = `session:${DIRECT_SESSION}`;
 const REVIEWER = { kind: "system", id: "dispatch-reviewer" };
-/** A person who wrote a post through Dispatch, whose credential proved who they are; a carried
- *  post keeps the author a release before this one stored, which records no proof. */
 const PERSON = { ...USER, proven: true };
 
-/** One direct post, as the frame that delivers it to its session carries it. */
 interface DirectPost {
   readonly id: string;
   readonly author: Frame;
   readonly body: string;
   readonly mode: (typeof DELIVERY_CAPABILITIES)[number];
   readonly createdAt: string;
-  /** The header: the stored comment.created event's, or, where no stored event heads the frame,
-   *  id and seq 0 and no notify. */
   readonly header: {
     readonly id: number;
     readonly seq: number;
     readonly notify: boolean;
     readonly createdAt: string;
   };
-  /** The root of the conversation a reply is in. */
   readonly root?: string;
   readonly broadcastId?: string;
-  /** Whether the post has an attempt: a Define side question has none. */
   readonly attempted: boolean;
-  /** Whoever's write opened the attempt, where the attempt records one: a person's post names
-   *  its author, and Dispatch's own side question names nobody. */
   readonly requestedBy?: Frame;
 }
 
-/**
- * A direct post's targeted frame as release 1's contract writes it: a comment.created event that
- * names no project, issue or document, a payload of the comment's keys alone marked by
- * `direct_session_id`, one mention of the session, the command that answers a post with an attempt,
- * and a comment's delivery line to it.
- */
 function directPostFrame(post: DirectPost): Frame {
   return {
     event: {
@@ -1333,7 +1317,6 @@ function directPostFrame(post: DirectPost): Frame {
 
 const DIRECT_POST_ROOT = "33333333-3333-4333-8333-333333333333";
 
-/** The frame of each of the six kinds that deliver a direct post, by the frames fixture's names. */
 const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
   "direct post": directPostFrame({
     id: DIRECT_POST_ROOT,
@@ -1397,11 +1380,6 @@ const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
   }),
 };
 
-/** Each direct post's frame, read as a host reads its parts: the event, the payload and the line.
- *  The payload is sampled without its author's proof mark and its attempts' requester: today's
- *  reader keeps `proven` and `requested_by` where the recorded one drops them, on purpose and on
- *  every comment a proven person writes (`InboundActorSchema`, `commentDeliveryFields`), so neither
- *  is a difference a direct post makes. */
 function directPostSamples(): Sample[] {
   return Object.entries(DIRECT_POST_BASES).flatMap(([kind, frame]) => {
     const event = frame.event as Frame;
@@ -1424,8 +1402,6 @@ function directPostSamples(): Sample[] {
 
 const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER, ...directPostSamples()];
 
-/** The values a frame takes from a closed set or as a mark of no stored event, which a recorded
- *  frame must hold as its base does; every other string names or dates the post. */
 const FIXED_VALUES: ReadonlySet<unknown> = new Set<unknown>([
   "",
   "comment.created",
@@ -1441,11 +1417,6 @@ const FIXED_VALUES: ReadonlySet<unknown> = new Set<unknown>([
   ...DELIVERY_CAPABILITIES,
 ]);
 
-/**
- * Where `recorded` differs from `base`, in words; null when it holds the same members at every
- * depth with the same values, but for the ids, times, texts and numbers that name the post, which
- * may differ as long as one value of the base is one value of the recording throughout (`names`).
- */
 function unlikeBase(
   base: unknown,
   recorded: unknown,
@@ -1496,8 +1467,6 @@ function unlikeBase(
     : `${at} is ${JSON.stringify(recorded)}, where the base's ${JSON.stringify(base)} is ${JSON.stringify(names.get(base))} elsewhere`;
 }
 
-/** The frames release 1 sent for a direct post, as the capture of TestReleaseOneWritesNoMessage
- *  writes them; empty until that capture runs. */
 const recordedDirectPostFrames = JSON.parse(
   await Bun.file(
     new URL(

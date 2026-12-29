@@ -1678,9 +1678,6 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	routing := item.routing
-	// Add one destination per pending attempt-1 delivery intent of this event that is not left to
-	// a later attempt, BEFORE any other copy of the event so that on any shared session chain the
-	// intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
 		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue

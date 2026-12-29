@@ -66,8 +66,6 @@ func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body strin
 	return written.ID
 }
 
-// markItem is an item that writer wrote as kind. stored is the kind that holds it: a build with release
-// 1's tables stores a message as a comment.
 type markItem struct {
 	kind   blockItemKind
 	stored blockItemKind

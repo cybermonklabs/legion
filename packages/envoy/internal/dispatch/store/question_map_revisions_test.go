@@ -38,8 +38,6 @@ var questionMapAccessOnlyTables = []string{
 	"projects",
 }
 
-// questionMapBaseOnlyTables are the tables whose triggers move a question-map revision for a base
-// build's map statements, which read them while it serves beside this build, whose statements do not.
 var questionMapBaseOnlyTables = []string{
 	"messages",
 }

@@ -249,8 +249,6 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
 	comment := createReferenceAPIComment(t, handler, issue.Key, body)
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
-	// A message's address names the comment with its id, so a read of the message, cited by that
-	// address, lists the comment and its block.
 	for _, source := range []struct{ kind, id string }{
 		{"comment", comment.ID},
 		{"message", message.ID},

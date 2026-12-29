@@ -667,15 +667,12 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	}
 }
 
-// releaseOneRows is rows without those whose source is a message or a block of one.
 func releaseOneRows(rows []edgeKey) []edgeKey {
 	return slices.DeleteFunc(rows, func(key edgeKey) bool {
 		return key.otherKind == string(ItemMessage) || key.otherKind == ItemMessage.BlockKind()
 	})
 }
 
-// commentTwinRead is main's statement and arguments for the comment, or the comment's block, that
-// read's message or block of a message is, and false for a read of any other kind.
 func commentTwinRead(read edgesRead) (string, []any, bool) {
 	args := slices.Clone(read.mainArgs)
 	switch read.query.Kind {
@@ -689,8 +686,6 @@ func commentTwinRead(read edgesRead) (string, []any, bool) {
 	return "", nil, false
 }
 
-// commentSpelling is the node id of a block of a message as the block of its comment, and any
-// other id as it is.
 func commentSpelling(id string) string {
 	if rest, ok := strings.CutPrefix(id, string(ItemMessage)+"/"); ok {
 		return string(ItemComment) + "/" + rest
@@ -698,8 +693,6 @@ func commentSpelling(id string) string {
 	return id
 }
 
-// inStatementOrder is the order readEdgeRows sorts the in statement's rows in: created_at
-// descending, then kind, other_kind, other_id and at_block, a null at_block last.
 func inStatementOrder(left, right edgeKey) int {
 	nullLast := func(key edgeKey) int {
 		if key.atBlock == "" {

@@ -117,7 +117,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    // The reviewer's message draws its agent once its thread is open.
     const reviewerTurn = await openedTurnThread(page, messageTurn(page, reviewed.id));
     for (const agent of [
       agentIn(page.getByTestId("issue-claim"), builder.session_id),

@@ -670,7 +670,6 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	return comments, scopes, nil
 }
 
-// loadAnswerTargets gives each agent's answer among comments the target of the attempt it answered.
 func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment) error {
 	answers := map[string]*model.Comment{}
 	for index := range comments {
@@ -691,10 +690,6 @@ func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment)
 	return nil
 }
 
-// answerTargets is the target of the attempt that each comment of ids answered, for those that
-// answered one: answer_target, or on an answer a build before that column stored, the target of the
-// attempt that names it as its reply. The post in answers finds that attempt by the primary key, and
-// alone it names none: a comment may answer a post and no attempt of it.
 func answerTargets(ctx context.Context, q queryer, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select c.id::text, coalesce(c.answer_target, answered.target)

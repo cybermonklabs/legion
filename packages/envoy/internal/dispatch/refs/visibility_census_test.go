@@ -274,11 +274,6 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	}
 }
 
-// projectRuleTests is how many of statement's tests of `visibility` are of a project's, in the
-// caller's viewer that a statement resolves in its own snapshot (access.ResolveArgumentSQL, as the
-// direct-post sight rule of loadCommentNodes binds it): each copy of VisibleProjectsSQL's rule,
-// opened by its marker, is access's read of which projects the caller sees, as the statement
-// VisibleProjectsSQL itself is, and tests no node.
 func projectRuleTests(statement string) int {
 	return strings.Count(statement, access.Marker+"VisibleProjectsSQL */") * strings.Count(access.VisibleProjectsSQL, ".visibility")
 }

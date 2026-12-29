@@ -366,9 +366,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	if after := postCountsOf(t, builds); after != before {
 		t.Errorf("the %s's keyed repeats wrote posts: %+v after, %+v before", builds.previousName(), after, before)
 	}
-	// A broadcast copy of this build is a direct post. A build that writes direct posts sends it, one
-	// with the guard leaves it to this build, and one with neither ends its attempt as a comment's
-	// whose document is gone, so nothing is held of that copy but that no build sends it twice.
 	sentByPrevious, sentInTheEnd := onIssue, slices.Concat(onIssue, copies)
 	switch {
 	case builds.previousWritesComments(t):
@@ -405,7 +402,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	for id, what := range owed {
 		want := []string{ownKeys[id]}
 		stored := storedKeys(id)
-		// A Retry is a send of its own, under its own attempt's key.
 		sentOnce := slices.Equal(stored, want) ||
 			slices.Contains(onIssue, id) && slices.Equal(stored, append(want, ownKeys[id]+":2")) ||
 			!slices.Contains(sentInTheEnd, id) && len(stored) == 0
@@ -520,8 +516,6 @@ func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
 	return b.build.commit == commit
 }
 
-// previousWritesComments reports whether the previous build stores a message as a comment, as every
-// build that has release 1's tables does.
 func (b *twoBuilds) previousWritesComments(t *testing.T) bool {
 	t.Helper()
 	return hasTable(t, soloDatabase(t, b.build.executable()), "comment_acceptances")

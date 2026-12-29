@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// agentCommentsPage is a page of GET /agents/{session_id}/comments as a test reads it: each
-// conversation's root id, the ids of its replies, its unread verdict and the author's send key.
 type agentCommentsPage struct {
 	Items []struct {
 		ID              string  `json:"id"`
@@ -33,7 +31,6 @@ type agentCommentsPage struct {
 	Total int `json:"total"`
 }
 
-// roots is the ids of the page's conversations, in its order.
 func (page agentCommentsPage) roots() []string {
 	ids := make([]string, len(page.Items))
 	for index, item := range page.Items {
@@ -164,7 +161,6 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 	}
 }
 
-// answeredComment is alice's comment create at path, which must answer 201.
 func (rig *directPostRig) answeredComment(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodPost, path, body, "alice")

@@ -125,8 +125,6 @@ func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	return nodes, tuples
 }
 
-// hideTheMessageTables renames every message table, so that a statement naming one fails as it
-// will once the release after this one drops them, while every view bound to them reads on.
 func hideTheMessageTables(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",

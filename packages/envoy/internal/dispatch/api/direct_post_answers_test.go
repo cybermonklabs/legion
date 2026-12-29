@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// directReplyRow is one call of an answer route: what it sends, and what it is answered.
 type directReplyRow struct {
 	name   string
 	call   func(t *testing.T) *httptest.ResponseRecorder
@@ -26,8 +25,6 @@ type directReplyRow struct {
 	code   string
 }
 
-// definitionFor writes a definition whose side question went to session, its wait open or
-// ended, and answers its id: the id a Define side question's frame names in delivery.comment_id.
 func (rig *directPostRig) definitionFor(t *testing.T, session string, open bool) string {
 	t.Helper()
 	var document string
@@ -37,8 +34,6 @@ func (rig *directPostRig) definitionFor(t *testing.T, session string, open bool)
 	return rig.definitionAbout(t, "artifact_id", document, session, open)
 }
 
-// definitionAbout is definitionFor for the ask or the document that source is the id of, the value
-// of the definition's column ask_id or artifact_id.
 func (rig *directPostRig) definitionAbout(t *testing.T, column, source, session string, open bool) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -634,21 +629,16 @@ func (rig *directPostRig) sendUnderKey(t *testing.T, token, method, path, key st
 	return response
 }
 
-// refusalMessage is a refusal's error text.
 func refusalMessage(response *httptest.ResponseRecorder) string {
 	return decodeBodyLoose(response).Error
 }
 
-// decodeBodyLoose reads a refusal's body, empty where it is none.
 func decodeBodyLoose(response *httptest.ResponseRecorder) apiErrorBody {
 	var body apiErrorBody
 	_ = json.Unmarshal(response.Body.Bytes(), &body)
 	return body
 }
 
-// answersStored is what an answer stores, as one line: the posts sessions wrote, and the attempts an
-// answer settled - answered by a reply, or failed by an error report. A refused answer moves
-// neither, though the post a row answers was written before it.
 func answersStored(t *testing.T, rig *directPostRig) string {
 	t.Helper()
 	var stored string

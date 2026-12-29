@@ -103,14 +103,12 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name  string
-		write func(*testing.T, *string) string
-		// target is whom the post is written to, and want whom its message goes to after the edit.
+		name         string
+		write        func(*testing.T, *string) string
 		target, want *string
 		edit         func(*testing.T, string)
 		reply        bool
-		// alone marks a post with no message: one that release one wrote.
-		alone bool
+		alone        bool
 	}{
 		{name: "a base message to a session, edited on release one", write: base, target: new(written), want: new(written), edit: releaseOneEdit},
 		{name: "a base message to a session, edited on the base", write: base, target: new(written), want: new(written), edit: baseEdit},
@@ -290,7 +288,6 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 	}
 }
 
-// targetOf is the target that post has in the thread GET /api/v2/messages/{id} answers, "" for none.
 func targetOf(t *testing.T, rig *directPostRig, post string) string {
 	t.Helper()
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/messages/"+post, nil, "alice")

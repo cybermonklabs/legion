@@ -121,8 +121,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			probes[probe.name] = done
 			ready = ready && done
 		}
-		// The debt of a message, by its rows of kind message and its own block state, is the older
-		// build's: this build drains the debt of the message's comment alone.
 		var cursors, queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(select from refs_one_source_seed_cursor where done_at is null),

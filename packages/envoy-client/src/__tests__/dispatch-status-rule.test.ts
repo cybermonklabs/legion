@@ -70,7 +70,6 @@ const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("dispatch-status-rule");
 const TOKEN = fixtureSecret("dsp");
 const AT = "2026-01-01T00:00:01Z";
-/** The comment a close's reason is posted as. */
 const REASON_ID = "00000000-0000-4000-8000-0000000000aa";
 const COMMENT_ID = "00000000-0000-4000-8000-0000000000bb";
 

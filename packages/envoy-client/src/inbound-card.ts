@@ -32,7 +32,6 @@ function fieldOf(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Whether a comment is a post of a session's direct conversation, which no issue or document owns. */
 export function isDirectPost(comment: { readonly direct_session_id?: unknown }): boolean {
   return typeof comment.direct_session_id === "string";
 }

@@ -132,6 +132,5 @@ export async function loadBaseReleaseReader(directory: string): Promise<BaseRele
     throw new Error(`the archived base reader produced ${result.outputs.length} bundles, not one`);
   }
   await Bun.write(output, bundle);
-  // A static import cannot name a bundle that this test creates from Bazel's archive.
   return (await import(pathToFileURL(output).href)) as BaseReleaseReader;
 }

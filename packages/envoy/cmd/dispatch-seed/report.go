@@ -125,8 +125,6 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
 		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
-		// Every post of an issue thread is an issue comment (writeMessages), and every post of the
-		// reader's conversations a direct post (writeReaderConversations).
 		{"comments", s.Comments + s.Messages + readerRows(s, inboxReaderComments) + readerRows(s, inboxReaderDirectPosts)},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
@@ -249,7 +247,6 @@ func (r *seedRun) distributionReadings() []reading {
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
 			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
-		// An issue's thread is its comments on no document, under no ask and anchored nowhere.
 		{"root comments of issue threads", `select count(*) filter (where reply_to is null) || ' of ' || count(*)
 			from comments where issue_key is not null and artifact_id is null and ask_id is null and anchor is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||

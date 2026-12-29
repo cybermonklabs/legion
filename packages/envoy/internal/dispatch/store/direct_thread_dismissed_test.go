@@ -34,7 +34,6 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 				values ($1, $2, now()) on conflict do nothing`, root, login)
 		}
 	}
-	// dismissed is the logins whose mark of root stands.
 	dismissed := func(root string) []string {
 		t.Helper()
 		rows, err := store.Pool.Query(ctx, `select login from user_agent_comment_thread_dismissed where comment_id = $1 order by login`, root)

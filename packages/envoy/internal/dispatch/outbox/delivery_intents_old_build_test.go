@@ -501,10 +501,6 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	}
 }
 
-// slowAdoptionRead is a storetest.StatementArgsRecorder under which each adoption's read takes took
-// of timers, and fails while failing holds: pgx runs a statement under the context its tracer
-// answers. A relay's own statements name each table the adoption's read names, so a table taken away
-// would fail both.
 type slowAdoptionRead struct {
 	storetest.StatementArgsRecorder
 	timers  *clocktest.Fake

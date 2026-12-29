@@ -112,8 +112,6 @@ func settleSearchAsk(id, text string) searchItemsStatement {
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
-// insertSearchMessage writes a message as a base process writes it, which the bridge carries to
-// the comment with its id: the item search_items holds of it is that comment.
 func insertSearchMessage(id, body string) searchItemsStatement {
 	return searchItemsSQL(`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
 		id, searchItemsAuthorJSON, body)

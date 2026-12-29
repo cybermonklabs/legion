@@ -19,9 +19,7 @@ const PERSON = "alice";
 const SESSION = "session-comment-mention-live";
 const PROJECT = "MENTION";
 const TARGET = "role:legion-infra-infra-1-architect";
-/** A session outside every direct conversation the rows below make. */
 const OUTSIDER = "session-comment-mention-live-outsider";
-/** The session a person's own token runs under, whose posts are the person's. */
 const DESK = "session-comment-mention-live-desk";
 
 const directories = useDispatchCliDirectories();
@@ -70,10 +68,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return posted[1];
     }
 
-    /** A stand-in of the Envoy listener. Dispatch asks it which sessions replaced the session a
-     *  direct post reached before it judges another session's answer, and it names none. Every
-     *  other route answers 503, as a listener that is down does, so each send waits as it would
-     *  with no listener at all. */
     function serveListener(request: Request): Response {
       const { pathname } = new URL(request.url);
       const replaced = /^\/v1\/sessions\/([^/]+)\/successors$/.exec(pathname)?.[1];
@@ -158,13 +152,11 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(read.stdout).toContain("Body: Done at noon.");
     });
 
-    /** What `read` answers of the stack's database. */
     function database<T>(read: (db: SQL) => Promise<T>): Promise<T> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
       return stack.readDatabase(read);
     }
 
-    /** The posts of `session`'s direct conversations, oldest first. */
     const directPosts = (session: string) =>
       database(
         (db) => db<{ id: string; reply_to: string | null; issue_key: string | null }[]>`
@@ -172,7 +164,6 @@ describe.skipIf(!dispatchStackEnabled)(
           where direct_session_id = ${session} order by created_at, id`
       );
 
-    /** A personal token of the person, holding the person scope, minted once. */
     let personal: Promise<string> | undefined;
     const personsToken = (): Promise<string> => {
       personal ??= asPerson<{ token: string }>("POST", "/api/v1/me/agent-tokens", {
@@ -182,7 +173,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return personal;
     };
 
-    /** The person's direct post to SESSION through the real CLI, and its id. */
     async function directPost(body: string): Promise<string> {
       const run = await runAs(
         DESK,

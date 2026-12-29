@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The sessions of a direct post's tests: S, whose conversation the posts are of; T, a session
-// outside it; a session the listener names as S's successor where a test names it so; and the
-// role S holds.
 const (
 	directSession    = "s-alpha"
 	strangerSession  = "s-beta"
@@ -26,10 +23,6 @@ const (
 	directRole       = "r-alpha"
 )
 
-// directPostRig is the server the tests of a direct post drive: newIntentRig's, whose listener
-// stand-in knows S and T and names S the holder of directRole, with the outbox run beside it
-// publishing to published, and a broker's stub that answers a token proving one session
-// (sessionToken).
 type directPostRig struct {
 	*intentRig
 	broker    *ciphertokentest.StubBroker
@@ -45,9 +38,6 @@ func newDirectPostRig(t *testing.T) *directPostRig {
 	return newDirectPostRigOn(t, testServerOptions{})
 }
 
-// newDirectPostRigOn is newDirectPostRig on a server built with options' other settings: the
-// agent stream a Stop reaches, an agent publisher. The clock of the broker's answers stands: an
-// answer holds for eight seconds at most, less than a search waits behind others on a busy machine.
 func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig {
 	t.Helper()
 	modes := []string{"btw", "aside", "steer"}
@@ -63,8 +53,6 @@ func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig 
 		intentRig: newIntentRig(t, "REL", listener, nil, options),
 		broker:    broker, caller: newBrokerCaller(t), published: &recordingOutboxPublisher{}, tokens: map[string]bool{},
 	}
-	// The outbox beside the server, marked as the one that relays, so no wait starts another
-	// (relayBesideOnce).
 	for _, quiet := range quietServersOn(rig.database.Pool.Config().ConnConfig.Database) {
 		if quiet.served == rig.served {
 			quiet.relaying.Store(true)
@@ -75,14 +63,10 @@ func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig 
 	return rig
 }
 
-// directText is a body no other post of the rig holds, so a read that answers it read the post and
-// a refusal that holds it leaked it.
 func directText(what string) string {
 	return what + " " + uuid.NewString()
 }
 
-// post writes alice's direct post of body to session at version, in mode steer, waits until the
-// relay has settled its attempt, and answers its id.
 func (rig *directPostRig) post(t *testing.T, version, session, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/agents/"+session+"/comments",
@@ -97,8 +81,6 @@ func (rig *directPostRig) post(t *testing.T, version, session, body string) stri
 	return id
 }
 
-// sessionToken is a token the broker's stub answers as one that proves session and holds no person
-// scope: a read-only token where readOnly is set, and otherwise one scoped to one project.
 func (rig *directPostRig) sessionToken(session string, readOnly bool) string {
 	token := "named-" + session
 	answer := liveNamedToken(rig.caller.jkt)
@@ -115,7 +97,6 @@ func (rig *directPostRig) sessionToken(session string, readOnly bool) string {
 	return token
 }
 
-// asSession is a request presenting token, which sessionToken minted.
 func (rig *directPostRig) asSession(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -123,7 +104,6 @@ func (rig *directPostRig) asSession(t *testing.T, token, method, path string, bo
 	return response
 }
 
-// requireDirectRefusal fails t unless response is status with code, holding none of text.
 func requireDirectRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code, text string) {
 	t.Helper()
 	if response.Code != status || refusalCode(response.Body.Bytes()) != code {

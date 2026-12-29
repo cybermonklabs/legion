@@ -86,8 +86,6 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 		}
 		from, where := row.table+" x join issues i on i.key = "+owner, "i.number between 2 and 601"
 		if row.table == "comments" {
-			// The bridge carries each seeded message into comments under its id, and a carried
-			// post has no comment.created of its own: its history is its message's.
 			where += " and not exists (select from messages m where m.id = x.id)"
 		}
 		seedExec(t, f.database, "the plan corpus' events", fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)

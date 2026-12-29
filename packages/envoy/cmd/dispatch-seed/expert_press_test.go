@@ -48,8 +48,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
-	// The rows are read whatever the run answered: its own count check runs after every row is
-	// written (reportExpertPressCounts), so a count it refuses is named by the row below that reads it.
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
 		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
 		t.Errorf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
@@ -60,8 +58,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every post of an issue thread is an issue comment, so the comments hold the profile's
-	// comments and its thread posts, 211 and 35.
 	for table, want := range map[string]int{
 		"issues": 16, "artifacts": 110, "asks": 12, "comments": 246,
 		"refs": 992, "block_refs": 1303, "events": 1671,
@@ -71,7 +67,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			t.Errorf("%s: got %d rows, want %d", table, got, want)
 		}
 	}
-	// Each of them holds the thread post's id, on its issue, in its thread, with its own node.
 	plan := newPlan(r.sizes, newLegionPlan(r.sizes))
 	ids, issueKeys, threads := make([]string, 0, len(plan.messages)), make([]string, 0, len(plan.messages)), make([]*string, 0, len(plan.messages))
 	for _, post := range plan.messages {

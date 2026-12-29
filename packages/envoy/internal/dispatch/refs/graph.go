@@ -130,28 +130,12 @@ type edgeRow struct {
 	dependencyKind *string
 }
 
-// itemKinds is every item kind whose blocks and links the graph reads, in the order a predicate
-// over all of them writes them: a comment's and an ask's. A message is none of them, since every
-// stored message is a comment with the same id (releaseOneEdge).
 var itemKinds = []ItemKind{ItemComment, ItemAsk}
 
-// releaseOneEdge is the condition every read this build makes of an edge relation aliased alias -
-// the graph_edges view, refs and the block link tables - applies to the edge's start. Every
-// stored message is a comment with the same id, whose own refs rows and block links say what its
-// text names, so an edge that starts at a message or at one of its blocks is one the read answers
-// from the comment. An end at a
-// message, or at a block of one, is that comment or its block (loadMovedPostNodes,
-// loadMovedPostBlockNodes, movedPostEnds).
 func releaseOneEdge(alias string) string {
 	return alias + `.from_kind not in ('` + string(ItemMessage) + `', '` + ItemMessage.BlockKind() + `')`
 }
 
-// movedPostEnds is the condition that the edge aliased alias ends at the node of kind whose id
-// the SQL id names: at the node, and for a comment at the message with its id too, which every
-// stored message is, and for a comment's block at the message's block of the same id. A block's
-// two ends are bounded by one list of kinds and one list of ids, which graph_tuples_current_in
-// reads as an index range, where an OR of the two pairs alone is read by bitmap or by filter;
-// the OR after the lists keeps the two pairs and drops the lists' cross product.
 func movedPostEnds(alias, kind, id string) string {
 	switch kind {
 	case string(ItemComment):
@@ -165,8 +149,6 @@ func movedPostEnds(alias, kind, id string) string {
 	return alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id
 }
 
-// movedPostTarget is the node a read takes kind id as: a message as the comment with the same id,
-// and a block of a message as that comment's block (movedPostBlockNode); any other node as itself.
 func movedPostTarget(kind, id string) (string, string) {
 	switch kind {
 	case string(ItemMessage):
@@ -177,18 +159,11 @@ func movedPostTarget(kind, id string) (string, string) {
 	return kind, id
 }
 
-// itemBlockKinds is the SQL list of the storage kind of every item's blocks (ItemKind.BlockKind),
-// a message's among them, which a link still names and a read takes as its comment's block, and
-// blockNodeKinds that list with a document's block kind too, the kinds a block node of any kind is
-// stored under. A predicate over them is written from these, so an item kind a later build adds
-// reaches every one of them at once.
 var (
 	itemBlockKinds = blockKindList()
 	blockNodeKinds = blockKindList("block")
 )
 
-// blockKindList is the parenthesised SQL list of kinds, each item kind's block kind, a message's
-// among them, after the ones it is given.
 func blockKindList(kinds ...string) string {
 	listed := slices.Clone(kinds)
 	for _, item := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
@@ -291,9 +266,6 @@ func itemBlockIDs(kind ItemKind, param string) string {
 	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
 }
 
-// movedBlockIDs is itemBlockIDs of the comment whose uuid is the numbered parameter param, each
-// spelled as the block of the message with the same id: the node id a link written at that
-// message's block names (movedPostBlockNode).
 func movedBlockIDs(param string) string {
 	return `(select '` + string(ItemMessage) + `/' || substr(b.node_id, ` + strconv.Itoa(len(ItemComment)+2) + `) from comment_blocks b
 		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + `)`
@@ -458,19 +430,11 @@ func blockRepliesArm(owner ItemKind) string {
 				from comments x where x.replies_to_block = k.node_id` + prefix
 }
 
-// repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply
-// naming a current block of the item of kind owner whose uuid is the numbered parameter param:
-// the reply is listed under that block, by its replies_to edge to it. A reply is a comment, to a
-// comment's block and to an ask's part alike.
 func repliesToABlockOf(owner ItemKind, alias, param string) string {
 	return `(` + alias + `.kind = 'replies_to' and ` + alias + `.from_kind = 'comment' and ` + alias + `.from_id in (
 		select r.id::text from comments r where r.replies_to_block in ` + itemBlockIDs(owner, param) + `))`
 }
 
-// itemRead is the item whose blocks' edges a query's read lists with its own: an ask or a
-// comment, named by its uuid as the item's own edges name it (canonical, lowercase), as every
-// item that holds blocks is. An ask or comment reference whose id is no such uuid names no item
-// with blocks.
 func itemRead(query Query) (ItemKind, bool) {
 	kind := ItemKind(query.Kind)
 	if !slices.Contains(itemKinds, kind) {
@@ -695,8 +659,6 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	case query.Direction == "in":
 		source := `not ` + heldByABlock("g")
 		if document && query.WholeDocuments {
-			// The document's citers, each by its own edges: a document's, an ask's or a
-			// comment's blocks are listed by their item.
 			source = `g.from_kind not in ` + blockNodeKinds
 		}
 		// The citer is the far end of an inbound edge, and the from side of an edge names an
@@ -726,8 +688,6 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			union all
 			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
 			if item == ItemComment {
-				// A link written at a block of the message the comment is, which the comment's
-				// own block of the same id is (movedPostBlockNode), listed at that block.
 				arms += `
 			union all
 			select moved.kind, moved.from_kind, moved.from_id, moved.created_at, moved.source_seq, 'comment/' || substr(moved.at_block, 9), null::text
@@ -990,8 +950,6 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
-		// A comment of no issue and no document has no address, so no reference names it: a
-		// post of a direct conversation is gone to every list of targets.
 		if node.direct {
 			continue
 		}
@@ -1064,9 +1022,6 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
 }
 
-// itemTarget reports whether kind, the kind a target is read as (movedPostTarget), is an item's,
-// an ask's or a comment's (itemKinds), or that of a block of one (ItemKind.BlockKind): the
-// targets a TargetName names the Author of.
 func itemTarget(kind string) bool {
 	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
 		return kind == string(item) || kind == item.BlockKind()
@@ -1214,8 +1169,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
-	// direct marks a comment of no issue and no document, which no reference addresses.
-	direct bool
+	direct       bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

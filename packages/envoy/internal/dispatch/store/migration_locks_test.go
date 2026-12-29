@@ -214,8 +214,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 	}
 
-	// acceptedHeldLocks is each migration of this change that may take ACCESS EXCLUSIVE on a held
-	// relation, by stem and relation, with the reason.
 	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +
 		"under lock_timeout = '500ms', so it waits at most 500 ms behind a long read and the runner retries it"
 	acceptedHeldLocks := map[string]map[string]string{
@@ -233,9 +231,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	wantAboveAccessRead["20261227170017_comments_answer_target"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
-	// The bridge puts a trigger on each of these, and takes them all in SHARE ROW EXCLUSIVE before it
-	// makes one, so a write that began before the triggers ends first. Its lock_timeout of 500 ms
-	// bounds the wait, which holds back other writes of the tables and no read.
 	wantAboveAccessRead["20261227170104_message_bridge"] = map[string][]string{
 		"comment_deliveries":          {"ShareRowExclusiveLock"},
 		"comments":                    {"ShareRowExclusiveLock"},
@@ -744,9 +739,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
 
-// sqlLineComment is a `--` comment to the end of its line, which the timeout check takes out of a
-// migration's text so that a header naming the table is not read as a statement on it.
 var sqlLineComment = regexp.MustCompile(`--[^\n]*`)
 
-// setHalfSecondLockTimeout is a migration's `set local lock_timeout = '500ms'`.
 var setHalfSecondLockTimeout = regexp.MustCompile(`(?i)\bset\s+local\s+lock_timeout\s*=\s*'500ms'`)

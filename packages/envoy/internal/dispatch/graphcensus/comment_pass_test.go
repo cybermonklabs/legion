@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// movedPost is one comment the bridge makes from a message: its row's columns as the
-// copy writes them, and none of them names a node.
 type movedPost struct {
 	id            string
 	issueKey      *string
@@ -27,8 +25,6 @@ type movedPost struct {
 	replyTo       *string
 }
 
-// insertMovedPost writes post's comments row in tx as the bridge writes one: under the
-// mirroring guard, marked moved, naming no node.
 func insertMovedPost(ctx context.Context, tx pgx.Tx, post movedPost) error {
 	author, err := json.Marshal(post.author)
 	if err != nil {
@@ -44,8 +40,6 @@ func insertMovedPost(ctx context.Context, tx pgx.Tx, post movedPost) error {
 	return err
 }
 
-// writeMovedPost writes post with no event, as the copy carries a message whose writer appended
-// none.
 func writeMovedPost(t *testing.T, database *store.Store, post movedPost) {
 	t.Helper()
 	ctx := context.Background()
@@ -62,10 +56,6 @@ func writeMovedPost(t *testing.T, database *store.Store, post movedPost) {
 	}
 }
 
-// writeMovedPostWithEvent writes post beside the message event its message's writer appended,
-// eventType (message.created for a root, message.answered for a reply), whose payload is the
-// message under the post's id, sent to target: the event a moved post's comment row has, which
-// names the message the comment twins.
 func writeMovedPostWithEvent(t *testing.T, writes addressingWrites, post movedPost, eventType string, target *string) int64 {
 	t.Helper()
 	return writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -80,10 +70,6 @@ func writeMovedPostWithEvent(t *testing.T, writes addressingWrites, post movedPo
 	}).ID
 }
 
-// writePartylessCommentNode states the node of comment id as a build before this one's census
-// states a comment's node from the comments row alone (refs.CommentsNamingNoNode at that build),
-// caused by cause: its facts, who wrote it and its base attributes, with no project and no
-// parties, and names it on the row.
 func writePartylessCommentNode(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time, cause int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -111,7 +97,6 @@ func writePartylessCommentNode(t *testing.T, database *store.Store, id string, a
 	}
 }
 
-// requireCommentScope fails unless comment id's node stands in project and between parties.
 func requireCommentScope(t *testing.T, database *store.Store, id, what, project string, parties ...string) {
 	t.Helper()
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindComment, id)

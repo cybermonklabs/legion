@@ -27,16 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
-// A direct post is a comment whose owner is one session: each post of a person's direct
-// conversation with that session, its root, each reply in it and the session's own answers. Its
-// routes are POST and GET /agents/{session_id}/comments and POST /comments/{id}/direct-replies;
-// every other route that takes a comment's id holds it to the rules of a direct conversation
-// (admitsDirectPostRead, gateDeliveryAnswer, refusedDirectPostWrite).
-
-// directPostInput is the body of POST /agents/{session_id}/comments: a person's post to one
-// session, or their next post in its direct conversation (reply_to), with its delivery mode and the
-// urgency and connected_only its attempt carries. Mentions is here to be refused: a direct post goes
-// to its session alone.
 type directPostInput struct {
 	Body         string  `json:"body" required:"true"`
 	Delivery     *string `json:"delivery"`
@@ -47,15 +37,10 @@ type directPostInput struct {
 	Mentions     []struct {
 		Target string `json:"target" required:"true"`
 	} `json:"mentions"`
-	Urgency *string `json:"urgency"`
-	// ConnectedOnly asks that the post reach a session running now or not at all, as a direct
-	// message's connected_only does (createAgentMessageInput).
-	ConnectedOnly bool `json:"connected_only"`
+	Urgency       *string `json:"urgency"`
+	ConnectedOnly bool    `json:"connected_only"`
 }
 
-// directPost is what a direct post's write adds to a comment's (validateAndWriteComment): the person who
-// writes it, its session, the request key of the person's own Send, its attempt's urgency and
-// connected_only, and whether the live view sent it.
 type directPost struct {
 	actor          model.Actor
 	session        string
@@ -66,9 +51,6 @@ type directPost struct {
 	returnPending  bool
 }
 
-// mentions is the delivery mode and the one mention of a direct post: its session. A request that
-// names anybody is refused, storing nothing, and a party the body names stays a plain reference, so
-// the post reaches its session alone and no person's Inbox.
 func (direct *directPost) mentions(input commentInput) (string, commentParties, error) {
 	target := "session:" + direct.session
 	if len(input.Mentions) > 0 {
@@ -86,7 +68,6 @@ func (direct *directPost) mentions(input commentInput) (string, commentParties, 
 	return delivery, commentParties{targets: []string{target}, named: true}, nil
 }
 
-// author is the person who writes the post, nobody for a comment that is no direct post.
 func (direct *directPost) author() model.Actor {
 	if direct == nil {
 		return model.Actor{}
@@ -94,8 +75,6 @@ func (direct *directPost) author() model.Actor {
 	return direct.actor
 }
 
-// attempt is what attempt 1 of the post carries beside its mode; nothing for a comment that is no
-// direct post.
 func (direct *directPost) attempt() attemptDelivery {
 	if direct == nil {
 		return attemptDelivery{}
@@ -103,9 +82,6 @@ func (direct *directPost) attempt() attemptDelivery {
 	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly, requestedBy: &direct.actor}
 }
 
-// noted records the post on the request's access log line, as a direct message's send does
-// (noteAgentSend): its id, whether the live view sent it, and attempt 1's envelope where the
-// listener took it.
 func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
 	accesslog.NoteDirectMessage(ctx, comment.ID, direct.liveView)
 	for _, attempt := range comment.Deliveries {
@@ -117,8 +93,6 @@ func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
 	accesslog.NoteDirectSend(ctx, comment.ID, "")
 }
 
-// createDirectPost is POST /agents/{session_id}/comments at both versions: a person's direct post
-// to the session the path names (writeDirectPost).
 func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -127,12 +101,6 @@ func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	s.writeDirectPost(w, r, actor, v2Body[directPostInput](r))
 }
 
-// writeDirectPost writes input, actor's direct post to the session the path's {session_id}
-// names, as a comment that session owns (writeComment): the work of POST
-// /agents/{session_id}/comments and of the agent message routes. The person is recorded with the
-// credential's act (actingPerson), so a post an agent's token writes is a card, never the
-// person's turn. A Send under a request key keeps the key beside the post when the person acts as
-// themselves (comment_send_request_keys).
 func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
 	session, err := requestSessionID(r)
 	if err != nil {
@@ -159,10 +127,6 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 	s.validateAndWriteComment(w, r, sessionOwner(session), comment, direct)
 }
 
-// awaitOneAttemptSettled waits up to a second for the relay's outcome of the one attempt a post's
-// create opened (awaitRelayOutcome) - a direct post's, or an issue message's at its message route -
-// and leaves it in comment as the relay settled it, or pending, as a message's create answered its
-// attempt.
 func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comment, intents []string) {
 	if len(comment.Deliveries) != 1 {
 		return
@@ -179,12 +143,6 @@ func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comm
 		})
 }
 
-// ownDirectPost is a direct post Dispatch writes itself, in a write's own transaction: a
-// broadcast's copy to one of its sessions (writeBroadcast), or an Ask Rewrite side question to the
-// session that asked (sendRewriteSideQuestion). It starts a conversation with session, by author,
-// in mode delivery; a copy names its broadcast, its place in the order the sender listed the
-// sessions, and the broadcast's time, which every copy of one broadcast shares. attempt is what
-// attempt 1 carries beside its mode.
 type ownDirectPost struct {
 	session, body, delivery string
 	author                  model.Actor
@@ -194,14 +152,6 @@ type ownDirectPost struct {
 	attempt                 attemptDelivery
 }
 
-// queueDirectPost queues post on ledger, in tx, as a person's direct post is written
-// (writeComment): its node, between its author and its session (graphstore.CommentScope), and its
-// row; its one mention, of its session, and that mention's attempt 1, pending and claimed, which
-// attempt receives once the batch runs; its blocks and references; its comment.created, on its
-// session's lane; and attempt 1's delivery intent, whose id intents receives, which the outbox
-// relays after the commit. A conversation's root holds no owner lock, since no other write of it
-// can precede its row. It answers the post as its write leaves it, its attempts not yet read, and
-// its queued event.
 func (s *server) queueDirectPost(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, post ownDirectPost, attempt *model.CommentDelivery, intents *[]string,
 ) (model.Comment, *model.Event, error) {
@@ -246,10 +196,6 @@ func (s *server) queueDirectPost(
 	return comment, event, nil
 }
 
-// directPostOwner is what owns the comment a path's {id} names, read without a lock: whether it
-// is a post of no issue and no document, the session of its direct conversation, "" on every other
-// comment, and the head of its thread. found is false for an id that is no uuid or that no comment
-// holds, which the route answers for itself. A comment's issue and document never move.
 func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, session, head string, found bool, err error) {
 	whole, ok := postgresUUID(id)
 	if !ok {
@@ -264,21 +210,11 @@ func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, s
 	return direct, session, head, err == nil, err
 }
 
-// admitsDirectPostRead holds a read by id of a post of a direct conversation to the session rule
-// a direct message's read kept: a credential with the person scope reads it (refs.DirectPostReader),
-// and every other is read as the session it proves, or else the one its session parameter names: none
-// at all is 400 SESSION_REQUIRED, and a session outside the conversation - not its session, not a
-// session that wrote in it, and not one the listener confirms as its session's successor - is 403
-// THREAD_FORBIDDEN. A comment an issue or a document owns, and an id no comment holds, are the
-// route's to answer. It reports whether the read may go on, once it has written the refusal where not.
 func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
 	_, ok := s.admitsDirectPostReadAs(w, r)
 	return ok
 }
 
-// admitsDirectPostReadAs is admitsDirectPostRead, with the session of the conversation where the
-// listener's confirmation of its successor is what admitted the read, which a message route's
-// read names in replaced_session; "" where anything else admitted it.
 func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) (string, bool) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -342,10 +278,6 @@ func directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (s
 	return cmp.Or(session, proven), true
 }
 
-// inDirectConversation reports whether session is in the direct conversation of owner whose head
-// is head: it is owner, it wrote a post of the conversation, or the listener confirms it as
-// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply),
-// which successor reports.
 func (s *server) inDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
 	if owner == session {
 		return true, false, nil
@@ -382,14 +314,6 @@ func (s *server) inDirectConversation(r *http.Request, owner, head, session stri
 	return allowed, allowed, nil
 }
 
-// confirmedSuccessorOwner is the session of the direct conversation that holds the comment id
-// where the listener confirms caller's proven session as that session's successor
-// (inDirectConversation), which a reference read carries into refs' party rule
-// (refs.WithConfirmedSuccessorOf); "" where caller holds the person scope or proves no session, where
-// id names no post of a direct conversation, and where caller owns the post or wrote in its
-// conversation, all of whom that rule admits or refuses by itself. The listener is asked only for
-// that last caller, and with no transaction open: the reads here are statements of their own on the
-// pool.
 func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id string) (string, error) {
 	person, session := refs.DirectPostReader(caller)
 	if person || session == "" {
@@ -575,10 +499,6 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 	}
 }
 
-// refusedDirectPostWrite answers a write of a post of a direct conversation through a comment
-// route other than its own acts - an edit, a delete, a state, a follow - 409
-// NOT_AN_ISSUE_MESSAGE with no text of the post, as a direct message's edit and delete are
-// refused, and reports whether it did.
 func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
 	direct, _, _, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -593,10 +513,6 @@ func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) 
 	return false
 }
 
-// directReplyInput is the body of POST /comments/{id}/direct-replies: the answering session in
-// actor, the attempt it answers, an answer or an error, the attempt's target where the caller
-// names it, the command outcome of an accepted command post, and the block of the post the
-// answer quotes.
 type directReplyInput struct {
 	Actor          *model.Actor                       `json:"actor"`
 	Attempt        int                                `json:"attempt" required:"true"`
@@ -609,13 +525,6 @@ type directReplyInput struct {
 	Occurrence     *int                               `json:"occurrence"`
 }
 
-// answerDirectReply is POST /comments/{id}/direct-replies at both versions, whose body and query
-// the route decoded: the session's answer to an attempt of a post of a direct conversation, taken
-// as the comment reply route takes an answer to a mention (answerCommentDelivery), with no project
-// check: the conversation holds none. A comment an issue or a document owns is 400
-// COMMENT_NOT_DIRECT naming the comment reply route of the request's version. An id no comment
-// holds is a Define side question's definition, whose answer that route keeps with the
-// definition, or else 404 COMMENT_NOT_FOUND.
 func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
@@ -639,38 +548,22 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentDelivery(w, r, reply, v2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
-// agentCommentsQuery is the query of GET /agents/{session_id}/comments: one page, and unread=true
-// for the conversations holding a reply the reader has not read.
 type agentCommentsQuery struct {
 	pageQuery
 	Unread bool `query:"unread"`
 }
 
-// agentComment is one post of an agent list's row, with the request key of the Send that stored
-// it, which only its author acting as themselves reads.
 type agentComment struct {
 	shapedComment
 	SendRequestKey *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
 }
 
-// agentCommentRow is one conversation of GET /agents/{session_id}/comments: its root post's own
-// fields at top level, its replies, oldest first, and whether it holds a reply its reader has
-// not read.
 type agentCommentRow struct {
 	agentComment
 	Replies []agentComment `json:"replies"`
 	Unread  bool           `json:"unread"`
 }
 
-// agentCommentRootsCTE names `roots`: every root post to one session ($3) that its reader may
-// read, each with the time its conversation last moved (last_moved) and whether it holds a reply
-// the reader has not read. The roots are the session's direct posts, broadcast copies among them,
-// each comment that mentions it, with or without an attempt, and each comment one of whose
-// attempts reached it. An issue's or a document's comment passes its own project's read rule for
-// the viewer bound at $4 (access.ItemOwnerClause), and a post of no issue and no document, which
-// has no project, is every person's to read. The unread arm reads the reader's own direct posts'
-// replies against their marks, as unreadDirectRepliesCTE reads a direct message's, keyed by the
-// reader's canonical login ($1) and raw id ($2).
 const agentCommentRootsCTE = `
 	with direct_roots as (
 		select c.id as root_id, c.direct_session_id as session_id
@@ -716,13 +609,8 @@ const agentCommentRootsCTE = `
 		where (c.issue_key is null and c.artifact_id is null) or ` + "`ITEM_OWNER`" + `
 	)`
 
-// agentCommentRoots is agentCommentRootsCTE with its read rule of an issue's and a document's
-// comments.
 var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), 1)
 
-// listAgentComments is GET /agents/{session_id}/comments at both versions: one page of the
-// session's conversations (agentCommentRoots), the one that moved last first, each as an agent
-// list's row (agentCommentRow), read by the person scope, as GET /agents/{session_id}/messages is.
 func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -753,12 +641,6 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
-// agentCommentReads reads one session's conversations for who in one read-only snapshot: the
-// projects caller reads, bound at args' $4 (agentCommentRootsCTE), then, where count is given, the
-// conversations it counts, and the roots the statement roots reads with more after args, each
-// with its unread verdict, as agent list rows (agentCommentRows). An access change can race the
-// read, so the snapshot that read a grant reads no row written after the grant ended, a reply to
-// an old root among them.
 func (s *server) agentCommentReads(
 	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
 ) ([]agentCommentRow, int, error) {
@@ -805,14 +687,10 @@ func (s *server) agentCommentReads(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
-	// The trees are keyed by the texts the snapshot read, not by their rows.
 	reader.resolve()
 	return items, total, nil
 }
 
-// agentCommentRows hydrates roots and their replies through q, oldest first, in one batch and
-// shapes each in reader as an agent list's row for who, with the request key of each post of
-// who's own Send (comment_send_request_keys).
 func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Actor, roots []model.Comment, unread []bool, reader *displayTreeReader) ([]agentCommentRow, error) {
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
@@ -863,8 +741,6 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 		if item.Replies == nil {
 			item.Replies = []agentComment{}
 		}
-		// Each post is shaped where it stands in the answer, which the reader fills once it
-		// resolves.
 		item.shapedComment.shape(reader)
 		for reply := range item.Replies {
 			item.Replies[reply].shapedComment.shape(reader)
@@ -873,8 +749,6 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 	return items, nil
 }
 
-// commentSendRequestKeys is the request key of each post of ids that has one, by the post's id
-// (comment_send_request_keys), read through q. It sends no query for no id.
 func commentSendRequestKeys(ctx context.Context, q queryer, ids []string) (map[string]*string, error) {
 	keys := map[string]*string{}
 	if len(ids) == 0 {

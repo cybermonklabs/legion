@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// postWriter is one writer of a post or of what a post holds: a route, by its method and pattern
-// as the route table serves it, or a background writer, whose method is empty and whose pattern
-// names it. drive makes it write once on rig, through a real request or one run of the job.
 type postWriter struct {
 	method, pattern string
 	drive           func(t *testing.T, rig *releaseOneRig)
@@ -32,9 +29,6 @@ func (writer postWriter) name() string {
 	return strings.TrimSpace(writer.method + " " + writer.pattern)
 }
 
-// postWriters is every route that writes a comment, a message, a broadcast, an attempt, a take, a
-// withdrawal, an answer or a dismissal, at each version it serves, and every background writer
-// of a post. TestReleaseOneWritesNoMessage drives each once.
 var postWriters = []postWriter{
 	{http.MethodPost, "/api/v1/issues/{key}/comments", func(t *testing.T, rig *releaseOneRig) {
 		rig.answered(t, "a comment mentioning s-alpha", rig.alice(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", mentioning("A comment of the capture", "session:s-alpha")))
@@ -296,9 +290,6 @@ var postWriters = []postWriter{
 		rig.answered(t, "s-alpha's reply", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+message+"/reply", sessionAnswer("s-alpha", "The message, answered")))
 	}},
 	{"", "the relay", func(t *testing.T, rig *releaseOneRig) {
-		// The outbox beside the server relays each moved post's pending attempt. The drive waits
-		// until each was sent or settled: a send the relay cannot settle is tried again, and an
-		// attempt it settles with no send makes no frame, and the frames are what the test judges.
 		moved := rig.movedWithIntents(t)
 		testwait.Until(t, "the relay to send or settle the pending attempt of each moved post", func() ([]string, bool) {
 			var waiting []string
@@ -366,13 +357,8 @@ var postWriters = []postWriter{
 	}},
 }
 
-// postRouteSegments are the path segments of a route that reads or writes a post or its
-// attempts.
 var postRouteSegments = []string{"comments", "notice-comments", "messages", "broadcasts", "replies", "reply", "direct-replies", "deliveries", "interrupts"}
 
-// postRoutes is every route of the table, as "<method> <pattern>", whose path has a segment of
-// postRouteSegments or whose {id} the table names a comment's or a message's: the GET routes
-// where reads is set, every other route where it is not.
 func postRoutes(reads bool) []string {
 	var selected []string
 	for _, route := range (&server{}).routes() {
@@ -396,7 +382,6 @@ func namesAPost(route apiRoute) bool {
 	})
 }
 
-// servedRoutes is every route the table serves, as "<method> <pattern>".
 func servedRoutes() map[string]bool {
 	served := map[string]bool{}
 	for _, route := range (&server{}).routes() {
@@ -447,28 +432,23 @@ func (rig *releaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, n
 	rig.served.publish(t.Context(), emitted...)
 }
 
-// mentioning is a comment's body that mentions target.
 func mentioning(what, target string) map[string]any {
 	return map[string]any{"body": inventoryBody(what), "mentions": []map[string]any{{"target": target}}}
 }
 
-// sessionActorOf is session as a body's actor.
 func sessionActorOf(session string) map[string]any {
 	return map[string]any{"kind": "session", "id": session}
 }
 
-// sessionAnswer is session's answer to attempt 1 of a post.
 func sessionAnswer(session, body string) map[string]any {
 	return map[string]any{"actor": sessionActorOf(session), "attempt": 1, "body": inventoryBody(body)}
 }
 
-// alice is a request alice makes.
 func (rig *releaseOneRig) alice(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, rig.handler, method, path, body, "alice")
 }
 
-// answered fails t unless response is a 2xx, and answers it.
 func (rig *releaseOneRig) answered(t *testing.T, what string, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	if response.Code < 200 || response.Code > 299 {
@@ -477,7 +457,6 @@ func (rig *releaseOneRig) answered(t *testing.T, what string, response *httptest
 	return response
 }
 
-// answeredID is the id a 2xx answer names.
 func (rig *releaseOneRig) answeredID(t *testing.T, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	id := decodeBody[struct {
@@ -489,8 +468,6 @@ func (rig *releaseOneRig) answeredID(t *testing.T, what string, response *httpte
 	return id
 }
 
-// comment posts a comment on the rig's issue, mentioning target where it is set, and answers its
-// id.
 func (rig *releaseOneRig) comment(t *testing.T, target string) string {
 	t.Helper()
 	body := map[string]any{"body": inventoryBody("A comment of the capture")}
@@ -500,8 +477,6 @@ func (rig *releaseOneRig) comment(t *testing.T, target string) string {
 	return rig.answeredID(t, "a comment", rig.alice(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", body))
 }
 
-// suggestion files an issue of its own whose spec it suggests a change to, and answers the
-// suggestion's id: one issue each, since an accept changes the text the next one would quote.
 func (rig *releaseOneRig) suggestion(t *testing.T) string {
 	t.Helper()
 	issue := rig.answered(t, "the suggestion's issue", rig.alice(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -516,7 +491,6 @@ func (rig *releaseOneRig) suggestion(t *testing.T) string {
 	}))
 }
 
-// direct sends a message of mode to session on the agents route, and answers its id.
 func (rig *releaseOneRig) direct(t *testing.T, session, mode string) string {
 	t.Helper()
 	return rig.answeredID(t, "a direct message to "+session, rig.alice(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
@@ -524,8 +498,6 @@ func (rig *releaseOneRig) direct(t *testing.T, session, mode string) string {
 	}))
 }
 
-// directPost writes alice's direct post to session at version, in mode steer, a reply in its
-// conversation where replyTo is set, and answers its id.
 func (rig *releaseOneRig) directPost(t *testing.T, version, session string, replyTo *string) string {
 	t.Helper()
 	body := map[string]any{"body": inventoryBody("A direct post of the capture"), "delivery": "steer"}
@@ -535,7 +507,6 @@ func (rig *releaseOneRig) directPost(t *testing.T, version, session string, repl
 	return rig.answeredID(t, "a direct post to "+session, rig.alice(t, http.MethodPost, "/api/"+version+"/agents/"+session+"/comments", body))
 }
 
-// untargetedMessage posts an untargeted message on the rig's issue, and answers its id.
 func (rig *releaseOneRig) untargetedMessage(t *testing.T) string {
 	t.Helper()
 	return rig.answeredID(t, "an issue message", rig.alice(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{
@@ -543,8 +514,6 @@ func (rig *releaseOneRig) untargetedMessage(t *testing.T) string {
 	}))
 }
 
-// broadcastTo sends a broadcast to s-alpha and s-beta at version, under a key of its own as the
-// dashboard sends one, and answers its copies' ids.
 func (rig *releaseOneRig) broadcastTo(t *testing.T, version string) []string {
 	t.Helper()
 	answer := decodeBody[broadcastAnswer](t, rig.answered(t, "a broadcast", keyedRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/broadcasts",
@@ -560,14 +529,11 @@ func (rig *releaseOneRig) broadcastTo(t *testing.T, version string) []string {
 	return copies
 }
 
-// sent waits until the relay has settled every delivery intent of the posts.
 func (rig *releaseOneRig) sent(t *testing.T, posts ...string) {
 	t.Helper()
 	awaitIntentsSettled(t, rig.database, posts...)
 }
 
-// stop sends the stop session a message, which its session takes, and stops that session's turn
-// at version: the session answers that it withdrew the message.
 func (rig *releaseOneRig) stop(t *testing.T, version string) {
 	t.Helper()
 	message := rig.direct(t, releaseOneStopped, "steer")
@@ -576,10 +542,6 @@ func (rig *releaseOneRig) stop(t *testing.T, version string) {
 	rig.answered(t, "the Stop", rig.alice(t, http.MethodPost, "/api/"+version+"/agents/"+releaseOneStopped+"/interrupts", agentInterruptInput{TurnID: "turn-" + version}))
 }
 
-// answeredThread is a moved direct conversation of alice's with s-alpha the rig seeded
-// (seedDirectThreadsToAnswer), a new one each call, now answered by s-alpha, whose Agent row the
-// Inbox draws; and what a dismissal of that row names of it: its newest reply and its unread
-// replies. A conversation release 1 began is drawn once the Inbox reads comments (f-readers).
 func (rig *releaseOneRig) answeredThread(t *testing.T) (string, map[string]any) {
 	t.Helper()
 	rig.mu.Lock()
@@ -605,7 +567,6 @@ func (rig *releaseOneRig) answeredThread(t *testing.T) (string, map[string]any) 
 	return "", nil
 }
 
-// writerAsk opens an ask the writer session asks, and answers its id.
 func (rig *releaseOneRig) writerAsk(t *testing.T, question string) string {
 	t.Helper()
 	return rig.answeredID(t, "the writer's ask", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
@@ -614,8 +575,6 @@ func (rig *releaseOneRig) writerAsk(t *testing.T, question string) string {
 	}))
 }
 
-// waitFrameTo waits until session has been sent a frame whose post's body holds words, and
-// answers it.
 func (rig *releaseOneRig) waitFrameTo(t *testing.T, session, words string) capturedFrame {
 	t.Helper()
 	return rig.waitFrame(t, "a frame to "+session+" naming "+words, func(frame capturedFrame) bool {
@@ -623,13 +582,11 @@ func (rig *releaseOneRig) waitFrameTo(t *testing.T, session, words string) captu
 	})
 }
 
-// capturedFramesOf is every captured frame whose destination starts with to.
 func (rig *releaseOneRig) capturedFramesOf(t *testing.T, to string) []capturedFrame {
 	t.Helper()
 	return slices.DeleteFunc(rig.capturedFrames(t), func(frame capturedFrame) bool { return !strings.HasPrefix(frame.to, to) })
 }
 
-// movedPost is the post of the moved shape.
 func (rig *releaseOneRig) movedPost(t *testing.T, shape storetest.MessageShape) string {
 	t.Helper()
 	posts := rig.moved[shape]
@@ -639,7 +596,6 @@ func (rig *releaseOneRig) movedPost(t *testing.T, shape storetest.MessageShape) 
 	return posts[0]
 }
 
-// movedWithIntents is every moved post the seed wrote a delivery intent of.
 func (rig *releaseOneRig) movedWithIntents(t *testing.T) []string {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(),
@@ -657,8 +613,6 @@ func (rig *releaseOneRig) movedWithIntents(t *testing.T) []string {
 	return posts
 }
 
-// relayed reports whether the relay has sent post, or settled every attempt of it it holds an
-// intent of.
 func (rig *releaseOneRig) relayed(t *testing.T, post string) bool {
 	t.Helper()
 	if slices.ContainsFunc(rig.capturedFrames(t), func(frame capturedFrame) bool { return frame.post() == post }) {

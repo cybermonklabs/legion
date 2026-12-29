@@ -90,8 +90,6 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     return (text === "" ? undefined : JSON.parse(text)) as T;
   }
 
-  /** The person's session cookie, minted once at the stack's dev sign-in route, which answers a
-   *  sign-in with a 302 that sets it. */
   let personCookie: Promise<string> | undefined;
   async function signIn(): Promise<string> {
     const signedIn = await fetch(

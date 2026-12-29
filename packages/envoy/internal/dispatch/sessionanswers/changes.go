@@ -273,8 +273,6 @@ func touchedEventsOf(types, ids string) string {
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
-// touchedFilter holds the delivery arms of itemSources to the touched comments $6: the mentions
-// and the failed receipts, both read by comment_deliveries' primary key.
 var touchedFilter = sourceFilter{
 	mentions:       ` and cd.comment_id = any($6::uuid[])`,
 	failedReceipts: ` and failed.comment_id = any($6::uuid[])`,
@@ -293,8 +291,6 @@ func touchedSources(reader readerFlags) string {
 	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, touchedFilter)
 }
 
-// renderStatement renders the touched items the session's list holds, as queries render its
-// window: every row the reader's query would read for a touched item, and no other.
 func renderStatement(reader readerFlags) string {
 	return touchedSources(reader) + itemRows("$7", false, reader) + itemOrder
 }

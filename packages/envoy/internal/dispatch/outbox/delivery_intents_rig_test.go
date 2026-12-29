@@ -181,21 +181,12 @@ func (rig *relayRig) mention(t *testing.T, body string, input map[string]any, ta
 	return createdID(t, "the comment "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", sent))
 }
 
-// directMessage posts alice's direct message of body to session through the agent message route,
-// delivered steer, and answers its id: a direct post, whose one mention is session:<session>.
 func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	return createdID(t, "the message "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 
-// baseDirectMessage writes alice's direct message of body to session, delivered steer, as the base
-// build's message route commits one, and answers its id: the messages row, its message.created
-// event, which names no owner, attempt 1 pending under the write's claim with no session named yet,
-// and that attempt's message-kind delivery intent under the message's key <id>:steer, carrying the
-// same claim, in one transaction. The bridge carries the message and its attempt to the comment
-// side. Release 1 writes no message, so a test of what it does beside the base writes the base's
-// message here.
 func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -271,8 +262,6 @@ func dispatchAs(t *testing.T, handler http.Handler, method, path string, body an
 	return response
 }
 
-// takeAs is session's take of attempt of post as its turn, under the shared agent token, as a
-// session's plugin sends it (PUT /api/v2/comments/{id}/deliveries/{attempt}/state).
 func takeAs(t *testing.T, handler http.Handler, post string, attempt int, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": session}})
@@ -523,8 +512,6 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 	return count
 }
 
-// commentReceiptsIn is how many comment.delivery receipts the log holds of attempt of comment's
-// mention of target that record the attempt in state.
 func commentReceiptsIn(t *testing.T, database *store.Store, comment, target string, attempt int, state string) int {
 	t.Helper()
 	var count int

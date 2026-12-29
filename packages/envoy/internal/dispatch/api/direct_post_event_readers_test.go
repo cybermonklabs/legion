@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// directPostReader is one caller of the event log and of the live socket: how it reads a path, the
-// headers it opens the socket with, and whether main gives it a direct message's events.
 type directPostReader struct {
 	name   string
 	read   func(t *testing.T, path string) *httptest.ResponseRecorder
@@ -26,8 +24,6 @@ type directPostReader struct {
 	given  bool
 }
 
-// appendMessageEvents appends the events main's message routes append of a person's direct message
-// to S, its receipt, S's take of it and S's answer, which quotes it.
 func (rig *directPostRig) appendMessageEvents(t *testing.T, message, text, answer, answerText string) {
 	t.Helper()
 	ctx := context.Background()

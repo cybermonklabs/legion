@@ -721,7 +721,6 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
 		},
 		{
-			// Another text may have reached the session under the message's key.
 			name:      "a failed attempt whose intent carries the message's key",
 			commentID: "00000000-0000-0000-0004-000000000005",
 			seed: func(t *testing.T, database *store.Store, commentID string) {

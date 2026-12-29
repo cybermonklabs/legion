@@ -1581,16 +1581,11 @@ type Comment struct {
 	// replies among them, and null on a comment of an issue or of a document. A comment has
 	// exactly one of IssueKey, ArtifactID and DirectSessionID.
 	DirectSessionID *string `json:"direct_session_id"`
-	// BroadcastID is the broadcast a copy was made from, null on every other comment. A frame is
-	// untrusted, so a reader uses it only to rule a take out.
-	BroadcastID *string `json:"broadcast_id"`
-	// Moved is whether the comment was a message of the build before release 1 (comments.moved). A
-	// comment's read gives it; an event and a frame do not, since a listener withholds a direct
-	// post's frame that holds a member it does not know.
-	Moved  bool    `json:"-"`
-	Author Actor   `json:"author"`
-	Body   string  `json:"body"`
-	Anchor *Anchor `json:"anchor"`
+	BroadcastID     *string `json:"broadcast_id"`
+	Moved           bool    `json:"-"`
+	Author          Actor   `json:"author"`
+	Body            string  `json:"body"`
+	Anchor          *Anchor `json:"anchor"`
 	AnchorPosition
 	ReplyTo        *string           `json:"reply_to"`
 	Answers        *string           `json:"answers"`

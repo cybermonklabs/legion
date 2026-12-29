@@ -458,7 +458,6 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 
 func markPrefixPost(t *testing.T, tx pgx.Tx, table, id string, edited, deleted *time.Time) {
 	t.Helper()
-	// An edit and a delete are two writes, as each build makes them.
 	if edited != nil {
 		if _, err := tx.Exec(context.Background(), `update `+table+` set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
 			t.Fatalf("mark %s %s edited: %v", table, id, err)

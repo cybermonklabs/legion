@@ -100,8 +100,6 @@ type myDefinitionsQuery struct {
 	pageQuery
 }
 
-// definitionAnswerDescription is what a route that takes an answer to a comment's delivery says of the
-// id that the frame of a Define side question names.
 const definitionAnswerDescription = "The id of a definition whose side question the session was asked takes its answer the same way: " +
 	"202 with the definition's id, state and stored answer, to a repeat too, and while it waits for one also to an error, which stores nothing. " +
 	"Once the question's wait has ended with no answer, either is 409 DEFINITION_ANSWER_LATE. " +
@@ -872,8 +870,6 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 
 const notTheSideQuestionsWriter = "only the session a definition's side question went to answers it"
 
-// sideQuestionWriter is the session that Define asked about the definition id names. asked is false
-// where viewer does not see what that definition is about, as for an id nobody holds.
 func (s *server) sideQuestionWriter(ctx context.Context, id string, viewer model.Viewer) (writer string, asked bool, err error) {
 	whole, ok := postgresUUID(id)
 	if !ok {
