@@ -70,6 +70,7 @@ type Record struct {
 	Resolved      bool                `json:"resolved,omitempty"`
 	Incarnation   string              `json:"incarnation,omitempty"`
 	Returned      []string            `json:"returned,omitempty"`
+	ReturnRead    string              `json:"return_read,omitempty"`
 	NextReadAt    int64               `json:"next_read_at,omitempty"`
 	Unknown       int                 `json:"unknown,omitempty"`
 	First         *FirstRead          `json:"first,omitempty"`
@@ -189,7 +190,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Merged: r.Merged || a.State == "MERGED", ReturnRead: r.ReturnRead}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}
