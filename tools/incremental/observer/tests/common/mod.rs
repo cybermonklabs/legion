@@ -1,7 +1,7 @@
 //! What the tests of the recorder share. Each test program uses a part of it.
 #![allow(dead_code)]
 
-use observer::{Ask, Fact, Got, Seen, Settings, Watched, Way};
+use observer::{Ask, Fact, Got, Seen, Settings, Watched, Way, answer};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,12 @@ impl Scratch {
             std::fs::create_dir_all(dir).expect("a directory");
         }
         std::fs::write(&at, what).expect("a file");
+        // The other tests of this process start programs meanwhile, and until such a one has its own program it holds all
+        // that is open here, this file too. The recorder rightly takes no answer from a file that somebody can write to.
+        let begin = std::time::Instant::now();
+        while answer::hash(at.as_os_str().as_encoded_bytes()) == Err(libc::EBUSY) && begin.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         at
     }
 }

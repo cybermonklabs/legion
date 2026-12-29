@@ -67,7 +67,7 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
             if !matches!(ran.ended, Ended::NotRun | Ended::Again) {
                 running.remove(&ran.unit);
             }
-            Event::Ran(names.ran(ran)?)
+            Event::Ran(names.ran(*ran)?)
         }
     };
     engine.hear(event).map(drop)

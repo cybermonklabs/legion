@@ -1,0 +1,10 @@
+name = "switch"
+defaultTargets = ["D", "X"]
+
+# Its shared library is a plug-in while it has one root, and a plain shared library with two (`LeanLib.isPlugin`).
+[[lean_lib]]
+name = "D"
+roots = ["D"]
+
+[[lean_lib]]
+name = "X"

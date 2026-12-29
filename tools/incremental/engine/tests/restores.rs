@@ -70,6 +70,35 @@ fn a_unit_that_reads_a_file_that_the_run_puts_back_holds_in_the_status_as_in_the
     }
 }
 
+/// Where the run puts a result back, it takes away what another result of the unit left. The status can't show that, so it says
+/// nothing of a unit that may see it.
+#[test]
+fn a_unit_behind_a_restore_that_takes_a_file_away_waits_in_the_status() {
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "make" => {
+            let _ = fs::remove_dir_all(scratch.path("out"));
+            let made = format!("out/{}.txt", scratch.read("in"));
+            scratch.write(&made, "made");
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &made)
+        }
+        _ => done(name, vec![Asked::Alone(Question::Dir("out".to_owned()))]),
+    };
+    let mut plugin = Closures::new(vec![unit("make"), needs("list", &["make"])], |_, asked| yes(asked), run);
+    for text in ["a", "b"] {
+        scratch.write("in", text);
+        scratch.drive(&mut plugin);
+        assert_eq!(names(&scratch.path("out")), [format!("{text}.txt")]);
+    }
+    scratch.write("in", "a");
+    let said = now(&scratch, &mut plugin);
+    assert!(matches!(said["make"], Now::Restores(..)), "{said:?}");
+    assert!(matches!(&said["list"], Now::Waits(need) if need == "make"), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["make"], &ends["list"]), (&RESTORED, &KEPT));
+    assert_eq!(names(&scratch.path("out")), ["a.txt"]);
+}
+
 /// `make` copies `in` to `made.txt`, and `use` writes what it read of that file, with its code, to `use.txt`.
 fn copy_and_reader<'a>(scratch: &'a Scratch, code: &'a std::cell::Cell<&'a str>) -> Closures<'a> {
     let run = move |name: &str| match name {

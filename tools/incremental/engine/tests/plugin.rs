@@ -57,14 +57,40 @@ fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     assert!(matches!(&toy()[1].1, End::Failed(_, word) if word == "lines.txt has no line"));
 }
 
+/// The unit of the toy that uses one name of a file, through the messages.
+#[test]
+fn the_toy_runs_a_unit_again_when_the_name_that_it_used_changed() {
+    let scratch = Scratch::new();
+    let greet = || {
+        let ends = run(&scratch, vec![env!("CARGO_BIN_EXE_toy-plugin").into()], 4).unwrap();
+        ends.into_iter().find(|(unit, _)| unit == "greet").unwrap().1
+    };
+    let ran = |end: &End| {
+        let is_names = |question: &Question| *question == file("names.txt");
+        matches!(end, End::Ran(Why::Used { question, key: Some(_), .. }, _) if is_names(question))
+    };
+    scratch.write("lines.txt", "one\n");
+    scratch.write("names.txt", "who=world\nwhere=here\n");
+    assert_eq!(greet(), End::Ran(Why::NoRecord, None));
+    assert_eq!(greet(), KEPT);
+    scratch.write("names.txt", "where=there\nwhen=now\nwho=world\n");
+    assert_eq!(greet(), KEPT);
+    scratch.write("names.txt", "where=there\nwho=moon\n");
+    assert!(ran(&greet()));
+    scratch.write("names.txt", "where=there\n");
+    assert!(ran(&greet()));
+    scratch.write("names.txt", "where=there\nwho=\n");
+    assert!(ran(&greet()));
+}
+
 /// The edit goes before the forced run, so that no older record holds after it.
 #[test]
 fn run_force_runs_each_unit_and_the_next_run_keeps_what_it_made() {
     let scratch = Scratch::new();
     let engine = |args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut command = engine_program();
         command.args(args).arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
-        command.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).env_remove("INCREMENTAL_PROFILE");
+        command.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]);
         command.output().unwrap()
     };
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -448,21 +474,15 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
 /// units. One that waits for the clock leaves none.
 #[test]
 fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
-    // A tick of the clock can come between the write and the line, on a busy machine in each of the units, so the hasty one
-    // has more than one try.
-    let tries = (0..20).map(|_| ("hasty", false)).chain([("copy", true)]);
-    let mut is_found = false;
-    for (how, waits) in tries {
-        if is_found && !waits {
-            continue;
-        }
+    // How many of eight units the check finds.
+    let found = |how: &str| {
         let scratch = Scratch::new();
         let units: Vec<String> = (0..8).map(|n| format!("u{n}={how}:in{n}")).collect();
         for n in 0..8 {
             scratch.write(&format!("in{n}"), "text");
         }
         let engine = |command: &str| {
-            let mut engine = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+            let mut engine = engine_program();
             engine.args([command, "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
             engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&units).output().unwrap()
         };
@@ -471,15 +491,14 @@ fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
         let said = String::from_utf8_lossy(&checked.stdout).into_owned();
         let found = said.lines().filter(|line| line.contains(r#""unwaited""#)).count();
         let told = String::from_utf8_lossy(&checked.stderr).into_owned();
-        if waits {
-            assert_eq!((found, checked.status.code()), (0, Some(0)), "{how}: {said} {told}");
-        } else {
-            assert_eq!(checked.status.code(), Some(i32::from(found > 0)), "{how}: {said} {told}");
-            is_found = found > 0;
-        }
+        assert_eq!(checked.status.code(), Some(i32::from(found > 0)), "{how}: {said} {told}");
         assert!(told.contains("8 units have a record"), "{how}: {told}");
-    }
-    assert!(is_found, "none of the units that did not wait was found in 20 tries");
+        found
+    };
+    (0..10).for_each(|_| assert_eq!(found("copy"), 0));
+    // A tick of the clock can come between a write and its line, and then nobody can tell. So this goes on until a line came
+    // in the tick of the write.
+    assert!((0..100).any(|_| found("hasty") > 0), "no line came in the tick of the write, in 100 runs of 8 units");
 }
 
 #[test]
@@ -754,6 +773,8 @@ fn a_unit_that_was_used_keeps_its_old_records_and_one_that_nobody_used_goes() {
     assert_eq!(left("still"), 0, "nobody wrote or used any record of this unit for the age");
 }
 
+/// Linux 6.18 gives a file that somebody looked at another time with each change, so there no two texts have the time of one
+/// tick, and only the second part can fail. On Linux 6.6 both can.
 #[test]
 fn a_file_that_changes_within_one_tick_or_keeps_its_time_is_read_again() {
     let scratch = Scratch::new();
@@ -1064,6 +1085,33 @@ fn a_result_is_written_while_another_unit_still_runs() {
     let scratch = Scratch::new();
     let ends = run(&scratch, program("long", 2), 2).unwrap();
     assert!(ends.iter().all(|(_, end)| end.is_good()), "{ends:?}");
+}
+
+/// The engine asks for the units again once a unit ran, as that one can have made others or taken them away. The answer is
+/// what says whether they are others, and all that is compared.
+#[test]
+fn units_that_are_others_once_a_unit_ran_and_say_so_in_their_answer() {
+    let scratch = Scratch::new();
+    scratch.write("made", "one");
+    let units = |text: &str| json!([unit("writes"), unit(text)]);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => Given::Full(Full {
+            answer: Some(Answer::Found(scratch.read("made"))),
+            value: Some(units(&scratch.read("made"))),
+            ..full()
+        }),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "writes" {
+            scratch.write("made", "two");
+        }
+        done(name, Vec::new())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.contains_key("two"), "the units of the second answer are not settled: {ends:?}");
+    assert!(ends.values().all(End::is_good), "{ends:?}");
 }
 
 #[test]

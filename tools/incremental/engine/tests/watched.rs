@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program, program};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -39,18 +39,17 @@ impl Project {
     }
 
     fn engine(&self, command: &str) -> Command {
-        let engine = env!("CARGO_BIN_EXE_incremental-engine");
         let mut engine = match self.starter.split_first() {
             Some((starter, words)) => {
-                let mut starter = Command::new(starter);
-                starter.args(words).arg(engine);
+                let mut starter = program(starter);
+                starter.args(words).arg(env!("CARGO_BIN_EXE_incremental-engine"));
                 starter
             }
-            None => Command::new(engine),
+            None => engine_program(),
         };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
-        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
-        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -135,7 +134,7 @@ fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
     let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
     let run = |checkout: &str, options: &[&str]| {
         let root = scratch.path(checkout);
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .arg("run")
             .args(options)
             .arg("--store")
@@ -285,6 +284,8 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     symlink("a", project.scratch.path("dir/link")).unwrap();
     fs::set_permissions(project.scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(project.scratch.path("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Who runs as root is refused nothing, and then the change below changes nothing for `refused`.
+    let is_refused = fs::read(project.scratch.path("secret.txt")).is_err();
     assert_eq!(project.ran().len(), units.len());
     // The listing of the root has what `copy` made after it, or what the engine made when it kept that.
     let again = project.run();
@@ -314,9 +315,7 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     for (unit, change) in changes {
         change(&project);
         let ran = project.ran();
-        // Whoever runs as the owner of everything is refused nothing.
-        let is_refused = unit != "refused" || project.records("refused")[0]["outputs"]["found"]["text"] == "s";
-        assert!(ran.contains(&unit.to_owned()) || !is_refused, "{unit}: {ran:?}");
+        assert_eq!(ran.contains(&unit.to_owned()), unit != "refused" || is_refused, "{unit}: {ran:?}");
         assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
         project.run();
     }

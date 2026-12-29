@@ -1080,6 +1080,13 @@ def test_a_library_with_own_calls_loaded_by_the_stage_is_named(
     assert [text for kind, text in notes if kind == "L"] == [str(programs["libown.so"])]
 
 
+@uses("watch_begin")
+def test_the_mark_is_found_wherever_it_stands(tmp_path: pathlib.Path):
+    looks = compile_c(tmp_path / "looks", PROGRAMS / "mark_places.c")
+    done = subprocess.run([looks], capture_output=True, text=True)
+    assert (done.returncode, done.stdout) == (0, f"{sum(range(1, 75))}\n")
+
+
 def installed(path: str) -> bool:
     return path.startswith(("/usr/", "/lib/", "/lib64/"))
 
@@ -1226,6 +1233,33 @@ def test_watch_keep_keeps_the_answers_from_one_run_to_the_next(
     (keep / "known").write_bytes(struct.pack(f"<{len(answers)}Q", *(a & ~7 | 1 for a in answers)))
     (notes, _), _ = host(library, tmp_path, stage)
     assert [text for kind, text in notes if kind == "U"] == []
+
+
+@uses("watch_keep", "watch_end")
+def test_what_another_process_found_since_counts_too(
+    library: str, programs, tmp_path: pathlib.Path
+):
+    """The workers of a run start together, so none of them finds a file as it starts."""
+    keep = tmp_path / "kept"
+    keep.mkdir()
+    stage = f"""
+        import ctypes
+        assert lib.watch_keep({str(keep).encode()!r}) == 0
+        MEANWHILE
+        ctypes.CDLL({str(programs["libown.so"])!r})
+        """
+    named = [str(programs["libown.so"])]
+    (notes, _), _ = host(library, tmp_path, stage.replace("MEANWHILE", "pass"))
+    assert [text for kind, text in notes if kind == "L"] == named
+    known = (keep / "known").read_bytes()
+    answers = struct.unpack(f"<{len(known) // 8}Q", known)
+    (keep / "known").unlink()
+    (keep / "other").write_bytes(
+        struct.pack(f"<{len(answers)}Q", *(a & ~7 | 1 for a in answers))  # that each is heard
+    )
+    other = f"os.rename({str(keep / 'other')!r}, {str(keep / 'known')!r})"
+    (notes, _), _ = host(library, tmp_path, stage.replace("MEANWHILE", other))
+    assert [text for kind, text in notes if kind == "L"] == []
 
 
 # The process of the stage: what Python's own hooks hear is left out, the rest is not.

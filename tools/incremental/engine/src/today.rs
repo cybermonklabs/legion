@@ -157,6 +157,8 @@ pub struct Sources<'a> {
     pub plugin: Option<&'a mut dyn Plugin>,
     /// The outputs of each unit that is settled.
     pub settled: &'a HashMap<String, Settled>,
+    /// What is in each list that the units name which are decided now.
+    pub lists: &'a Map<QuestionNo, Answer>,
 }
 
 /// A question that the plug-in has to be asked, with those whose values it gets.
@@ -280,7 +282,10 @@ impl Today {
                     }
                 }
             }
-            Question::MayKeep(_) | Question::Made(()) => Since::CannotTell,
+            // It holds while each output in it has the content that it had. Whether somebody wrote one of them while a unit ran
+            // that sees the list, the engine looks at once for all units (`Engine::look_at_seen`).
+            Question::View(_) if from.lists.contains_key(&key.1) => Since::Same,
+            Question::MayKeep(_) | Question::Made(()) | Question::View(_) => Since::CannotTell,
             _ => match from.world.since(question, moment, is_known && self.is_steady(key.1)) {
                 Since::Same => Since::Same,
                 _ if made == Made::All && from.is_made(question) => Since::Same,
@@ -589,6 +594,8 @@ impl Today {
             let answer = if let Question::Output(unit, name) = question {
                 let kept = from.settled.get(unit).and_then(|one| one.outputs.get(name));
                 Some(kept.map_or(Answer::Unknown, output))
+            } else if let Question::View(_) = question {
+                Some(from.lists.get(&key.1).cloned().unwrap_or(Answer::Unknown))
             } else {
                 from.world.answer(question)
             };

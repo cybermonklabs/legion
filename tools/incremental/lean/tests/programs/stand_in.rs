@@ -1,0 +1,147 @@
+//! Stands in for the programs that a build of a Lean project runs, so that a test counts what `leanplug` itself does. It is
+//! the one by whose name it is run: `lakeside`, `lean` or `cc`. In its sources only the lines `import …` count.
+//! As `counted` it runs `leanplug` itself.
+#![allow(missing_docs)]
+
+#[path = "../records/mod.rs"]
+mod records;
+
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::fs;
+use std::io::{BufRead as _, Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+
+/// The size of each shared library.
+const LIBRARY: u64 = 1 << 20;
+
+/// The line of a source whose compile leaves a record that does not say all that it read.
+const NOT_ALL: &str = "-- not all";
+
+/// The start of a line of a source whose compile looks for a path by itself. The path is the rest of the line.
+const LOOKS_FOR: &str = "-- looks for ";
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn imports(source: &str) -> Vec<&str> {
+    source.lines().filter_map(|line| line.strip_prefix("import ")).collect()
+}
+
+/// Says of the project what stands in `project.json`, and of a source what it imports.
+fn lakeside() {
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let Some(sources) = request.get("headers") else {
+            println!("{}", fs::read_to_string("project.json").unwrap().trim());
+            continue;
+        };
+        let header = |source: &Value| {
+            let text = fs::read_to_string(source.as_str().unwrap()).unwrap();
+            let imports: Vec<Value> = imports(&text).iter().map(|module| json!({"module": module})).collect();
+            json!({"sha256": sha256(text.as_bytes()), "size": text.len(), "imports": imports})
+        };
+        println!("{}", json!({"headers": sources.as_array().unwrap().iter().map(header).collect::<Vec<_>>()}));
+    }
+}
+
+/// What a compile writes of a path that it looked for: with its content where a file is there.
+fn looked_for(path: &str) -> Value {
+    let path = std::env::current_dir().unwrap().join(path);
+    let (state, dev, ino) = match (fs::read(&path), fs::metadata(&path)) {
+        (Ok(bytes), Ok(there)) => {
+            (format!("file:{}", sha256(&bytes)), there.dev().to_string(), there.ino().to_string())
+        }
+        _ => ("absent".to_owned(), String::new(), String::new()),
+    };
+    json!([path, "open", "e", state, dev, ino, "0", ""])
+}
+
+/// Compiles a module that asks nothing of its imports, and adds its name and its identity to the file `LOG`.
+fn lean(args: &[String]) {
+    let after = |flag: &str| args.iter().position(|arg| arg == flag).map(|at| &args[at + 1]).unwrap();
+    let given = |flag: &str| args.iter().find_map(|arg| arg.strip_prefix(flag)).unwrap();
+    let setup: Value = serde_json::from_slice(&fs::read(after("--setup")).unwrap()).unwrap();
+    let (name, identity) = (setup["name"].as_str().unwrap(), given("--qtrace-identity="));
+    let mut source = String::new();
+    std::io::stdin().read_to_string(&mut source).unwrap();
+    for file in ["-o", "-i", "-c"] {
+        fs::write(after(file), &source).unwrap();
+    }
+    fs::write(given("--qtimes="), "").unwrap();
+    let reads: Vec<Value> = source.lines().filter_map(|line| line.strip_prefix(LOOKS_FOR)).map(looked_for).collect();
+    fs::write(given("--reads="), json!({"version": 10, "reads": reads}).to_string()).unwrap();
+    let imports: Vec<(&str, u8)> = imports(&source).into_iter().map(|module| (module, 2)).collect();
+    // As a real record has it: the digest of the olean that this compile wrote, which is the source here. Another source
+    // gives another record, so a module that imports this one and cannot be kept on its keys compiles again.
+    let olean = Sha256::digest(source.as_bytes()).into();
+    let mut record = records::plain(name, |_| ()).imports(&imports).olean(olean);
+    // A source that says so leaves a record that does not say all that its compile read.
+    if source.contains(NOT_ALL) {
+        record.flags = 0;
+    }
+    fs::write(given("--qcontrib="), record.encode()).unwrap();
+    // The record of the tests is of another compile: here is the identity of this one.
+    let mut keys = records::Asked::default().encode();
+    let at = keys.windows(32).position(|part| part == [1; 32]).unwrap();
+    for (place, byte) in keys[at..at + 32].iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&identity[2 * place..2 * place + 2], 16).unwrap();
+    }
+    fs::write(given("--qkeys="), keys).unwrap();
+    let mut log = fs::OpenOptions::new().append(true).create(true).open(std::env::var("LOG").unwrap()).unwrap();
+    log.write_all(format!("{name} {identity}\n").as_bytes()).unwrap();
+}
+
+/// An object is its C file. A shared library is all its objects, and then zeros up to [`LIBRARY`]. It does not say what it is.
+///
+/// It answers as a driver does to the questions that tell what a C compiler is: `--version`, `-###` for the programs that it
+/// would run, which is this one alone, and `-E` for where it looks for headers and what it defines.
+fn cc(args: &[String]) {
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("a program that stands in for a C compiler 1.0");
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "-###") {
+        let me = std::env::current_exe().unwrap();
+        let last = args.last().map(String::as_str).unwrap_or_default();
+        eprintln!(" \"{}\" \"-c\" \"{last}\"", me.display());
+        return;
+    }
+    if args.iter().any(|arg| arg == "-E") {
+        let dir = args.iter().position(|arg| arg == "-I").map(|at| &args[at + 1]).unwrap();
+        eprintln!("#include <...> search starts here:\n {dir}\nEnd of search list.");
+        println!("#define STANDS_IN 1");
+        return;
+    }
+    let Some(out) = args.iter().position(|arg| arg == "-o").map(|at| &args[at + 1]) else { std::process::exit(1) };
+    if args[0] == "-c" {
+        fs::copy(&args[3], out).unwrap();
+        return;
+    }
+    let of = fs::read_to_string(args[3].strip_prefix('@').unwrap()).unwrap();
+    let objects = of.lines().map(|line| line.trim_matches('"')).filter(|arg| arg.ends_with(".export"));
+    let mut library = fs::File::create(out).unwrap();
+    objects.for_each(|object| library.write_all(&fs::read(object).unwrap()).unwrap());
+    library.set_len(LIBRARY).unwrap();
+}
+
+/// Runs a program, and writes to the file `args[0]` how much was read and written until it ended: by it, and by all that it
+/// waited for. The kernel adds that to the counts of who waits.
+fn counted(args: &[String]) {
+    let status = std::process::Command::new(&args[1]).args(&args[2..]).status().unwrap();
+    fs::write(&args[0], fs::read("/proc/self/io").unwrap()).unwrap();
+    std::process::exit(status.code().unwrap_or(-1));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match Path::new(&args[0]).file_name().and_then(|name| name.to_str()) {
+        Some("lakeside") => lakeside(),
+        Some("lean") => lean(&args[1..]),
+        Some("cc") => cc(&args[1..]),
+        Some("counted") => counted(&args[1..]),
+        name => panic!("{name:?} is no program that it stands in for"),
+    }
+}

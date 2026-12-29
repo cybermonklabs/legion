@@ -1,0 +1,7 @@
+name = "garden"
+defaultTargets = ["Garden"]
+
+[[lean_lib]]
+name = "Garden"
+# no module may import both `Garden.Veil.Top` and `Garden.Veil.Inner`, but where only the code of one is loaded
+roots = ["Garden", "Garden.Veil.Top", "Garden.Raw.Strings", "Garden.Raw.Sort", "Garden.Raw.Occurs", "Garden.Raw.Above", "Garden.Raw.Quiet", "Garden.Raw.Inlined", "Garden.Late.Place", "Garden.Late.Empty"]

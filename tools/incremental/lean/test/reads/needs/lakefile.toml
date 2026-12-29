@@ -1,0 +1,18 @@
+name = "needs"
+defaultTargets = ["D", "X"]
+
+[[input_file]]
+name = "data"
+path = "data.txt"
+text = true
+
+# Its native code reads `data.txt` when it runs.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+
+# Needs `data.txt`. `X` runs the native code of `D`, and `Y` runs no native code.
+[[lean_lib]]
+name = "X"
+roots = ["X", "Y"]
+needs = ["data"]

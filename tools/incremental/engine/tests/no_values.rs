@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::{Closures, Scratch, done, file, layer, own, unit, yes};
+use common::{Closures, Scratch, done, engine_program, file, layer, own, program, unit, yes};
 use incremental::drive::{End, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Answer, Asked, Ended, Full, Given, Output, Question, Why};
+use incremental::message::{Answer, Asked, Ended, Full, Given, Output, Question, Seen, Used, Why};
 use incremental::say::because;
 use incremental::store::{Maker, Store, key_for_look, key_in, moment_in};
 use incremental::world::World;
@@ -27,6 +27,11 @@ fn holds_value(bytes: &[u8]) -> bool {
 
 /// The files below this directory that hold the value.
 fn files_with_value(dir: &Path) -> Vec<PathBuf> {
+    files_that(dir, holds_value)
+}
+
+/// The files below this directory whose bytes are so.
+fn files_that(dir: &Path, holds: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut count = 0;
     let mut dirs = vec![dir.to_owned()];
@@ -37,7 +42,7 @@ fn files_with_value(dir: &Path) -> Vec<PathBuf> {
                 dirs.push(path);
             } else {
                 count += 1;
-                found.extend(holds_value(&fs::read(&path).unwrap()).then_some(path));
+                found.extend(holds(&fs::read(&path).unwrap()).then_some(path));
             }
         }
     }
@@ -103,13 +108,66 @@ fn no_value_that_a_plug_in_tells_and_no_text_of_a_failure_goes_into_the_store() 
     assert!(is_in("objects") && is_in("records"), "{found:?}");
 }
 
+/// What a unit sees in part goes into the lists of the store and to the plug-in that compares two answers, and why it runs is
+/// said in other words than for a question that it used whole.
+#[test]
+fn no_value_that_a_unit_sees_in_part_goes_into_the_store_or_to_a_reader() {
+    // Cargo sets it for each test. Another unit sees this one, whose value the engine finds itself.
+    let (found_here, its_value) = ("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"));
+    let others = [2, 3].map(|number| format!("{VALUE}{number}"));
+    // An answer of the plug-in to its own question is in the store as it is. With that one the search finds the value.
+    for (of, is_hidden) in [(variable("NOT_SET_HERE"), true), (own("k", "v"), false)] {
+        let scratch = Scratch::new();
+        let mut said = Vec::new();
+        for value in [VALUE, &others[0], &others[1]] {
+            let (mut given, mut looks) = (unit("given"), unit("looks"));
+            given.sees = Some(vec![Seen::Asked(Question::View("all".to_owned()))]);
+            given.views.insert("all".to_owned(), vec![Seen::Got(of.clone(), Answer::Found(value.to_owned()))]);
+            looks.sees = Some(vec![Seen::Asked(variable(found_here))]);
+            let run = |name: &str| {
+                let mut ran = done(name, Vec::new());
+                ran.used = Some(Used { keys: vec![(vec![1], vec![2])], list: false });
+                ran
+            };
+            let mut plugin = Closures::new(vec![given, looks], |_, asked| yes(asked), run);
+            plugin.differs = Box::new(|_| Some(vec![(vec![1], vec![2])]));
+            let ends = scratch.drive(&mut plugin);
+            assert!(!holds_value(reason(&ends["given"]).as_bytes()), "{ends:?}");
+            assert_eq!(matches!(ends["looks"], End::Kept(_)), !said.is_empty(), "{ends:?}");
+            said.push(reason(&ends["given"]));
+            let compared = format!("{:?}", plugin.compared.borrow());
+            assert_eq!(holds_value(compared.as_bytes()), !is_hidden && said.len() > 1, "{compared}");
+        }
+        let question = serde_json::to_string(&of).unwrap();
+        let changed = format!("{question} changed, and gives something else under the key 1/2, which it used");
+        assert_eq!(said, ["it has no record", &changed, &changed]);
+        let found = files_with_value(&scratch.store_dir());
+        let is_in = |start: &str| found.iter().any(|path| path.starts_with(scratch.store_dir().join(start)));
+        let differs = fs::read_dir(scratch.store_dir()).unwrap().map(|entry| entry.unwrap().file_name());
+        let differs = differs.map(|name| name.into_string().unwrap()).find(|name| name.starts_with("differs-"));
+        let differs = differs.expect("the store has what the plug-in said of two answers");
+        if is_hidden {
+            assert_eq!(found, [""; 0].map(PathBuf::from));
+        } else {
+            assert!(is_in("views") && is_in(&differs), "{found:?}");
+        }
+        let has_its = |path: &PathBuf| {
+            let bytes = fs::read(path).unwrap();
+            bytes.windows(its_value.len()).any(|part| part == its_value.as_bytes())
+        };
+        let views = fs::read_dir(scratch.store_dir().join("views")).unwrap().map(|entry| entry.unwrap().path());
+        let views: Vec<PathBuf> = views.collect();
+        assert!(!views.is_empty() && !views.iter().any(has_its), "{views:?}");
+    }
+}
+
 /// With the program, which finds the variables itself or hears of them from the recorder.
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn no_value_that_the_engine_finds_goes_into_the_store_or_to_a_reader() {
     let scratch = Scratch::new();
     let run = |value: &str, units: &[&str]| {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--watch", "--give", "DEMO_LEVEL", "--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
         let ran = engine.env("DEMO_LEVEL", value).output().unwrap();
@@ -202,6 +260,42 @@ fn after_a_run_that_failed_the_reason_is_what_changed_since_the_last_good_one() 
     changed(&scratch.drive(&mut plugin)["u"]);
     scratch.write("in", "good");
     assert!(matches!(scratch.drive(&mut plugin)["u"], End::Kept(_)), "the good run holds again");
+}
+
+/// A session that starts the tests can have a password among its variables. No test hands it on to a program ([`program`]), so
+/// that no store of a test has its name or its value, also where a unit writes all variables that it has into its output.
+#[test]
+fn a_variable_of_the_session_that_starts_the_tests_is_in_no_store() {
+    let (name, this) = ("PLANTED_PASSWORD", "a_variable_of_the_session_that_starts_the_tests_is_in_no_store");
+    if std::env::var_os(name).is_none() {
+        // This test once more, started by a session that has the variable.
+        let mut again = program(std::env::current_exe().unwrap());
+        let again = again.args(["--exact", this]).env(name, VALUE).output().unwrap();
+        let said = String::from_utf8_lossy(&again.stdout).into_owned();
+        assert!(
+            again.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&again.stderr)
+        );
+        return;
+    }
+    let with = |mut engine: Command| {
+        let scratch = Scratch::new();
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        let ran = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "all=shell:env"]).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        let store = scratch.store_dir();
+        let has =
+            |text: &str| files_that(&store, |bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes()));
+        assert!(!has("PATH=").is_empty(), "the store has the variables that the unit wrote");
+        (has(name).len(), files_with_value(&store).len())
+    };
+    assert_eq!(with(engine_program()), (0, 0));
+    // The control: a program that gets the variable leaves both.
+    let mut hands_on = engine_program();
+    hands_on.env(name, VALUE);
+    let (names, values) = with(hands_on);
+    assert!(names > 0 && values > 0, "{names} files with the name and {values} with the value");
 }
 
 /// Each path below this directory, with the bytes of a file and the time of each entry: what a look must leave as it is.
