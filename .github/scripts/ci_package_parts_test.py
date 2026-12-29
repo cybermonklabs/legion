@@ -57,9 +57,44 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_listener_with_infrastructure_and_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        infra = 'packages/envoy/infra/gcp'
+        self.assert_parts(infra=[f'//{infra}:test', '//packages/envoy/infra:go_vet_live'],
+                          client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, infra}
+        for package in packages:
+            with self.subTest(package=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+        self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
+        self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
+
+    def test_listener_with_both_plugins_and_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        claude = 'packages/claude-envoy'
+        pi = 'packages/pi-envoy'
+        self.assert_parts(client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
+                          plugins=[f'//{claude}:relay', f'//{pi}:handbacks'],
+                          other=['//packages/envoy/internal/store:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, claude, pi}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
-        self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+        self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
+
+    def test_web_and_non_envoy_packages(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], other=['//packages/envoy-client:client_test'])
+        self.assert_parts(
+            layout=LAYOUT + DASHBOARD,
+            web=[WEB],
+            other=['//:ci_required_test', '//scripts:consumer_lag_judge_fixtures_part_6_test'],
+        )
 
     def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
         remaining = sorted([WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1_assets'])
