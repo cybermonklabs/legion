@@ -37,6 +37,7 @@ const (
 	relayHeaderAnswerReason = "Envoy-Relay-Answer-Reason"
 	relayAnswerWithheld     = "withheld"
 	relayHeaderWithheld     = "Envoy-Relay-Withheld"
+	relayHeaderSending      = "Envoy-Relay-Sending"
 )
 
 const (
@@ -740,6 +741,7 @@ type relayFrame struct {
 	sentSeq        uint64
 	sentMark       uint64
 	delivered      uint64
+	sending        uint64
 	answered       bool
 	proofReply     string
 	proofEpoch     string
@@ -2228,6 +2230,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		frame.gapMark = owed
 	}
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
+	frame.sending++
 	run.pausedOn = frame.sentMark
 	deadline := frame.sentAt.Add(m.receiptWait)
 	m.framesMu.Unlock()
@@ -2713,7 +2716,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	reply := bus.SessionReplySubject(m.inbox, replySession)
 	token := reply[len(m.inbox)+len(run.sessionID)+2:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, sending: 1, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
@@ -2760,6 +2763,9 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
+	}
+	if frame.sending > 1 {
+		header.Set(relayHeaderSending, strconv.FormatUint(frame.sending, 10))
 	}
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
@@ -2976,7 +2982,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivery: frame.delivery, notice: notice}
+		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivery: frame.delivery, sending: frame.sending, notice: notice}
 	} else {
 		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
@@ -3030,6 +3036,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				m.logRefusalSummary(sessionID, summary)
 			}()
 		}
+		return
+	}
+	if withheld && namesEarlierSending(msg, receipt.sending) {
+		m.framesMu.Unlock()
 		return
 	}
 	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {

@@ -982,6 +982,7 @@ go_test(
         "relay_restart_closed_test.go",
         "relay_scope_header_test.go",
         "relay_scope_subject_test.go",
+        "relay_sending_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",

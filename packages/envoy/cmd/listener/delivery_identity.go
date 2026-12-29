@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -52,6 +53,7 @@ type relayReceipt struct {
 	relay     *relayRecord
 	identity  *relayIdentity
 	delivery  session.ExpiryDelivery
+	sending   uint64
 	notice    bool
 }
 
@@ -489,7 +491,7 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	receipt := relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivery: frame.delivery}
+	receipt := relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivery: frame.delivery, sending: frame.sending}
 	m.forgotten[token] = receipt
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
@@ -627,4 +629,9 @@ func relayAnswerOf(msg *nats.Msg) (withheld bool, reason string) {
 		return false, ""
 	}
 	return true, msg.Header.Get(relayHeaderAnswerReason)
+}
+
+func namesEarlierSending(answer *nats.Msg, last uint64) bool {
+	named, err := strconv.ParseUint(answer.Header.Get(relayHeaderSending), 10, 64)
+	return err == nil && named < last
 }

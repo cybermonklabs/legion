@@ -604,11 +604,7 @@ func TestALateWordOnAnEarlierDelivery(t *testing.T) {
 	}{
 		{"none", nil, true},
 		{"withheld", withheldWord, true},
-		{"answered", func(first relayedFrame) *natsgo.Msg {
-			done := natsgo.NewMsg(first.msg.Reply)
-			done.Data = []byte(bus.RelayReplyDone)
-			return done
-		}, false},
+		{"answered", doneWord, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
