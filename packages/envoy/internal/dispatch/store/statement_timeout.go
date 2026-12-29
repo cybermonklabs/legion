@@ -143,11 +143,11 @@ type LockWaiter interface {
 // (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
 // statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
 // and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may rightly
-// hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
-// write that succeeds once the holder lets go. The holder's
-// own statements keep their bounds. A transaction that set a bound of its own keeps it for the
-// wait, which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements.
+// hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole document
+// version has a longer bound of its own - and a wait that default cut would fail a write that
+// succeeds once the holder lets go. The holder's own statements keep their bounds. A transaction
+// that set a bound of its own keeps it for the wait, which that bound ends with SQLSTATE 57014 as
+// it ends any of the transaction's statements.
 // The wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in
 // force. The statements after it in q's transaction run under the statement_timeout in force
 // before it.

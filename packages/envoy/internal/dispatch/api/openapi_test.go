@@ -29,6 +29,7 @@ type openAPIDocumentForTest struct {
 
 type openAPIOperationForTest struct {
 	ID           string         `json:"operationId"`
+	Description  string         `json:"description"`
 	TestHook     bool           `json:"x-test-hook"`
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }

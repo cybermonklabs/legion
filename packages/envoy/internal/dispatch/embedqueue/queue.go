@@ -6,8 +6,8 @@
 // artifact_versions_issue_embeddings_enqueue on a new version of its spec, through
 // embeddings_enqueue), and the block-index tick's window arm, which writes the windows of each
 // document, comment, message and ask in a transaction of its own (refs.WriteDocumentWindows,
-// refs.WriteItemWindows, through embeddings_enqueue_window). This package's scan loop, woken by
-// that announcement, embeds whatever they left pending, with the same claim-then-retry shape as
+// refs.WriteItemWindows). This package's scan loop, woken by that announcement, embeds whatever
+// they left pending, with the same claim-then-retry shape as
 // the event outbox (internal/dispatch/outbox): a write never fails because the embedder did,
 // since the model service is never called inside the enqueueing transaction. A text with nothing
 // to embed (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// WakeChannel is the Postgres notification channel embeddings_enqueue and
-// embeddings_enqueue_window announce on each time they write a row (both defined by migration
-// 20261109120000): the channel whose pglisten.Hub wake the server passes as Deps.Wake.
+// WakeChannel is the Postgres notification channel that embeddings_enqueue and the write of an
+// owner's windows (refs.WriteDocumentWindows, refs.WriteItemWindows) announce on each time they
+// write a row: the channel whose pglisten.Hub wake the server passes as Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -222,9 +222,8 @@ func (d Deps) signalEnqueued() {
 }
 
 // Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
-// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
-// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
-// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
+// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel, which
+// announces only a new row or a changed text hash. The coverage pass (Cover) wakes the queue
 // in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
 // scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
 // throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
