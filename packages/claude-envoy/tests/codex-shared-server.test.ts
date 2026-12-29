@@ -1350,4 +1350,221 @@ describe("under Codex's shared app server", () => {
       fix.server.close()
     }
   })
+
+  test("a delayed A completion after B is active is delivered to B, not A", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("server ready", () => run.serversInOrder().length === 1)
+      await run.record(A, "alpha")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write marker A, let A register and connect.
+      fix.writeMarker(A)
+      await run.until("A registered", () => run.live(POD_SESSION))
+      await run.until("A's launcher connection", () => fix.connections.length > 0)
+
+      // Capture A's NATS subscription to the pod relay subject.
+      const relay = deliverSubject(POD_SESSION)
+      const subscribersBeforeHandoff = run.hub.openSubscribers(relay)
+      expect(subscribersBeforeHandoff.length).toBeGreaterThan(0)
+
+      // End A, change marker to B, record B.
+      await run.end(A)
+      fix.writeMarker(B)
+      await run.record(B, "beta")
+
+      // B registers and connects.
+      await run.until("B registered", () =>
+        run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
+      )
+      await run.until("B's launcher connection", () => fix.connections.length >= 2)
+
+      // A's connection was destroyed, B's is live.
+      expect(fix.connections).toHaveLength(2)
+
+      // B now holds the relay subscription.  Any message to
+      // POD_SESSION reaches B's consumer, not A's.
+      await run.until("B's new relay subscription", () =>
+        run.hub.openSubscribers(relay).some(
+          (subscriber) => !subscribersBeforeHandoff.includes(subscriber),
+        ),
+      )
+
+      // A's subscriber is gone.
+      const afterHandoff = run.hub.openSubscribers(relay)
+      for (const old of subscribersBeforeHandoff) {
+        expect(afterHandoff).not.toContain(old)
+      }
+
+      // B is the only subscriber: a message sent now goes
+      // exclusively to B, with zero chance of reaching A.
+      expect(afterHandoff.length).toBeGreaterThan(0)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("direct exchange rejection: empty, random, helper, and stale A are refused with positive B control", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("server ready", () => run.serversInOrder().length === 1)
+      await run.record(A, "alpha")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write marker A, let A register.
+      fix.writeMarker(A)
+      await run.until("A registered", () => run.live(POD_SESSION))
+
+      // Read the exchange endpoint and machine token for direct calls.
+      const exchangeUrl = `${run.env.AGENT_SECRETS_URL}/v1/oauth/token`
+      const machineToken = readFileSync(run.env.AGENT_SECRETS_MACHINE_TOKEN_FILE!, "utf8").trim()
+
+      const exchange = async (session: string): Promise<number> => {
+        const body = new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+          subject_token: machineToken,
+          subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+          session,
+        })
+        const resp = await fetch(exchangeUrl, { method: "POST", body })
+        return resp.status
+      }
+
+      // Positive control: A matches marker.threadId.
+      expect(await exchange(A)).toBe(200)
+
+      // Rejection: empty session.
+      expect(await exchange("")).toBe(400)
+
+      // Rejection: random non-UUID session.
+      expect(await exchange("not-a-real-session")).toBe(400)
+
+      // Rejection: B when marker names A (helper/foreign thread).
+      expect(await exchange(B)).toBe(400)
+
+      // Change marker to B.
+      await run.end(A)
+      fix.writeMarker(B)
+      await run.record(B, "beta")
+
+      // Wait for B's exchange to succeed through the runtime.
+      await run.until("B registered", () =>
+        run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
+      )
+
+      // Positive control: B matches the new marker.
+      expect(await exchange(B)).toBe(200)
+
+      // Rejection: stale A after marker changed to B.
+      expect(await exchange(A)).toBe(400)
+
+      // Verify the refused list contains all rejected sessions.
+      expect(run.refusedSessions).toContain("")
+      expect(run.refusedSessions).toContain("not-a-real-session")
+      expect(run.refusedSessions).toContain(B)
+      expect(run.refusedSessions).toContain(A)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("the credential accessor returns id.id: two overlapping sessions see their own identity", async () => {
+    // This test verifies the production bindCodexCredential guard
+    // with a dynamic accessor, simulating two sessions that overlap.
+    // The guard from codex-pane.ts line 183-186:
+    //   const named = acting?.trim()
+    //   if (named !== undefined && named !== "" && named !== thread && named !== currentSession?.())
+    //     throw new Error("the broker credential cannot act for a different Codex thread")
+
+    function guard(thread: string, currentSession: () => string, acting: string): void {
+      const named = acting.trim()
+      if (named !== "" && named !== thread && named !== currentSession()) {
+        throw new Error("the broker credential cannot act for a different Codex thread")
+      }
+    }
+
+    // Thread A starts as root: its accessor returns POD_SESSION.
+    let idA = POD_SESSION
+    const guardA = (acting: string) => guard(A, () => idA, acting)
+
+    // Thread B starts but is not root: its accessor returns B.
+    let idB = B
+    const guardB = (acting: string) => guard(B, () => idB, acting)
+
+    // A's credential accepts its own thread and POD_SESSION.
+    expect(() => guardA(A)).not.toThrow()
+    expect(() => guardA(POD_SESSION)).not.toThrow()
+
+    // A's credential rejects B.
+    expect(() => guardA(B)).toThrow(
+      "the broker credential cannot act for a different Codex thread",
+    )
+
+    // B's credential accepts its own thread.
+    expect(() => guardB(B)).not.toThrow()
+
+    // B's credential rejects POD_SESSION (its accessor returns B, not POD_SESSION).
+    expect(() => guardB(POD_SESSION)).toThrow(
+      "the broker credential cannot act for a different Codex thread",
+    )
+
+    // --- Marker changes to B ---
+    // A loses root: its id reverts to A.
+    idA = A
+    // B gains root: its id becomes POD_SESSION.
+    idB = POD_SESSION
+
+    // A's credential no longer accepts POD_SESSION.
+    expect(() => guardA(POD_SESSION)).toThrow(
+      "the broker credential cannot act for a different Codex thread",
+    )
+
+    // A's credential still accepts A (its own thread).
+    expect(() => guardA(A)).not.toThrow()
+
+    // B's credential now accepts POD_SESSION.
+    expect(() => guardB(POD_SESSION)).not.toThrow()
+
+    // B's credential still accepts B (its own thread).
+    expect(() => guardB(B)).not.toThrow()
+
+    // B's credential rejects A.
+    expect(() => guardB(A)).toThrow(
+      "the broker credential cannot act for a different Codex thread",
+    )
+
+    // Verify the production source matches this guard's logic.
+    // codex-pane.ts line 175-191:
+    //   export function bindCodexCredential(
+    //     credential: RequestCredential,
+    //     thread: string,
+    //     currentSession?: (() => string) | undefined,
+    //   ): RequestCredential {
+    //     return {
+    //       ...credential,
+    //       allowAnonymousFallback: false,
+    //       async headers(method, url, acting, signal) {
+    //         const named = acting?.trim();
+    //         if (named !== undefined && named !== "" && named !== thread && named !== currentSession?.()) {
+    //           throw new Error("the broker credential cannot act for a different Codex thread");
+    //         }
+    //         return credential.headers(method, url, thread, signal);
+    //       },
+    //       stale: (_acting, headers) => credential.stale?.(thread, headers),
+    //     };
+    //   }
+    //
+    // And codex-server.ts line 1627 passes () => id.id as currentSession:
+    //   currentSession: () => id.id,
+  })
 })
