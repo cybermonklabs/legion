@@ -368,7 +368,7 @@ func TestAnEditIsWeighedOnceItsOperationsHaveRun(t *testing.T) {
 	callout := func(body string) string {
 		return ":::callout{#held kind=\"note\" title=\"\"}\n" + body + ":::\n"
 	}
-	words := strings.TrimSpace(strings.Repeat("word ", 2*pmdoc.MaxDocumentBytes/5+1))
+	words := strings.TrimSpace(strings.Repeat("word ", 3*pmdoc.MaxDocumentBytes/5))
 	const past = 2*pmdoc.MaxDocumentBytes + 8
 	insert := func(markdown string) model.EditOp {
 		return model.EditOp{Op: "insert", After: "Before.", Markdown: markdown}
@@ -380,6 +380,7 @@ func TestAnEditIsWeighedOnceItsOperationsHaveRun(t *testing.T) {
 	}{
 		{"an insert taken back", "", "Before.\n", []model.EditOp{insert(callout(code(past))), remove}},
 		{"a phrase made long and taken back", callout("Body.\n"), "Before.\n", []model.EditOp{{Op: "replace", Find: "Body", With: words}, remove}},
+		{"a paragraph written long and replaced", "", "Before.\n\nShort.\n", []model.EditOp{insert(words), {Op: "replace", Find: words, With: "Short."}}},
 		{"a longer document made shorter", callout(code(3 * pmdoc.MaxDocumentBytes)), "Before.\n\n" + code(past), []model.EditOp{remove, insert(code(past))}},
 		{"an insert left standing", "", "", []model.EditOp{insert(callout(code(past))), {Op: "insert", After: "end", Markdown: "After."}}},
 	} {

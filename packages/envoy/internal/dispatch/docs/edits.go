@@ -3070,7 +3070,7 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 }
 
 func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs *blockReadBacks) error {
-	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.reads)
+	_, unreadable, err := replacementBroke(before.Node(), after, found, backs, (*blockReadBacks).reads)
 	if err != nil || unreadable == nil {
 		return err
 	}
@@ -3078,7 +3078,7 @@ func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, 
 }
 
 func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs *blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Node(), after, found, backs, (*blockReadBacks).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -3668,7 +3668,7 @@ func inlineAware(markdown, written string, edges textEdges, opensDocument bool, 
 }
 
 func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, field, with string, backs *blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Node(), after, found, backs, (*blockReadBacks).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
