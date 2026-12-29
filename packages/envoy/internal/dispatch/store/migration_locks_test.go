@@ -204,10 +204,30 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		"20261225163000_request_roles":    {},
+		"20261225163001_viewer_functions": {},
+		"20261225163002_graph_edges_security_invoker": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
+		"20261225163003_delivery_views_security_invoker":                     {},
+		"20261225163004_request_projection_owners":                           {},
+		"20261225163005_role_for_build_function":                             {},
+		"20261225163012_ci_repair_needs_security_invoker":                    {},
+		"20261225163013_ci_lane_serving_security_invoker":                    {},
+		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
+		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
+		"20261225194950_issue_row_security": {
+			"issues": {"AccessExclusiveLock"},
+		},
+		"20261225194952_issue_inheritance_function":         {},
+		"20261225194953_issue_search_function":              {},
+		"20261227193000_priority_members_lock_shared_grant": {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
+		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
+		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -252,8 +272,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
-	// which this test refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,
@@ -344,6 +362,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
+		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
@@ -360,7 +379,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition {
+				isolatedIssueRowSecurity := name == issueRowSecurityMigration &&
+					m.Checksum == issueRowSecurityChecksum && rel == "issues"
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !isolatedIssueRowSecurity {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}

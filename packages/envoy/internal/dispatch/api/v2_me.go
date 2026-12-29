@@ -148,7 +148,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
+	tokens, err := s.agentTokensOf(r, actor.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -164,21 +164,41 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.createAgentTokenFrom(w, r, actor, v2Body[createAgentTokenInput](r))
 }
 
-func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.requireHeldV2(w, r, id, "agent token", `select exists (
-		select 1 from agent_tokens where id = $1 and owner = $2
-		union all
-		select 1 from agent_read_tokens where id = $1 and owner = $2
-	)`,
-		errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) (agentTokenReach, bool) {
+	reach, err := s.agentTokenReachOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return reach, false
+	}
+	held := false
+	if _, err := uuid.Parse(id); err == nil {
+		if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `select exists (
+				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4")+`
+				union all
+				select 1 from agent_read_tokens where id = $1 and owner = $2
+			)`, id, owner, reach.sees, reach.own).Scan(&held)
+		}); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
+			return reach, false
+		}
+	}
+	if !held {
+		s.writeHandlerError(w, r, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
+	}
+	return reach, held
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID)
+	reach, held := s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id"))
+	if !held {
+		return
+	}
+	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -192,10 +212,14 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
+	reach, held := s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id"))
+	if !held {
+		return
+	}
+	s.updateAgentTokenScopesFrom(w, r, actor, reach, v2Body[updateAgentTokenScopesInput](r))
 }
 
 type myAnswersV2Query struct {
@@ -208,10 +232,10 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{}, false)
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
 		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{}, false)
 		answers.Total = first.Total
 	}
 	if err != nil {
