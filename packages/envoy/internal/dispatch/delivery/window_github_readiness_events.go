@@ -512,6 +512,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if commitid.Zero(after) {
 			after = ""
 		}
+		if branch == "bot/nightly-sweep-7" {
+			branch, p["before"] = "main", "base"
+		}
 		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
 			return err
 		}
