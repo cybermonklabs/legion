@@ -97,6 +97,22 @@ func (cf *cgroupFile) resources() cgroupResources {
 	if d := cores("dispatch", 2); d != "-" {
 		c.dispatch = d + " / " + numPtr(cf.Roles["dispatch"].CoresPeak5s, 2)
 	}
+	if pods := cf.podRoleNames("dispatch"); len(pods) > 0 {
+		total, cpuS, all := 0.0, 0.0, true
+		for _, name := range pods {
+			r := cf.Roles[name]
+			if r.CoresMean == nil {
+				c.unmeasured = append(c.unmeasured, name)
+				all = false
+				continue
+			}
+			total += *r.CoresMean
+			cpuS += *r.CPUS
+		}
+		if all {
+			c.dispatch, c.dispatchCPUS = num(total, 2)+" / -", &cpuS
+		}
+	}
 	c.postgres, c.listener, c.loadgen = cores("postgres", 2), cores("listener", 3), cores("runner", 2)
 	natsRoles := cf.natsRoleNames()
 	sum, measured := 0.0, len(natsRoles) > 0
@@ -118,6 +134,14 @@ func (cf *cgroupFile) resources() cgroupResources {
 		c.dispatchCPUS = d.CPUS
 	}
 	return c
+}
+
+func (cf *cgroupFile) rolesNamed(names []string) []cgroupRole {
+	out := make([]cgroupRole, len(names))
+	for i, name := range names {
+		out[i] = cf.Roles[name]
+	}
+	return out
 }
 
 func (cf *cgroupFile) natsRoleNames() []string {
@@ -144,7 +168,7 @@ func (c cgroupResources) mark() string {
 
 func cgroupNotes(md *markdown, present, failed, unmeasured bool) {
 	if present {
-		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch, Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
+		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch (the sum of its pods, with no peak and no working set, where several ran at once), Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
 	}
 	if failed {
 		md.line("\n%s: cgroup.json marks the step failed (`failed`, `failures`: a role went over %s without a good sample in the window, or had none), so every cell taken from cgroup.json shows `-`, not a measured number.", cgroupFailedMark, seconds(cgroupMaxGap))

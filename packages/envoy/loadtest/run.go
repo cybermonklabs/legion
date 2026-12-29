@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
@@ -235,6 +237,10 @@ Files under -out:
   Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
   also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
   sampling during the window is off unless -heap-samples is set.
+  When -dispatch-pods names several pods, each of these has a file of its own,
+  as in cpu-<pod>.pprof and heap-<pod>.txt. A .pprof file without a pod's name
+  is then the merge of every pod's, left out when it would lack one, and no
+  .txt file is without a pod's name.
   In the step directory, run this to see bytes allocated by function during
   the replay window. Check the binary's SHA-256 in meta.json's dispatch_build.
   Save the binary before the next stack.sh setup rebuilds it.
@@ -1020,6 +1026,13 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
+	st.pods = newDispatchPods(cfg.ep)
+	if st.podsAtStart, err = st.pods.find(ctx); err != nil {
+		return err
+	}
+	for _, p := range st.podsAtStart {
+		lg.Printf("Dispatch pod %s: profiles from %s", p.name, redactURL(p.pprof))
+	}
 	for _, p := range st.pops {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
@@ -1236,6 +1249,8 @@ type step struct {
 	restart                 *restarter
 	replay                  *replayRun
 	mix                     *mixRun
+	pods                    *dispatchPods
+	podsAtStart             []dispatchPod
 }
 
 const (
@@ -1704,6 +1719,7 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
+	p.smp.pods = st.pods
 	p.wg.Go(func() { p.acc.loop(ctx, st.start, st.winStart, st.winEnd, st.lg) })
 	go func() {
 		defer close(p.smpDone)
@@ -1726,12 +1742,12 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 			return
 		}
 		p.throttleStart = readCPUThrottle(cgroupCPURoot)
-		p.roomsStart = readWindow(ctx, st.cfg.ep)
+		p.roomsStart = readWindow(ctx, st.cfg.ep, st.podsNow(ctx))
 		if !sleepUntil(ctx, st.winEnd) {
 			return
 		}
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
-		p.roomsEnd = readWindow(ctx, st.cfg.ep)
+		p.roomsEnd = readWindow(ctx, st.cfg.ep, st.podsNow(ctx))
 	})
 	if st.cfg.editors.editors > 0 {
 		p.rs = &roomSampler{}
@@ -1760,9 +1776,11 @@ func (st *step) profile(ctx context.Context) {
 		}
 		from = time.Now()
 	}
-	pprof, out := st.cfg.ep.pprof, st.cfg.out
+	fetch := func(pods []dispatchPod, query, name string, timeout time.Duration) {
+		fetchProfiles(pods, st.cfg.ep.pprof, "/debug/pprof/"+query, filepath.Join(st.cfg.out, name), timeout, st.lg)
+	}
 	if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
-		fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
+		fetch(st.podsNow(ctx), "profile?seconds="+strconv.Itoa(secs), "cpu.pprof", st.winEnd.Sub(from)+60*time.Second)
 	} else {
 		st.lg.Printf("cpu profile: none, the restart ended after the window")
 	}
@@ -1773,9 +1791,68 @@ func (st *step) profile(ctx context.Context) {
 			return
 		}
 	}
-	fetchTo(pprof+"/debug/pprof/goroutine?debug=2", filepath.Join(out, "goroutines.txt"), 120*time.Second, st.lg)
-	fetchTo(pprof+"/debug/pprof/heap", filepath.Join(out, "heap.pprof"), 60*time.Second, st.lg)
-	fetchTo(pprof+"/debug/pprof/heap?debug=1", filepath.Join(out, "heap.txt"), 10*time.Minute, st.lg)
+	pods := st.podsNow(ctx)
+	fetch(pods, "goroutine?debug=2", "goroutines.txt", 120*time.Second)
+	fetch(pods, "heap", "heap.pprof", 60*time.Second)
+	fetch(pods, "heap?debug=1", "heap.txt", 10*time.Minute)
+}
+
+// podsNow keeps the pods found as the run began when a later read fails or finds fewer than two of
+// several, since the Service's one pod would then stand for all of them.
+func (st *step) podsNow(ctx context.Context) []dispatchPod {
+	pods, err := st.pods.find(ctx)
+	if err == nil && (len(pods) > 1 || len(st.podsAtStart) < 2) {
+		return pods
+	}
+	st.lg.Printf("found %d of the %d Dispatch pods the run began with, so those are read by name: %v", len(pods), len(st.podsAtStart), err)
+	return st.podsAtStart
+}
+
+func podFile(path, pod string) string {
+	ext := filepath.Ext(path)
+	return strings.TrimSuffix(path, ext) + "-" + pod + ext
+}
+
+func fetchProfiles(pods []dispatchPod, pprof, query, path string, timeout time.Duration, lg *log.Logger) {
+	if len(pods) < 2 {
+		fetchTo(pprof+query, path, timeout, lg)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, p := range pods {
+		wg.Go(func() { fetchTo(p.pprof+query, podFile(path, p.name), timeout, lg) })
+	}
+	wg.Wait()
+	if filepath.Ext(path) != ".pprof" {
+		return
+	}
+	if err := mergeProfiles(pods, path); err != nil {
+		lg.Printf("%s: not written, since it would lack a pod: %v", filepath.Base(path), err)
+	}
+}
+
+func mergeProfiles(pods []dispatchPod, path string) error {
+	var each []*profile.Profile
+	for _, pod := range pods {
+		b, err := os.ReadFile(podFile(path, pod.name))
+		if err != nil {
+			return err
+		}
+		p, err := profile.ParseData(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(podFile(path, pod.name)), err)
+		}
+		each = append(each, p)
+	}
+	merged, err := profile.Merge(each)
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	if err := merged.Write(&b); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b.Bytes(), 0o644)
 }
 
 func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes, liveSocketsOpen int64) summary {

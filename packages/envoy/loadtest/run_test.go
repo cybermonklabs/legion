@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -21,8 +24,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -695,5 +700,286 @@ func TestRequestPopulationSummariesUseTheirSettledSends(t *testing.T) {
 	}
 	if sum.Resources == nil || sum.Resources.DispatchCPUSPerOp == nil || *sum.Resources.DispatchCPUSPerOp != 1/float64(written) {
 		t.Errorf("resources %+v, want one Dispatch CPU-second divided by %d written requests, not all %d outcomes", sum.Resources, written, written+refused)
+	}
+}
+
+type fakeDispatchPod struct {
+	address, name  string
+	goroutines     int
+	heapBytes      int64
+	appendBatches  uint64
+	failHeap       bool
+	failGoroutines bool
+}
+
+func podProfile(t *testing.T, bytes int64) []byte {
+	t.Helper()
+	f := &profile.Function{ID: 1, Name: "work"}
+	loc := &profile.Location{ID: 1, Line: []profile.Line{{Function: f}}}
+	p := &profile.Profile{SampleType: []*profile.ValueType{{Type: "inuse_objects", Unit: "count"}, {Type: "inuse_space", Unit: "bytes"}},
+		PeriodType: &profile.ValueType{Type: "space", Unit: "bytes"}, Period: 1, Function: []*profile.Function{f}, Location: []*profile.Location{loc},
+		Sample: []*profile.Sample{{Location: []*profile.Location{loc}, Value: []int64{1, bytes}}}}
+	var b bytes.Buffer
+	if err := p.Write(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func serveDispatchPods(t *testing.T, pods []fakeDispatchPod) (*dispatchPods, endpoints) {
+	t.Helper()
+	servePort := func(port string, handler func(fakeDispatchPod) http.Handler) string {
+		for _, p := range pods {
+			ln, err := net.Listen("tcp", net.JoinHostPort(p.address, port))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, port, _ = net.SplitHostPort(ln.Addr().String())
+			srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler(p)}}
+			srv.Start()
+			t.Cleanup(srv.Close)
+		}
+		return port
+	}
+	api := servePort("0", func(p fakeDispatchPod) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Dispatch-Process", p.name)
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
+	pprof := servePort("0", func(p fakeDispatchPod) http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/debug/pprof/profile", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(podProfile(t, p.heapBytes)) })
+		mux.HandleFunc("/debug/pprof/heap", func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case p.failHeap:
+				http.Error(w, "heap refused", http.StatusInternalServerError)
+			case r.URL.Query().Get("debug") == "1":
+				_, _ = io.WriteString(w, "heap of "+p.name)
+			default:
+				_, _ = w.Write(podProfile(t, p.heapBytes))
+			}
+		})
+		mux.HandleFunc("/debug/pprof/goroutine", func(w http.ResponseWriter, r *http.Request) {
+			if p.failGoroutines {
+				http.Error(w, "goroutines refused", http.StatusInternalServerError)
+				return
+			}
+			if r.URL.Query().Get("debug") == "2" {
+				_, _ = io.WriteString(w, "goroutines of "+p.name)
+				return
+			}
+			_, _ = fmt.Fprintf(w, "goroutine profile: total %d\n%d @ 0x1\n#\tgithub.com/jackc/puddle/v2.(*Pool[...]).Acquire+0x1\n\n", p.goroutines, p.goroutines/10)
+		})
+		mux.HandleFunc("/debug/vars", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"dispatch_rooms":{"append_batches":%d,"batch_sizes":{"1":%d},"hold_ms":{"released":{"5":%d}}}}`, p.appendBatches, p.appendBatches, p.appendBatches)
+		})
+		return mux
+	})
+	var addresses []string
+	for _, p := range pods {
+		addresses = append(addresses, p.address)
+	}
+	ep := endpoints{pprof: "http://" + net.JoinHostPort(pods[0].address, pprof), dispatchPods: "http://dispatch-pods.test:" + api,
+		pg: "postgres://127.0.0.1:1/none?sslmode=disable&connect_timeout=1"}
+	found := newDispatchPods(ep)
+	found.lookup = func(_ context.Context, host string) ([]string, error) {
+		if host != "dispatch-pods.test" {
+			return nil, fmt.Errorf("looked up %q", host)
+		}
+		return addresses, nil
+	}
+	return found, ep
+}
+
+func fourDispatchPods() []fakeDispatchPod {
+	return []fakeDispatchPod{
+		{address: "127.0.0.2", name: "dispatch-a", goroutines: 100, heapBytes: 1 << 20, appendBatches: 5},
+		{address: "127.0.0.3", name: "dispatch-b", goroutines: 200, heapBytes: 2 << 20, appendBatches: 7},
+		{address: "127.0.0.4", name: "worker-a", goroutines: 4000, heapBytes: 40 << 20},
+		{address: "127.0.0.5", name: "worker-b", goroutines: 30, heapBytes: 3 << 20},
+	}
+}
+
+func inuseBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Error(err)
+		return 0
+	}
+	p, err := profile.ParseData(b)
+	if err != nil {
+		t.Errorf("%s: %v", path, err)
+		return 0
+	}
+	var total int64
+	for _, s := range p.Sample {
+		total += s.Value[1]
+	}
+	return total
+}
+
+// TestProfilesAreOfEachDispatchPodByName: two API pods and two workers each leave a CPU profile, a
+// heap and a goroutine dump under their own names. The unnamed .pprof files hold all four, and no
+// text file holds one pod's reading without its name.
+func TestProfilesAreOfEachDispatchPodByName(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	out := t.TempDir()
+	now := time.Now()
+	st := &step{cfg: runConfig{ep: ep, out: out}, lg: log.New(io.Discard, "", 0), pods: pods, winStart: now, winEnd: now.Add(time.Second)}
+	st.profile(t.Context())
+	for _, p := range fourDispatchPods() {
+		for _, kind := range []string{"cpu", "heap"} {
+			if got := inuseBytes(t, filepath.Join(out, kind+"-"+p.name+".pprof")); got != p.heapBytes {
+				t.Errorf("%s-%s.pprof holds %d, want %d", kind, p.name, got, p.heapBytes)
+			}
+		}
+		for file, want := range map[string]string{"goroutines-" + p.name + ".txt": "goroutines of " + p.name, "heap-" + p.name + ".txt": "heap of " + p.name} {
+			if b, err := os.ReadFile(filepath.Join(out, file)); err != nil || string(b) != want {
+				t.Errorf("%s holds %q (%v), want %q", file, b, err, want)
+			}
+		}
+	}
+	for _, file := range []string{"cpu.pprof", "heap.pprof"} {
+		if got := inuseBytes(t, filepath.Join(out, file)); got != 46<<20 {
+			t.Errorf("%s holds %d, want the four pods' %d", file, got, 46<<20)
+		}
+	}
+	for _, file := range []string{"goroutines.txt", "heap.txt"} {
+		if b, err := os.ReadFile(filepath.Join(out, file)); err == nil {
+			t.Errorf("%s says %q for four pods, with no pod's name", file, b)
+		}
+	}
+}
+
+// TestALookupThatFindsOnePodOfFourKeepsTheFour: a Service that names one ready pod, or none, as the
+// profiles are taken does not make that pod's files stand for the run's four.
+func TestALookupThatFindsOnePodOfFourKeepsTheFour(t *testing.T) {
+	pods, _ := serveDispatchPods(t, fourDispatchPods())
+	four, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	st := &step{lg: log.New(&lines, "", 0), pods: pods, podsAtStart: four}
+	for _, found := range []func(context.Context, string) ([]string, error){
+		func(context.Context, string) ([]string, error) { return []string{"127.0.0.2"}, nil },
+		func(context.Context, string) ([]string, error) { return nil, errors.New("no such host") },
+	} {
+		pods.lookup = found
+		if got := st.podsNow(t.Context()); !slices.Equal(got, four) {
+			t.Errorf("the run reads %+v, want the four pods it began with", got)
+		}
+	}
+	wantLines(t, lines.String(), "found 1 of the 4 Dispatch pods", "no such host")
+}
+
+// TestAMergedProfileIsNeverShortOfAPod: a worker that refuses its heap leaves no heap.pprof, and
+// run.log names it; the other pods' own files stay.
+func TestAMergedProfileIsNeverShortOfAPod(t *testing.T) {
+	four := fourDispatchPods()
+	four[2].failHeap = true
+	pods, ep := serveDispatchPods(t, four)
+	found, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	path := filepath.Join(t.TempDir(), "heap.pprof")
+	fetchProfiles(found, ep.pprof, "/debug/pprof/heap", path, time.Second, log.New(&lines, "", 0))
+	if _, err := os.Stat(path); err == nil {
+		t.Error("heap.pprof is written without worker-a's heap")
+	}
+	wantLines(t, lines.String(), "heap.pprof: not written, since it would lack a pod", "heap-worker-a.pprof")
+	if got := inuseBytes(t, podFile(path, "worker-b")); got != 3<<20 {
+		t.Errorf("worker-b's own heap holds %d, want %d", got, 3<<20)
+	}
+}
+
+// TestSamplesReadEachDispatchPodByName: a sample's goroutines and heap are the four pods' sum, with
+// each pod's own beside it, and the busy worker is the one named.
+func TestSamplesReadEachDispatchPodByName(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	s := newSampler(ep)
+	s.pods = pods
+	var ss []sample
+	for i := range 2 {
+		sm := sample{At: winStart.Add(time.Duration(i) * sampleInterval), InWindow: true, HeapInWindow: true}
+		if err := s.readGoroutines(t.Context(), &sm); err != nil {
+			t.Fatal(err)
+		}
+		h := s.readHeap(t.Context())
+		if h.err != nil {
+			t.Fatal(h.err)
+		}
+		sm.HeapLiveBytes, sm.HeapPods = h.LiveBytes, h.pods
+		ss = append(ss, sm)
+	}
+	res := summarizeResources(ss, 1, 5)
+	if res.Goroutines.Max != 4330 || res.PoolAcquireGoroutines.Max != 433 || res.HeapLiveMiB.Max != 46 {
+		t.Errorf("goroutines %v, waiting for a connection %v, heap %v MiB; want the four pods' 4330, 433 and 46",
+			res.Goroutines.Max, res.PoolAcquireGoroutines.Max, res.HeapLiveMiB.Max)
+	}
+	if w := res.Pods["worker-a"]; len(res.Pods) != 4 || w.Goroutines.Max != 4000 || w.HeapLiveMiB.Max != 40 {
+		t.Errorf("pods %+v; want four, worker-a with 4000 goroutines and 40 MiB", res.Pods)
+	}
+
+	refused := fourDispatchPods()
+	refused[2].failGoroutines = true
+	s.pods, ep = serveDispatchPods(t, refused)
+	s.pprof = ep.pprof
+	partial := sample{}
+	if err := s.readGoroutines(t.Context(), &partial); err == nil || !strings.Contains(err.Error(), "worker-a") || partial.Goroutines != 0 || partial.Pods != nil {
+		t.Errorf("a sample worker-a refused holds %d goroutines of %d pods (%v); want none and its name", partial.Goroutines, len(partial.Pods), err)
+	}
+
+	short := ss[1]
+	short.Pods = map[string]podSample{"dispatch-a": {Goroutines: 100}}
+	short.Goroutines = 100
+	if res := summarizeResources([]sample{ss[0], short, ss[1]}, 1, 5); res.Goroutines.N != 2 || res.PprofReadErrors != 1 {
+		t.Errorf("a sample of one pod of four entered the sum: %d samples, %d read errors; want 2 and 1", res.Goroutines.N, res.PprofReadErrors)
+	}
+}
+
+// TestRoomCountsAreOfEveryDispatchPod: the rooms' counters are the pods' sum, and a pod that was
+// replaced in the window leaves them unread, since the new one counts from 0.
+func TestRoomCountsAreOfEveryDispatchPod(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	found, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := windowReading{}, readWindow(t.Context(), ep, found)
+	if end.rooms == nil || end.rooms.AppendBatches != 12 || end.rooms.BatchSizes["1"] != 12 || end.rooms.HoldMs["released"]["5"] != 12 {
+		t.Fatalf("rooms %+v (%s), want the four pods' 12 append batches", end.rooms, end.roomsErr)
+	}
+	start.rooms, start.roomPods = &docs.RoomFigures{AppendBatches: 2}, end.roomPods
+	if got := summarizeRooms(start, end, nil, 0); got.Batches == nil || got.Batches.AppendBatches != 10 {
+		t.Errorf("batches %+v (%s), want 10", got.Batches, got.BatchesNote)
+	}
+	start.roomPods = []string{"dispatch-a", "dispatch-old", "worker-a", "worker-b"}
+	if got := summarizeRooms(start, end, nil, 0); got.Batches != nil || !strings.Contains(got.BatchesNote, "dispatch-old") {
+		t.Errorf("batches %+v (%q) across a replaced pod, want none and its name", got.Batches, got.BatchesNote)
+	}
+}
+
+// TestOneDispatchPodKeepsItsFiles: a run whose Service names one pod writes the files it always did.
+func TestOneDispatchPodKeepsItsFiles(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods()[:1])
+	out := t.TempDir()
+	now := time.Now()
+	st := &step{cfg: runConfig{ep: ep, out: out}, lg: log.New(io.Discard, "", 0), pods: pods, winStart: now, winEnd: now.Add(time.Second)}
+	st.profile(t.Context())
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"cpu.pprof", "goroutines.txt", "heap.pprof", "heap.txt"}; !slices.Equal(names, want) {
+		t.Errorf("files %q, want %q", names, want)
 	}
 }

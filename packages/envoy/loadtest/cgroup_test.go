@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -493,4 +494,54 @@ func deref(p *float64) float64 {
 		return math.NaN()
 	}
 	return *p
+}
+
+// TestCgroupMergeComparesEachPodWithItsOwnLimit: two API pods of 16 cores and two workers of 9,
+// sampled at once, keep a figure each. The hot worker's 8.7 cores stand beside its own 9, no pod
+// counts the change of pod between two samples as a restart, and no figure stands for all four.
+func TestCgroupMergeComparesEachPodWithItsOwnLimit(t *testing.T) {
+	var lines []string
+	for _, p := range []struct {
+		deployment, pod, cpuMax string
+		cores                   float64
+	}{
+		{"dispatch", "dispatch-a", "1600000 100000", 1}, {"dispatch", "dispatch-b", "1600000 100000", 2},
+		{"dispatch-worker", "worker-a", "900000 100000", 8.7}, {"dispatch-worker", "worker-b", "900000 100000", 0.1},
+	} {
+		s := defaultSeries("dispatch", p.cores)
+		s.pod, s.cpuMax = p.pod, p.cpuMax
+		for _, line := range s.lines(nil, nil) {
+			lines = append(lines, strings.Replace(line, `"role":`, `"deployment":"`+p.deployment+`","role":`, 1))
+		}
+	}
+	alone := defaultSeries("dispatch", 2)
+	gone := defaultSeries("dispatch", 7)
+	gone.pod, gone.to = "worker-old", curveCGStart.Add(-30*time.Second)
+	before := gone.lines(nil, nil)
+	for i, line := range before {
+		before[i] = strings.Replace(line, `"role":`, `"deployment":"dispatch-worker","role":`, 1)
+	}
+	if one, _ := mergeLines(t, append(before, alone.lines(nil, nil)...)); !cgNearPtr(one.Roles["dispatch"].CoresMean, 2) {
+		t.Errorf("one pod in the window beside one gone before it: roles %v, want one dispatch of 2 cores", slices.Sorted(maps.Keys(one.Roles)))
+	}
+
+	cf, _ := mergeLines(t, lines)
+	for name, want := range map[string]struct{ cores, limit float64 }{
+		"dispatch/dispatch/dispatch-a": {1, 16}, "dispatch/dispatch/dispatch-b": {2, 16},
+		"dispatch/dispatch-worker/worker-a": {8.7, 9}, "dispatch/dispatch-worker/worker-b": {0.1, 9},
+	} {
+		r, ok := cf.Roles[name]
+		if !ok || r.CoresMean == nil || math.Abs(*r.CoresMean-want.cores) > 1e-6 || !cgNearPtr(r.LimitCores, want.limit) || r.Restarts != 0 {
+			t.Errorf("%s: present %t, cores_mean %v, limit %v, restarts %d; want %v of %v and 0", name, ok, deref(r.CoresMean), deref(r.LimitCores), r.Restarts, want.cores, want.limit)
+		}
+	}
+	if r, ok := cf.Roles["dispatch"]; ok {
+		t.Errorf("one dispatch figure stands for four pods: cores_mean %v, limit %v, restarts %d", deref(r.CoresMean), deref(r.LimitCores), r.Restarts)
+	}
+	if got := cf.resources(); got.dispatch != "11.80 / -" || got.workingSet != "-" || cf.Failed {
+		t.Errorf("Dispatch's cell %q, working set %q, failed %v; want the pods' sum, 11.80, with no peak and no working set", got.dispatch, got.workingSet, cf.Failed)
+	}
+	if _, why := dispatchRole(&cf); !strings.Contains(why, "4 Dispatch pods") || !strings.Contains(why, "dispatch-worker/worker-a") {
+		t.Errorf("codepaths' reason %q does not name the four pods", why)
+	}
 }

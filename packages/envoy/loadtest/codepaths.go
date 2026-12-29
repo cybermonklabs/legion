@@ -373,6 +373,9 @@ func dispatchRole(cf *cgroupFile) (cgroupRole, string) {
 		return cgroupRole{}, "no cgroup.json (loadgen cgroup-merge)"
 	}
 	r, ok := cf.Roles["dispatch"]
+	if pods := cf.podRoleNames("dispatch"); len(pods) > 0 {
+		return r, fmt.Sprintf("cgroup.json holds %d Dispatch pods that ran at once (%s), each with its own figures and none for all", len(pods), strings.Join(pods, ", "))
+	}
 	if !ok {
 		return r, "cgroup.json has no dispatch role"
 	}

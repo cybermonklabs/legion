@@ -729,6 +729,7 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_pprof//profile",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
