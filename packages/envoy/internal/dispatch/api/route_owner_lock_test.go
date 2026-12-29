@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,10 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type routeOwnerLockCase struct {
@@ -685,6 +689,47 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 	message := decodeBody[model.Message](t, response)
 	if settled := settledMessageDelivery(t, database, message.ID, 1); settled.State != "sent" {
 		t.Fatalf("the message's attempt = %#v, want it settled sent once the owner lock was given back", settled)
+	}
+}
+
+func TestADeliverySettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleSendRig(t)
+			awaitNoSettlementOwed(t, rig.database)
+			post := rig.seed(t, kind)
+			rig.reads.set(holds("holder-session", "steer"))
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: "stored-first"})
+			intent := intentOfPost(t, rig.database, post.ID)
+			published, unsubscribe := rig.server.deps.Events.Subscribe()
+			defer unsubscribe()
+			storetest.RequireWaitWithoutConnection(t, rig.database, store.IssueOwner(rig.issue), "the settle of a send that was answered", func(ctx context.Context) error {
+				outcome, err := rig.server.relayIntent(poolguard.WithTransactionTracking(ctx), intent, nil, model.Fence{})
+				if err == nil && (!outcome.Settled || outcome.State != model.IntentSent) {
+					err = fmt.Errorf("the relay answered %+v, want the intent settled sent", outcome)
+				}
+				return err
+			})
+			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.envelope != "stored-first" {
+				t.Errorf("the attempt is %+v, want it sent as stored-first", got)
+			}
+			if settled := intentOfPost(t, rig.database, post.ID); settled.State != model.IntentSent {
+				t.Errorf("the intent is %s, want %s", settled.State, model.IntentSent)
+			}
+			if sends := len(rig.sender.requests()); sends != 1 {
+				t.Errorf("the relay made %d sends, want 1", sends)
+			}
+			var receipts int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
+				rig.issue, kind+".delivery").Scan(&receipts); err != nil || receipts != 1 {
+				t.Errorf("the attempt has %d receipts (%v), want 1", receipts, err)
+			}
+			if sent := len(published); sent != 1 {
+				t.Errorf("the broker's subscriber holds %d events, want the receipt alone", sent)
+			}
+		})
 	}
 }
 
