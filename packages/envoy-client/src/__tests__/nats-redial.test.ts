@@ -40,7 +40,9 @@ function handled(draw: () => number) {
   let session = "ses_a";
   let presented = true;
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  let listDiffers: string | undefined;
   const credential: RedialCredential = {
+    listDiffers: () => listDiffers,
     needsReconnect: () => !presented,
     tokenGeneration: () => generation,
     tokenSession: () => session,
@@ -60,6 +62,9 @@ function handled(draw: () => number) {
       generation = next;
       session = forSession;
       presented = false;
+    },
+    anotherList(differs: string | undefined) {
+      listDiffers = differs;
     },
     admit(dialedMs?: number) {
       admissions = {
@@ -121,6 +126,19 @@ describe("brokerRedialDelays", () => {
 
   test("and its highest at the highest draw", () => {
     expect(gaps(plannedDials(() => 1 - 1e-12, 6))).toEqual([4_000, 8_000, 16_000, 20_000, 20_000]);
+  });
+
+  test("while the token is of another list each wait is 4 s at most, and the next refusal for another cause waits longer again", () => {
+    const highest = () => 1 - 1e-12;
+    const clock = handled(highest);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.anotherList("");
+    expect(clock.ask(28_000)).toBe(0);
+    for (let at = 32_000; at < 72_000; at += 4_000) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(72_000)).toBe(0);
+    expect(clock.ask(76_000)).toBeGreaterThan(0);
+    expect(clock.ask(80_000)).toBe(0);
   });
 
   test("each wait reads a draw of its own, placed across its own range", () => {
@@ -246,6 +264,7 @@ const untraded = {
     tokenGeneration: () => 0,
     tokenSession: () => "ses_a",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   } as unknown as BrokerNatsCredential,
 } as const;
 
@@ -525,6 +544,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     tokenGeneration: () => 0,
     tokenSession: () => "",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   };
   const switchingBlind = await dial("redial-switch-blind", (options) => ({
     ...options,
@@ -554,6 +574,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
         tokenGeneration: () => credential.tokenGeneration(),
         tokenSession: () => "",
         admissions: () => ({ count: 0, dialedAt: undefined }),
+        listDiffers: () => credential.listDiffers(),
       },
       highest,
       clock
@@ -830,8 +851,13 @@ describe("a broker-token session's first dials refused by its hub", () => {
     });
   }
 
-  async function roundsRefused(servers: readonly string[], rounds: number) {
+  async function roundsRefused(
+    servers: readonly string[],
+    rounds: number,
+    told: { pathProblem?: string; listDiffers?: string } = {}
+  ) {
     const broker = stubBroker(600);
+    Object.assign(broker.state, told);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
     await credential.ready();
     const presenting = { kind: "broker", broker: credential } as const;
@@ -878,6 +904,20 @@ describe("a broker-token session's first dials refused by its hub", () => {
       expect(run.dropped).toEqual([
         [2, expect.objectContaining({ message: "Authorization Violation" })],
       ]);
+    } finally {
+      hub.stop();
+    }
+  });
+
+  test("wait as after the first one each time, while the token is of another list", async () => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused([hub.url], 5, {
+        pathProblem: "another_list",
+        listDiffers: "projects",
+      });
+      expect(run.waits).toEqual([2_000, 2_000, 2_000, 2_000]);
     } finally {
       hub.stop();
     }
