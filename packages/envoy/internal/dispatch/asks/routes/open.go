@@ -100,6 +100,8 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
 		return refused(err)
 	}
+	offered, endOffer := h.Kit.Offer(r, ask.Question)
+	defer endOffer()
 	ask.Multiple = input.Multiple != nil && *input.Multiple
 	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
 		return refused(err)
@@ -125,8 +127,9 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
+	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
-	return opened, h.Kit.Offer(r, opened.Ask), true
+	return opened, offered(opened.Ask, committed), true
 }
 
 func linedOptions(options []model.AskOption) []model.AskOption {

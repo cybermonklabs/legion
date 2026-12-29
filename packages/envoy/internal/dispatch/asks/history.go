@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func eventsSource(ctx context.Context) (from, filter string) {
@@ -100,7 +99,7 @@ func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, i
 	followers := queueEach(batch, "ask followers", followersOfEachStatement, ids, ScanFollower)
 	given := func() map[string][]model.AskAnswer { return nil }
 	if answers {
-		given = queueAnswers(ctx, batch, ids)
+		given = QueueAnswersUnchecked(ctx, batch, ids)
 	}
 	reaches := queueEach(batch, "ask reach", rows.ReachesUnchecked, ids, ScanReach)
 	return func() map[string]History {
@@ -116,19 +115,9 @@ func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, i
 	}
 }
 
-// AnswersUnchecked are the answers that each of the asks was ever given, the first one first.
-func AnswersUnchecked(ctx context.Context, q refs.BatchQueryer, ids []string) (map[string][]model.AskAnswer, error) {
-	batch := &pgx.Batch{}
-	given := queueAnswers(ctx, batch, ids)
-	if batch.Len() > 0 {
-		if err := q.SendBatch(ctx, batch).Close(); err != nil {
-			return nil, err
-		}
-	}
-	return given(), nil
-}
-
-func queueAnswers(ctx context.Context, b *pgx.Batch, ids []string) func() map[string][]model.AskAnswer {
+// QueueAnswersUnchecked queues the read of the answers that each of the asks was ever given, the first
+// one first. The function it returns gives them once the batch has run.
+func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func() map[string][]model.AskAnswer {
 	const columns = `e.payload->>'id', e.payload->'answer', e.id`
 	from, filter := eventsSource(ctx)
 	statement := rows.AnswerEvents(columns, from, filter)

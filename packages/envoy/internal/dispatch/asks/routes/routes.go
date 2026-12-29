@@ -5,6 +5,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -59,8 +60,10 @@ type Kit interface {
 	Wrote(ctx context.Context, askID string, texts []string, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
 	Trees(ctx context.Context, wanted bool) *texttrees.Reader
-	// Offer suggests what is related to an ask that the caller opened.
-	Offer(r *http.Request, ask asks.Ask) *displaymodel.Suggestions
+	// Offer starts the search for what is related to a question that the caller is about to ask. offered
+	// suggests it for the ask, which was stored at the time committed. end stops a search that nobody
+	// waits for.
+	Offer(r *http.Request, question string) (offered func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions, end func())
 
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.

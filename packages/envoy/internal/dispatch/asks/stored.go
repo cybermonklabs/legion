@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,31 +103,35 @@ type Ended struct {
 	Scope model.TextScope
 }
 
-// EndingsUnchecked reads the asks with the ids, each with its state and answer as the graph holds them,
-// for a reader who found them.
-func EndingsUnchecked(ctx context.Context, q store.Queryer, who model.Actor, ids []string) ([]Ended, error) {
-	found, err := q.Query(ctx, `
-		select `+Columns+`, `+rows.NodeAnswerColumn(`a`)+`, `+readerScope(`$2`)+`
-		from asks a where a.id = any($1::uuid[])`, ids, refs.VisibilityArg(who))
-	if err != nil {
-		return nil, fmt.Errorf("read how asks ended: %w", err)
-	}
-	ended, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (Ended, error) {
+// QueueEndings queues the read of the asks with the ids that viewer may read, each with its state and
+// answer as the graph holds them, and hands each to take. who is the reader whose view the scope
+// follows. An ask that viewer may not read is not handed on.
+func QueueEndings(b *pgx.Batch, ids []string, who model.Actor, viewer model.Viewer, take func(Ended)) {
+	b.Queue(endingsStatement(), ids, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).Query(func(found pgx.Rows) error {
 		var held []byte
 		var scope *string
-		ask, err := Scan(row, &held, &scope)
-		if err != nil {
-			return Ended{}, err
+		for found.Next() {
+			ask, err := Scan(found, &held, &scope)
+			if err != nil {
+				return fmt.Errorf("read how asks ended: %w", err)
+			}
+			node, err := readNodeAnswer(held)
+			if err != nil {
+				return fmt.Errorf("read how ask %s ended: %w", ask.ID, err)
+			}
+			node.ApplyTo(&ask)
+			take(Ended{Ask: ask, Scope: model.ScopeNamed(scope)})
 		}
-		node, err := readNodeAnswer(held)
-		if err != nil {
-			return Ended{}, fmt.Errorf("ask %s: %w", ask.ID, err)
+		if err := found.Err(); err != nil {
+			return fmt.Errorf("read how asks ended: %w", err)
 		}
-		node.ApplyTo(&ask)
-		return Ended{Ask: ask, Scope: model.ScopeNamed(scope)}, nil
+		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("read how asks ended: %w", err)
-	}
-	return ended, nil
 }
+
+var endingsStatement = sync.OnceValue(func() string {
+	return `
+		select ` + Columns + `, ` + rows.NodeAnswerColumn(`a`) + `, ` + readerScope(`$2`) + `
+		from asks a where a.id = any($1::uuid[])
+		  and ` + access.ItemOwnerClause(`a.issue_key`, `coalesce(a.artifact_id, a.block_artifact_id)`, `$3`)
+})

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -162,9 +163,16 @@ func (k askKit) Trees(ctx context.Context, wanted bool) *texttrees.Reader {
 	return k.readDisplayTrees(ctx, wanted)
 }
 
-func (k askKit) Offer(r *http.Request, ask asks.Ask) *displaymodel.Suggestions {
-	source := suggestionSource{kind: "ask", askID: ask.ID, actor: ask.Author, issueKey: deref(ask.IssueKey), artifactID: deref(ask.ArtifactID)}
-	return k.relatedCheckOf(r, relatedInput{text: ask.Question, title: ask.Question, source: source, question: true, record: true})
+func (k askKit) Offer(r *http.Request, question string) (offered func(asks.Ask, time.Time) *displaymodel.Suggestions, end func()) {
+	embedding := k.startRelatedEmbedding(r.Context(), question)
+	return func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions {
+		source := suggestionSource{kind: "ask", askID: ask.ID, actor: ask.Author, issueKey: deref(ask.IssueKey), artifactID: deref(ask.ArtifactID)}
+		suggestions, _ := k.relatedCheckOf(r, relatedInput{
+			text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+			meaningBy: k.writeMeaningDeadline(committed, 0), embedding: embedding,
+		})
+		return suggestions
+	}, embedding.end
 }
 
 func (k askKit) RewriteModel(r *http.Request) (reviewer.Model, bool, error) {

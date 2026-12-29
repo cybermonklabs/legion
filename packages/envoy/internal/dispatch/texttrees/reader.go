@@ -100,6 +100,15 @@ type Reader struct {
 	at     map[Key]int
 	read   map[Key]json.RawMessage
 	primed bool
+	reads  store.Queryer
+}
+
+// ReadingOn makes r read the stored trees through q, such as a snapshot that a page reads in.
+func (r *Reader) ReadingOn(q store.Queryer) *Reader {
+	if r != nil {
+		r.reads = q
+	}
+	return r
 }
 
 func (r *Reader) Prime(stored map[Key]json.RawMessage) {
@@ -283,7 +292,13 @@ func (r *Reader) storedTrees(keys []Key) map[Key]json.RawMessage {
 	if r.later == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
-	stored, err := For(r.store).ReadKeys(r.ctx, keys)
+	read := For(r.store).ReadKeys
+	if r.reads != nil {
+		read = func(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
+			return ReadKeysOn(ctx, r.reads, keys)
+		}
+	}
+	stored, err := read(r.ctx, keys)
 	if err != nil {
 		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
 		return nil
