@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -129,6 +130,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
+		}
+		if b.landingAllowed(repo) {
+			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+				return false, err
+			}
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
@@ -627,6 +633,25 @@ func splitStaging(members []Member) [][]int {
 	}
 	return halves
 }
+
+func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) {
+	store, ok := b.Stagings.(LandStore)
+	if !ok {
+		return false, nil
+	}
+	merges, err := store.UnsettledMerges(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	held := heldInDoubt(merges, uuid.Nil)
+	if len(held) == 0 {
+		return false, nil
+	}
+	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
+		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
+	return true, nil
+}
+
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 	var pending error
 	if b.Teller != nil {

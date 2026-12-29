@@ -1,6 +1,6 @@
 -- A row of comments stores its project. The column has no default: an earlier build writes without it.
 set local lock_timeout = '3s';
-alter table "public"."comments" add column if not exists "project_key" text;
+alter table "public"."comments" add column "project_key" text;
 
 do $$
 begin

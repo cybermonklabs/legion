@@ -1,6 +1,6 @@
 -- A row of ask_block_texts stores its project. The column has no default: an earlier build writes without it.
 set local lock_timeout = '3s';
-alter table "public"."ask_block_texts" add column if not exists "project_key" text;
+alter table "public"."ask_block_texts" add column "project_key" text;
 
 do $$
 begin

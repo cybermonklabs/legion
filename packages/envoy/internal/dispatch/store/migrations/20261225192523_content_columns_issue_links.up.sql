@@ -1,7 +1,7 @@
 -- A row of issue_links stores its project and who may read the items that it names or whose words it copies. The
 -- columns have no default: an earlier build writes without them.
 set local lock_timeout = '3s';
-alter table "public"."issue_links" add column if not exists "project_key" text, add column if not exists "target_project_key" text, add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
+alter table "public"."issue_links" add column "project_key" text, add column "target_project_key" text, add column "target_owner_required" boolean, add column "target_parties" text[], add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 
 do $$
 begin

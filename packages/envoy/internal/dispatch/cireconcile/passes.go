@@ -41,7 +41,10 @@ const updatePass = `
 		rest_requests = $3,
 		records = $4,
 		heads = $5,
-		heads_known = $6
+		heads_known = $6,
+		owed_read_at = $7,
+		oldest_owed_event_at = $8,
+		owed_undated = $9
 	where id = $1`
 
 const prunePasses = `delete from ci_reconcile_passes where started_at < now() - make_interval(secs => $1)`
@@ -70,8 +73,13 @@ func (r *Reconciler) endPass(id int64, c *counts, at *stop, cancelled bool) {
 	}
 	ctx, done := duty.LeaseCall()
 	defer done()
+	var owedReadAt, oldestOwed *time.Time
+	var owedUndated *int
+	if c.owed != nil {
+		owedReadAt, oldestOwed, owedUndated = &c.owed.readAt, c.owed.oldest, &c.owed.undated
+	}
 	if _, err := r.Pool.Exec(ctx, updatePass, id, string(passOutcome(c, at, cancelled)),
-		c.restRequests, c.records, c.heads, c.unread); err != nil {
+		c.restRequests, c.records, c.heads, c.unread, owedReadAt, oldestOwed, owedUndated); err != nil {
 		r.Logger.Warn("ci reconcile pass recorded no end", "pass", id, "error", err)
 	}
 	if _, err := r.Pool.Exec(ctx, prunePasses, PassRetention.Seconds()); err != nil {
