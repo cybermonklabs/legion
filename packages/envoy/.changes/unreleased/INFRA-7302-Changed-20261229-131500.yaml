@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's shared-index keyword search over all five kinds now gathers candidates in one
+  score-ordered pass. Separate scan and take limits leave room for dead index entries.
+  Both follow the searched projects' estimated share of the table, with the scan clamped
+  at 67,000 rows. A kind that remains short after a full pass runs its filtered fallback
+  in the same statement. Search records mark that shared-index read as `wide-fallback` when
+  any fallback ran, including one that found no row; both `wide` and `wide-fallback` use the
+  shared index. Searches for fewer kinds keep their separate scans.
+time: 2026-12-29T13:15:00Z
+custom:
+  Issue: INFRA-7302
