@@ -50,6 +50,12 @@ function withUnknownPart(index: number): AgentStreamFrame {
   return { ...frame, message: { ...frame.message, parts } } as AgentStreamFrame;
 }
 
+function forked(index: number, id: string): AgentStreamFrame {
+  const frame = turn(index);
+  if (frame.kind !== "message") throw new Error("the turn is not a message");
+  return { ...frame, message: { ...frame.message, id } };
+}
+
 function page(frames: AgentStreamFrame[], earlier?: string): PageAnswer {
   return {
     frames,
@@ -148,12 +154,10 @@ test("a newest page that slides past the rows held keeps each of those rows once
   );
   expect(result.current.replaced).toBe(0);
   reads.forget();
-  Bun.gc(true);
-  const { promise: settled, resolve: settle } = Promise.withResolvers<void>();
-  setTimeout(settle, 20);
-  await settled;
-  Bun.gc(true);
-  expect(pages.filter((held) => held.deref() !== undefined).length).toBeLessThan(6);
+  await waitFor(() => {
+    Bun.gc(true);
+    expect(pages.filter((held) => held.deref() !== undefined).length).toBeLessThan(6);
+  });
 });
 
 test("a newest page that holds every row of the one before keeps the earlier turns loaded, and one with no row in common replaces all that was held", async () => {
@@ -191,4 +195,118 @@ test("a turn with one part this build cannot draw stays on an earlier page and o
   newest = page([turn(6), turn(7)], EARLIER);
   view.rerender({ entry: "1", front: true });
   await waitFor(() => expect(shown(view.result)).toEqual(["m3", "m4", "m5", "m6", "m7"]));
+});
+
+test("a newest page that the subagent wrote over drops the turns its record no longer holds", async () => {
+  let newest = page(turns(0, 3));
+  answer(() => newest);
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toEqual(["m0", "m1", "m2"]));
+
+  newest = page([turn(0), turn(1), forked(2, "fork3")]);
+  rerender({ entry: "1", front: true });
+  await waitFor(() => expect(shown(result)).toEqual(["m0", "m1", "fork3"]));
+  expect(result.current.replaced).toBe(0);
+
+  newest = page([turn(0), turn(1)]);
+  rerender({ entry: "2", front: true });
+  await waitFor(() => expect(shown(result)).toEqual(["m0", "m1"]));
+});
+
+test("an earlier page that a newest page replaced while it ran is refused and moves nothing", async () => {
+  const older = Promise.withResolvers<PageAnswer>();
+  const again = Promise.withResolvers<PageAnswer>();
+  let newest: PageAnswer | Promise<PageAnswer> = page(turns(10, 20), EARLIER);
+  answer((before) => (before === EARLIER ? older.promise : newest));
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(10));
+  const { earlierTurns } = result.current;
+  if (earlierTurns?.kind !== "page") throw new Error("no earlier page is offered");
+  let moved = 0;
+  act(() => {
+    void earlierTurns.load(() => {
+      moved += 1;
+    });
+  });
+
+  newest = again.promise;
+  rerender({ entry: "1", front: true });
+  await drain();
+  await act(async () => {
+    again.resolve(page(turns(100, 103)));
+    for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+    older.resolve(page(turns(0, 10)));
+  });
+  await drain();
+  expect(shown(result)).toEqual(["m100", "m101", "m102"]);
+  expect(moved).toBe(0);
+});
+
+test("a newest page with no turn in common follows its own earlier cursor back to the turns held and keeps them", async () => {
+  const LATER = `${CURSOR}.later`;
+  let newest = page(turns(10, 20), EARLIER);
+  answer((before) => {
+    if (before === EARLIER) return page(turns(0, 10));
+    if (before === LATER) return page(turns(18, 30), EARLIER);
+    return newest;
+  });
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(10));
+  const { earlierTurns } = result.current;
+  if (earlierTurns?.kind !== "page") throw new Error("no earlier page is offered");
+  await act(async () => earlierTurns.load(() => {}));
+  expect(shown(result)).toHaveLength(20);
+
+  newest = page(turns(30, 40), LATER);
+  rerender({ entry: "1", front: true });
+  await waitFor(() => expect(shown(result)).toHaveLength(40));
+  expect(shown(result).at(0)).toBe("m0");
+  expect(shown(result).at(-1)).toBe("m39");
+  expect(result.current.replaced).toBe(0);
+});
+
+test("a newest page that shares no turn with the five pages before it replaces what was held and reads no further", async () => {
+  let newest = page(turns(10, 20));
+  const reads = answer((before) => {
+    const back = /\.back(\d+)$/u.exec(before);
+    if (back === null) return newest;
+    const step = Number(back[1]);
+    return page(turns(200 + step * 3, 203 + step * 3), `${CURSOR}.back${step + 1}`);
+  });
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(10));
+
+  newest = page(turns(100, 103), `${CURSOR}.back0`);
+  rerender({ entry: "1", front: true });
+  await waitFor(() => expect(result.current.replaced).toBe(1));
+  expect(shown(result)).toEqual(["m100", "m101", "m102"]);
+  expect(reads().filter((before) => before.includes(".back"))).toHaveLength(5);
+});
+
+test("turns loaded in two presses keep their order, so a newest page that cuts the record drops only what follows it", async () => {
+  const FIRST = `${CURSOR}.older1`;
+  const SECOND = `${CURSOR}.older2`;
+  let newest = page(turns(20, 25), FIRST);
+  answer((before) => {
+    if (before === FIRST) return page(turns(10, 20), SECOND);
+    if (before === SECOND) return page(turns(0, 10));
+    return newest;
+  });
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(5));
+  for (const press of [1, 2]) {
+    const { earlierTurns } = result.current;
+    if (earlierTurns?.kind !== "page")
+      throw new Error(`no earlier page is offered for press ${press}`);
+    await act(async () => earlierTurns.load(() => {}));
+  }
+  expect(shown(result)).toHaveLength(25);
+
+  newest = page(turns(5, 8));
+  rerender({ entry: "1", front: true });
+  await waitFor(() => expect(shown(result)).toHaveLength(8));
+  expect(shown(result)).toEqual(
+    turns(0, 8).map((frame) => (frame.kind === "message" ? frame.message.id : ""))
+  );
+  expect(result.current.replaced).toBe(0);
 });
