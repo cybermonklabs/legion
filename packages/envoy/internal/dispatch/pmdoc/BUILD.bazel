@@ -3,6 +3,8 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags testhooks
+
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
@@ -166,6 +168,7 @@ go_test(
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
+        "block_ids_hooks_test.go",
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
@@ -183,17 +186,20 @@ go_test(
         "counted_verdict_test.go",
         "counted_work_test.go",
         "decision_card_test.go",
+        "decision_reading_hooks_test.go",
         "decision_reading_test.go",
         "differential_display_test.go",
         "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
         "directive_like_text_test.go",
+        "display_answer_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -223,6 +229,7 @@ go_test(
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "issue_attribute_hooks_test.go",
         "issue_attribute_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",
@@ -232,6 +239,7 @@ go_test(
         "lone_cr_compat_test.go",
         "lone_cr_test.go",
         "malformed_block_id_test.go",
+        "manifest_hooks_test.go",
         "manifest_test.go",
         "mark_identity_test.go",
         "mark_name_test.go",
@@ -239,6 +247,7 @@ go_test(
         "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+        "node_exchange_hooks_test.go",
         "node_exchange_line_endings_test.go",
         "node_exchange_test.go",
         "node_test.go",
@@ -253,12 +262,14 @@ go_test(
         "parse_test.go",
         "parts_headline_test.go",
         "plain_tree_test.go",
+        "pointers_hooks_test.go",
         "pointers_test.go",
         "position_test.go",
         "proof_writer_lists_test.go",
         "question_blocks_test.go",
         "quoted_blank_depth_test.go",
         "quoted_blank_tab_fill_test.go",
+        "read_hooks_test.go",
         "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",
@@ -288,6 +299,7 @@ go_test(
         "tasks_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
+        "typed_blocks_hooks_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -321,6 +333,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],

@@ -16,6 +16,7 @@ import type {
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamPart,
+  AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
@@ -50,6 +51,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { precedes } from "../../__tests__/document-order";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -103,6 +105,7 @@ import {
   AgentConversationPage,
   LEFT_LIST_TEXT,
   LEFT_LIST_WORDS,
+  LISTS_WAIT_MS,
   MISSED_HEARTBEATS_TEXT,
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
@@ -425,7 +428,9 @@ const NO_STOP_ANSWER = new ApiError(409, {
   error: "no answer from session",
 });
 
-function openStopView(options: Partial<Parameters<typeof renderLiveView>[0]> = {}): LiveView {
+function openStopView(
+  options: Partial<Parameters<typeof renderLiveView>[0]> = {}
+): QueryClient & LiveView {
   return renderLiveView({
     agentState: {},
     messages: [],
@@ -500,6 +505,159 @@ function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConv
     replies: [],
   };
 }
+
+describe("the activity pane", () => {
+  const PLAN = {
+    entries: [
+      { content: "Write the parser", status: "in_progress" },
+      { content: "Write the guide", status: "pending" },
+    ],
+    kind: "plan",
+    seq: 1,
+    v: 1,
+  } as const satisfies AgentStreamPlanFrame;
+
+  function setPageWidth(width: number): void {
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => width,
+    });
+    spies.push({
+      mockRestore: () => {
+        if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+        else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+      },
+    });
+  }
+
+  function toggle(): HTMLElement {
+    return screen.getByRole("button", { name: "Activity" });
+  }
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  test("a session that reported no work shows no pane and no pill, and keeps the toggle's room without showing it", async () => {
+    setPageWidth(1_000);
+    const view = openStopView({ replay: [taggedTurn("history", "Earlier conversation")] });
+    view.frame({ ...PLAN, entries: [] });
+    await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
+    expect(screen.getByTestId("agent-activity-toggle").parentElement).toHaveClass("invisible");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-activity-pills")).not.toBeInTheDocument();
+
+    view.frame({ ...PLAN, seq: 2 });
+    await screen.findByTestId("agent-activity-pane");
+    expect(toggle().parentElement).not.toHaveClass("invisible");
+  });
+
+  function wakeAtAPlace(): LiveView {
+    setPageWidth(1_000);
+    const view = openStopView();
+    cleanup();
+    const views = liveViewsOf(view);
+    views.show(SESSION);
+    views.setPlace(SESSION, { id: "stream-history", top: -40 });
+    renderPage(view, SESSION);
+    return view;
+  }
+
+  function orderDrawn(...selectors: readonly string[]): () => readonly string[] {
+    const drawn = new Set<string>();
+    const watcher = new MutationObserver((records) => {
+      for (const node of records.flatMap(({ addedNodes }) => [...addedNodes])) {
+        if (!(node instanceof Element)) continue;
+        for (const selector of selectors) {
+          if (node.matches(selector) || node.querySelector(selector) !== null) drawn.add(selector);
+        }
+      }
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    spies.push({ mockRestore: () => watcher.disconnect() });
+    return () => [...drawn];
+  }
+
+  test("a view that wakes at a stored place draws the turn there before its first lists", async () => {
+    const view = wakeAtAPlace();
+    const turn = '[data-message-id="stream-history"]';
+    const pane = '[data-testid="agent-activity-pane"]';
+    const drawn = orderDrawn(turn, pane);
+    act(() => {
+      answer(sockets.latest(), [taggedTurn("history", "Earlier conversation")]);
+      view.frame(PLAN);
+    });
+    await screen.findByTestId("agent-activity-pane");
+    expect(drawn()).toEqual([turn, pane]);
+  });
+
+  test("a view that wakes at a stored place whose replay does not come draws its first lists after a wait", async () => {
+    await onFakeClock(async () => {
+      const view = wakeAtAPlace();
+      answer(sockets.latest(), []);
+      view.frame(PLAN);
+      await tick(LISTS_WAIT_MS / 2);
+      expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+      await tick(LISTS_WAIT_MS / 2);
+      expect(screen.getByTestId("agent-activity-pane")).toBeInTheDocument();
+    });
+  });
+
+  test("a wide page shows the work beside the conversation, and keeps the pane once the work is cleared", async () => {
+    setPageWidth(768);
+    const view = openStopView();
+    view.frame(PLAN);
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(within(pane).getAllByTestId("agent-todo")).toHaveLength(2);
+    expect(screen.queryByTestId("agent-activity-pills")).not.toBeInTheDocument();
+    view.frame({ ...PLAN, entries: [], seq: 2 });
+    expect(pane).toHaveTextContent("No to-do list and no subagents.");
+  });
+
+  test("closing the pane leaves the pills above the message box, and the next view opens as the reader left it", async () => {
+    setPageWidth(1_000);
+    openStopView().frame(PLAN);
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(toggle()).toHaveAttribute("aria-controls", pane.id);
+    await userEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(toggle()).not.toHaveAttribute("aria-controls");
+    expect(toggle()).toHaveFocus();
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    const pills = screen.getByTestId("agent-activity-pills");
+    expect(pills).toHaveTextContent("0/2 done · Write the parser");
+    expect(precedes(pills, screen.getByTestId("agent-composer"))).toBe(true);
+
+    cleanup();
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pills");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    await userEvent.click(toggle());
+    expect(screen.getByTestId("agent-activity-pane")).toBeInTheDocument();
+  });
+
+  test("a view that comes back draws its pane before the session reports again", async () => {
+    setPageWidth(1_000);
+    const view = openStopView();
+    view.frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    cleanup();
+    renderPage(view, SESSION);
+    expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
+      "Nothing to show until the session reports its work."
+    );
+  });
+
+  test("a narrow page shows the pills and offers no pane it has no room for", async () => {
+    setPageWidth(767);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pills");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
+  });
+});
 
 describe("Stop", () => {
   test("1: a replay with no turn frame explains why there is no Stop", async () => {

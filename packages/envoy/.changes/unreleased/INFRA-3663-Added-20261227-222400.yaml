@@ -1,16 +1,22 @@
 kind: Added
 body: |-
   With `ENVOY_GITHUB_BODIES=on`, the webhook listener publishes each `pull_request`,
-  `pull_request_review` and `push` delivery once more, after its own envelopes, on its
-  repository's body subject `notifications.github.<owner>.<repo>.body`: the delivery's own
-  envelope (same `event_id`, `dedupe_key`, `payload` and `github_event`) with the same
+  `pull_request_review` and `push` delivery once more, last, after its own envelopes and its CI
+  copy records, on its repository's body subject `notifications.github.<owner>.<repo>.body` under
+  the repository's current name alone: the envelope the stream holds for the delivery (same
+  `event_id`, `trace_id`, `issued_at`, `dedupe_key`, `payload` and `github_event`, also when
+  GitHub sends the delivery again) with the same
   `github_body` projection, or the same `github_body_omitted` marker when the projection does not
   fit within the hub's max payload less 8 KiB, so no copy passes the hub's limit with its
-  headers; the listener then logs `github body copy omitted`. `body` is a kind a subscriber gets
-  only by naming it, as `readiness` is: no wildcard topic of a session or a Legion daemon takes
-  it, and Dispatch's intake filters leave it out. Dispatch's generation-two fallback, whose one
-  filter `notifications.github.>` it uses only while its NATS grant refuses its own filters, does
-  receive each copy and acknowledges it without reading it. It is the one copy of the whole
+  headers; the listener then logs `github body copy omitted`. A retry's copy that no longer fits
+  the hub is left out and the delivery still goes. `body` is a kind a subscriber gets
+  only by naming it in the kind position, as `readiness` is: the owner and repository may be
+  wildcards (`notifications.github.*.*.body`), but no topic with a wildcard in the kind position,
+  of a session, a task subagent or a Legion daemon, takes it. Dispatch's intake filters leave it
+  out; they name `stream.*.merge_conflict` and `readiness` of the named-only kinds. Dispatch's
+  generation-two fallback, whose one filter `notifications.github.>` it uses only while its NATS
+  grant refuses its own filters, does receive each copy and acknowledges it without decoding it.
+  The event store's typed GitHub table leaves the copy out and its raw table keeps it. It is the one copy of the whole
   projection that a reader of it, such as the event store's GitHub lane, can take, so a later
   release can keep the delivery's own envelopes to the fields Dispatch's merge window reads.
 time: 2026-12-27T22:24:00Z

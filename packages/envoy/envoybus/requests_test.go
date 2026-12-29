@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +67,16 @@ type rolesResult struct {
 func askRoles(ctx context.Context, roles *envoybus.RoleService, body string, results chan<- rolesResult) {
 	answer, err := roles.Request(ctx, []byte(body))
 	results <- rolesResult{body, answer, err}
+}
+
+type reachedContext struct {
+	context.Context
+	reached func()
+}
+
+func (c reachedContext) Done() <-chan struct{} {
+	c.reached()
+	return c.Context.Done()
 }
 
 func requireReplyState(t *testing.T, roles *envoybus.RoleService, want envoybus.ReplyState, when string) {
@@ -441,6 +452,63 @@ func TestARefusalOfTheRepliesBehindAnotherErrorIsStillNamed(t *testing.T) {
 	requireReplyState(t, roles, envoybus.RepliesRefused, "whose first refusal another error followed")
 }
 
+func TestARoleClientKnowsThatItsRepliesWereConfirmedOnce(t *testing.T) {
+	t.Parallel()
+	const refused = "-ERR 'Permissions Violation for Subscription to \"" + rolesReplyPrefix + ".probe\"'\r\n"
+	for _, row := range []struct {
+		name      string
+		confirmed bool
+	}{
+		{"refused from the first connection on", false},
+		{"confirmed, then refused on a new connection before anybody read the state", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refusing atomic.Bool
+			refusing.Store(!row.confirmed)
+			roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {
+				switch {
+				case len(seen.published) > 0:
+					refusing.Store(true)
+					return "", true
+				case seen.probes > 0 && refusing.Load():
+					return refused + "PONG\r\n", false
+				default:
+					return "PONG\r\n", false
+				}
+			}), "")
+			ctx := testwait.Context(t)
+			if row.confirmed {
+				_, err := roles.Request(ctx, []byte("on the confirmed connection"))
+				require.ErrorIs(t, err, envoybus.ErrLostWithConnection)
+			}
+			_, err := roles.Request(ctx, []byte("on the refused connection"))
+			require.ErrorIs(t, err, envoybus.ErrRefused)
+			require.Equal(t, row.confirmed, roles.WasConfirmed(), "whether the replies were confirmed at any time")
+			requireReplyState(t, roles, envoybus.RepliesRefused, "on the last connection")
+		})
+	}
+}
+
+func TestARoleClientTellsWhatItsConnectionTakesOnceItHasOne(t *testing.T) {
+	t.Parallel()
+	const takes = 512 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", takes), []string{"-js"}, true)
+	link := testnats.StartProxy(t, url)
+	link.Cut()
+	roles := connectRoles(t, link.URL(), "")
+	require.Zero(t, roles.MaxPayload(), "before the first connection")
+	link.Restore()
+	require.NoError(t, roles.AwaitReplies(testwait.Context(t)))
+	require.EqualValues(t, takes, roles.MaxPayload())
+	link.Cut()
+	bounded, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+	defer cancel()
+	_, err := roles.Request(bounded, []byte("cut"))
+	require.Error(t, err, "the control: the connection is lost")
+	require.EqualValues(t, takes, roles.MaxPayload(), "while the connection is lost")
+}
+
 func TestAServerOutOfSubscriptionsReadsAsRefusedReplies(t *testing.T) {
 	t.Parallel()
 	roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {
@@ -550,6 +618,45 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 	}
 }
 
+func TestARefusedSendRightIsNamedBesideADeadline(t *testing.T) {
+	t.Parallel()
+	const sends = 50
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{"example.unused"}},
+		Subscribe: testnats.GrantRules{Allow: []string{rolesReplyPrefix + ".>"}},
+	}})
+	roles := connectRoles(t, hub.URL(), seed)
+	ctx := testwait.Context(t)
+	require.NoError(t, roles.AwaitReplies(ctx))
+	requireReplyState(t, roles, envoybus.RepliesConfirmed, "without the right to send")
+
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	start, results := make(chan struct{}), make(chan rolesResult, sends)
+	for i := range sends {
+		go func() {
+			<-start
+			askRoles(bounded, roles, strconv.Itoa(i), results)
+		}()
+	}
+	close(start)
+	atDeadline := 0
+	for range sends {
+		err := testwait.Receive(t, "each send without the right to end", results).err
+		kind := envoybus.ErrRefused
+		if errors.Is(err, context.DeadlineExceeded) {
+			kind = context.DeadlineExceeded
+			atDeadline++
+		}
+		requireOnlyKind(t, err, kind, "a send without the right")
+		words, refused := envoybus.ServerRefusal(err)
+		require.True(t, refused, "the server's refusal is not in %v", err)
+		require.Equal(t, "nats: permissions violation: Permissions Violation for Publish to "+strconv.Quote(rolesSend), words)
+	}
+	require.NotZero(t, atDeadline, "no send was refused beside another, so none hid its refusal behind the deadline")
+}
+
 type natsPublish struct {
 	reply, sid, body string
 }
@@ -621,8 +728,15 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	require.ErrorIs(t, unconnected.AwaitReplies(ended), context.Canceled)
 
 	results, awaited := make(chan rolesResult, 2), make(chan error, 1)
-	go askRoles(ctx, unconnected, "unconnected", results)
-	go func() { awaited <- unconnected.AwaitReplies(ctx) }()
+	waiting := make(chan struct{}, 2)
+	reporting := func() context.Context {
+		return reachedContext{ctx, sync.OnceFunc(func() { waiting <- struct{}{} })}
+	}
+	go askRoles(reporting(), unconnected, "unconnected", results)
+	go func() { awaited <- unconnected.AwaitReplies(reporting()) }()
+	for range 2 {
+		testwait.Receive(t, "the request and the wait for the replies to wait for the first connection", waiting)
+	}
 	go askRoles(ctx, connected, "connected", results)
 	require.Equal(t, "connected", testwait.Receive(t, "the role service to hear the request on the connection", heard))
 	testwait.Returns(t, "the close of the connection to return", connected.Close)

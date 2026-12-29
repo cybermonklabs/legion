@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -213,40 +211,8 @@ func (s *clearingRecords) lastClear() (backendTransaction, bool) {
 	return s.clears[len(s.clears)-1], true
 }
 
-func boundTaskBranch(t *testing.T, r *outbox) string {
+func cancelBoundChildAt(t *testing.T, r *outbox) time.Time {
 	t.Helper()
-	var branch string
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, "LEGION-208")
-		if err != nil || issue == nil || issue.SlotBinding == nil {
-			return fmt.Errorf("read the bound issue LEGION-208: %+v, %v", issue, err)
-		}
-		bound := issue.SlotBinding.Task
-		stored, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || stored == nil {
-			return fmt.Errorf("read the plan of %s at generation %d: %v, %v", issue.Key, issue.Generation, stored, err)
-		}
-		for _, task := range stored.Tasks {
-			if task.Task == bound {
-				branch = task.Branch
-			}
-		}
-		if branch == "" || branch == "legion/LEGION-208" {
-			return fmt.Errorf("the bound task %s's recorded branch = %q, want its own branch", bound, branch)
-		}
-		if task, ok := stored.TaskOfBranch(*issue, "acme/widgets", branch); !ok || task != bound {
-			return fmt.Errorf("branch %s resolves to task %q (%t), want the bound task %s", branch, task, ok, bound)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return branch
-}
-
-func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
-	t.Helper()
-	branch := boundTaskBranch(t, r)
 	records := &clearingRecords{Store: r.records}
 	engine := workflow.New(records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
@@ -269,8 +235,10 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	}
 	applied := make(chan outcome, 1)
 	go func() {
-		result, err := intake.ApplyFact(context.Background(), r.pool, "github", "replacement-opened", intake.PullRequestOpened{
-			Repo: "acme/widgets", Number: 2, Branch: branch, Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
+		result, err := intake.ApplyFact(ctx, r.pool, "dispatch", "cancelled-close", intake.DispatchIssue{
+			Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
+			Title: "queued", Parent: "LEGION-207", Rank: "A", ResolvedRepo: "acme/widgets",
+			CancelledCloseSeq: 2, StatusChanged: true,
 		}, engine)
 		applied <- outcome{result, err}
 	}()
@@ -293,7 +261,7 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	if !waited || readErr != nil {
 		_ = holder.Rollback(context.Background())
 		got := <-applied
-		t.Fatalf("the pull request's opening did not wait behind the project barrier the test holds (read error: %v); it answered %+v, %v", readErr, got.result.Refusal, got.err)
+		t.Fatalf("the child's cancellation did not wait behind the project barrier the test holds (read error: %v); it answered %+v, %v", readErr, got.result.Refusal, got.err)
 	}
 	var released time.Time
 	if err := holder.QueryRow(ctx, `select clock_timestamp() from pg_sleep(1)`).Scan(&released); err != nil {
@@ -303,7 +271,7 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 		t.Fatal(err)
 	}
 	if got := <-applied; got.err != nil || got.result.Refusal != nil {
-		t.Fatalf("apply replacement-opened = %+v, %v; want it accepted", got.result.Refusal, got.err)
+		t.Fatalf("apply the child's cancellation = %+v, %v; want it accepted", got.result.Refusal, got.err)
 	}
 	cleared, ok := records.lastClear()
 	if !ok || !slices.ContainsFunc(waiters, func(waiter backendTransaction) bool {
@@ -312,8 +280,6 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 		t.Fatalf("the slot binding's clear ran in backend %d's transaction begun at %s (recorded %t); want one that waited behind the barrier: %+v",
 			cleared.pid, cleared.began, ok, waiters)
 	}
-	settleOwedPasses(t, r.pool, engine)
-	testrank.Drain(t, r.pool, engine)
 	return released
 }
 
@@ -330,18 +296,14 @@ func assertBindingState(t *testing.T, r *outbox, held bool) {
 	}
 }
 
-func mergingBoundStartFixture(t *testing.T) (*outbox, *time.Time, int64) {
+func cancellingChildGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
 	t.Helper()
-	r, now, id := boundStartGaugeFixture(t)
-	if _, err := r.pool.Exec(t.Context(), `update issues set phase = 'merging', repo = 'acme/widgets',
-		github_repo = 'acme/widgets', default_branch = 'main' where key = 'LEGION-208'`); err != nil {
-		t.Fatal(err)
-	}
+	r, now, id := reenteringChildGaugeFixture(t)
 	recordBoundStartTask(t, r)
 	return r, now, id
 }
 
-func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
+func TestCancellingAChildStartsItsUnmaskedRowsOverdueClock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -349,7 +311,7 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	}{{"healthy", false}, {"prior failure", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, now, id := mergingBoundStartFixture(t)
+			r, now, id := cancellingChildGaugeFixture(t)
 			assertBindingState(t, r, true)
 			var failure *time.Time
 			if tc.failed {
@@ -360,7 +322,7 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 				}
 			}
 			assertOutboxAge(t, r, 0)
-			assertUnmaskedStartAges(t, r, now, id, openReplacementPullAt(t, r), failure)
+			assertUnmaskedStartAges(t, r, now, id, cancelBoundChildAt(t, r), failure)
 		})
 	}
 }
@@ -541,12 +503,12 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 		name  string
 		clear func(*testing.T) (*outbox, *time.Time, int64, time.Time)
 	}{
-		{name: "the pull request opened", clear: func(t *testing.T) (*outbox, *time.Time, int64, time.Time) {
-			r, now, id := mergingBoundStartFixture(t)
+		{name: "the child was cancelled", clear: func(t *testing.T) (*outbox, *time.Time, int64, time.Time) {
+			r, now, id := cancellingChildGaugeFixture(t)
 			leaseFromBeforeTheGrantRecord(t, r, id, *now)
 			assertBindingState(t, r, true)
 			assertOutboxAge(t, r, 0)
-			return r, now, id, openReplacementPullAt(t, r)
+			return r, now, id, cancelBoundChildAt(t, r)
 		}},
 		{name: "the generation changed", clear: func(t *testing.T) (*outbox, *time.Time, int64, time.Time) {
 			r, now, id := reenteringChildGaugeFixture(t)

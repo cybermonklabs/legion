@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -112,24 +111,22 @@ func TestAWaitOrRoutineRefusalClearsTheFirstFailure(t *testing.T) {
 	}
 }
 
+// Since #13801 removed the GitHub rate-limit deferral, the outbox's test hold is the one path that
+// puts a row back without running it, so this test defers through it.
 func TestADeferredRowIsNotOverdueBeforeItsNewDueTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		failure string
-		limit   time.Duration
 	}{
-		{"with no failure", "", time.Hour},
-		{"after a failure", "seeded", time.Hour},
-		{"after a failed run, behind a rate limit past the overdue bound", "run", 45 * time.Minute},
+		{"with no failure", ""},
+		{"after a failure", "seeded"},
+		{"after a failed run", "run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, now, id := outboxGaugeFixture(t)
 			first := *now
-			if _, err := r.pool.Exec(t.Context(), `update outbox set kind = $2 where id = $1`, id, string(record.OutboxKindTaskAttestationRead)); err != nil {
-				t.Fatal(err)
-			}
 			var failing *time.Time
 			switch tc.failure {
 			case "seeded":
@@ -149,24 +146,24 @@ func TestADeferredRowIsNotOverdueBeforeItsNewDueTime(t *testing.T) {
 			if due.After(*now) {
 				*now = due
 			}
-			until := now.Add(tc.limit)
-			r.limits = map[githubrest.Budget]rateLimit{githubrest.BudgetCore: {row: id + 1, err: errors.New("API rate limit exceeded"), until: until}}
-			if err := r.runRow(t.Context(), record.OutboxRow{ID: id, Kind: record.OutboxKindTaskAttestationRead}); err != nil {
+			r.hold = func(record.OutboxRow) bool { return true }
+			if err := r.runRow(t.Context(), record.OutboxRow{ID: id, Kind: record.OutboxKindWaitDue}); err != nil {
 				t.Fatal(err)
 			}
+			r.hold = nil
 			var since, deferred *time.Time
-			var nextAt time.Time
+			var until time.Time
 			if err := r.pool.QueryRow(t.Context(), `select failing_since, deferred_until, next_at from outbox where id = $1`, id).
-				Scan(&since, &deferred, &nextAt); err != nil {
+				Scan(&since, &deferred, &until); err != nil {
 				t.Fatal(err)
 			}
-			if !nextAt.Equal(until) || deferred == nil || !deferred.Equal(until) {
-				t.Fatalf("the deferred row is due at %v and deferred until %v, want both %v, the end of the rate limit", nextAt, deferred, until)
+			if !until.After(*now) || deferred == nil || !deferred.Equal(until) {
+				t.Fatalf("the held row is due at %v and deferred until %v, want both one instant after %v, when the hold put it back", until, deferred, *now)
 			}
 			if (since == nil) != (failing == nil) || since != nil && !since.Equal(first) {
 				t.Fatalf("the deferral left failing_since = %v, want %v", since, failing)
 			}
-			for _, at := range []time.Time{now.Add(time.Minute), until.Add(-time.Second)} {
+			for _, at := range []time.Time{*now, until.Add(-time.Microsecond)} {
 				*now = at
 				assertOutboxAge(t, r, 0)
 			}

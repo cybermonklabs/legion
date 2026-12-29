@@ -53,7 +53,7 @@ func TestStartMeasuresGuardThroughJobEndedBeforeLogRead(t *testing.T) {
 	require.Equal(t, "180000000000", result.Reading.GuardLookbackNanos)
 	require.Len(t, result.Reading.Servers[0].Connections, 1)
 	w.req.DropKinds = []string{"session"}
-	reason := evaluate(*result.Reading, w.req.DropKinds, nil, fixtureRule())
+	reason := evaluate(*result.Reading, w.req.DropKinds, nil, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedRecent, reason.Code)
 }
