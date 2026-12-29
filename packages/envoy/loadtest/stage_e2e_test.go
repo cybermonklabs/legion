@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -55,6 +57,24 @@ func stageE2EHeads(t *testing.T) []githubfake.Head {
 	return heads
 }
 
+// No listener runs here to record the heads' checks, and Dispatch's own CI pass leaves a head to the
+// listener for ten minutes after its last event.
+func recordStageE2EChecks(t *testing.T, natsURL string, heads []githubfake.Head) {
+	t.Helper()
+	conn := bustest.Connect(t, natsURL)
+	t.Cleanup(conn.Close)
+	records := listenertest.OpenCIStore(t, conn)
+	for _, head := range heads {
+		owner, name, _ := strings.Cut(head.Repository, "/")
+		if err := records.Record(t.Context(), contracts.CIObservation{
+			Owner: owner, Repo: name, Number: strconv.Itoa(head.Number), SHA: head.SHA, AppID: contracts.GithubActionsAppID,
+			CheckName: contracts.CIJob, CheckRunID: uint64(head.Number), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatalf("record the checks of #%d: %v", head.Number, err)
+		}
+	}
+}
+
 func openedPullRequest(t *testing.T, head githubfake.Head) []contracts.Envelope {
 	t.Helper()
 	owner, name, _ := strings.Cut(head.Repository, "/")
@@ -62,7 +82,7 @@ func openedPullRequest(t *testing.T, head githubfake.Head) []contracts.Envelope 
 	raw, err := json.Marshal(map[string]any{
 		"action": "opened", "number": head.Number, "repository": repo,
 		"pull_request": map[string]any{
-			"number": head.Number, "state": "open", "title": fmt.Sprintf("Pull request %d", head.Number), "body": "", "updated_at": time.Now().UTC().Format(time.RFC3339),
+			"number": head.Number, "state": "open", "title": fmt.Sprintf("Pull request %d", head.Number), "body": "", "updated_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
 			"user": map[string]any{"login": mergesE2EAuthor},
 			"head": map[string]any{"sha": head.SHA, "ref": fmt.Sprintf("feature-%d", head.Number), "repo": repo},
 			"base": map[string]any{"ref": "main", "sha": strings.Repeat("0", 40), "repo": repo},
@@ -94,9 +114,11 @@ func openedPullRequest(t *testing.T, head githubfake.Head) []contracts.Envelope 
 func TestTheCopysMergeBotStagesAGroupToAVerdict(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	quiet := log.New(io.Discard, "", 0)
 	heads := stageE2EHeads(t)
+	recordStageE2EChecks(t, natsURL, heads)
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{mergesE2ERepo}, Heads: heads, Latency: githubfake.LatencyNone, StagingRunTime: stageE2ERunTime})
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +160,8 @@ func TestTheCopysMergeBotStagesAGroupToAVerdict(t *testing.T) {
 		"DISPATCH_MERGE_WINDOW_REPOS="+mergesE2ERepo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+worker.URL,
 		"DISPATCH_MERGE_BOT_MODES="+mergesE2ERepo+"=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES="+mergesE2ERepo+"=8",
 		"DISPATCH_BROKER_URL=https://"+brokerAddr, "DISPATCH_BROKER_PROXY_URL="+brokerProxy.URL, "DISPATCH_BROKER_CA_FILE="+filepath.Join(brokerDir, "cert.pem"),
-		"GCE_METADATA_HOST="+strings.TrimPrefix(metadata.URL, "http://"), "HTTPS_PROXY="+serveGoogleTunnel(t, &to), "SSL_CERT_DIR="+rootsDir,
-		"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_MERGE_BOT_FAST=1")
+		"GCE_METADATA_HOST="+strings.TrimPrefix(metadata.URL, "http://"), "HTTPS_PROXY="+serveGoogleTunnel(t, &to), "SSL_CERT_DIR="+rootsDir+":"+brokerDir,
+		"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_MERGE_BOT_FAST=1", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	testwait.Until(t, "Dispatch to be served each of the bot's profiles", func() ([]string, bool) {
 		out := process.Output.String()
 		unserved := slices.DeleteFunc(slices.Clone(brokertokens.Profiles), func(profile string) bool {
@@ -171,15 +193,18 @@ func TestTheCopysMergeBotStagesAGroupToAVerdict(t *testing.T) {
 	}
 
 	type staging struct {
-		sha, verdict string
-		members      int
-		took         time.Duration
+		sha, verdict, leftOut string
+		members               int
+		took                  time.Duration
 	}
 	ended := testwait.Until(t, "a staging of both pull requests to end", func() (staging, bool) {
 		var s staging
 		err := database.Pool.QueryRow(context.Background(), `select sha, verdict, jsonb_array_length(members), ended_at - started_at from merge_bot_stagings
 			where repo = $1 and ended_at is not null and jsonb_array_length(members) = $2 order by started_at limit 1`, mergesE2ERepo, stageE2EMembers).
 			Scan(&s.sha, &s.verdict, &s.members, &s.took)
+		if err != nil {
+			_ = database.Pool.QueryRow(context.Background(), `select left_out::text from merge_bot_groups where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, mergesE2ERepo).Scan(&s.leftOut)
+		}
 		return s, err == nil
 	})
 	if ended.verdict != "passed" || ended.took < stageE2ERunTime {
