@@ -36,7 +36,7 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 // carriedCalls is the watch of every call this pod carries, by the grants the calls depend on.
 // Each grant has one entry (grantWatch) while at least one open call depends on it: the first such
 // call makes the entry, later calls join it, and the last call's end takes it out, with its timer
-// and its gauge count. A call joins as serveBound hands it to the service and leaves as serveBound
+// and its gauge count. A call joins before serveBound reads any of its body and leaves as serveBound
 // returns (watchCarried).
 //
 // seq orders the joins and the reads: each join and each read's start takes the next number, so a
@@ -93,8 +93,11 @@ type grantWatch struct {
 
 // carriedCall is one call the proxy carries: what its check reads (info, chosen), what its line
 // names when the watch ends it (r, id, message), how it is ended (end), and the entries it is a
-// member of. presented is the entry of the grant its connection's password proves, and handled the
-// entry of the grant it is handled for, which is presented itself when that is the same grant.
+// member of. info and chosen are read and written under carriedCalls.mu, since the body of a
+// call can settle both after it has joined (settleCarried): the slot of a call whose body names
+// it is "" until then, and no reading ends the call for it. presented is the entry of the grant
+// its connection's password proves, and handled the entry of the grant it is handled for, which
+// is presented itself when that is the same grant.
 type carriedCall struct {
 	info        connInfo
 	chosen      pair
@@ -131,7 +134,7 @@ type grantReading struct {
 }
 
 // watchCarried holds one call the proxy carries to the grants it depends on, from now until the
-// call returns, and answers the function that lets it go, which serveBound defers. It is the whole
+// call returns, and answers its entry, which serveBound has leaveCarried let go. It is the whole
 // of what holds such a call to its grants once it has started: no request is read on it again,
 // and the idle limit bounds nothing on a call whose service keeps sending. presented is what the
 // call's own request read of its connection's grant, and info.grant the grant it is handled for,
@@ -142,7 +145,7 @@ type grantReading struct {
 // grant's entry, whose timer is armed one watch interval on. A call is checked at each read of an
 // entry it is a member of that began after it joined, so a call depending on two grants is
 // checked at the reads of both, each against the latest reading of the other.
-func (s *Server) watchCarried(presented requests.AirlockConnection, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) func() {
+func (s *Server) watchCarried(presented requests.AirlockConnection, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) *carriedCall {
 	call := &carriedCall{info: info, chosen: chosen, r: r, id: id, message: message, end: end}
 	now := s.clock.Now()
 	w := s.carried
@@ -158,7 +161,14 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	call.handled.carrying++
 	w.open++
 	w.settleLocked()
-	return func() { s.leaveCarried(call) }
+	return call
+}
+
+// settleCarried gives a call under the watch what serveBound now carries it for.
+func (s *Server) settleCarried(call *carriedCall, info connInfo, chosen pair) {
+	s.carried.mu.Lock()
+	defer s.carried.mu.Unlock()
+	call.info, call.chosen = info, chosen
 }
 
 // joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
@@ -329,6 +339,8 @@ func (s *Server) publishCarried(g *grantWatch, reading *grantReading) bool {
 	now := s.clock.Now()
 	type check struct {
 		call               *carriedCall
+		info               connInfo
+		chosen             pair
 		presented, handled *grantReading
 	}
 	w := s.carried
@@ -343,12 +355,12 @@ func (s *Server) publishCarried(g *grantWatch, reading *grantReading) bool {
 		if call.joined > reading.began || call.cut {
 			continue
 		}
-		checks = append(checks, check{call, call.presented.readingFor(call), call.handled.readingFor(call)})
+		checks = append(checks, check{call, call.info, call.chosen, call.presented.readingFor(call), call.handled.readingFor(call)})
 	}
 	w.mu.Unlock()
 
 	for _, c := range checks {
-		if why := s.carryRefusal(now, c.call.info, c.call.chosen, c.presented, c.handled); why != nil {
+		if why := s.carryRefusal(now, c.info, c.chosen, c.presented, c.handled); why != nil {
 			s.cutCarried(c.call, why)
 		}
 	}
@@ -394,12 +406,13 @@ func (s *Server) cutCarried(call *carriedCall, why *cutCall) {
 	w.mu.Lock()
 	ended := call.cut || call.left
 	call.cut = true
+	info, chosen := call.info, call.chosen
 	w.mu.Unlock()
 	if ended {
 		return
 	}
 	go func() {
-		s.log.Info(call.message, s.callFields(call.id, call.info.callFor(call.chosen), call.r, why.status, why.why)...)
+		s.log.Info(call.message, s.callFields(call.id, info.callFor(chosen), call.r, why.status, why.why)...)
 		call.end(why)
 	}()
 }

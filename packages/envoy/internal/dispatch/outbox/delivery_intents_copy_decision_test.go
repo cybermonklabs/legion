@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // An issue routed to a role no session holds keeps the route's copy of a new comment for that
@@ -162,7 +162,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roles.Resolution{State: roles.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf(role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}

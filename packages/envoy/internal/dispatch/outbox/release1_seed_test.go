@@ -10,11 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type laterDirectPost struct {
@@ -780,6 +783,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ($1, 'TT', 2, 'The carried post''s issue', '{"kind":"user","id":"alice"}', 'V')
 	`, laterOwnedIssue)
+	rig := &roleRig{client: client}
 	expiries := laterRoleExpiries{ends: map[string]keptDeliveryExpiryRow{}}
 	var behindCopies []bus.StoredMessage
 	for _, carried := range []struct {
@@ -797,7 +801,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		laterExec(t, db, "the carried role post's message", `
 			insert into messages (id, issue_key, author, body, target) select id, issue_key, author, body, $2 from comments where id = $1
 		`, post, "role:"+laterRole)
-		kept := keepDelivery(t, client, laterRole, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post})
+		kept := keepDelivery(t, rig, laterRole, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post})
 		envelope := envelopeOf(t, kept).EventID
 		for _, side := range keptDeliveryKinds {
 			seedRoleAttempts(t, db, listenerwire.DispatchPost{Kind: side.post, ID: post}, laterRole, roleAttempt{
@@ -809,7 +813,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 			envelope: envelope, role: laterRole, kind: listenerwire.DispatchPostComment, post: post, forward: carried.forward,
 		}
 		behind := laterRoleDelivery{post: seedRolePost(t, db, carried.behind.post, laterRole)}
-		behindCopy := keepDelivery(t, client, laterRole, behind.post)
+		behindCopy := keepDelivery(t, rig, laterRole, behind.post)
 		behind.queued = roleAttempt{
 			attempt: 1, delivery: "aside", session: carried.behind.unpinned, envelope: envelopeOf(t, behindCopy).EventID,
 			state: model.DeliveryStateQueued, failure: sqlNull,
@@ -830,8 +834,20 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	for _, behindCopy := range behindCopies {
 		expire(t, client, laterRole, behindCopy)
 	}
-	expiries.last = lastNotice(t, client, bus.KeptExpiredSubject(laterRole))
+	expiries.last = lastNotice(t, rig, bus.KeptExpiredSubject(laterRole))
 	return expiries
+}
+
+func streamClient(t *testing.T) (string, *bus.Client) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the outbox's client: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return url, client
 }
 
 func keptDeliveryKindOf(t *testing.T, post string) keptDeliveryKind {
