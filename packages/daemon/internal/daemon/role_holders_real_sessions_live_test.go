@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +66,7 @@ type rhrRun struct {
 	faultMu              sync.Mutex
 	fault                *rhrFault
 	puts                 []rhrPut
+	starts               *rhrStartWatch
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
@@ -155,7 +157,7 @@ func newRHRRun(t *testing.T) *rhrRun {
 	home := filepath.Join(work, "omp-home")
 	profile := "legion-rh-real-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, work, home, profile, omp)
-	for i, token := range r.paneTokens() {
+	for i, token := range r.seededTokens() {
 		r.panes[token] = newRHRPane(t, fmt.Sprintf("rhr%02d", i))
 	}
 	overlays := r.writeProfile(work, home, profile)
@@ -287,10 +289,6 @@ func (r *rhrRun) seededTokens() []claim.Token {
 	return tokens
 }
 
-func (r *rhrRun) paneTokens() []claim.Token {
-	return append(r.seededTokens(), r.token(r.u, claim.RoleReviewer))
-}
-
 func (r *rhrRun) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -345,14 +343,7 @@ func (r *rhrRun) seed() {
 			}
 		}
 	}
-	tester := r.token(r.u, claim.RoleTester)
-	if err := r.st.PutDelivery(ctx, tester, supervise.Delivery{
-		ID: "seeded-start-" + randomSuffix(t), Task: fmt.Sprintf("Continue the acceptance. Issue: %s. Phase: testing. Pull request: #%d.", r.u, r.prNumber(r.u)),
-		Generation: 1, Phase: phase.Testing, QueuedAt: time.Now(),
-	}); err != nil {
-		t.Fatalf("record the task the U tester's start left pending: %v", err)
-	}
-	for _, token := range r.paneTokens() {
+	for _, token := range r.seededTokens() {
 		writePrompt(t, r.cfg, token)
 	}
 }
@@ -372,7 +363,7 @@ func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]stri
 	var models, enabled strings.Builder
 	models.WriteString("# Written by packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go.\nproviders:\n")
 	overlays := map[claim.Token][]string{}
-	for _, token := range r.paneTokens() {
+	for _, token := range r.seededTokens() {
 		pane := r.panes[token]
 		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
@@ -552,38 +543,94 @@ func (r *rhrRun) fold(issue string) (int, []rhrPair, string) {
 }
 
 func (r *rhrRun) readHolders(path string) (int, []rhrPair, string) {
-	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+path, nil)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+r.dispatch.token)
-	response, err := r.dispatch.client.Do(request)
-	if err != nil {
-		return 0, nil, err.Error()
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		return response.StatusCode, nil, string(body)
-	}
 	var read struct {
 		Holders []struct {
 			Role    string `json:"role"`
 			Session string `json:"session"`
 		} `json:"holders"`
 	}
-	if err := json.Unmarshal(body, &read); err != nil {
-		r.t.Fatalf("decode %s: %v", body, err)
+	status, body := r.readJSON(path, &read)
+	if status != http.StatusOK {
+		return status, nil, body
 	}
 	out := []rhrPair{}
 	for _, h := range read.Holders {
 		out = append(out, rhrPair{h.Role, h.Session})
 	}
-	return http.StatusOK, rhrSort(out), strings.TrimSpace(string(body))
+	return http.StatusOK, rhrSort(out), body
+}
+
+func (r *rhrRun) readJSON(path string, into any) (int, string) {
+	status, body, err := rhrGet(r.dispatch.client, r.dispatch.base+path, r.dispatch.token, into)
+	if err != nil && status == http.StatusOK {
+		r.t.Fatalf("decode %s: %v", body, err)
+	}
+	return status, body
+}
+
+func rhrGet(client *http.Client, url, bearer string, into any) (int, string, error) {
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err.Error(), err
+	}
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	if strings.Contains(url, "/legion/v1/operator/") {
+		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err.Error(), err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		return response.StatusCode, string(body), err
+	}
+	return http.StatusOK, strings.TrimSpace(string(body)), json.Unmarshal(body, into)
+}
+
+type rhrHolder struct {
+	Role       string    `json:"role"`
+	Session    string    `json:"session"`
+	WorksStep  bool      `json:"works_step"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+func (r *rhrRun) wholeSet(issue string) (int, []rhrHolder) {
+	var read struct {
+		Holders []rhrHolder `json:"holders"`
+	}
+	status, _ := r.readJSON("/api/v2/issues/"+issue+"/role-holder-session-set", &read)
+	return status, read.Holders
+}
+
+func rhrFoldWins(a, b rhrHolder) bool {
+	if a.WorksStep != b.WorksStep {
+		return a.WorksStep
+	}
+	if !a.RecordedAt.Equal(b.RecordedAt) {
+		return a.RecordedAt.After(b.RecordedAt)
+	}
+	return a.Session > b.Session
+}
+
+func rhrFold(whole []rhrHolder) []rhrPair {
+	best := map[string]rhrHolder{}
+	for _, h := range whole {
+		if b, named := best[h.Role]; !named || rhrFoldWins(h, b) {
+			best[h.Role] = h
+		}
+	}
+	out := []rhrPair{}
+	for _, h := range best {
+		out = append(out, rhrPair{h.Role, h.Session})
+	}
+	return rhrSort(out)
 }
 
 func (r *rhrRun) listed(issue string) []rhrPair {
-	_, got, _ := r.holders(issue)
+	status, got, body := r.holders(issue)
+	r.check(status == http.StatusOK, "%s: Dispatch answered %d (%s) to the read of the issue's set", issue, status, body)
 	return got
 }
 
@@ -598,29 +645,29 @@ func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 		return status == http.StatusOK && slices.Equal(got, want)
 	}) {
 		r.note("%s: Dispatch lists %v = the daemon's live set, after %s; GET body %s", issue, got, time.Since(start).Round(time.Millisecond), body)
-		r.foldsTheSet(issue, got)
+		r.foldsTheSet(issue)
 		return time.Since(start)
 	}
 	r.check(false, "%s: after %s Dispatch answers %d %v (%s), the daemon's live set is %v", issue, within, status, got, body, want)
 	return time.Since(start)
 }
 
-func (r *rhrRun) foldsTheSet(issue string, whole []rhrPair) {
-	status, folded, body := r.fold(issue)
-	roles := map[string]bool{}
-	for _, p := range whole {
-		roles[p.Role] = true
-	}
-	named := map[string]bool{}
-	ok := status == http.StatusOK && len(folded) == len(roles)
-	for _, p := range folded {
-		if named[p.Role] || !slices.Contains(whole, p) {
-			ok = false
-		}
-		named[p.Role] = true
-	}
-	r.check(ok, "%s: the fold of the published set answers %d %v (%s), want one holder of %v for each of its %d role(s)",
-		issue, status, folded, body, whole, len(roles))
+func (r *rhrRun) foldsTheSet(issue string) {
+	var status int
+	var folded, want []rhrPair
+	var body string
+	ok := testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
+		before, whole := r.wholeSet(issue)
+		status, folded, body = r.fold(issue)
+		after, again := r.wholeSet(issue)
+		want = rhrFold(whole)
+		return before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
+			slices.EqualFunc(whole, again, func(a, b rhrHolder) bool {
+				return a.Role == b.Role && a.Session == b.Session && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
+			}) && slices.Equal(folded, want)
+	})
+	r.check(ok, "%s: the fold of the published set answers %d %v (%s), want %v: for each role the holder whose claim works the role's step, else the newest",
+		issue, status, folded, body, want)
 }
 
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
@@ -988,8 +1035,9 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duration, bool) {
 	start := time.Now()
 	dropped := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		want := r.live(issue)
 		status, got, _ := r.holders(issue)
-		return status == http.StatusOK && !rhrNames(got, session)
+		return status == http.StatusOK && !rhrNames(got, session) && slices.Equal(got, want)
 	})
 	return time.Since(start), dropped
 }
@@ -1186,26 +1234,145 @@ func (r *rhrRun) endByStop() {
 	r.kept(r.t1, session, 5*time.Second, "after the tester's stop")
 }
 
-func (r *rhrRun) daemonStartedRole() {
-	seeded := r.paneTokens()
-	var started api.OperatorClaim
-	r.await("a claim the daemon's own task roster started", 3*time.Minute, func() bool {
-		for _, c := range r.d.claims() {
-			if c.Role == claim.RoleController || c.Issue == "" || slices.Contains(seeded, c.Token) {
+type rhrFreshStart struct {
+	issue, session string
+	put            rhrAccess
+	unlisted       []rhrPair
+}
+
+type rhrStartWatch struct {
+	mu      sync.Mutex
+	fresh   map[claim.Token]rhrFreshStart
+	judged  map[claim.Token]bool
+	stop    chan struct{}
+	done    chan struct{}
+	stopped sync.Once
+}
+
+func (w *rhrStartWatch) end() {
+	w.stopped.Do(func() { close(w.stop) })
+	<-w.done
+}
+
+func (w *rhrStartWatch) seen() map[claim.Token]rhrFreshStart {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return maps.Clone(w.fresh)
+}
+
+func (w *rhrStartWatch) isJudged(token claim.Token) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.judged[token]
+}
+
+func rhrOperatorClaims(d *daemon) ([]api.OperatorClaim, bool) {
+	var list api.OperatorClaims
+	status, _, err := rhrGet(d.client, d.base+"/legion/v1/operator/claims", testOperatorToken, &list)
+	return list.Claims, status == http.StatusOK && err == nil
+}
+
+func (r *rhrRun) watchStarts(since time.Time) {
+	seeded := r.seededTokens()
+	d := r.d
+	w := &rhrStartWatch{fresh: map[claim.Token]rhrFreshStart{}, judged: map[claim.Token]bool{}, stop: make(chan struct{}), done: make(chan struct{})}
+	r.starts = w
+	r.t.Cleanup(w.end)
+	go func() {
+		defer close(w.done)
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-w.stop:
+				return
+			case <-tick.C:
+			}
+			published := map[string]rhrAccess{}
+			for _, l := range rhrRolePuts(r.accessLog(since)) {
+				if issue, _ := rhrRolePutIssue(l.path); l.status == http.StatusOK {
+					if _, named := published[issue]; !named {
+						published[issue] = l
+					}
+				}
+			}
+			claims, ok := rhrOperatorClaims(d)
+			if !ok {
 				continue
 			}
-			started = c
-			return true
+			read := map[claim.Token][]rhrPair{}
+			for _, c := range claims {
+				_, put := published[c.Issue]
+				if c.Role == claim.RoleController || c.Issue == "" || !put || slices.Contains(seeded, c.Token) || w.isJudged(c.Token) {
+					continue
+				}
+				var set struct {
+					Holders []rhrPair `json:"holders"`
+				}
+				if status, _, err := rhrGet(r.dispatch.client, r.dispatch.base+"/api/v2/issues/"+c.Issue+"/role-holder-session-set", r.dispatch.token, &set); status == http.StatusOK && err == nil {
+					read[c.Token] = set.Holders
+				}
+			}
+			if len(read) == 0 {
+				continue
+			}
+			again, ok := rhrOperatorClaims(d)
+			if !ok {
+				continue
+			}
+			w.mu.Lock()
+			for _, c := range again {
+				got, was := read[c.Token]
+				if !was {
+					continue
+				}
+				w.judged[c.Token] = true
+				if !rhrNames(got, c.Session) {
+					w.fresh[c.Token] = rhrFreshStart{issue: c.Issue, session: c.Session, put: published[c.Issue], unlisted: rhrSort(got)}
+				}
+			}
+			w.mu.Unlock()
+		}
+	}()
+}
+
+func (r *rhrRun) daemonStartedRole() {
+	var started api.OperatorClaim
+	var fresh rhrFreshStart
+	r.await("a claim the daemon's own task roster started, whose session a read of Dispatch's set made after a role-holder PUT of its issue since the boot did not name, beside another live session of its role", 3*time.Minute, func() bool {
+		seen := r.starts.seen()
+		for _, c := range r.d.claims() {
+			f, watched := seen[c.Token]
+			if !watched || c.Session == "" || !r.inLiveState(c) {
+				continue
+			}
+			if slices.ContainsFunc(r.live(c.Issue), func(p rhrPair) bool { return p.Role == string(c.Role) && p.Session != c.Session }) {
+				started, fresh = c, f
+				return true
+			}
 		}
 		return false
 	})
-	r.note("the daemon started %s of %s by itself, in state %s: the proof seeded no claim of that token", started.Token, started.Issue, started.State)
-	r.awaitReady(started.Token)
-	held := r.claim(started.Token)
-	r.note("the role the daemon started is ready as session %s (process %s)", held.Session, held.Locator.Label())
+	r.starts.end()
+	r.note("the daemon started %s of %s by itself, the proof seeded no claim of that token; after Dispatch logged PUT %s %d at %s, a read of the set named %v and not the claim's session (%q at that read); the claim now runs in session %s",
+		started.Token, started.Issue, fresh.put.path, fresh.put.status, fresh.put.at.UTC().Format(time.RFC3339Nano), fresh.unlisted, fresh.session, started.Session)
 	r.converge(started.Issue, 90*time.Second)
-	r.check(rhrNames(r.listed(started.Issue), held.Session),
-		"%s: Dispatch lists %v, and not the session %s of the %s the daemon started", started.Issue, r.listed(started.Issue), held.Session, started.Role)
+	whole := r.listed(started.Issue)
+	sameRole := 0
+	for _, p := range whole {
+		if p.Role == string(started.Role) {
+			sameRole++
+		}
+	}
+	r.check(rhrNames(whole, started.Session) && sameRole >= 2,
+		"%s: Dispatch lists %v, want the session %s of the %s the daemon started beside the other session of its role", started.Issue, whole, started.Session, started.Role)
+	var later []string
+	for _, l := range rhrRolePuts(r.accessLog(fresh.put.at)) {
+		if issue, _ := rhrRolePutIssue(l.path); issue == started.Issue && l.at.After(fresh.put.at) {
+			later = append(later, fmt.Sprintf("+%s %d", l.at.Sub(fresh.put.at).Round(time.Millisecond), l.status))
+		}
+	}
+	r.note("%s: role-holder PUTs of the issue after that PUT: %s", started.Issue, strings.Join(later, "; "))
 }
 
 func (r *rhrRun) enqueueFailsAtReady() {
@@ -1260,7 +1427,8 @@ func (r *rhrRun) dispatchDownAtStart() {
 	var decided *loggedRecord
 	ok := testwait.Holds(30*time.Second, 250*time.Millisecond, func() bool {
 		decided = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
-			return l.Message == workflow.ReadyNoTaskLine && l.Attrs["issue"] == r.w
+			return l.Message == workflow.ReadyNoTaskLine && l.Attrs["issue"] == r.w &&
+				l.Attrs["role"] == string(claim.RolePlanner) && l.Attrs["reason"] == workflow.ReadyNoTaskTaskSynchronized
 		})
 		return decided != nil
 	})
@@ -1283,6 +1451,7 @@ func (r *rhrRun) dispatchDownAtStart() {
 	r.note("Dispatch started again at %s, %s after its stop", back.UTC().Format(time.RFC3339Nano), back.Sub(down).Round(time.Millisecond))
 	took := r.converge(r.w, 150*time.Second)
 	r.note("the publication of %s landed %s after Dispatch was back", r.w, took.Round(time.Millisecond))
+	r.check(rhrNames(r.listed(r.w), held.Session), "%s: after Dispatch was back it lists %v, not the session %s the planner readied in while Dispatch was down", r.w, r.listed(r.w), held.Session)
 	for _, l := range rhrRolePuts(r.accessLog(back.Add(-time.Second))) {
 		if strings.Contains(l.path, r.w) {
 			r.note("   Dispatch logged PUT %s status %d at %s", l.path, l.status, l.at.Format(time.RFC3339Nano))
@@ -1406,6 +1575,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.dispatch.start()
 	queuedBefore := r.count(`select count(*) from outbox where kind = 'role_holders_publish'`)
 	booted := r.boot()
+	r.watchStarts(booted)
 	r.note("daemon booted again at %s on the same port; %d role_holders_publish rows were in the outbox before the boot", booted.UTC().Format(time.RFC3339Nano), queuedBefore)
 	r.doneApplied(yDone, y.Token, 150*time.Second)
 	r.doneApplied(zDone, z.Token, 150*time.Second)
@@ -1442,9 +1612,9 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		apart = apart[:0]
 		for _, key := range all {
 			want := r.live(key)
-			got := r.listed(key)
-			if !slices.Equal(got, want) {
-				apart = append(apart, fmt.Sprintf("   after the restart %s: Dispatch %v, daemon %v", key, got, want))
+			status, got, _ := r.holders(key)
+			if status != http.StatusOK || !slices.Equal(got, want) {
+				apart = append(apart, fmt.Sprintf("   after the restart %s: Dispatch %d %v, daemon %v", key, status, got, want))
 			}
 		}
 		return len(apart) == 0
