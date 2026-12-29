@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "fields": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "enum": [
+        "requirement",
+        "check"
+      ],
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    },
+    "op": {
+      "enum": [
+        "create",
+        "text",
+        "set",
+        "move",
+        "settle",
+        "unsettle",
+        "delete",
+        "restore"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    },
+    "under": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "type": "object"
+}

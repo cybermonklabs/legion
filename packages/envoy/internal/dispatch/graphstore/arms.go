@@ -35,6 +35,9 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 	if err := refusePointersInArms(tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
+	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
 	relations, values := splitTuples(tuples)
 	if len(nodes) == 0 && len(relations) == 0 && len(values) == 0 && len(claims) == 0 {
 		return "", nil, Uncaused{}, nil
@@ -96,6 +99,26 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 		add(func(at int) string { return claimArms(at, after) }, args)
 	}
 	return strings.Join(arms, ",\n"), params, held, nil
+}
+
+func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
+	const how = "the arms of a caller's statement"
+	for index := range nodes {
+		if node := &nodes[index]; IsConversationKind(node.Kind) {
+			return conversationOutsideWrite(node.Kind, node.ID, how)
+		}
+	}
+	for index := range tuples {
+		if tuple := &tuples[index]; IsConversationKind(tuple.FromKind) {
+			return conversationOutsideWrite(tuple.FromKind, tuple.FromID, how)
+		}
+	}
+	for index := range claims {
+		if claim := &claims[index]; IsConversationKind(claim.FromKind) {
+			return conversationOutsideWrite(claim.FromKind, claim.FromID, how)
+		}
+	}
+	return nil
 }
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
