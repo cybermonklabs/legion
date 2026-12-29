@@ -123,6 +123,7 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
 		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
 		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
+		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}},
 		{"nothing left", hub, 0, time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

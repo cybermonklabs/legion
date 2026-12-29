@@ -495,6 +495,9 @@ const unnamedTimeReserve = 2 * time.Minute
 func loginEnd(issued, received, expires time.Time) (time.Time, bool) {
 	left := min(userLife, expires.Sub(received))
 	if issued.IsZero() {
+		if left <= unnamedTimeReserve {
+			return time.Time{}, false
+		}
 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
