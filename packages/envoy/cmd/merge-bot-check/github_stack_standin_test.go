@@ -561,6 +561,28 @@ func (s *stackStandIn) merged() []int {
 	return out
 }
 
+func TestGithubStackStandInClassicProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		code          int
+		want          string
+	}{
+		{"known absence", "Branch not protected", 0, `release's classic branch protection: GitHub returned HTTP 404 "Branch not protected"`},
+		{"generic not found", "Not Found", 3, `UNKNOWN: the rules on release are not the route's: release's classic branch protection is unreadable: HTTP 404 "Not Found"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.target.MainRef = "release"
+			s.protection = &standProtection{http.StatusNotFound, map[string]string{"message": tc.message, "status": "404"}}
+			code, out, replay := runStackAgainst(t, s)
+			t.Logf("live exit = %d, replay exit = %d\n%s", code, replay, out)
+			if code != tc.code || replay != tc.code || !strings.Contains(out, tc.want) {
+				t.Errorf("want live and replay exit %d with %q", tc.code, tc.want)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGithubStackStandIn(t *testing.T) {
 	t.Run("the group lands, and GitHub refuses each negative case", func(t *testing.T) {

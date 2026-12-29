@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func replayRecord(t *testing.T, sub string, r map[string]any) (int, string) {
+func replayRecord(t *testing.T, sub string, r map[string]any, flags ...string) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -21,8 +21,75 @@ func replayRecord(t *testing.T, sub string, r map[string]any) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), append([]string{sub, "--from-file", path}, flags...), &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
+}
+
+func TestBuildReaderReplaySelectors(t *testing.T) {
+	t.Parallel()
+	const runID = "01a2a77e-4500-7000-8000-000000000001/1"
+	const otherRun = "01a2a77e-4500-7000-8000-000000000001/2"
+	const auditPrincipal = "dispatch@example-project.iam.gserviceaccount.com"
+	for _, tc := range []struct {
+		command, fixture, flag, recorded, supplied string
+	}{
+		{"build-run", "pass", "--repo", "acme/widgets", "other/repo"},
+		{"build-run", "pass", "--run", runID, otherRun},
+		{"build-run", "pass", "--cluster", "build-cluster", "other-cluster"},
+		{"build-run", "pass", "--project", "build-project", "other-project"},
+		{"build-run", "pass", "--namespace", "builds-ns", "other-ns"},
+		{"build-run", "pass", "--principal", "dispatch@build-project.iam.gserviceaccount.com", "other@example.com"},
+		{"build-run", "pass", "--ref-prefix", "checks/staged-build/", "other/"},
+		{"build-run", "pass", "--cache-target", "//planted:fresh_test", "//other:test"},
+		{"group-targets", "pass", "--repo", "acme/widgets", "other/repo"},
+		{"group-targets", "pass", "--build-run", runID, otherRun},
+		{"build-time", "week", "--repo", "acme/widgets", "other/repo"},
+		{"build-time", "week", "--from", "2026-12-09T05:00:00Z", "2026-12-09T06:00:00Z"},
+		{"build-time", "week", "--days", "7", "8"},
+		{"build-time", "week", "--cluster", "build-cluster", "other-cluster"},
+		{"build-time", "week", "--project", "build-project", "other-project"},
+		{"build-time", "week", "--namespace", "builds-ns", "other-ns"},
+		{"build-time", "week", "--principal", auditPrincipal, "other@example.com"},
+		{"build-time", "week", "--ref-prefix", "checks/staged-build/", "other/"},
+		{"own-jobs", "pass", "--cluster", "build-cluster", "other-cluster"},
+		{"own-jobs", "pass", "--project", "build-project", "other-project"},
+		{"own-jobs", "pass", "--namespace", "builds-ns", "other-ns"},
+		{"own-jobs", "pass", "--principal", auditPrincipal, "other@example.com"},
+		{"own-jobs", "pass", "--foreign-job", "probe-foreign-k3j9x2", "other-job"},
+		{"own-jobs", "pass", "--own-job", "mbb-1a2b3c4d-1-q8w7e6-plan", "other-job"},
+		{"own-jobs", "pass", "--own-job-to-cancel", "mbb-1a2b3c4d-1-q8w7e6-p1", "other-job"},
+	} {
+		t.Run(tc.command+"/"+strings.TrimPrefix(tc.flag, "--"), func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, tc.command, tc.fixture)
+			if tc.command == "build-time" {
+				r["principal"] = auditPrincipal
+			}
+			if code, text := replayRecord(t, tc.command, r, tc.flag, tc.recorded); code != 0 {
+				t.Fatalf("matching %s produced exit %d: %s", tc.flag, code, text)
+			}
+			code, text := replayRecord(t, tc.command, r, tc.flag, tc.supplied)
+			if code != 3 || !strings.Contains(text, "UNKNOWN: "+tc.flag) ||
+				!strings.Contains(text, tc.supplied) || !strings.Contains(text, tc.recorded) {
+				t.Errorf("%s %q vs. recorded %q produced exit %d: %s", tc.flag, tc.supplied, tc.recorded, code, text)
+			}
+		})
+	}
+}
+
+func TestBuildReaderReplayWithUnrecordedRun(t *testing.T) {
+	t.Parallel()
+	for command, flag := range map[string]string{"build-run": "--run", "group-targets": "--build-run"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, command, "pass")
+			delete(r, "run")
+			code, text := replayRecord(t, command, r, flag, "01a2a77e-4500-7000-8000-000000000001/1")
+			if code != 0 {
+				t.Errorf("replay of the run named by %s produced exit %d: %s", flag, code, text)
+			}
+		})
+	}
 }
 
 func recordDelete(r map[string]any, key string, path ...any) {

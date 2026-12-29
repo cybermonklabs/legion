@@ -199,7 +199,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	checkStackRules(&unmet, r.MainRules, target)
 	checkStackProtection(&unmet, r.MainProtection, target)
 	if len(unmet.unknown) > 0 {
-		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
+		return fmt.Errorf("the rules on %s are not the route's: %s", target.MainRef, strings.Join(unmet.unknown, "; "))
 	}
 	if err := c.readStackBypass(ctx, o.repo, rules, &r.RulesetBypass); err != nil {
 		return err

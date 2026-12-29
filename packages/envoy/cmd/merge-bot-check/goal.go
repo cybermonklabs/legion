@@ -40,7 +40,7 @@ func goalCommand() subcommand {
 		fs.StringVar(&o.mainRef, "main-ref", "", "the ref of the branch, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into it; defaults to origin/<branch>; fetch it first; a ref that starts with '-' is refused")
 	}
 	command.args = func(o *options) error {
-		if o.days < 1 {
+		if o.fromFile == "" && o.days < 1 {
 			return errors.New("--days must be positive")
 		}
 		if (o.mainCacheWorkflow == "") != (o.mainCacheJob == "") {
@@ -66,8 +66,14 @@ func goalCommand() subcommand {
 		}
 		return nil
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
-		return prepareGoal(data.(*goalRecord), o)
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		record := data.(*goalRecord)
+		if o.fromFile != "" {
+			if err := record.matchWindowFlags(o, fs); err != nil {
+				return err
+			}
+		}
+		return prepareGoal(record, o)
 	}
 	return command
 }
@@ -246,7 +252,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		return fmt.Errorf("--from is no RFC 3339 time: %w", err)
 	}
 	r.From, r.Days = from.UTC(), o.days
-	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
+	r.JobMinutesFile = o.jobMinutesFile
+	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(r.JobMinutesFile)
 	end := r.end()
 	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
 	c.budget = &goalBudget{remaining: -1, clock: c.clock}
@@ -926,6 +933,36 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 		out.summary = append(out.summary, "merged in the window with a merge commit that "+r.Branch+"'s first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
 	}
 	return mergeTimesKnown
+}
+
+func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
+	if suppliedFlag(fs, "from") {
+		if err := matchReplayTime("--from", o.from, r.From); err != nil {
+			return err
+		}
+	}
+	var mainRef string
+	if r.MainHistory != nil {
+		mainRef = r.MainHistory.Ref
+	}
+	for _, selector := range []struct{ flag, supplied, recorded string }{
+		{"days", strconv.Itoa(o.days), strconv.Itoa(r.Days)},
+		{"main-ref", o.mainRef, mainRef},
+		{"job-minutes-file", o.jobMinutesFile, r.JobMinutesFile},
+	} {
+		if suppliedFlag(fs, selector.flag) && selector.supplied != selector.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
+		}
+	}
+	return nil
+}
+
+func matchReplayTime(flag, supplied string, recorded time.Time) error {
+	at, err := time.Parse(time.RFC3339, supplied)
+	if err != nil || !at.Equal(recorded) {
+		return fmt.Errorf("%s=%q differs from recorded %q", flag, supplied, recorded.UTC().Format(time.RFC3339Nano))
+	}
+	return nil
 }
 
 func prepareGoal(replay *goalRecord, o options) error {

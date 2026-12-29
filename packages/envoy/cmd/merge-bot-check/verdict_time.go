@@ -89,6 +89,7 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[stri
 		flag, name, recorded string
 		unrecorded, optional bool
 	}{
+		{flag: "day", recorded: r.Day},
 		{flag: "branch", name: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
 		{flag: "merge-bot-app-id", name: "merge bot App ID", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
 		{flag: "labels-from", name: "labels-route start", recorded: r.LabelsFrom, unrecorded: r.LabelsFrom == "", optional: true},

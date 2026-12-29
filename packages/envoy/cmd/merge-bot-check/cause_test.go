@@ -135,6 +135,26 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
 		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
 	}
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		code  int
+		want  string
+	}{
+		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
+		{"run", []string{"--run", "100"}, 3, `UNKNOWN: --run "100" differs from the recorded run "51271110132"`},
+		{"attempt", []string{"--attempt", "2"}, 3, `UNKNOWN: --attempt "2" differs from the recorded attempt "1"`},
+		{"members", []string{"--members", "12270@" + incidentMember}, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded members "12269@` + incidentMember + `"`},
+		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--run", "51271110132", "--attempt", "1", "--members", "12269@" + incidentMember}, 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"cause", "--from-file", record}, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
 }
 
 func TestCauseRefusesUnrecordedRerun(t *testing.T) {

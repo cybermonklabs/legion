@@ -94,6 +94,17 @@ func buildRunCommand() subcommand {
 		return nil
 	}
 	command.decodeReplay = decodeBuildReplay[buildRunRecord]
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*buildRunRecord)
+		selectors := map[string]*string{
+			"repo": &r.Repo, "run": &r.Run, "objects": &r.Objects, "ref-prefix": &r.RefPrefix,
+			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
+		}
+		if r.Cache != nil {
+			selectors["cache-target"] = &r.Cache.Target
+		}
+		return prepareBuildReplay(o, fs, selectors)
+	}
 	return command
 }
 
@@ -113,6 +124,37 @@ func buildRunArguments(o options) error {
 		return errors.New("--objects must be the gs:// prefix of the Jobs' objects")
 	}
 	return nil
+}
+
+func prepareBuildReplay(o options, fs *flag.FlagSet, selectors map[string]*string) error {
+	if o.fromFile == "" {
+		return nil
+	}
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		recorded := selectors[f.Name]
+		if err != nil || recorded == nil {
+			return
+		}
+		supplied := f.Value.String()
+		if f.Name == "from" {
+			from, parseErr := time.Parse(time.RFC3339, supplied)
+			if parseErr == nil && from.UTC().Format(time.RFC3339Nano) == *recorded {
+				return
+			}
+		}
+		switch {
+		case f.Name == "objects" && *recorded == "":
+			err = fmt.Errorf("--objects %q cannot be checked because the record names no objects source", supplied)
+		case supplied == "" && *recorded != "":
+			err = fmt.Errorf("--%s %q differs from the recorded %s %q", f.Name, supplied, f.Name, *recorded)
+		case f.Name == "repo" && *recorded != "":
+			err = replayRepo(*recorded, o)
+		default:
+			*recorded, err = replaySelector(*recorded, supplied, "--"+f.Name)
+		}
+	})
+	return err
 }
 
 func decodeBuildReplay[R any](raw []byte, data any) (string, error) {
@@ -263,6 +305,7 @@ type landedCommit struct {
 type buildRunRecord struct {
 	Repo      string            `json:"repo"`
 	Run       string            `json:"run"`
+	Objects   string            `json:"objects,omitempty"`
 	Principal string            `json:"principal"`
 	RefPrefix string            `json:"ref_prefix"`
 	Cluster   string            `json:"cluster,omitempty"`
@@ -579,6 +622,7 @@ func readBEPFile(name string) (*bepRead, error) {
 func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRecord) error {
 	cmd := o.runner()
 	r.Repo, r.Run, r.Principal, r.RefPrefix = o.repo, o.buildRun, o.principal, o.refPrefix
+	r.Objects = o.objects
 	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
 	id, err := parseBuildRun(o.buildRun)
 	if err != nil {

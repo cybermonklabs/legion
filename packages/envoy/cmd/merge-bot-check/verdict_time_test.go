@@ -84,6 +84,24 @@ func verdictRecordWithLabelCoverage(t *testing.T, name string) verdictTimeRecord
 	return withoutVerdictLabelWriter(record)
 }
 
+func TestVerdictTimeReplayDay(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runVerdict(t, "--from-file", record, "--day", "2026-12-08")
+	t.Logf("exit %d: %s", code, output)
+	wantVerdict(t, "conflicting day", code, output, 3, "UNKNOWN: --day", "2026-12-08", "2026-12-07")
+	code, output = runVerdict(t, "--from-file", record, "--day", "2026-12-07")
+	wantVerdict(t, "recorded day", code, output, 0, "PASS: verdict-time")
+}
+
 func addFreeToUnreadLabelEvidence(fixture map[string]any, manifest *verdictSourceManifest) {
 	pull := fixture["pull_requests"].([]any)[1].(map[string]any)
 	events := []any{

@@ -81,6 +81,79 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
+func TestStagingReplaySelectors(t *testing.T) {
+	const expected = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const observed = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name string
+		flag string
+		arg  string
+		code int
+		want string
+	}{
+		{"observed head cannot replace expected SHA", "--sha", observed, 3, `--sha "` + observed + `" differs from the recorded sha "` + expected + `"`},
+		{"recorded expected SHA keeps the mismatch", "--sha", expected, 1, "head_sha " + observed + " differs from staging " + expected},
+		{"another run", "--run", "202", 3, "--run 202 differs from the recorded run 101"},
+		{"explicit zero run", "--run", "0", 3, "--run 0 differs from the recorded run 101"},
+		{"recorded run keeps the mismatch", "--run", "101", 1, "head_sha " + observed + " differs from staging " + expected},
+		{"a single run has no ref prefix", "--ref-prefix", "another/prefix/", 3, `--ref-prefix "another/prefix/" differs from the single-run record, which has no recorded ref-prefix`},
+		{"a single run has no since", "--since", "2026-12-20T00:00:00Z", 3, `--since "2026-12-20T00:00:00Z" differs from the single-run record, which has no recorded since`},
+		{"a single run has no until", "--until", "2026-12-20T12:00:00Z", 3, `--until "2026-12-20T12:00:00Z" differs from the single-run record, which has no recorded until`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/other-sha.json", tc.flag, tc.arg}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), args, &stdout, &stderr)
+			if code != tc.code || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit %d with %q", code, &stdout, &stderr, tc.code, tc.want)
+			}
+		})
+	}
+}
+
+func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
+	const x86 = "bazel-bep-test-x86_64-1"
+	const armEmpty = "bazel-bep-test-arm64-2"
+	for _, tc := range []struct {
+		name   string
+		remove string
+		rename string
+		code   int
+		want   string
+	}{
+		{"three covered legs including one marked empty", "", "", 0, "PASS: staging"},
+		{"missing the only artifact from one job", x86, "", 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
+		{"job present without its empty marker", armEmpty, "", 3, "no " + armEmpty + " artifact for job test-arm64 (2)"},
+		{"unrelated artifact cannot fill the gap", x86, "bazel-bep-unrelated-1", 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+			if tc.rename != "" {
+				fixture.Caches[tc.rename] = fixture.Caches[tc.remove]
+			}
+			delete(fixture.Caches, tc.remove)
+			server := httptest.NewServer(stagingLiveHandler(t, fixture))
+			t.Cleanup(server.Close)
+			record := filepath.Join(t.TempDir(), "staging.json")
+			live := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets", "--run", "101",
+				"--sha", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--github-api", server.URL, "--record", record}
+			for _, input := range []struct {
+				name string
+				args []string
+			}{
+				{"live", append(live, legionBotFlags()...)},
+				{"replay", []string{"staging", "--from-file", record}},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					var stdout, stderr bytes.Buffer
+					code := run(t.Context(), input.args, &stdout, &stderr)
+					checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+				})
+			}
+		})
+	}
+}
+
 func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Actions.SingleJob = r.Actions.VerdictJob
@@ -202,7 +275,6 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInBot), stagingRunJSON(t, 2, standInBot, standInPerson))

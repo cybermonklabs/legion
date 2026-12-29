@@ -33,8 +33,13 @@ func causeCommand() subcommand {
 		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
 		return err
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*causeRecord)
+		if o.fromFile != "" {
+			if err := prepareCauseSelectors(r, o, fs); err != nil {
+				return err
+			}
+		}
 		var err error
 		r.Actions, err = actionsForReplay(r.Actions, o.actions)
 		return err
@@ -62,8 +67,64 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 	return members, nil
 }
 
+func causeMembersSelector(members []causeMember) string {
+	list := make([]string, 0, len(members))
+	for _, member := range members {
+		list = append(list, strconv.Itoa(member.number)+"@"+member.head)
+	}
+	slices.Sort(list)
+	return strings.Join(list, ",")
+}
+
+func prepareCauseSelectors(r *causeRecord, o options, fs *flag.FlagSet) error {
+	if r.Repo == "" {
+		r.Repo = o.repo
+	}
+	if err := replayRepo(r.Repo, o); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Run.ID, o.run, fs, "run"); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Run.Attempt, o.attempt, fs, "attempt"); err != nil {
+		return err
+	}
+	if !suppliedFlag(fs, "members") {
+		return nil
+	}
+	supplied := fs.Lookup("members").Value.String()
+	members, err := parseCauseMembers(supplied)
+	if err != nil {
+		return fmt.Errorf("--members %q with recorded members %q: %w", supplied, r.Members, err)
+	}
+	if r.Members == "" {
+		r.Members = causeMembersSelector(members)
+		return nil
+	}
+	recorded, err := parseCauseMembers(r.Members)
+	if err == nil && causeMembersSelector(recorded) == causeMembersSelector(members) {
+		return nil
+	}
+	_, err = replaySelector(r.Members, supplied, "--members")
+	return err
+}
+
+func replayNumberSelector[T int | int64](recorded *T, supplied T, fs *flag.FlagSet, name string) error {
+	if !suppliedFlag(fs, name) {
+		return nil
+	}
+	if *recorded == 0 {
+		*recorded = supplied
+		return nil
+	}
+	_, err := replaySelector(strconv.FormatInt(int64(*recorded), 10), strconv.FormatInt(int64(supplied), 10), "--"+name)
+	return err
+}
+
 type causeRecord struct {
 	Actions      *mergebot.StagingConfig `json:"actions,omitempty"`
+	Repo         string                  `json:"repo,omitempty"`
+	Members      string                  `json:"members,omitempty"`
 	Run          workflowRun             `json:"run"`
 	Changes      []mergebot.MemberChange `json:"changes"`
 	Cancelled    bool                    `json:"cancelled"`
@@ -92,6 +153,9 @@ func (c *apiClient) pinnedWorkflowAttempt(ctx context.Context, repo, workflow st
 
 func collectCause(ctx context.Context, c *apiClient, o options, record *causeRecord) error {
 	record.Actions = o.actions
+	record.Repo = o.repo
+	record.Members = causeMembersSelector(o.members)
+	record.Run.ID, record.Run.Attempt = o.run, o.attempt
 	if err := actionsEvidence(o.actions); err != nil {
 		return err
 	}

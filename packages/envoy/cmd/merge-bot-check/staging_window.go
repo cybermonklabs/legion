@@ -289,6 +289,31 @@ func stagingWindowStep(actions *mergebot.StagingConfig, recorded, supplied strin
 	return step, err
 }
 
+func (w *stagingWindowRecord) replaySelector(name, supplied string) error {
+	var recorded string
+	switch name {
+	case "ref-prefix":
+		recorded = w.RefPrefix
+		if supplied == recorded {
+			return nil
+		}
+	case "since", "until":
+		bound := w.Since
+		if name == "until" {
+			bound = w.Until
+		}
+		if at, err := time.Parse(time.RFC3339, supplied); err == nil && at.Equal(bound) {
+			return nil
+		}
+		recorded = bound.UTC().Format(time.RFC3339Nano)
+	case "run", "sha":
+		return fmt.Errorf("--%s %q differs from the window record, which has no recorded %s", name, supplied, name)
+	default:
+		return nil
+	}
+	return fmt.Errorf("--%s %q differs from the recorded %s %q", name, supplied, name, recorded)
+}
+
 func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	var out result
 	actions, err := actionsForReplay(w.Actions, o.actions)

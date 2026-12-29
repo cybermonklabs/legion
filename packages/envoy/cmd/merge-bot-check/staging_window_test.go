@@ -284,6 +284,33 @@ func TestStagingWindowFromFile(t *testing.T) {
 	}
 }
 
+func TestStagingWindowReplaySelectors(t *testing.T) {
+	const since = "2026-12-20T00:00:00Z"
+	const until = "2026-12-20T12:00:00Z"
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"another prefix", []string{"--ref-prefix", "another/prefix/"}, 3, `--ref-prefix "another/prefix/" differs from the recorded ref-prefix "automation/merge-bot/"`},
+		{"another start", []string{"--since", until}, 3, `--since "` + until + `" differs from the recorded since "` + since + `"`},
+		{"another end", []string{"--until", since}, 3, `--until "` + since + `" differs from the recorded until "` + until + `"`},
+		{"invalid start", []string{"--since", "yesterday"}, 3, `--since "yesterday" differs from the recorded since "` + since + `"`},
+		{"a window has no selected run", []string{"--run", "9001"}, 3, `--run "9001" differs from the window record, which has no recorded run`},
+		{"a window has no expected SHA", []string{"--sha", windowSHA}, 3, `--sha "` + windowSHA + `" differs from the window record, which has no recorded sha`},
+		{"matching selectors", []string{"--ref-prefix", "automation/merge-bot/", "--since", since, "--until", until}, 0, "PASS: staging"},
+		{"same instants with offsets", []string{"--since", "2026-12-19T19:00:00-05:00", "--until", "2026-12-20T13:00:00+01:00"}, 0, "PASS: staging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push"}
 
 func TestStagingWindowArguments(t *testing.T) {

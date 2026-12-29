@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const writerDescription = `Checks the selected branch's first-parent history over --from until --until (RFC 3339), or over the UTC calendar day --day. Use a checkout fetched past the interval's end. An interval includes its start and excludes its end.
@@ -140,6 +141,35 @@ func (r *writerRecord) matchFlags(flags map[string]string) error {
 		if ok && value != input.recorded && !(input.flag == "repo" && strings.EqualFold(value, input.recorded)) {
 			return fmt.Errorf("--%s=%q differs from recorded %q", input.flag, value, input.recorded)
 		}
+	}
+	return r.matchIntervalFlags(flags)
+}
+
+func (r *writerRecord) matchIntervalFlags(flags map[string]string) error {
+	dayValue, haveDay := flags["day"]
+	fromValue, haveFrom := flags["from"]
+	untilValue, haveUntil := flags["until"]
+	if !haveDay && !haveFrom && !haveUntil {
+		return nil
+	}
+
+	from, until, err := r.interval()
+	if err != nil {
+		return fmt.Errorf("the writer's interval is unreadable: %w", err)
+	}
+	if haveDay {
+		day, err := time.Parse(time.DateOnly, dayValue)
+		if err != nil || !day.Equal(from) || !day.AddDate(0, 0, 1).Equal(until) {
+			return fmt.Errorf("--day=%q differs from the recorded interval %s", dayValue, spanName(from, until))
+		}
+	}
+	if haveFrom {
+		if err := matchReplayTime("--from", fromValue, from); err != nil {
+			return err
+		}
+	}
+	if haveUntil {
+		return matchReplayTime("--until", untilValue, until)
 	}
 	return nil
 }

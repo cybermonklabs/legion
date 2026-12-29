@@ -44,7 +44,7 @@ func untouchedFixture() untouchedRecord {
 	}
 }
 
-func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
+func runUntouched(t *testing.T, r untouchedRecord, flags ...string) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -55,7 +55,8 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"untouched", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+	args := append([]string{"untouched", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, flags...)
+	code := run(t.Context(), args, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -115,10 +116,41 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
+func TestUntouchedRejectsConflictingReplaySelectors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		code  int
+		want  string
+	}{
+		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "acme/widgets"`},
+		{"run", []string{"--run", "101"}, 3, `UNKNOWN: --run "101" differs from the recorded run "100"`},
+		{"self", []string{"--self", "11"}, 3, `UNKNOWN: --self "11" differs from the recorded self "1"`},
+		{"base", []string{"--base", "other-base"}, 3, `UNKNOWN: --base "other-base" differs from the recorded base "base"`},
+		{"head", []string{"--head", "HEAD"}, 3, `UNKNOWN: --head "HEAD" differs from the recorded head "head"`},
+		{"staging", []string{"--staging"}, 3, `UNKNOWN: --staging "true" differs from the recorded staging "false"`},
+		{"staging_false", []string{"--staging=false"}, 3, `UNKNOWN: --staging "false" differs from the recorded staging "true"`},
+		{"historical_workflow", nil, 3, `UNKNOWN: workflow in --actions-config "ci.yaml" differs from the recorded workflow in --actions-config "group-checks.yml"`},
+		{"matching", []string{"--repo", "ACME/WIDGETS", "--run", "100", "--self", "1", "--base", "base", "--head", "head", "--staging=false"}, 0, "PASS: untouched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := untouchedFixture()
+			r.Staging = new(tc.name == "staging_false")
+			r.HistoricalWorkflow = "ci.yaml"
+			if tc.name == "historical_workflow" {
+				r.HistoricalWorkflow = "group-checks.yml"
+			}
+			code, text := runUntouched(t, r, tc.flags...)
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
+}
+
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()
-	r.Staging = true
+	r.Staging = new(true)
 	if code, text := runUntouched(t, r); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}

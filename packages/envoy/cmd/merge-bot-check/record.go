@@ -282,6 +282,7 @@ type goalRecord struct {
 	Groups             []groupRecord           `json:"groups"`
 	Runs               []workflowRun           `json:"runs"`
 	JobMinutes         json.RawMessage         `json:"job_minutes,omitempty"`
+	JobMinutesFile     string                  `json:"job_minutes_file,omitempty"`
 	JobMinutesError    string                  `json:"job_minutes_error,omitempty"`
 	Stagings           []stagingRead           `json:"stagings"`
 	Journal            []goalJournalRow        `json:"journal"`

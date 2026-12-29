@@ -18,6 +18,10 @@ func groupTargetsCommand() subcommand {
 	command.flags = func(fs *flag.FlagSet, o *options) { buildEvidenceFlags(fs, o, "build-run") }
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error { return buildRunArguments(*o) }
 	command.decodeReplay = decodeBuildReplay[groupTargetsRecord]
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*groupTargetsRecord)
+		return prepareBuildReplay(o, fs, map[string]*string{"repo": &r.Repo, "build-run": &r.Run, "objects": &r.Objects})
+	}
 	return command
 }
 
@@ -27,6 +31,7 @@ type targetReportBatch = dispatchTargetBatch
 type groupTargetsRecord struct {
 	Repo     string              `json:"repo"`
 	Run      string              `json:"run"`
+	Objects  string              `json:"objects,omitempty"`
 	Staging  *buildStaging       `json:"staging"`
 	Push     *buildPush          `json:"push"`
 	Group    *buildEvidence      `json:"group"`
@@ -130,7 +135,7 @@ func readBuildTestXML(positions map[string][]testPosition, objects map[string]bu
 }
 
 func collectGroupTargets(ctx context.Context, c *apiClient, o options, r *groupTargetsRecord) error {
-	r.Repo, r.Run = o.repo, o.buildRun
+	r.Repo, r.Run, r.Objects = o.repo, o.buildRun, o.objects
 	id, err := parseBuildRun(o.buildRun)
 	if err != nil {
 		return err

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Every `merge-bot-check` command compares the selectors a reader gives beside `--from-file` with the ones its record holds: a flag naming another run, day, interval, head, staging prefix or object source is UNKNOWN (exit 3) naming both values, where several commands took the flag and judged the record anyway. `staging --sha` no longer overrides a recorded expected SHA, `build-run` and `group-targets` record the bucket and prefix they read objects from, `own-jobs` records the absolute bounds of its audit window, a split staging run needs one `bazel-bep-<job>-<leg>` artifact for each of its Bazel legs, and `github-stack` names the ref whose classic branch protection GitHub reports as absent instead of passing in silence.
+time: 2026-12-29T19:46:54Z
+custom:
+  Issue: INFRA-7964

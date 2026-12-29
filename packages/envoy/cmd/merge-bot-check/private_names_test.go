@@ -69,6 +69,28 @@ func TestPrivateNamesFromFile(t *testing.T) {
 	}
 }
 
+func TestPrivateNamesRejectsConflictingReplaySelectors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		code  int
+		want  string
+	}{
+		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
+		{"day", []string{"--day", "2026-12-10"}, 3, `UNKNOWN: --day "2026-12-10" differs from the recorded day "2026-12-09"`},
+		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--day", "2026-12-09"}, 0, "PASS: private-names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"private-names", "--from-file", "testdata/private-names/clean.json", "--check-name", "private-names"}
+			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	fixture := readFixture[privateNamesRecord](t, "private-names", "clean")

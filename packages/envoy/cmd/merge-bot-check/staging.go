@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,7 +57,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		}
 		return nil
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*stagingRecord)
 		recordedRepo := r.Repo
 		if r.Window != nil {
@@ -66,6 +67,16 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 			return err
 		}
 		var err error
+		if o.fromFile != "" {
+			fs.Visit(func(f *flag.Flag) {
+				if err == nil {
+					err = replayStagingSelector(r, f.Name, f.Value.String())
+				}
+			})
+			if err != nil {
+				return err
+			}
+		}
 		if r.Window != nil {
 			r.Window.Actions, err = actionsForReplay(r.Window.Actions, o.actions)
 			if err == nil {
@@ -80,6 +91,25 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		return err
 	}
 	return command
+}
+
+func replayStagingSelector(r *stagingRecord, name, supplied string) error {
+	if r.Window != nil {
+		return r.Window.replaySelector(name, supplied)
+	}
+	switch name {
+	case "run":
+		if recorded := strconv.FormatInt(r.Run.ID, 10); supplied != recorded {
+			return fmt.Errorf("--run %s differs from the recorded run %s", supplied, recorded)
+		}
+	case "sha":
+		var err error
+		r.ExpectedSHA, err = replaySelector(r.ExpectedSHA, supplied, "--sha")
+		return err
+	case "ref-prefix", "since", "until":
+		return fmt.Errorf("--%s %q differs from the single-run record, which has no recorded %s", name, supplied, name)
+	}
+	return nil
 }
 
 // stagingRef matches a ref the merge bot pushes a staging to: the branch prefix the operator
@@ -140,6 +170,8 @@ func checkBotActor(out *result, subject string, actor *runActor, want runActor) 
 }
 
 const cacheArtifact = "bazel-bep-"
+
+var splitBazelLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
 
 func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	if len(jobs) == 1 && actions.SingleJob != "" && jobs[0].Name == actions.SingleJob {
@@ -280,9 +312,6 @@ func checkStaging(r *stagingRecord, o options) result {
 		return out
 	}
 	expected := r.ExpectedSHA
-	if o.sha != "" {
-		expected = o.sha
-	}
 	if expected == "" {
 		out.unread("expected staging SHA is unreadable")
 	}
@@ -337,28 +366,52 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
+	checkStagingCache(&out, r, verdict, singleJob)
+	return out
+}
+
+func checkStagingCache(out *result, r *stagingRecord, verdict string, singleJob bool) {
 	artifactKind := cacheArtifact
+	expected := map[string]string{}
 	if singleJob {
 		artifactKind = runner.BazelBEPArtifact
-	}
-	names := make([]string, 0, len(r.Caches))
-	for name := range r.Caches {
-		if stagingCacheMatches(name, singleJob) {
-			names = append(names, name)
+		expected[artifactKind] = verdict
+	} else {
+		for _, j := range r.Jobs {
+			if parts := splitBazelLeg.FindStringSubmatch(j.Name); parts != nil {
+				expected[cacheArtifact+parts[1]+"-"+parts[2]] = j.Name
+			}
 		}
-	}
-	if singleJob && len(names) == 0 {
-		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, artifactKind)
-	} else if len(names) == 0 {
-		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+		if len(expected) == 0 {
+			out.unread("run %d enumerated no split Bazel jobs for its %s artifacts", r.Run.ID, cacheArtifact)
+		}
 	}
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
 	}
+	names := make([]string, 0, len(expected)+len(r.Caches))
+	for name := range expected {
+		names = append(names, name)
+	}
+	for name := range r.Caches {
+		if _, needed := expected[name]; !needed && stagingCacheMatches(name, singleJob) {
+			names = append(names, name)
+		}
+	}
 	sort.Strings(names)
-	tested := 0
+	present, empty := 0, 0
 	for _, name := range names {
-		evidence := r.Caches[name]
+		jobName, needed := expected[name]
+		evidence, found := r.Caches[name]
+		switch {
+		case !needed:
+			out.unread("run %d's artifact %s has no matching split Bazel job", r.Run.ID, name)
+			continue
+		case !found:
+			out.unread("run %d uploaded no %s artifact for job %s, so its native cache use is unread", r.Run.ID, name, jobName)
+			continue
+		}
+		present++
 		identity := evidence.Identity
 		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
 			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
@@ -366,14 +419,16 @@ func checkStaging(r *stagingRecord, o options) result {
 		if singleJob && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
 			out.unread("artifact %s has incomplete Bazel invocation evidence", name)
 		}
-		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
-			continue
+		if evidence.EmptyPart {
+			if len(evidence.Invocations) == 0 {
+				empty++
+				continue
+			}
+			out.unread("artifact %s records both an empty leg and Bazel invocations", name)
 		}
-		tested++
-		checkNativeCache(name, evidence.Invocations, &out)
+		checkNativeCache(name, evidence.Invocations, out)
 	}
-	if !singleJob && len(names) > 0 && tested == 0 {
+	if !singleJob && present > 0 && present == empty {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
-	return out
 }

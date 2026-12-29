@@ -50,9 +50,10 @@ For `private-names`, `--check-name` is the exact name used in Dispatch omissions
 One replay rule holds for each setting a command takes from the operator: the record's value
 wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
 before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
-command falls back to a deployment's value. The four build-service readers, `build-run`,
-`group-targets`, `build-time` and `own-jobs`, judge a record by what it holds and compare no
-selector on replay. Replay also reports UNKNOWN when necessary evidence is unreadable.
+command falls back to a deployment's value. This holds for every selector, including the run,
+day, interval and head a reader names beside `--from-file`, and for the `gs://` bucket and prefix
+`build-run` and `group-targets` read their objects from. Replay also reports UNKNOWN when
+necessary evidence is unreadable.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.

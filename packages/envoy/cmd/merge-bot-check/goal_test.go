@@ -319,6 +319,41 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 	}
 }
 
+func TestGoalReplaySelectors(t *testing.T) {
+	t.Parallel()
+	const minutes = "capture/week-minutes.json"
+	record := goalWeekRecord(t)
+	withMinutesPath := func(m map[string]any) { m["job_minutes_file"] = minutes }
+	for _, tc := range []struct{ name, flag, supplied, recorded string }{
+		{"from", "--from", "2026-12-09T06:00:00Z", "2026-12-09T05:00:00Z"},
+		{"days", "--days", "6", "7"},
+		{"main-ref", "--main-ref", "origin/trunk", "origin/main"},
+		{"job-minutes-file", "--job-minutes-file", "other.json", minutes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := replayGoal(t, record, withMinutesPath, tc.flag, tc.supplied)
+			t.Logf("exit %d, stderr %q", g.code, g.stderr)
+			if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: "+tc.flag) ||
+				!strings.Contains(g.stderr, `"`+tc.supplied+`"`) || !strings.Contains(g.stderr, `"`+tc.recorded+`"`) ||
+				strings.Contains(g.stdout, "PASS") {
+				t.Fatalf("exit %d, want UNKNOWN naming %s, %q and %q: %s", g.code, tc.flag, tc.supplied, tc.recorded, g.report())
+			}
+		})
+	}
+	t.Run("recorded selectors", func(t *testing.T) {
+		g := replayGoal(t, record, withMinutesPath,
+			"--from", "2026-12-09T06:00:00+01:00", "--days", "7", "--main-ref", "origin/main", "--job-minutes-file", minutes)
+		checkGoalReplay(t, g, fixtureCase{"recorded selectors", 0, "PASS: goal"})
+	})
+	t.Run("unrecorded job-minutes path", func(t *testing.T) {
+		g := replayGoal(t, record, nil, "--job-minutes-file", minutes)
+		if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: --job-minutes-file") ||
+			!strings.Contains(g.stderr, `"`+minutes+`"`) || !strings.Contains(g.stderr, `""`) {
+			t.Fatalf("exit %d, want UNKNOWN naming %q and the empty recorded path: %s", g.code, minutes, g.report())
+		}
+	})
+}
+
 func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"-x", "--output=written"} {

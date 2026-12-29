@@ -30,6 +30,17 @@ func privateNamesCommand() subcommand {
 	}
 	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
 		r := data.(*privateNamesRecord)
+		if r.Repo == "" {
+			r.Repo = o.repo
+		}
+		if err := replayRepo(r.Repo, o); err != nil {
+			return err
+		}
+		var err error
+		r.Day, err = replaySelector(r.Day, o.day, "--day")
+		if err != nil {
+			return err
+		}
 		if r.CheckName != "" && o.checkName != "" && r.CheckName != o.checkName {
 			return fmt.Errorf("--check-name %q differs from the recorded check name %q", o.checkName, r.CheckName)
 		}

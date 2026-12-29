@@ -33,6 +33,33 @@ func buildTimeCommand() subcommand {
 		}
 		return requireBuildManager("build-time", o)
 	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*buildTimeRecord)
+		var from, days string
+		if !r.From.IsZero() {
+			from = r.From.UTC().Format(time.RFC3339Nano)
+		}
+		if r.Days != 0 {
+			days = strconv.Itoa(r.Days)
+		}
+		if err := prepareBuildReplay(o, fs, map[string]*string{
+			"repo": &r.Repo, "from": &from, "days": &days, "ref-prefix": &r.RefPrefix,
+			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
+		}); err != nil {
+			return err
+		}
+		if r.From.IsZero() && from != "" {
+			start, err := time.Parse(time.RFC3339, from)
+			if err != nil {
+				return fmt.Errorf("--from %q must be an RFC 3339 time", from)
+			}
+			r.From = start.UTC()
+		}
+		if r.Days == 0 && days != "" {
+			r.Days = o.days
+		}
+		return nil
+	}
 	return command
 }
 

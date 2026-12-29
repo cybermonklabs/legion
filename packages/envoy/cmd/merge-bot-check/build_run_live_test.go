@@ -304,9 +304,11 @@ func TestBuildRunCollectsLiveEvidence(t *testing.T) {
 	if err := collectBuildRun(t.Context(), c, o, &got); err != nil {
 		t.Fatalf("collect: %v\ncalls: %q", err, stub.calls)
 	}
+	fixture.Objects = stubObjects
 	if want, have := recordJSON(t, fixture), recordJSON(t, got); want != have {
 		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
 	}
+	checkBuildObjectsReplay(t, "build-run", got)
 	if out := checkBuildRun(&got, o); len(out.failures)+len(out.unknown) != 0 {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
@@ -508,14 +510,47 @@ func TestGroupTargetsCollectsLiveEvidence(t *testing.T) {
 	if err := collectGroupTargets(t.Context(), c, o, &got); err != nil {
 		t.Fatalf("collect: %v\ncalls: %q", err, stub.calls)
 	}
+	fixture.Objects = stubObjects
 	if want, have := recordJSON(t, fixture), recordJSON(t, got); want != have {
 		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
 	}
+	checkBuildObjectsReplay(t, "group-targets", got)
 	if out := checkGroupTargets(&got, o); len(out.failures)+len(out.unknown) != 0 {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
 	if slices.ContainsFunc(stub.calls, func(call string) bool { return strings.HasPrefix(call, "gcloud logging") }) {
 		t.Errorf("group-targets read the audit log: %q", stub.calls)
+	}
+}
+
+func checkBuildObjectsReplay(t *testing.T, command string, record any) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "live.json")
+	if err := os.WriteFile(path, []byte(recordJSON(t, record)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, objects string
+		code          int
+		want          string
+	}{
+		{"matching source", "gs://build-objects/out/legion/", 0, "PASS: " + command},
+		{"another bucket", "gs://other-bucket/out/legion/", 3, `UNKNOWN: --objects "gs://other-bucket/out/legion/" differs from the recorded objects "gs://build-objects/out/legion/"`},
+		{"another prefix", "gs://build-objects/other/legion/", 3, `UNKNOWN: --objects "gs://build-objects/other/legion/" differs from the recorded objects "gs://build-objects/out/legion/"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{command, "--from-file", path, "--objects", tc.objects}, &stdout, &stderr)
+			text := stderr.String()
+			if tc.code == 0 {
+				text = stdout.String()
+			}
+			if code != tc.code || !strings.Contains(text, tc.want) {
+				t.Errorf("exit = %d, want %d with %q\nstdout:\n%s\nstderr:\n%s", code, tc.code, tc.want, &stdout, &stderr)
+			} else {
+				t.Logf("exit = %d: %s", code, tc.want)
+			}
+		})
 	}
 }
 
