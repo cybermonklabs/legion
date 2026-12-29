@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  With `scoped_nats_intake` off, repository recovery and admission hold release use JetStream metadata instead of searching stored messages. If JetStream cannot confirm a hold's target, the daemon keeps the hold until its Dispatch consumer reaches the target or a later read confirms it.
+time: 2026-12-29T05:36:09Z
+custom:
+  Issue: INFRA-3663

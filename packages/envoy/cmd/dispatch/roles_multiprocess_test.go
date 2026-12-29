@@ -1172,6 +1172,7 @@ var workerTakeovers = []workerTakeover{
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
+	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
@@ -2051,6 +2052,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
+	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
+		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2082,7 +2085,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
+		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
 	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
@@ -2522,6 +2525,18 @@ func (r *workerAloneRig) seedSearchWordCounts() {
 func (r *workerAloneRig) seedRetiredIndexes() {
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		r.exec(statement)
+	}
+}
+
+func (r *workerAloneRig) seedSearchSegments() {
+	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	for n := range 9 {
+		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+	}
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+		r.t.Fatal("nine spills left another number of segments than nine")
 	}
 }
 

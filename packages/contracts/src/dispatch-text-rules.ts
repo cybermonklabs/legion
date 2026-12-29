@@ -62,6 +62,8 @@ export function blockPlaceholder(type: string): string {
 
 export const PICTURE_PLACEHOLDER = blockPlaceholder("image");
 
+export const PICTURE_SHOWN_MAX_BYTES = 3_750_000;
+
 export function trimmedLines(text: string): string[] {
   return text
     .split("\n")

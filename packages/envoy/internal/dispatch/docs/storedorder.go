@@ -100,6 +100,9 @@ func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, 
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return report, err
+	}
 	if err := checkStoredOrderTx(ctx, tx, artifactID, since, &report); err != nil {
 		return report, err
 	}
