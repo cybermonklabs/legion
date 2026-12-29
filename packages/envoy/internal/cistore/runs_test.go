@@ -26,7 +26,19 @@ func runIDs(runs []Check) []uint64 {
 
 func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
 	t.Helper()
-	st, revision := recordRunsStored(t, s)
+	rewriteHeadAsEarlierBuild(t, s, head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}, edit)
+}
+
+func rewriteHeadAsEarlierBuild(t *testing.T, s *Store, h head, edit func(st *State)) []byte {
+	t.Helper()
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
 	edit(&st)
 	raw, err := json.Marshal(st)
 	if err != nil {
@@ -47,16 +59,12 @@ func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
 	if raw, err = json.Marshal(wire); err != nil {
 		t.Fatalf("encode the earlier build's record: %v", err)
 	}
-	if _, err := s.watcher.KV().WatchHandle().Update(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA), raw, revision); err != nil {
+	if _, err := s.watcher.KV().WatchHandle().Update(testnats.Context(t), h.key(), raw, entry.Revision()); err != nil {
 		t.Fatalf("write the earlier build's record: %v", err)
 	}
+	return raw
 }
 
-// Each run of a name is kept with its suite, start and end: Checks holds the run of the highest
-// id, as the listener settles from it, and Runs every other run of the name, of every App and
-// suite, sorted by id. A run older than the one Checks holds lands in Runs without moving the
-// listener's settlement or its quiet period, and a later observation of a run in Runs replaces it
-// there by the rule an observation of the run in Checks meets.
 func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -103,8 +111,8 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	if runs[1].SuiteID != "131569176232" || runs[1].Concluded != (ConcludedRun{}) {
 		t.Fatalf("the run Checks held before is kept as %+v, want it with its suite and no concluded run", runs[1])
 	}
-	if st.Hash() != before.Hash() || st.Generation != before.Generation || st.LastEventAt != before.LastEventAt {
-		t.Fatalf("an older run moved the settlement or the quiet period: before %+v, after %+v", before, st)
+	if st.Hash() == before.Hash() || st.Generation <= before.Generation || st.LastEventAt != fake.Now().UnixMilli() {
+		t.Fatalf("a distinct retained current run did not move publication identity: before %+v, after %+v", before, st)
 	}
 }
 
@@ -185,7 +193,7 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 		t.Fatalf("after the earlier writer's write the record holds runs %v, whole %v; want only run 9, not whole", got, st.RunsWhole)
 	}
 	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
-	if changed, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{first, second, third, fourth}); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(ctx, h, HeadListing{Runs: []contracts.CIObservation{first, second, third, fourth}}); err != nil || !changed {
 		t.Fatalf("RecordHeadRuns = %v, %v; want a change", changed, err)
 	}
 	st, _ = recordRunsStored(t, s)
@@ -213,13 +221,13 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	other := suiteRun("test", 8, contracts.GithubActionsAppID, "100")
 	other.SHA = "0123456789abcdef0123456789abcdef01234567"
-	if _, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{other}); err == nil {
+	if _, err := writer.RecordHeadRuns(ctx, h, HeadListing{Runs: []contracts.CIObservation{other}}); err == nil {
 		t.Fatal("RecordHeadRuns took a run of another head")
 	}
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
 		t.Fatalf("a refused listing wrote %+v", st)
 	}
-	if changed, err := writer.RecordHeadRuns(ctx, h, nil); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(ctx, h, HeadListing{}); err != nil || !changed {
 		t.Fatalf("RecordHeadRuns of no run = %v, %v; want the mark written", changed, err)
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
@@ -248,7 +256,10 @@ func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
 	for i := range listing {
 		listing[i].Owner, listing[i].Repo = upper.Owner, upper.Repo
 	}
-	if _, err := writer.RecordHeadRuns(ctx, upper, listing); err != nil {
+	h := head{upper.Owner, upper.Repo, upper.Number, upper.SHA}
+	leftOut := actionsRun(h, "tester", 11, "100", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+	if _, err := writer.RecordHeadRuns(ctx, upper, HeadListing{Runs: listing, Dropped: []contracts.CIObservation{leftOut},
+		Suites: []contracts.CIObservation{completedSuite(h, "100", 3, "2026-11-19T15:40:00Z")}}); err != nil {
 		t.Fatalf("RecordHeadRuns under %s/%s: %v", upper.Owner, upper.Repo, err)
 	}
 	earlier, _ := recordRunsStored(t, s)
@@ -256,6 +267,11 @@ func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
 	if !earlier.RunsWhole || earlier.Checks["test"].CheckRunID != 9 || !slices.Equal(runIDs(earlier.Runs["test"]), []uint64{7}) {
 		t.Fatalf("after one whole listing under %s/%s the earlier build's record holds %+v and other runs %v, whole %v; want the listing's newer run 9, run 7 beside it, and whole",
 			upper.Owner, upper.Repo, earlier.Checks["test"], runIDs(earlier.Runs["test"]), earlier.RunsWhole)
+	}
+	for spelling, record := range map[string]State{"the asked spelling": whole, "the other spelling": earlier} {
+		if suite := record.Suites["100"]; suite.Status != "completed" || suite.LatestRuns != 3 || !slices.Equal(record.DroppedRuns["100"], []checkRunID{11}) {
+			t.Errorf("the record under %s holds suite %+v with left-out runs %v, want the listing's completed suite of 3 runs and its left-out run 11, or it waits for them for ever", spelling, suite, record.DroppedRuns)
+		}
 	}
 	if folded := MergeStates(earlier, whole); !folded.RunsWhole || folded.Checks["test"].CheckRunID != 9 {
 		t.Fatalf("the fold of both records reads whole %v with run %d; want whole with run 9", folded.RunsWhole, folded.Checks["test"].CheckRunID)
