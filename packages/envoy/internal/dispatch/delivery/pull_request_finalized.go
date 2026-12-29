@@ -40,6 +40,7 @@ const finalizedRowsQuery = `
 		order by e.seq desc limit 1
 	) previous on true
 	where h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')
+		and (not judged.protected or exists (select 1 from issues i where i.key = h.issue_key and i.closed_at is null))
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
