@@ -67,18 +67,12 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-			request.As = tourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
 	},
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
 		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-			request.As = tourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 	},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
@@ -217,6 +211,20 @@ var tourRefusals = map[string][]tourRefusal{
 			}, Code: apicode.ParentStatusConflict},
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
+	},
+	"GET /api/v2/issues": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
+		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/issues"), Code: apicode.PageTokenFilters},
+		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/issues"), Code: apicode.PageTokenCaller},
+		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/issues"), Code: apicode.PageTokenExpired},
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
+		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/projects/{key}/issues"), Code: apicode.PageTokenFilters},
+		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/projects/{key}/issues"), Code: apicode.PageTokenCaller},
+		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/projects/{key}/issues"), Code: apicode.PageTokenExpired},
 	},
 	"POST /api/v2/issues": {
 		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -557,5 +565,54 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = withQueryValue(request.Query, "include", "blocks")
 		return request
+	}
+}
+
+func refusalContinuationOffset(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Query = withQueryValue(request.Query, "continuation", "true")
+	request.Query = withQueryValue(request.Query, "offset", "0")
+	return request
+}
+
+func refusalContinuationToken(t *testing.T, tour *routeTour, pattern string, request tourRequest) (tourRequest, uuid.UUID) {
+	t.Helper()
+	project := request.Path["key"]
+	if project == "" {
+		project = request.Query.Get("project")
+	}
+	tour.issueIn(t, project)
+	first := request
+	first.Query = withQueryValue(first.Query, "limit", "1")
+	first.Query = withQueryValue(first.Query, "continuation", "true")
+	token, id := tour.continuedPageToken(t, pattern, first)
+	request.Query = withQueryValue(request.Query, "limit", "1")
+	request.Query = withQueryValue(request.Query, "page_token", token)
+	return request, id
+}
+
+func refusalContinuationFilters(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, _ := refusalContinuationToken(t, tour, pattern, request)
+		later.Query = withQueryValue(later.Query, "moved", "true")
+		return later
+	}
+}
+
+func refusalContinuationCaller(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, _ := refusalContinuationToken(t, tour, pattern, request)
+		later.As = tourPerson("bob")
+		return later
+	}
+}
+
+func refusalContinuationExpired(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, id := refusalContinuationToken(t, tour, pattern, request)
+		expireContinuation(t, tour.database, id)
+		return later
 	}
 }

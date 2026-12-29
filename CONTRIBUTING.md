@@ -13,10 +13,19 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
+  A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
+  Each other changed path still selects its own package.
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
-  The separate `Full CI` workflow runs the changed packages' larger tests without these omissions.
+
+- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
+  The required `ci` job checks their results against its own selection of the same merge.
+  To repeat a split run, rerun all jobs.
+  Results from an earlier attempt cannot complete a later one.
+
+- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   Explicit timeouts already in the budget ledger still apply.
@@ -24,7 +33,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
-  The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
+  The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
+  It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
@@ -34,7 +44,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
-  `.github/scripts/main-cache-parts.py` divides the selection by directory and puts the Dispatch layout suite and its shards in a separate part.
+  `.github/scripts/main-cache-parts.py` divides the selection by directory.
+  The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
+  The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
