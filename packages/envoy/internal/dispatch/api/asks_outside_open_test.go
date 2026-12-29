@@ -375,3 +375,30 @@ func TestTheAsksOfV2ComeByTurnThenByTheirLastReply(t *testing.T) {
 		}
 	}
 }
+
+func TestTheOpenQuestionsOfASpecLeaveOutTheAnsweredOnes(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	issue := createOutsideIssue(t, rig.handler, "SPEC", "A spec with questions",
+		"A spec.\n\n"+outsideAskBlock("asked", "Which way?")+"\n"+outsideAskBlock("answered", "How far?")+"\n"+outsideAskBlock("resolved", "How soon?"))
+	rig.settle(t, issue.Spec)
+	asks := outsideAsksOf(t, rig.handler, issue.Key, "open")
+	for block, ended := range map[string]map[string]any{
+		"answered": {"state": "answered", "text": "Two miles.", "expected_edited_at": nil},
+		"resolved": {"state": "resolved", "reason": "Found out."},
+	} {
+		outsidePerson("alice").must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+outsideAskOfBlock(t, asks, block).ID+"/state", ended, http.StatusOK)
+	}
+	rig.settle(t, issue.Spec)
+	for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions"} {
+		var listed []string
+		for _, ask := range outsideRead[struct {
+			OpenQuestions []outsideAsk `json:"open_questions"`
+		}](t, rig.handler, target).OpenQuestions {
+			listed = append(listed, ask.Question)
+		}
+		if want := []string{"Which way?"}; !slices.Equal(listed, want) {
+			t.Errorf("GET %s lists the open questions %q, want %q", target, listed, want)
+		}
+	}
+}

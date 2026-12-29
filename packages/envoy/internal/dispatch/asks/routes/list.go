@@ -125,7 +125,7 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	state, err := listState(r)
+	state, err := ListState(r)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -180,7 +180,8 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, rows)
 }
 
-func listState(r *http.Request) (string, error) {
+// ListState reads which asks of an issue its list names: all of them where the query says none.
+func ListState(r *http.Request) (string, error) {
 	switch state := r.URL.Query().Get("state"); state {
 	case "":
 		return asks.StateAll, nil
@@ -264,7 +265,7 @@ func (h *Routes) ListOfOwner(w http.ResponseWriter, r *http.Request, owner Owner
 	if !ok {
 		return
 	}
-	state, err := listState(r)
+	state, err := ListState(r)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

@@ -130,7 +130,6 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 		t.Errorf("record = %+v", record)
 	}
 	if want := []string{
-		"ask, the writer agent: Which store do we keep?\n- One\n- Two: Keep both",
 		"comment, person sami: What is a store?",
 		"comment, the writer agent: The store is the database.",
 	}; !reflect.DeepEqual(entriesOf(record.Thread), want) {
