@@ -36,7 +36,7 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 		ReplayPolicy:   nats.ReplayInstantPolicy,
 		MaxDeliver:     -1,
 		MaxAckPending:  10000,
-		AckWait:        60 * time.Second,
+		AckWait:        30 * time.Second,
 	}
 }
 
