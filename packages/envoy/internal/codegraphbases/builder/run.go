@@ -130,14 +130,27 @@ func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 	regions := j.request.Buckets.Regions()
 	hold := (j.kind == jobspec.Full || j.kind == jobspec.Update) && j.fault.holds(j.now())
 	var lists map[string]<-chan regionOutcome
+	var listReady <-chan bool
 	if !hold {
-		lists = j.startLists(ctx, regions, ops.writeSources)
+		lists, listReady = j.startLists(ctx, regions, ops.writeSources)
 	}
 
 	var prepared preparedBuild
 	var err error
 	switch j.kind {
 	case jobspec.Full, jobspec.Update:
+		if !hold {
+			ready := false
+			for range regions {
+				if <-listReady {
+					ready = true
+					break
+				}
+			}
+			if !ready {
+				return j.publishRegions(ctx, regions, lists, ops, prepared)
+			}
+		}
 		prepared, err = ops.build(ctx, j)
 		if prepared.generation != nil {
 			defer prepared.generation.Close()
@@ -174,7 +187,7 @@ func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 		return nil
 	}
 	if lists == nil {
-		lists = j.startLists(ctx, regions, ops.writeSources)
+		lists, _ = j.startLists(ctx, regions, ops.writeSources)
 	}
 	return j.publishRegions(ctx, regions, lists, ops, prepared)
 }
@@ -197,8 +210,9 @@ func parallelRegions(regions []string, work func(string) regionOutcome) []region
 	return outcomes
 }
 
-func (j *buildJob) startLists(ctx context.Context, regions []string, write func(context.Context, string) error) map[string]<-chan regionOutcome {
+func (j *buildJob) startLists(ctx context.Context, regions []string, write func(context.Context, string) error) (map[string]<-chan regionOutcome, <-chan bool) {
 	lists := make(map[string]<-chan regionOutcome, len(regions))
+	ready := make(chan bool, len(regions))
 	for _, region := range regions {
 		done := make(chan regionOutcome, 1)
 		lists[region] = done
@@ -211,9 +225,10 @@ func (j *buildJob) startLists(ctx context.Context, regions []string, write func(
 				phase: codegraphbases.RunPhase{Step: "list-" + region, Start: start, End: j.now().UTC()},
 				err:   err,
 			}
+			ready <- err == nil
 		}()
 	}
-	return lists
+	return lists, ready
 }
 
 func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists map[string]<-chan regionOutcome, ops jobOperations, prepared preparedBuild) error {

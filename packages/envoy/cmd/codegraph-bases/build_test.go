@@ -123,3 +123,45 @@ func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testi
 		t.Fatalf("runtime did not reject changed flags before client creation: %v", err)
 	}
 }
+
+func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
+	t.Parallel()
+	request := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
+		`"},"commit":"` + strings.Repeat("2", 40) + `","brokerURL":"https://broker.example.test","test":true,
+		"buckets":{"west":"west-test","central":"central-test"},
+		"testBuckets":{"west":"west-test","central":"central-test"},
+		"productionBuckets":{"west":"west-prod","central":"central-prod"}}`
+	for _, workerFlag := range []string{"--worker", "--worker-cluster"} {
+		t.Run(workerFlag, func(t *testing.T) {
+			args := []string{
+				"render", "--kind", "fetch-probe", "--request", request, "--job-name", "example-probe",
+				"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
+				"--service-account", "example-builder", "--chain", "fixture", workerFlag, "central-worker",
+			}
+			var manifest, stderr bytes.Buffer
+			if err := runBuild(t.Context(), args, &manifest, &stderr); err != nil {
+				t.Fatalf("render pinned fetch probe: %v (%s)", err, &stderr)
+			}
+			var job struct {
+				Spec struct {
+					Template struct {
+						Metadata struct{ Annotations map[string]string }
+						Spec     struct {
+							NodeSelector     map[string]string
+							RuntimeClassName *string
+						}
+					}
+				}
+			}
+			if err := json.Unmarshal(manifest.Bytes(), &job); err != nil {
+				t.Fatal(err)
+			}
+			pod := job.Spec.Template
+			if pod.Metadata.Annotations["theorem.dev/cluster"] != "central-worker" ||
+				pod.Spec.NodeSelector["cloud.google.com/compute-class"] != "build-nosandbox-spot" ||
+				pod.Spec.RuntimeClassName != nil {
+				t.Fatalf("wrong placement for %s: %#v", workerFlag, pod)
+			}
+		})
+	}
+}

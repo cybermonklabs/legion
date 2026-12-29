@@ -75,7 +75,8 @@ func renderBuild(args []string, out, diag io.Writer) error {
 	flags.StringVar(&opts.SpotClass, "spot-class", "", "spot compute class for short Jobs and updates")
 	flags.StringVar(&opts.OnDemandClass, "on-demand-class", "", "on-demand compute class for full builds")
 	flags.StringVar(&opts.ComputeClass, "compute-class", "", "compute class override for a fetch probe")
-	flags.StringVar(&opts.WorkerCluster, "worker-cluster", "", "MultiKueue worker cluster for a fetch probe")
+	flags.StringVar(&opts.WorkerCluster, "worker", "", "MultiKueue worker cluster for a fetch probe")
+	flags.StringVar(&opts.WorkerCluster, "worker-cluster", "", "alias for --worker")
 	flags.StringVar(&opts.Chain, "chain", "", "chain label value for Job adoption")
 	flags.StringVar(&opts.SessionID, "session-id", "", "submitting session identifier")
 	flags.StringVar(&opts.SessionTitle, "session-title", "", "submitting session title")
@@ -102,6 +103,9 @@ func renderBuild(args []string, out, diag io.Writer) error {
 		}
 	}
 	opts.Kind, opts.Attempt, opts.Request = jobspec.Kind(*kind), request.Attempt, body
+	if opts.Kind == jobspec.FetchProbe && opts.SpotClass == "" {
+		opts.SpotClass = "build-nosandbox-spot"
+	}
 	if err := request.Validate(opts.Kind); err != nil {
 		return err
 	}

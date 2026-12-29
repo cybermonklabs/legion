@@ -26,7 +26,7 @@ func renderOptions(kind jobspec.Kind) jobspec.Options {
 		OnDemandClass:  "example-native-ondemand",
 		Chain:          "repo-fixture.engine-2",
 		Attempt:        17,
-		Request:        json.RawMessage("{\n  \"fixture\": \"consumer input\", \"values\": [3, 4]\n}"),
+		Request:        json.RawMessage("{\n  \"attempt\": 17, \"fixture\": \"consumer input\", \"values\": [3, 4]\n}"),
 		SessionID:      "dd2b0000-1111-1222-8333-ddddddddeeee",
 		SessionTitle:   "Render the fixture",
 	}
@@ -140,10 +140,10 @@ func TestGeneratedJobReadsActualJobName(t *testing.T) {
 func TestRenderProtectsRequestFromPodVariableExpansion(t *testing.T) {
 	t.Parallel()
 	opts := renderOptions(jobspec.Update)
-	opts.Request = json.RawMessage(`{"value":"$(POD_NAMESPACE) $$ $5"}`)
+	opts.Request = json.RawMessage(`{"attempt":17,"value":"$(POD_NAMESPACE) $$ $5"}`)
 	job := renderedJob(t, opts)
 	args := job.Spec.Template.Spec.Containers[0].Args
-	want := `{"value":"$$(POD_NAMESPACE) $$$$ $$5"}`
+	want := `{"attempt":17,"value":"$$(POD_NAMESPACE) $$$$ $$5"}`
 	if len(args) != 4 || args[3] != want {
 		t.Fatalf("args = %q, want the request escaped for kubelet as %q", args, want)
 	}
@@ -298,6 +298,13 @@ func TestRenderRejectsInvalidInput(t *testing.T) {
 		{"request is malformed", func(opts *jobspec.Options) { opts.Request = json.RawMessage(`{"missing":}`) }},
 		{"invalid chain selector", func(opts *jobspec.Options) { opts.Chain = "example/fixture" }},
 		{"negative attempt", func(opts *jobspec.Options) { opts.Attempt = -1 }},
+		{"zero attempt in both inputs", func(opts *jobspec.Options) {
+			opts.Attempt, opts.Request = 0, json.RawMessage(`{"attempt":0}`)
+		}},
+		{"missing request attempt", func(opts *jobspec.Options) { opts.Request = json.RawMessage(`{}`) }},
+		{"request attempt disagrees with adoption label", func(opts *jobspec.Options) {
+			opts.Request = json.RawMessage(`{"attempt":18}`)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := renderOptions(jobspec.Update)
