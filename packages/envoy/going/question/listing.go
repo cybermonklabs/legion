@@ -1,6 +1,7 @@
 package question
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -62,7 +63,7 @@ var groupings = map[string]grouping{
 
 type span struct {
 	since, before time.Time
-	words         string
+	words, title  string
 }
 
 func (a *answer) wantsListing(targets []string) bool {
@@ -96,6 +97,7 @@ func (a *answer) spans() map[string]span {
 		start := first.AddDate(0, -back, 0)
 		spans[start.Format("2006-01")] = span{since: start, before: start.AddDate(0, 1, 0), words: "in " + start.Format("January 2006")}
 	}
+	a.namedSpans(spans)
 	return spans
 }
 
@@ -295,7 +297,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		if timeField == "closed_at" {
 			verb = "closed"
 		}
-		noun += " " + verb + " " + withoutYear(s.words)
+		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
 	}
 	subject := strings.TrimSpace(strings.Join(append(words, noun), " "))
 	switch {
