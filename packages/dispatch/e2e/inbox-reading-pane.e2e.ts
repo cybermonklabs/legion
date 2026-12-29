@@ -653,7 +653,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
     await pickFromList(listTrigger(head, `Priority of ${issue.key}`), "P1");
     await page.mouse.move(0, 0);
     expect((await refusal).status()).toBe(422);
-    await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
+    await expect(head.getByText(reason)).toBeVisible();
 
     await selectedRow(page).focus();
     await page.keyboard.press("j");

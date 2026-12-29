@@ -15,7 +15,7 @@ import {
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
-import { expectNoteOverTheHead } from "./head-note";
+import { expectNoteOverTheHead, expectWholeReason } from "./head-note";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
@@ -273,6 +273,50 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
+const LONG_REASON =
+  "Dispatch refuses this change: CORE-1 is closed, the project it belongs to was archived on Thursday, and a closed issue takes no priority, no snooze and no assignee until a person reopens it.";
+
+for (const control of ["snooze", "priority", "Assign to me"] as const) {
+  // SLOW(>=2s): one question seeded, its head write refused with a reason of three lines, and the note read at 390 px.
+  test(`at 390 px a refused ${control} draws Dispatch's whole reason over the card and moves nothing`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const reason = LONG_REASON.replace("CORE-1", key);
+    if (control === "Assign to me") {
+      await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
+    }
+    if (control === "snooze") {
+      await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+        route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 })
+      );
+    } else {
+      await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        await route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 });
+      });
+    }
+    const at = `at 390 px, ${control}`;
+    const card = await openCard(page, 390, id);
+    const still = await questionAndFirstControl(card, at);
+    if (control === "snooze") {
+      await pickFromList(listTrigger(card, new RegExp(`^Snooze ${key}\\b`)), "Tomorrow");
+    } else if (control === "priority") {
+      await pickFromList(listTrigger(card, `Priority of ${key}`), "P0");
+    } else {
+      const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+      await more.click();
+      await card.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
+      await page.keyboard.press("Escape");
+    }
+    await expectWholeReason(card, at, reason);
+    await expectNoteOverTheHead(page, card, at, still);
+    const shot = test.info().outputPath(`${control}-390.png`);
+    await card.screenshot({ path: shot });
+    await test.info().attach(`${control}-390`, { contentType: "image/png", path: shot });
+  });
+}
+
 // SLOW(>=2s): one question seeded, its card read at first sight and once the page is idle.
 test("the question and its first option stay where they are first drawn once the page's reads land", async ({
   page,
@@ -505,9 +549,7 @@ async function holdsByline(card: Locator, before: BylineSpots, what: string): Pr
   const now = await bylineSpots(card, what);
   expect(now.question, `${what}: the question`).toEqual(before.question);
   expect(now.option, `${what}: the first answer control`).toEqual(before.option);
-  expect(now.line, `${what}: asker, asked and time on the line they were on`).toEqual(
-    before.line
-  );
+  expect(now.line, `${what}: asker, asked and time on the line they were on`).toEqual(before.line);
   expect(now.spills, `${what}: the asker's line runs past its box`).toBe(false);
   const badge = await boxOf(badgeOf(card), `${what}: the badge`);
   expect(badge.left, `${what}: the badge after the time`).toBeGreaterThanOrEqual(

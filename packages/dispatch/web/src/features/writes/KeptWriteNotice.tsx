@@ -7,40 +7,45 @@ import { DISCARD_LABEL } from "./write-words";
 export function KeptWriteNotice({
   alert = false,
   className,
+  compact = false,
   message,
-  oneLine = false,
   onDiscard,
   onRetry,
   retrying = false,
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
+  readonly compact?: boolean;
   readonly message: string;
-  readonly oneLine?: boolean;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
+  const discard = (
+    <RefusableButton
+      className={compact ? "text-sm underline" : undefined}
+      look={compact ? "chip-remove" : "secondary-compact"}
+      onPress={onDiscard}
+      refusal={null}
+    >
+      {DISCARD_LABEL}
+    </RefusableButton>
+  );
   return (
     <div
-      className={`${className === undefined ? "" : `${className} `}flex items-center gap-3 ${oneLine ? "min-w-0" : "flex-wrap"}`}
+      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${compact ? "min-w-0" : ""}`}
       {...line}
     >
       <QueryError
         alert={alert}
+        compact={compact}
         message={message}
-        oneLine={oneLine}
         onRetry={onRetry}
         retrying={retrying}
-      />
-      <RefusableButton
-        className={oneLine ? "shrink-0 text-sm underline" : undefined}
-        look={oneLine ? "chip-remove" : "secondary-compact"}
-        onPress={onDiscard}
-        refusal={null}
       >
-        {DISCARD_LABEL}
-      </RefusableButton>
+        {compact ? discard : null}
+      </QueryError>
+      {compact ? null : discard}
     </div>
   );
 }
@@ -53,18 +58,18 @@ export interface KeptNote {
 }
 
 export function KeptNoteNotice({
+  compact,
   kept,
-  oneLine,
   ...line
 }: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+  readonly compact?: boolean;
   readonly kept: KeptNote;
-  readonly oneLine?: boolean;
 }): ReactNode {
   return (
     <KeptWriteNotice
       alert={kept.alert}
+      compact={compact}
       message={kept.note}
-      oneLine={oneLine}
       onDiscard={kept.discard}
       onRetry={kept.retry}
       {...line}

@@ -34,13 +34,7 @@ function DrawAskText(text: AskText): ReactNode {
       );
     case "ask-card-question":
       return (
-        <MarkdownBody
-          {...text}
-          pictures="framed"
-          surface="ask-card-question"
-          taskComments={WHOLE_TEXT}
-          wholeText
-        />
+        <MarkdownBody {...text} surface="ask-card-question" taskComments={WHOLE_TEXT} wholeText />
       );
     case "ask-edit-history":
       return (
