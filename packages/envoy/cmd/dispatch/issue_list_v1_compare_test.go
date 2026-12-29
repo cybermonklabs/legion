@@ -543,6 +543,8 @@ func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
 }
 
 type v1Reader struct {
+	base   *dispatchProcess
+	added  v1Added
 	client *http.Client
 	login  string
 	agents atomic.Int64
@@ -554,7 +556,55 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 	return &v1Reader{client: &http.Client{Transport: transport}, login: login}
 }
 
+// v1AddedMembers are the members that #13801 (INFRA-3570) added to issue objects on main after the base.
+var v1AddedMembers = []struct {
+	name string
+	text *regexp.Regexp
+}{
+	{"eligible", regexp.MustCompile(`,"eligible":(?:true|false)`)},
+	{"unmet_blockers", regexp.MustCompile(`,"unmet_blockers":\[[^\]]*\]`)},
+	{"cancelled_close_seq", regexp.MustCompile(`,"cancelled_close_seq":[0-9]+`)},
+}
+
+type v1Added struct {
+	mu                    sync.Mutex
+	read                  int
+	bodies, places, wrong [3]int
+}
+
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
+	t.Helper()
+	answer := r.readWhole(t, p, read)
+	r.added.mu.Lock()
+	defer r.added.mu.Unlock()
+	if p != r.base {
+		r.added.read++
+	}
+	for at, member := range v1AddedMembers {
+		found := len(member.text.FindAllIndex(answer.body, -1))
+		switch {
+		case found == 0:
+		case p == r.base:
+			r.added.wrong[at]++
+			t.Errorf("%s: the base's body holds %s", read.name, member.name)
+		default:
+			r.added.bodies[at]++
+			r.added.places[at] += found
+			answer.body = member.text.ReplaceAll(answer.body, nil)
+		}
+	}
+	return answer
+}
+
+func (r *v1Reader) reportAdded(t *testing.T) {
+	r.added.mu.Lock()
+	defer r.added.mu.Unlock()
+	for at, member := range v1AddedMembers {
+		t.Logf("ZA %s: cut %q out of %d of the head's %d bodies, at %d issues; %d of the base's bodies held it", t.Name(), member.name, r.added.bodies[at], r.added.read, r.added.places[at], r.added.wrong[at])
+	}
+}
+
+func (r *v1Reader) readWhole(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
 	answer := v1Answer{agent: "v1-compare/" + strconv.FormatInt(r.agents.Add(1), 10)}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
@@ -648,6 +698,9 @@ func v1IssueMembers() v1Members {
 	members := v1Members{}
 	members.declare(reflect.TypeFor[displaymodel.IssueSummary](), "")
 	delete(members, "billing_owner_email")
+	for _, member := range v1AddedMembers {
+		delete(members, member.name)
+	}
 	return members
 }
 
@@ -796,6 +849,8 @@ func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer strin
 	pair.head.waitHealthy(t)
 	options.Binary = baseServer
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
+	pair.reader.base = pair.base
+	t.Cleanup(func() { pair.reader.reportAdded(t) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\nthe base's:\n%s", dispatchOutputHeading, pair.base.Output.String())
