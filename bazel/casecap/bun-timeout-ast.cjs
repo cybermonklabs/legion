@@ -37,6 +37,8 @@ function scan(file, text) {
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const simple = (node) =>
     node && (ts.isIdentifier(node) || ts.isStringLiteral(node)) ? node.text : null;
+  const literalTitle = (node) =>
+    node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
   function directModule(expr) {
     if (expr && ts.isAwaitExpression(expr)) expr = expr.expression;
     if (
@@ -186,25 +188,32 @@ function scan(file, text) {
     }
   }
   const registrations = new Map();
-  const describeCallbacks = new Map();
-  const namedCallbacks = new Set();
+  const inlineSuites = new Map();
+  const callers = new Map();
   const escapedCallbacks = new Set();
+  const reassignedCallbacks = new Set();
   const callbackReferences = new Set();
   const callbackBindings = new Map();
   const callbackNames = new Set();
   for (const node of callNodes) {
     const api = registrationApi(node);
-    if (!api) continue;
-    registrations.set(node, api);
-    if (api.split(".")[0] !== "describe") continue;
-    const found = resolveCallback(node.arguments[callbackIndex(node.arguments)]);
+    if (api) registrations.set(node, api);
+    const described = api?.split(".")[0] === "describe";
+    const found = described
+      ? resolveCallback(node.arguments[callbackIndex(node.arguments)])
+      : !api && resolveCallback(node.expression);
     if (!found) continue;
     const { callback, references, exported } = found;
-    const inline = references.size === 0;
-    describeCallbacks.set(node, { callback, inline });
-    if (inline) continue;
-    namedCallbacks.add(callback);
-    if (exported) escapedCallbacks.add(callback);
+    const literalSuite = described && !api.split(".").includes("each")
+      ? literalTitle(node.arguments[0])
+      : null;
+    if (described && references.size === 0) inlineSuites.set(callback, api === "describe");
+    if (exported || (described && literalSuite === null)) escapedCallbacks.add(callback);
+    if (!described || literalSuite !== null) {
+      const uses = callers.get(callback) ?? [];
+      uses.push({ node, suite: literalSuite });
+      callers.set(callback, uses);
+    }
     for (const use of references) {
       callbackReferences.add(use);
       callbackBindings.set(symbol(use), callback);
@@ -220,25 +229,47 @@ function scan(file, text) {
       }
       return;
     }
+    if (ts.isTypeNode(node)) return;
     if (ts.isIdentifier(node) && callbackNames.has(node.text) && !callbackReferences.has(node)) {
       const binding = ts.isShorthandPropertyAssignment(node.parent)
         ? types.getShorthandAssignmentValueSymbol(node.parent)
         : symbol(node);
       const callback = callbackBindings.get(binding);
-      if (callback) escapedCallbacks.add(callback);
+      if (callback) {
+        escapedCallbacks.add(callback);
+        if (ts.isAssignmentTarget(node)) reassignedCallbacks.add(callback);
+      }
     }
     ts.forEachChild(node, findOtherUses);
   }
-  if (namedCallbacks.size) findOtherUses(source);
-  const activeCallbacks = new Set();
-  const functionContexts = new Map();
-  const functionOccurrences = new Map();
-  function functionContext(node, enclosing) {
-    const contexts = functionContexts.get(node) ?? new Map();
-    functionContexts.set(node, contexts);
-    if (!contexts.has(enclosing)) contexts.set(enclosing, { node, enclosing });
-    return contexts.get(enclosing);
+  if (callbackBindings.size) findOtherUses(source);
+  const unresolved = { scopes: [], unknown: true };
+  const knownRoot = { scopes: [[]], unknown: false };
+  const callerScopes = new Map();
+  const visiting = new Set();
+  function scopesAt(node) {
+    let owner = node.parent;
+    while (owner && !(ts.isFunctionLike(owner) && owner.body)) owner = owner.parent;
+    if (!owner) return knownRoot;
+    if (callerScopes.has(owner)) return callerScopes.get(owner);
+    const uses = callers.get(owner);
+    if (!uses || reassignedCallbacks.has(owner) || visiting.has(owner)) return unresolved;
+    visiting.add(owner);
+    const scopes = [];
+    let unknown = escapedCallbacks.has(owner);
+    for (const { node: caller, suite } of uses) {
+      const parent = scopesAt(caller);
+      unknown ||= parent.unknown;
+      for (const scope of parent.scopes) {
+        scopes.push(suite === null ? scope : [...scope, suite]);
+      }
+    }
+    visiting.delete(owner);
+    const result = { scopes, unknown };
+    if (!unknown) callerScopes.set(owner, result);
+    return result;
   }
+  const functionOccurrences = new Map();
   function opaqueFunctionPath(context) {
     if (context === null) return [];
     if (!context.parts) {
@@ -246,10 +277,13 @@ function scan(file, text) {
       const parents = opaqueFunctionPath(enclosing);
       const name =
         simple(node.name) ?? (ts.isVariableDeclaration(node.parent) ? simple(node.parent.name) : null);
-      const key = JSON.stringify([parents, name]);
+      const owner = ts.isFunctionDeclaration(node) && node.parent === source
+        ? name
+        : [ts.SyntaxKind[node.kind], name];
+      const key = JSON.stringify([parents, owner]);
       const ordinal = (functionOccurrences.get(key) ?? 0) + 1;
       functionOccurrences.set(key, ordinal);
-      context.parts = [...parents, [name, ordinal]];
+      context.parts = [...parents, [owner, ordinal]];
     }
     return context.parts;
   }
@@ -319,14 +353,18 @@ function scan(file, text) {
   function inspect(node, scopes = [], directScope = source, context = null) {
     const inspectWithinScope = (child) => inspect(child, scopes, directScope, context);
     if (ts.isFunctionLike(node) && node.body) {
-      if (namedCallbacks.has(node) && !escapedCallbacks.has(node)) return;
-      const opaque = functionContext(node, context);
+      if (inlineSuites.has(node)) {
+        const block = inlineSuites.get(node) ? node.body : null;
+        return ts.forEachChild(node, (child) => inspect(child, scopes, block, context));
+      }
+      const opaque = { node, enclosing: context };
       return ts.forEachChild(node, (child) => inspect(child, scopes, null, opaque));
     }
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, inspectWithinScope);
     const api = registrations.get(node);
     if (!api) {
-      if (["test", "it", "describe"].includes(simple(node.expression)) && !symbol(node.expression))
+      if (!callee(node.expression) &&
+          ["test", "it", "describe"].includes(simple(node.expression)) && !symbol(node.expression))
         computedNames = true;
       return ts.forEachChild(node, inspectWithinScope);
     }
@@ -334,10 +372,8 @@ function scan(file, text) {
     const [title] = node.arguments;
     const callbackSlot = callbackIndex(node.arguments);
     const optionsSlot = callbackSlot === 2 ? 1 : callbackSlot + 1;
-    const label =
-      title && (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title))
-        ? title.text
-        : (title?.getText(source) ?? "");
+    const titleText = literalTitle(title);
+    const label = titleText ?? title?.getText(source) ?? "";
     const kind = hooks.has(root)
       ? "hook"
       : root === "setDefaultTimeout" || api === "jest.setTimeout"
@@ -348,15 +384,9 @@ function scan(file, text) {
             ? "describe"
             : null;
     if (!kind) return ts.forEachChild(node, inspectWithinScope);
-    if (
-      (kind === "row" || kind === "describe") &&
-      (api.split(".").includes("each") ||
-        !title ||
-        !(ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)))
-    ) {
-      computedNames = true;
-    }
-    const table = kind === "row" && api.split(".").includes("each");
+    const each = api.split(".").includes("each");
+    if ((kind === "row" || kind === "describe") && (each || titleText === null)) computedNames = true;
+    const table = kind === "row" && each;
     const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
     let operand = node.arguments[slot];
     const spread = node.arguments.find(ts.isSpreadElement);
@@ -394,20 +424,8 @@ function scan(file, text) {
         problems.push(
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
         );
-      const found = describeCallbacks.get(node);
-      if (!found) computedNames = true;
       node.arguments.forEach((arg, index) => {
-        if (index !== callbackSlot || !found) return inspectWithinScope(arg);
-        const { callback, inline } = found;
-        if (activeCallbacks.has(callback)) {
-          computedNames = true;
-          return;
-        }
-        activeCallbacks.add(callback);
-        const suite = [...scopes, label];
-        const block = inline && api === "describe" ? callback.body : null;
-        ts.forEachChild(callback, (child) => inspect(child, suite, block, context));
-        activeCallbacks.delete(callback);
+        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes, directScope, context);
       });
       return;
     }
@@ -422,17 +440,21 @@ function scan(file, text) {
           ? [...scopes, label, "each"]
           : [...scopes, label];
     const registrationContext = context === null ? null : JSON.stringify(opaqueFunctionPath(context));
-    const key = JSON.stringify([kind, registrationContext, kind === "hook" && directStatement, ...identity]);
+    const key = JSON.stringify([kind, ...identity]);
     const ordinal = (occurrence.get(key) ?? 0) + 1;
     occurrence.set(key, ordinal);
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
+    const scope = kind === "row" || kind === "hook" ? scopesAt(node) : knownRoot;
     calls.push({
       kind,
       table,
       key: JSON.stringify([...identity, ordinal]),
-      id: context === null ? [file, ...scopes, label] : null,
+      id: [file, ...scopes, label],
+      registrationName: kind === "hook" ? root : kind === "row" && !table ? titleText : null,
+      callerScopes: scope.scopes,
+      unknownCaller: scope.unknown,
       registrationContext,
       directStatement,
       raw,
@@ -442,14 +464,13 @@ function scan(file, text) {
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
     });
-    if (kind === "row" && context !== null) computedNames = true;
     node.arguments.forEach(inspectWithinScope);
   }
   inspect(source);
   return {
     calls,
     problems,
-    staticRows: computedNames || escapedCallbacks.size
+    staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
   };

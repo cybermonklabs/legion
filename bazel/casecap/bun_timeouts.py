@@ -11,7 +11,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 from casecap.graph import EXCEPTIONS, read_rows
@@ -372,6 +372,10 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
+def caller_occurrences(call):
+    return Counter(tuple(scope) for scope in call.get("callerScopes", ()))
+
+
 def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
@@ -385,10 +389,23 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         for target, before, after in commands
     ]
     records = {site(item): item for item in prior}
+    prior_suites = defaultdict(list)
+    for item in prior:
+        name = item.get("registrationName")
+        if name is not None:
+            for scope in item.get("callerScopes", ()):
+                prior_suites[item["kind"], name, tuple(scope)].append(site(item))
     for call in current:
         where = f"{path}:{call['line']}: Bun {call['kind']} {call['key']}"
         key = site(call)
         old = records.get(key)
+        if old and call["kind"] in ("hook", "row") and (
+            old.get("registrationContext") != call.get("registrationContext")
+            or old.get("directStatement") != call.get("directStatement")
+        ):
+            old = None
+        added_scopes = caller_occurrences(call) - caller_occurrences(old or {})
+        new_unknown = call.get("unknownCaller") and not (old and old.get("unknownCaller"))
         bound = call["literal"]
         fixture_bound = (
             _FIXTURE_HOOK_BOUNDS.get((path, call.get("registrationContext"), call["key"]))
@@ -407,7 +424,8 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
+            if (not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
+                    or added_scopes or new_unknown):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):
@@ -419,12 +437,24 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
                     problems.append(f"{where}: hook timeout for {target} rose from {allowed} to {value} ms")
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
-            previous = certified_table if certified_table is not None else before_map.get(key, after)
+            previous = before_map[key] if old else after
+            scope_detail = ""
             if fixture_bound is not None:
-                previous = min(before_map.get(key, fixture_bound), fixture_bound)
+                previous = min(previous, fixture_bound) if old else fixture_bound
+            elif certified_table is not None:
+                previous = certified_table
+            else:
+                if new_unknown:
+                    previous = min(previous, after)
+                for scope in sorted(added_scopes):
+                    sites = prior_suites[call["kind"], call.get("registrationName"), scope]
+                    ceiling = min([after, *(before_map[item] for item in sites)])
+                    if value > ceiling and ceiling <= previous:
+                        previous = ceiling
+                        scope_detail = f" in suite {json.dumps(scope, ensure_ascii=False)}"
             allowed = (
                 max(caps.get((target, *call["id"]), [0]))
-                if call["kind"] == "row" and call["id"] is not None
+                if call["kind"] == "row" and call.get("registrationContext") is None and not call.get("unknownCaller")
                 else 0
             )
             legacy = old and old.get("resolved", old["literal"]) == value
@@ -433,7 +463,7 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
             old_table = old and old["table"] and call["table"]
             unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table or certified_table is not None)
             if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
-                problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed")
+                problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed{scope_detail}")
                 break
 
 
@@ -622,13 +652,7 @@ def apply_bootstrap_bounds(path, calls, bounds):
             call["resolved"] = value
 
 def site(call):
-    kind = call["kind"]
-    return (
-        kind,
-        call["key"],
-        call.get("registrationContext"),
-        kind == "hook" and call.get("directStatement", False),
-    )
+    return call["kind"], call["key"]
 
 
 

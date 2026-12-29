@@ -223,6 +223,10 @@ class BunTimeoutTest(TestCase):
             _PROCESS_PATH, imports, _process_fixture_wrapper(inline), 30_000, {
                 "file scope": inline,
                 "other wrapper": _process_fixture_wrapper(inline, name="otherSetup") + "otherSetup();",
+                "same-named method": (
+                    f"class Other {{ processRowWithSetup() {{ {inline} }} }} new Other().processRowWithSetup();"
+                ),
+                "same-named function in a block": f"{{ function processRowWithSetup() {{ {inline} }} processRowWithSetup(); }}",
                 "nested wrapper": _process_fixture_wrapper(
                     f"function otherSetup() {{ {inline} }} otherSetup();"
                 ),
@@ -296,6 +300,93 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(accepted[1], [])
         self.assert_activity_timeout_refused(_DEPLOYS_PATH, refused, "hook", '["beforeAll",1]')
 
+    def test_describe_in_test_if_callee_cannot_hide_a_registration(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        install = 'function install() { test("case", () => {}, 20_000); }\n'
+        hidden = install + 'test.if((describe("hidden", install), true))("carrier", () => {});'
+        visible = install + 'describe("hidden", install); test("carrier", () => {});'
+        hook_imports = 'import { beforeAll, describe, test } from "bun:test";\n'
+        hidden_hook = hidden.replace('test("case", () => {}, 20_000)', 'beforeAll(() => {}, 20_000)')
+        plain, nested, fixture = self.compare_activity_pairs([
+            (path, imports, imports + visible),
+            (path, imports, imports + hidden),
+            (_DEPLOYS_PATH, hook_imports, hook_imports + hidden_hook),
+        ])
+        for shape, (calls, problems) in (("visible", plain), ("hidden", nested)):
+            with self.subTest(shape=shape):
+                if shape == "hidden":
+                    self.assertEqual(
+                        [(call["key"], call["raw"], call["id"]) for call in calls],
+                        [('["case",1]', "20_000", [path, "case"]), ('["carrier",1]', None, [path, "carrier"])],
+                    )
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("rose from 5000 to 20000 ms", problems[0])
+                self.assertIn('"case"', problems[0])
+        hook_calls, hook_problems = fixture
+        self.assertEqual([call["kind"] for call in hook_calls], ["hook", "row"])
+        self.assertEqual(len(hook_problems), 1, hook_problems)
+        self.assertIn('Bun hook ["beforeAll",1]: timeout rose from 5000 to 20000 ms', hook_problems[0])
+
+    def test_added_helper_caller_cannot_inherit_the_first_suites_timeout(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        install = 'function install() { test("case", () => {}, 20_000); }\n'
+        first = 'describe("first", () => { install(); });\n'
+        second = 'describe("second", () => { test("case", () => {}, 5_000); });'
+        new_caller = 'describe("second", () => { install(); });'
+        before = imports + install + first + second
+        after = imports + install + first + new_caller
+        low_helper = 'function installSecond() { test("case", () => {}, 5_000); }\n'
+        sources = {
+            "before": before,
+            "after": after,
+            "low": imports + install + low_helper + first + new_caller.replace("install()", "installSecond()"),
+            "exported-before": before.replace(install, "export " + install),
+            "exported-after": after.replace(install, "export " + install),
+        }
+        parsed = self.parse({name: [path, text] for name, text in sources.items()})
+        cases = (
+            ("unchanged", "before", "before", 5_000, False),
+            ("within the old bound", "before", "low", 5_000, False),
+            ("added caller", "before", "after", 5_000, True),
+            ("higher command default", "before", "after", 30_000, True),
+            ("higher default with a prior helper", "low", "after", 30_000, True),
+            ("previously exported", "exported-before", "exported-after", 5_000, True),
+        )
+        for name, prior, current, default, refused in cases:
+            with self.subTest(name=name):
+                calls = parsed[current]["calls"]
+                problems = list(parsed[current]["problems"])
+                compare_sources(path, parsed[prior]["calls"], calls, [("", default, default)], {}, problems)
+                self.assertEqual(len(problems), int(refused), problems)
+                if refused:
+                    self.assertIn('"second"', problems[0])
+                    self.assertIn("rose from 5000 to 20000 ms", problems[0])
+                    self.assertEqual([(call["key"], call["id"]) for call in calls], [('["case",1]', [path, "case"])])
+
+    def test_unrelated_helper_keeps_the_stale_grant_check(self):
+        path = "test/control.test.ts"
+        imports = 'import { test } from "bun:test";\n'
+        sources = {
+            "before": 'test("retired", () => {});',
+            "plain replacement": 'test("another case", () => {});',
+            "helper replacement": 'function register() { test("another case", () => {}); } register();',
+            "table replacement": 'test.each([1, 2])("%i", () => {});',
+        }
+        parsed = self.parse({name: [path, imports + text] for name, text in sources.items()})
+        grant = (path, "retired")
+        previous = parsed["before"]["staticRows"]
+        self.assertEqual(previous, [list(grant)])
+        self.assertEqual(stale_source_rows(previous, previous, [grant]), [])
+        self.assertIsNone(parsed["table replacement"]["staticRows"])
+        self.assertEqual(stale_source_rows(previous, parsed["table replacement"]["staticRows"], [grant]), [])
+        for case in ("plain replacement", "helper replacement"):
+            with self.subTest(case=case):
+                current = parsed[case]["staticRows"]
+                self.assertEqual(stale_source_rows(previous, current, [grant]), [grant])
+                self.assertEqual(current, [[path, "another case"]])
+
     def test_named_describe_row_cannot_borrow_another_scopes_timeout(self):
         imports = 'import { describe, test } from "bun:test";\n'
         row = 'test("case", () => {}, 20_000);'
@@ -320,7 +411,7 @@ class BunTimeoutTest(TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("rose from 5000 to 20000 ms", problems[0])
 
-    def test_named_describe_uses_the_runtime_suite_in_row_ids_and_comparison(self):
+    def test_named_describe_preserves_source_identity_and_checks_each_suite(self):
         path = "test/control.test.ts"
         imports = 'import { describe, test } from "bun:test";\n'
         row = 'test("case", () => {}, 20_000);'
@@ -331,26 +422,33 @@ class BunTimeoutTest(TestCase):
             describe("first", alias);
             describe("second", install);
         """
-        parsed = self.parse({"base": [path, base], "head": [path, head]})
-        current = parsed["head"]
-        self.assertEqual(current["staticRows"], [[path, "first", "case"], [path, "second", "case"]])
-        self.assertEqual(len(current["calls"]), 2, current["calls"])
-        problems = current["problems"]
-        compare_sources(path, parsed["base"]["calls"], current["calls"], [], {}, problems)
-        self.assertEqual(problems, [])
+        pairs = [(path, base, head.replace("20_000", limit)) for limit in ("5_000", "20_000")]
+        for limit, (calls, problems) in zip((5_000, 20_000), self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(limit=limit):
+                self.assertEqual([call["id"] for call in calls], [[path, "case"]])
+                self.assertCountEqual(calls[0]["callerScopes"], [["first"], ["second"]])
+                self.assertEqual(len(problems), int(limit > 5_000), problems)
+                if problems:
+                    self.assertIn("rose from 5000 to 20000 ms", problems[0])
 
-    def test_named_describe_callback_also_used_as_a_helper_keeps_both_registrations(self):
+    def test_named_describe_callback_checks_added_helper_and_repeated_invocations(self):
         path = "test/control.test.ts"
         base = """
             import { describe, test } from "bun:test";
             function install() { test("case", () => {}, 20_000); }
             describe("suite", install);
         """
-        calls, problems = self.compare_activity(path, base, base + "install();")
-        self.assertEqual(len(calls), 2, calls)
-        self.assertCountEqual([call["id"] for call in calls], [[path, "suite", "case"], None])
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn('Bun row ["case",1]: timeout rose from 5000 to 20000 ms', problems[0])
+        pairs = [
+            (path, base, base + "install();"),
+            (path, base, base + 'describe("suite", install);'),
+        ]
+        scopes = ([["suite"], []], [["suite"], ["suite"]])
+        for expected, (calls, problems) in zip(scopes, self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(scopes=expected):
+                self.assertEqual([call["id"] for call in calls], [[path, "case"]])
+                self.assertCountEqual(calls[0]["callerScopes"], expected)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn('Bun row ["case",1]: timeout rose from 5000 to 20000 ms', problems[0])
 
     def test_export_specifier_keeps_the_callback_registration_outside_its_suite(self):
         path = "test/control.test.ts"
@@ -368,14 +466,14 @@ class BunTimeoutTest(TestCase):
         pairs = [(path, base, base + declaration) for declaration in exports]
         for declaration, (calls, problems) in zip(exports, self.compare_activity_pairs(pairs), strict=True):
             with self.subTest(declaration=declaration):
-                case_ids = [[path, "suite", "case"]]
+                self.assertEqual([call["id"] for call in calls], [[path, "case"]])
+                self.assertEqual(calls[0]["callerScopes"], [["suite"]])
+                self.assertEqual(calls[0]["unknownCaller"], not declaration.startswith("export type"))
                 if declaration.startswith("export type"):
                     self.assertEqual(problems, [])
                 else:
-                    case_ids.append(None)
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn('Bun row ["case",1]: timeout rose from 5000 to 20000 ms', problems[0])
-                self.assertCountEqual([call["id"] for call in calls], case_ids)
 
     def test_helper_row_cannot_borrow_a_direct_rows_timeout(self):
         imports = 'import { describe, test } from "bun:test";\n'
@@ -400,7 +498,7 @@ class BunTimeoutTest(TestCase):
         self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("row", None), ("row", 20_000)])
         self.assertEqual(problems, [])
 
-    def test_opaque_describe_callback_makes_literal_row_census_incomplete(self):
+    def test_opaque_describe_callback_preserves_the_prototype_literal_census(self):
         path = "test/control.test.ts"
         imports = 'import { describe, test } from "bun:test";\n'
         previous = imports + 'describe("suite", () => { test("case", () => {}); });'
@@ -413,8 +511,8 @@ class BunTimeoutTest(TestCase):
         case = (path, "suite", "case")
         self.assertEqual(parsed["base"]["staticRows"], [list(case)])
         self.assertEqual([call["kind"] for call in parsed["head"]["calls"]], ["row"])
-        self.assertIsNone(parsed["head"]["staticRows"])
-        self.assertEqual(stale_source_rows(parsed["base"]["staticRows"], parsed["head"]["staticRows"], [case]), [])
+        self.assertEqual(parsed["head"]["staticRows"], [[path, "another case"]])
+        self.assertEqual(stale_source_rows(parsed["base"]["staticRows"], parsed["head"]["staticRows"], [case]), [case])
 
     def test_cli_literal_and_toml_types(self):
         self.assertEqual(command_timeout(["--timeout", "20000"]), 20_000)
