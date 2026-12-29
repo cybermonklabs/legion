@@ -478,7 +478,6 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 	}
 	auth := core.Authorization{Users: make([]core.User, 0, len(users)+2)}
 	if pc != nil {
-		auth.MarkOwners = pc.MarkOwners()
 	}
 	for i, u := range users {
 		where := fmt.Sprintf("users[%d]", i)
