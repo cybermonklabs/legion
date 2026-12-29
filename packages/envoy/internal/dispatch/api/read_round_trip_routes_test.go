@@ -203,6 +203,7 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 type routedLists struct {
 	database            *store.Store
 	served, noListener  http.Handler
+	server              *server
 	listings, inSession atomic.Int32
 	ask, reply          string
 }
@@ -231,7 +232,7 @@ func newRoutedLists(t *testing.T) *routedLists {
 	storeFreshRouteRoster(t, database, listener.URL)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	testwait.Receive(t, "the server's boot mark", served.bootMark)
-	lists.served = handler
+	lists.served, lists.server = handler, served
 	return lists
 }
 
@@ -326,6 +327,7 @@ func TestTheAskListsCallTheListenerWithNoTransactionOpen(t *testing.T) {
 		if !strings.Contains(body, liveRouteMember) || lists.listings.Load() != before+1 {
 			t.Errorf("%s with a stale stored answer listed the sessions %d times, want once and a live route: %s", target, lists.listings.Load()-before, body)
 		}
+		testwait.Returns(t, "the storage of the listener's answer to end", lists.server.readWorkers.Wait)
 	}
 	if open := lists.inSession.Load(); open != 0 {
 		t.Errorf("the listener was called with %d transactions open", open)
