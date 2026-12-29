@@ -85,7 +85,6 @@ go_test(
     env = {
         "ATEFAKE_FORK_ANCHOR": "$(rlocationpath @dev_ate_go_substrate//cmd/ateapi/internal/controlapi:pagination.go)",
     },
-    package_test_files = False,
     deps = [
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
         "@org_golang_google_grpc//:grpc",
