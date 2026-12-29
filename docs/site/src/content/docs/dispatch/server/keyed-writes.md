@@ -17,7 +17,7 @@ Otherwise the repeat keeps the status, the headers and the `code`, and its `erro
 It carries no other member, except that a status change still lists in `changed` each issue it had changed that the caller can read, so an empty `changed` there does not say that nothing changed.
 `422 KEY_REUSED` does not name the earlier request, since its path can name an issue that the caller no longer sees.
 A repeat of a write to a comment, a message, an ask or a check result asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
-A refusal stored before that check ran replays as it is, because it tells nothing about the row.
+A refusal stored before that check ran is replayed without that check, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 

@@ -141,6 +141,7 @@ _ISSUE_SNAPSHOT = [
     "TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot",
     "TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
     "TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot",
+    "TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot",
     "TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot",
     "TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
     "TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
