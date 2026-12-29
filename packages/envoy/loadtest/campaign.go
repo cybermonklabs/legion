@@ -956,6 +956,7 @@ type campaignJob struct {
 	Settings         []campaignSetting         `json:"production_settings,omitempty"`
 	PausedAt         *time.Time                `json:"paused_at,omitempty"`
 	Swap             *campaignSwap             `json:"swap,omitempty"`
+	Warmup           *campaignWarmup           `json:"data_cache_warmup,omitempty"`
 	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 }
@@ -1078,6 +1079,8 @@ type campaignCluster interface {
 	Room(ctx context.Context, runs []string) (campaignRoom, error)
 	SwapAsked(ctx context.Context, name string) (bool, error)
 	SwapAnswer(ctx context.Context, name, answer string) error
+	Warmup(ctx context.Context, name string) (campaignWarmupLook, error)
+	EndWarmup(ctx context.Context, name string) error
 }
 
 type campaignTools interface {
@@ -1114,6 +1117,7 @@ type campaign struct {
 	storage       string
 	tokens        func(context.Context) (oauth2.TokenSource, error)
 	loadTried     time.Time
+	cacheUnread   map[string]time.Time
 	prepareRecall func(context.Context, string, *campaignRecallVersion) (string, string, error)
 	records       *campaignRecords
 	recordsStore  func(namespace, campaign string) campaignRecordsStore
@@ -2849,8 +2853,14 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 					}
 				default:
 					if j.Role == campaignRoleShape && !j.Measured {
-						if err := c.measure(ctx, j); err != nil {
+						unrecorded, err := c.followWarmup(ctx, j)
+						if err != nil {
 							return err
+						}
+						if !unrecorded {
+							if err := c.measure(ctx, j); err != nil {
+								return err
+							}
 						}
 					}
 					if j.Role == campaignRoleShape && j.Measured && j.Swap != nil {
@@ -5350,6 +5360,9 @@ func (c *campaign) recordRun(j *campaignJob) error {
 	if j.Store != nil {
 		fields["hub_store"] = j.Store
 	}
+	if j.Warmup != nil {
+		fields["data_cache_warmup"] = j.Warmup
+	}
 	if j.Kind == shapeKindControl {
 		fields["base_commit"], fields["base_merge_base"] = c.st.Config.BaseCommit, c.st.Checks.BaseMergeBase
 	}
@@ -7335,7 +7348,17 @@ carry. In order:
      --prewarm-past-60-size, the full step 4. For each run that waits for a place with its copy
      ready, one running run's prewarm step is told to end (run-job's runner's
      /work/steps/<step>/yield, once /work/steps/current names it), and cluster.sh skips its later
-     steps. While the index swap under load is owed (once, and once more for each -swap-again), a
+     steps. On a shape with a data cache the campaign ends the measured step's warm-up, each -poll
+     from -warmup on, by the cache's size in Cloud Monitoring (data_cache/bytes_used of the run's
+     instance, read with this pod's own identity), which moves in steps of 15 GiB: once the time
+     from the last step to the newest point is 10 minutes times the step over 1% of the size (27
+     minutes at 600 GB) it touches /work/steps/shape/warmup-done in the runner, once, and else the
+     warm-up ends at its limit, 2 hours. The run's data_cache_warmup, in state.json and run.json,
+     keeps when and by which of the two it ended (settled or limit, or by_hand for a file that no
+     campaign touched) with that reading. A size with no reading for 10 minutes (a refused read, no
+     point, a newest point older than that) stops the campaign with exit 5, naming the instance, the
+     metric and the last answer, and -resume reads it again.
+     While the index swap under load is owed (once, and once more for each -swap-again), a
      first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's
      2 hours, beside its full store where the room holds both, and is given --swap-index swap and
      --swap-index-bytes (the dry run's such run --swap-index first-commands, with no bytes): after
@@ -7432,7 +7455,8 @@ carry. In order:
      of its instance at the judge's db.disk.tenfold_gib (the shape's storage_gb where it replayed
      nothing), on Hyperdisk with -peak-iops and -peak-mibps, its reads' and writes' highest
      minutes added; run.json (from run-measured.json while the run goes on, and again once its
-     final one came) gains the commits of the judge's report and the fleet where it holds none.
+     final one came) gains the commits of the judge's report, the fleet and data_cache_warmup where
+     it holds none.
      In the dry run, each run that replayed must have measured the hub store's growth of a stream
      (hub-store.json's streams), or the dry run fails; each stream's largest is posted in
      hub-growth.json, the campaign's -hub-growth, a stream that shrank as 0 and one that every run
@@ -7518,7 +7542,8 @@ next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and 
 5 when no Job is under way and the runs wait for an input only -resume brings (a fix, a decision, a
 version's dry run, the database owner's ruling on the dry run's degraded causes, INFRA-7170's
 architect's ruling on a database's load at the first dump's hour or INFRA-7302's fix of a copy's
-search index build, named on stdout), 1 on an error
+search index build, named on stdout), or when a running run's data cache has had no reading for 10
+minutes, its Jobs going on (resume once Cloud Monitoring answers for it), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
 -campaign, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
 -degraded-ruling, -copy-ruling, -load-ruling, -search-index-fix, -recall-fix with its
