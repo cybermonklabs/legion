@@ -1653,7 +1653,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		return false, false, err
 	}
 	published := end.publish(ctx)
-	if published != nil && !forwardRefused(published) {
+	if published != nil && (!forwardRefused(published) || leavesStoreUnsettled(published)) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
 		if !bus.RequestUnsent(published) {
 			return false, false, failure

@@ -737,6 +737,129 @@ func TestAForwardWhoseNoticeFailsLeavesItsCopyUnconfirmed(t *testing.T) {
 	}
 }
 
+func TestACopysEndDeniedAfterASendThatMayHaveStoredItIsSentAgain(t *testing.T) {
+	t.Parallel()
+	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
+	for _, sender := range []string{"dispatch", "session"} {
+		for _, tc := range []struct {
+			name    string
+			failure error
+			again   bool
+		}{
+			{"denied on a resend after a first send that may have stored it", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied), true},
+			{"control: denied outright", denied, false},
+		} {
+			t.Run(sender+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				harness := newListenerDeliveryHarness(t)
+				role := "end-denied-" + sender
+				if !tc.again {
+					role += "-outright"
+				}
+				item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+role)
+				item.SourceSession = "ses_end_denied_sender"
+				if sender == "dispatch" {
+					item.Source, item.SourceEventID, item.SourceSession = "dispatch", bus.DispatchPostEventID(deliveredPost), ""
+				}
+				kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+				if err != nil {
+					t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
+				}
+				ctx := testwait.Context(t)
+				lane := keptLane{role: role}
+				var ends []uint64
+				calls := 0
+				cfg := harness.config
+				cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+					t.Error("a walk after the copy's hour forwarded it")
+					return nil
+				})
+				cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+					if sender != "dispatch" {
+						t.Errorf("the walk sent an expiry notice %+v for a copy that a session answers for", notice)
+					}
+					calls++
+					if calls == 1 {
+						return tc.failure
+					}
+					if err := harness.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+						return err
+					}
+					ends = append(ends, notice.Sequence)
+					return nil
+				}
+				cfg.publishDeadLetter = func(ctx context.Context, topic string, letter contracts.Envelope, msgID string) error {
+					if sender != "session" {
+						t.Errorf("the walk sent a dead letter %+v for a copy that Dispatch answers for", letter)
+					}
+					calls++
+					if calls == 1 {
+						return tc.failure
+					}
+					if err := harness.client.PublishStoredAs(ctx, topic, letter, msgID); err != nil {
+						return err
+					}
+					ends = append(ends, kept.sequence)
+					return nil
+				}
+				walk := func() (roleKeepDrainResult, error) {
+					t.Helper()
+					head, err := readKeptLaneHead(ctx, harness.client, lane)
+					if err != nil || !head.left {
+						t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", role, head, err)
+					}
+					return walkKeptRole(ctx, cfg, lane, "", liveRoleActEntry, head, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }, reportsInline)
+				}
+				result, err := walk()
+				head, headErr := readKeptLaneHead(ctx, harness.client, lane)
+				if headErr != nil {
+					t.Fatalf("read role %s's kept lane head after the first walk: %v", role, headErr)
+				}
+				if !tc.again {
+					if err != nil || head.left || calls != 1 {
+						t.Fatalf("the walk whose end NATS denied outright ended %+v, %v, with the copy left %t after %d publishes; want the copy ended after one",
+							result, err, head.left, calls)
+					}
+					return
+				}
+				if !errors.Is(err, bus.ErrUnacknowledged) || result.end != roleKeepDrainFailed || !head.left {
+					t.Fatalf("the walk whose end was denied after a send that may have stored it ended %+v, %v, with the copy left %t; want a failed drain that leaves the copy to be ended again",
+						result, err, head.left)
+				}
+				if _, err := walk(); err != nil {
+					t.Fatalf("the walk after the denied end: %v\n%s", err, harness.logs.String())
+				}
+				if head, err := readKeptLaneHead(ctx, harness.client, lane); err != nil || head.left {
+					t.Fatalf("after the end was sent again the lane's head is %+v, %v; want the copy ended", head, err)
+				}
+				if len(ends) != 1 || ends[0] != kept.sequence || calls != 2 {
+					t.Fatalf("the walks sent %d ends and the stream acknowledged them for the copies %v, want two sends and the one end of the copy at %d", calls, ends, kept.sequence)
+				}
+				if sender != "dispatch" {
+					subject := contracts.LegacyAgentSubject(item.SourceSession)
+					letters, err := readStored(ctx, harness.client, subject)
+					if err != nil {
+						t.Fatalf("read the dead letters on %s: %v", subject, err)
+					}
+					var letter contracts.Envelope
+					if len(letters) != 1 || json.Unmarshal(letters[0].Data, &letter) != nil || letter.Source != "envoy" || letter.SourceEventID != item.EventID {
+						t.Fatalf("the stream holds %d messages on %s, the first %+v; want the one dead letter of the message %s", len(letters), subject, letter, item.EventID)
+					}
+					return
+				}
+				notices, err := readStored(ctx, harness.client, bus.KeptExpiredSubject(role))
+				if err != nil {
+					t.Fatalf("read role %s's expiry notices: %v", role, err)
+				}
+				var notice bus.KeptCopyExpiry
+				if len(notices) != 1 || json.Unmarshal(notices[0].Data, &notice) != nil || notice.Sequence != kept.sequence {
+					t.Fatalf("the stream holds %d expiry notices of role %s, the first %+v; want the one of the copy at %d", len(notices), role, notice, kept.sequence)
+				}
+			})
+		}
+	}
+}
+
 type storedForward struct {
 	stored bus.StoredMessage
 	notice bus.KeptCopyForwarded
