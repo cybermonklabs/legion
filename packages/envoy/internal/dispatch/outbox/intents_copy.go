@@ -39,7 +39,7 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //   - if, of the attempts it read that are of this event (ofEventSQL), the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
-//     (mentionAttempt.heldKey) as dedupeKey, so a host that already holds the mention drops the copy;
+//     (mentionSend.heldKey) as dedupeKey, so a host that already holds the mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
 //
 // A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
@@ -61,7 +61,7 @@ func decidePostIntentCopy(
 	}
 	seenNewest, seenOfEvent := map[string]bool{}, map[string]bool{}
 	taken, pending := false, false
-	var failed mentionAttempt
+	var failed mentionSend
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
@@ -75,7 +75,7 @@ func decidePostIntentCopy(
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
 			if read.state == model.DeliveryStateFailed && (failed.target == "" || read.target < failed.target) {
-				failed = read.mentionAttempt
+				failed = read.mentionSend
 			}
 		}
 	}
@@ -90,7 +90,7 @@ func decidePostIntentCopy(
 	return false, "", nil
 }
 
-type mentionAttempt struct {
+type mentionSend struct {
 	target   string
 	mode     string
 	attempt  int
@@ -101,7 +101,7 @@ type mentionAttempt struct {
 // a later attempt without its number. The later release gives the intent of a carried message's
 // mention the message's key, under which another text may have reached the session, so that one is
 // no key of the mention.
-func (a mentionAttempt) key(commentID string) string {
+func (a mentionSend) key(commentID string) string {
 	if a.dedupeID != nil && strings.HasPrefix(*a.dedupeID, commentID+":"+a.target+":") {
 		return *a.dedupeID
 	}
@@ -111,7 +111,7 @@ func (a mentionAttempt) key(commentID string) string {
 // heldKey is the dedupe key under which sessionID's host holds the attempt's mention. A mention of a
 // role goes through the role service without the holder's name, so a holder has it under the key of
 // the role's message.
-func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
+func (a mentionSend) heldKey(deps Deps, commentID, sessionID string) string {
 	if deps.RoleSender != nil && strings.HasPrefix(a.target, "role:") {
 		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + a.key(commentID)}, sessionID)
 	}
@@ -167,13 +167,13 @@ func readCopyAttempts(
 }
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
-// and the key its sends go under (mentionAttempt), the attempt's state, the session it names, nil
+// and the key its sends go under (mentionSend), the attempt's state, the session it names, nil
 // where it names none yet, whether it reads abandoned
 // (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve,
 // whether it is of the copy's event (ofEventSQL), and whether no later attempt stands in its place
 // (model.MentionAttemptStandsSQL).
 type intentCopyAttempt struct {
-	mentionAttempt
+	mentionSend
 	state     string
 	sessionID *string
 	abandoned bool
@@ -298,7 +298,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     if it claims the role later. One that the relay sends only once this copy is out of the way
 //     holds nothing back (goesBeforeTheCopy);
 //   - otherwise the copy goes out carrying, for each session a mention of the comment named, the
-//     key of that session's settled mention (mentionAttempt.heldKey,
+//     key of that session's settled mention (mentionSend.heldKey,
 //     contracts.Envelope.MentionDedupeKeys), a failed one only where it is of the copy's own event
 //     (ofEventSQL): a delivered mention beats a failed one, and of two of one kind the lowest target
 //     wins (settledMention.beats). The session that claims the role next drops the copy when its
