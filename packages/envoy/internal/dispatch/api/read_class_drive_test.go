@@ -129,7 +129,6 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",
 		statement: statementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
 	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", statement: statementOf(`\bfrom\s+new_issue_settings\b`)},
-	"GET /api/v1/settings/direct-post-form":    {target: "/api/v1/settings/direct-post-form", statement: statementOf(`\bfrom\s+direct_post_form_settings\b`)},
 	"GET /api/v1/settings/delivery":            {target: "/api/v1/settings/delivery", statement: statementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),

@@ -276,21 +276,12 @@ func (rig *releaseOneRig) keep(kind, post string) {
 }
 
 // sendLog stands in front of the listener stand-in and keeps the body of every send that reaches
-// it whole, then lets the call through, or gives the answer that is set for every send.
+// it whole, then lets the call through.
 type sendLog struct {
 	url string
 
-	mu     sync.Mutex
-	sends  []listenerwire.SendRequest
-	status int
-	answer string
-}
-
-// answerWith gives each later send status and answer, and the stand-in's own again at status 0.
-func (l *sendLog) answerWith(status int, answer string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.status, l.answer = status, answer
+	mu    sync.Mutex
+	sends []listenerwire.SendRequest
 }
 
 func newSendLog(t *testing.T, upstream string) *sendLog {
@@ -318,14 +309,7 @@ func newSendLog(t *testing.T, upstream string) *sendLog {
 			}
 			l.mu.Lock()
 			l.sends = append(l.sends, send)
-			status, answer := l.status, l.answer
 			l.mu.Unlock()
-			if status != 0 {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_, _ = io.WriteString(w, answer)
-				return
-			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		}
 		forward.ServeHTTP(w, r)

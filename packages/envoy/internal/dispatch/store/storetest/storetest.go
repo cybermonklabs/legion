@@ -531,16 +531,7 @@ const readRoleColumnsVersion = "20261224052013"
 // OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants, directPostsAsComments}
-
-// directPostsAsComments gives a test the form in which a direct post stays, where the migrations
-// give a deployment the form that older plugins read. api's TestADirectPostGoesOutInTheFormTheDeploymentSets
-// covers the other form. A template of an earlier schema has no such setting.
-const directPostsAsComments = `do $$ begin
-	if to_regclass('direct_post_form_settings') is not null then
-		update direct_post_form_settings set form = 'comment';
-	end if;
-end $$`
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's

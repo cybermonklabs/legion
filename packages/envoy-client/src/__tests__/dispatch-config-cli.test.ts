@@ -5,8 +5,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { dispatchEntry } from "../../test/dispatch-entry";
 
-const DIRECT_POST_FORM = { form: "message", updated_by: null, updated_at: null };
-
 const entry = dispatchEntry();
 const makeDirectory = temporaryDirectories("dispatch-config-cli");
 const session = "config-cli-session";
@@ -54,7 +52,6 @@ beforeEach(() => {
         return Response.json([]);
       if (path === "/api/v1/settings/delivery") return Response.json(null);
       if (path === "/api/v1/settings/new-issue") return Response.json({ label: "", session: "" });
-      if (path === "/api/v1/settings/direct-post-form") return Response.json(DIRECT_POST_FORM);
       if (path !== "/api/v1/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       }
@@ -295,13 +292,11 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project" },
       { setting: "spec-sources", scope: "project" },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
-      { setting: "direct-post-form", scope: "deployment", value: DIRECT_POST_FORM },
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(result.stderr).toContain("--project KEY");
     expect(requests.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
       "GET /api/v1/settings/delivery",
-      "GET /api/v1/settings/direct-post-form",
       "GET /api/v1/settings/new-issue",
     ]);
   });
@@ -328,7 +323,6 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project", value: [] },
       { setting: "spec-sources", scope: "project", value: [] },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
-      { setting: "direct-post-form", scope: "deployment", value: DIRECT_POST_FORM },
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
@@ -362,7 +356,7 @@ describe("dispatch config through the CLI", () => {
         error?: string;
         value?: unknown;
       }[];
-      expect(rows).toHaveLength(10);
+      expect(rows).toHaveLength(9);
       for (const row of rows) {
         expect(["project", "deployment"]).toContain(row.scope);
         if (row.scope === "deployment" || args.length > 0) {

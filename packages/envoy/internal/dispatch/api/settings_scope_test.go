@@ -54,7 +54,6 @@ func everySettingsWrite(project string) []settingsWrite {
 		{"v1 new-issue defaults", http.MethodPut, "/api/v1/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
 		{"v1 new-issue defaults removal", http.MethodDelete, "/api/v1/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v1 delivery settings", http.MethodPut, "/api/v1/settings/delivery", delivery, http.StatusOK},
-		{"v1 direct post form", http.MethodPut, "/api/v1/settings/direct-post-form", map[string]any{"form": "comment", "actor": actor}, http.StatusOK},
 		{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": brokerTestPerson, "actor": actor}, http.StatusOK},
 		{"v2 default repository", http.MethodPatch, v2, map[string]any{"default_repository": "acme/gadgets", "actor": actor}, http.StatusOK},
 		{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true, "actor": actor}, http.StatusOK},
@@ -66,7 +65,6 @@ func everySettingsWrite(project string) []settingsWrite {
 		{"v2 new-issue defaults", http.MethodPut, "/api/v2/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
 		{"v2 new-issue defaults removal", http.MethodDelete, "/api/v2/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
-		{"v2 direct post form", http.MethodPut, "/api/v2/settings/direct-post-form", map[string]any{"form": "message", "actor": actor}, http.StatusOK},
 	}
 }
 

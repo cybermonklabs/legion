@@ -26,7 +26,7 @@ func init() {
 		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
-		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/direct-post-form", "/settings/new-issue", "/users",
+		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
 	}

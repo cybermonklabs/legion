@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `GET` and `PUT /api/v1/settings/direct-post-form`, and their `/api/v2` twins, read and set the form
-  in which Dispatch sends a session a post that has neither issue nor document: `message`, which every
-  plugin reads, or `comment`, which older plugins refuse. A deployment starts with `message`. An attempt keeps the form of its first send, and
-  its receipt says `delivered_as_message` where that was a message.
-time: 2026-12-28T20:30:00Z
-custom:
-  Issue: INFRA-9373

@@ -374,7 +374,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     ]);
     expect(JSON.parse(queued[0]?.payload ?? "null")).toMatchObject({
       delivery: { mode: "steer" },
-      event: { payload: { id: message.id }, type: "message.created" },
+      event: { payload: { id: message.id }, type: "comment.created" },
     });
   } finally {
     await alice.close();

@@ -474,8 +474,7 @@ const settleIntentSQL = `
 const stampFirstTrySQL = `
 		update delivery_intents
 		set first_tried_at = coalesce(first_tried_at, now()),
-		    comment_relay_first_tried_at = now(),
-		    direct_post_form = coalesce(direct_post_form, nullif($3::text, ''))
+		    comment_relay_first_tried_at = now()
 		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
 		  and comment_relay_first_tried_at is null
 		returning first_tried_at`
@@ -630,12 +629,11 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 
 // intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send. It answers, after
 // columns, whether no relay that sends every post as a comment has tried the intent yet
-// (delivery_intents.comment_relay_first_tried_at), and the form of its frame: the one its first
-// send had (direct_post_form), or formParam where it had none.
-func intentSendClaimSQL(table, setMore, where, columns, intentParam, formParam string) string {
+// (delivery_intents.comment_relay_first_tried_at).
+func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
 	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
-		select att.*, tried.comment_relay_first_tried_at is null, coalesce(tried.direct_post_form, ` + formParam + `::text)
-		from att, (select comment_relay_first_tried_at, direct_post_form from delivery_intents where id = ` + intentParam + `) tried`
+		select att.*, tried.comment_relay_first_tried_at is null
+		from att, (select comment_relay_first_tried_at from delivery_intents where id = ` + intentParam + `) tried`
 }
 
 func intentClaimSQL(table, setMore, where, columns, intentParam string) string {

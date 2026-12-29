@@ -388,9 +388,6 @@ func callerWrites() map[string]callerRequest {
 		add("PUT "+prefix+"/settings/delivery", func(*testing.T, *routeTour) callerSend {
 			return callerSend{target: prefix + "/settings/delivery", body: settings}
 		})
-		add("PUT "+prefix+"/settings/direct-post-form", func(*testing.T, *routeTour) callerSend {
-			return callerSend{target: prefix + "/settings/direct-post-form", body: map[string]any{"form": directPostAsComment}}
-		})
 	}
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))

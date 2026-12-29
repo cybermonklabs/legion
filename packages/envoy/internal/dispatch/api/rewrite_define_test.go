@@ -212,8 +212,8 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 }
 
 type listenerFrame struct {
-	id, mode, body, kind, comment string
-	actor                         model.Actor
+	id, mode, body string
+	actor          model.Actor
 }
 
 func (l *rewriteListener) frames() []listenerFrame {
@@ -224,13 +224,11 @@ func (l *rewriteListener) frames() []listenerFrame {
 		payload, _ := send["payload"].(string)
 		var frame struct {
 			Event struct {
-				Type    string         `json:"type"`
 				Actor   model.Actor    `json:"actor"`
 				Payload map[string]any `json:"payload"`
 			} `json:"event"`
 			Delivery struct {
-				Mode      string `json:"mode"`
-				CommentID string `json:"comment_id"`
+				Mode string `json:"mode"`
 			} `json:"delivery"`
 		}
 		if json.Unmarshal([]byte(payload), &frame) != nil {
@@ -238,10 +236,7 @@ func (l *rewriteListener) frames() []listenerFrame {
 		}
 		id, _ := frame.Event.Payload["id"].(string)
 		body, _ := frame.Event.Payload["body"].(string)
-		frames = append(frames, listenerFrame{
-			id: id, mode: frame.Delivery.Mode, body: body, actor: frame.Event.Actor,
-			kind: frame.Event.Type, comment: frame.Delivery.CommentID,
-		})
+		frames = append(frames, listenerFrame{id: id, mode: frame.Delivery.Mode, body: body, actor: frame.Event.Actor})
 	}
 	return frames
 }

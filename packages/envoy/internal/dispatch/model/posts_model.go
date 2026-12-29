@@ -441,9 +441,8 @@ type CommentDeliveryEventPayload struct {
 	SessionID *string `json:"session_id"`
 	State     string  `json:"state"`
 	Duplicate bool    `json:"duplicate,omitempty"`
-	// DeliveredAsMessage is set where the session was sent the post in a message frame and no comment
-	// frame: a send in that form (api's directPostFormSettings), or the repeat of a send that the
-	// release before this one made.
+	// DeliveredAsMessage is set where the send repeated one the release before this one made of the
+	// same post as a message, so the session holds a message frame of it and no comment frame.
 	DeliveredAsMessage bool    `json:"delivered_as_message,omitempty"`
 	Error              string  `json:"error,omitempty"`
 	ReplyID            *string `json:"reply_id"`

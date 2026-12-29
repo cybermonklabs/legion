@@ -18,8 +18,7 @@ begin
   grant select (accepted_at, accepted_as, urgency, connected_only, withdrawn_at, command_outcome,
       command_outcome_at, queues_unknown_session)
     on comment_deliveries to dispatch_reader;
-  grant select (comment_relay_first_tried_at, direct_post_form) on delivery_intents to
-    dispatch_reader;
+  grant select (comment_relay_first_tried_at) on delivery_intents to dispatch_reader;
   grant select (question_comment) on ask_rewrites to dispatch_reader;
   grant select (comment_id) on outbox_role_undelivered_notes to dispatch_reader;
   grant select (reads_no_message_table) on server_build_announcements to dispatch_reader;

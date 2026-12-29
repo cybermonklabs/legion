@@ -155,12 +155,9 @@ func retryableDeliveryFailure(failure string) bool {
 	return false
 }
 
-// attemptClaim is an attempt that the relay holds since claimedAt. form is the form of a direct
-// post's frame (directPostAsMessage or directPostAsComment), empty for any other comment's.
 type attemptClaim struct {
 	attempt   int
 	claimedAt time.Time
-	form      string
 }
 
 func deliveryOutcome(deliveryError string, queued bool) (string, *string) {

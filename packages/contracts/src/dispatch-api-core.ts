@@ -114,16 +114,6 @@ export const DISPATCH_SETTINGS = {
     unset: "delete",
     noContentOnDelete: true,
   },
-  "direct-post-form": {
-    scope: "deployment",
-    read: "/settings/direct-post-form",
-    write: "/settings/direct-post-form",
-    shape: "object",
-    fields: ["form"],
-    readOnlyFields: ["updated_by", "updated_at"],
-    requiredStringFields: ["form"],
-    unset: "unsupported",
-  },
   delivery: {
     scope: "deployment",
     read: "/settings/delivery",

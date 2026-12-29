@@ -428,8 +428,8 @@ func readableComment(viewer string, atCut bool) string {
 
 // deliveredAsMessage is the SQL expression that holds where a message frame brought the comment c to
 // the session $1: the receipt of the send of the session's latest attempt of it is a
-// message.delivery, which only a build before release 1 appends, or says so itself
-// (model.CommentDeliveryEventPayload.DeliveredAsMessage). The receipt's id is a value of
+// message.delivery, which only a build before release 1 appends, or says that the send repeated
+// that build's (model.CommentDeliveryEventPayload.DeliveredAsMessage). The receipt's id is a value of
 // its own rather than a join, so the planner reads events by that one id.
 var deliveredAsMessage = `coalesce((
 		select sent.type = 'message.delivery' or coalesce((sent.payload->>'delivered_as_message')::boolean, false)

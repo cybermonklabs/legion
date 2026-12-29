@@ -204,6 +204,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     The Retry on its message card works, and so does a Retry from a page of this build.
 
   - A message, a broadcast copy or a comment mention that the earlier build writes while a process of this build holds the relay is sent by this build at once, under the key the earlier build gave it.
+    It goes out as a comment, also where the earlier build tried it first as a message.
+    A listener that took that first send drops the repeat, and the receipt says that the session holds a message (`delivered_as_message`).
 
   - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
     So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
@@ -232,11 +234,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - Where a session was sent a direct post, a broadcast copy or a side question as a comment, its answer that reaches only processes of the earlier build through the client's no-route waits (1, 2 and 4 seconds) is not stored, and the plugin's write fails as any write that meets an older build fails.
     A plugin of the earlier release answers such a post at the comment reply route, which the earlier build refuses.
-
-  - Where a session was sent a direct post of this build as a message, it takes and answers the post at a message route.
-    The release before answers `503 RECOVERY_UNREADABLE` there and closes its connection, and no key keeps that answer, so the session's next try can reach a process of this build.
-    With no process of this build left, the session's tries end and nothing is stored.
-    Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that the release before holds.
 
   - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
 
@@ -304,18 +301,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A durable consumer must acknowledge a type or kind it does not know; otherwise a newer writer causes redelivery throughout the roll.
   Remove a member or kind only after no running build needs it.
   New envelope `source`, `urgency` and `expects_reply` values are reader-first, because an older listener can refuse the whole envelope rather than ignore the value.
-
-- **The form in which a session is sent a direct post.**
-  A direct post, a broadcast's copy and a definition's question are stored as comments.
-  An agent's plugin that is older than this build's reads them only as messages, so the deployment starts by sending them as messages.
-  `GET /api/v2/settings/direct-post-form` answers the form, `message` or `comment`, with who last changed it and when.
-  `PUT` with `{"form": "comment"}` turns it, once every session runs a plugin that reads both, and `{"form": "message"}` turns it back.
-  It takes a person, or a credential with the `settings` scope whose body names its session in `actor`.
-  Each process reads the form at each send, so a turn needs no restart.
-  An attempt keeps the form of its first send, a post that the listener keeps for a stopped session arrives in the form that it was sent in, and a Retry is a new attempt.
-  A process that cannot read the form sends nothing until it can.
-  Without a stored form, or without the table, it sends the comment.
-  A turn changes nothing that is stored: the receipt of an attempt sent as a message says so (`delivered_as_message`).
 
 - **Settings.**
   Key periodic passes by both lease and period, so builds using different intervals do not make each other's ticks look unserved.

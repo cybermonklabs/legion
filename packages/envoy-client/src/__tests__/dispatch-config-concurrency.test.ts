@@ -25,14 +25,13 @@ test("config list reads each real path once concurrently and preserves order and
   release();
   const result = await pending;
   const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
-  expect(started).toBe(8);
+  expect(started).toBe(7);
   expect(paths.sort()).toEqual([
     "/api/v1/projects",
     "/api/v1/projects/CORE/architecture-sources",
     "/api/v1/projects/CORE/legion/daemon",
     "/api/v1/projects/CORE/spec-sources",
     "/api/v1/settings/delivery",
-    "/api/v1/settings/direct-post-form",
     "/api/v1/settings/new-issue",
     "/api/v1/settings/project-default-assignees",
   ]);
@@ -45,7 +44,6 @@ test("config list reads each real path once concurrently and preserves order and
     "architecture-sources",
     "spec-sources",
     "new-issue",
-    "direct-post-form",
     "delivery",
   ]);
   expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");

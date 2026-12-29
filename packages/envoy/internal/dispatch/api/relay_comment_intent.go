@@ -35,7 +35,6 @@ type commentRelay struct {
 	// the intent, and repeatsMessageFrame whether the listener answered it as the repeat of an
 	// earlier send, which then was the message frame of the release before this one.
 	firstTry, repeatsMessageFrame bool
-	sendsMessageFrame             bool
 }
 
 func (c *commentRelay) load(ctx context.Context) (bool, error) {
@@ -197,11 +196,6 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		pinned := target.attemptSessionID
 		target.SessionID = &pinned
 	}
-	if comment.IssueKey == nil && comment.ArtifactID == nil {
-		if claim.form, err = c.firstForm(ctx); err != nil {
-			return resolvedDelivery{}, nil, err
-		}
-	}
 	recorded, renewed, firstTry, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -230,20 +224,8 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
 	event := mentionFrameEvent(created, comment)
-	delivery := map[string]any{
-		"attempt":    renewed.attempt,
-		"mode":       target.Delivery,
-		"comment_id": comment.ID,
-		"target":     target.Target,
-	}
-	c.sendsMessageFrame = renewed.form == directPostAsMessage
-	if c.sendsMessageFrame {
-		if event, delivery, err = messageFrameOf(
-			ctx, c.s.deps.Store.Pool, comment, c.intent.Target, renewed.attempt, target.Delivery,
-		); err != nil {
-			return resolvedDelivery{}, nil, err
-		}
-	} else if renewed.form == directPostAsComment {
+	direct := comment.IssueKey == nil && comment.ArtifactID == nil
+	if direct {
 		sides := []model.Comment{comment}
 		if _, err := hydrateCommentSides(ctx, c.s.deps.Store.Pool, nil, sides); err != nil {
 			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
@@ -256,18 +238,24 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: event, Delivery: delivery,
+		Event: event,
+		Delivery: map[string]any{
+			"attempt":    renewed.attempt,
+			"mode":       target.Delivery,
+			"comment_id": comment.ID,
+			"target":     target.Target,
+		},
 	})
 	if err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	wanted := commentExpectsReply(comment)
-	if (comment.IssueKey == nil && comment.ArtifactID == nil) || c.queuesUnknownSession {
+	if direct || c.queuesUnknownSession {
 		wanted = contracts.ExpectsReplyOptional
 	}
 	connectedOnly := state.connectedOnly
 	var directSend *listenerwire.DirectSend
-	if !connectedOnly && comment.IssueKey == nil && comment.ArtifactID == nil && comment.BroadcastID == nil &&
+	if !connectedOnly && direct && comment.BroadcastID == nil &&
 		comment.Author.Kind == "user" && comment.Author.Act == nil &&
 		strings.HasPrefix(c.intent.Target, "session:") &&
 		(target.Delivery == "steer" || target.Delivery == "aside") {
@@ -280,16 +268,6 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
 	}
 	return c.send, nil, nil
-}
-
-// firstForm is the form of an attempt at a direct post that keeps none yet: the one the deployment
-// sets, or the message where the release before this one, which sends no other, tried the attempt.
-func (c *commentRelay) firstForm(ctx context.Context) (string, error) {
-	if c.intent.PostKind != model.IntentPostComment && c.intent.FirstTriedAt != nil {
-		return directPostAsMessage, nil
-	}
-	set, err := directPostFormOf(ctx, c.s.deps.Store.Pool)
-	return set.Form, err
 }
 
 func (c *commentRelay) deliveredLater(ctx context.Context) (bool, error) {
@@ -308,16 +286,16 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
 }
 
-// stampFirstTry dates the attempt's first try right before its send, and keeps the form of that
-// send, so a relay that its turn stopped leaves neither. It answers when the attempt was first
-// tried, and nil where another process tried or ended it since this relay's claim.
+// stampFirstTry dates the attempt's first try right before its send, so a relay that its turn
+// stopped leaves none. It answers when the attempt was first tried, and nil where another process
+// tried or ended it since this relay's claim.
 func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState) (*time.Time, error) {
 	tried := state.firstTry(c.intent)
 	if !c.firstTry {
 		return tried, nil
 	}
 	var stamped *time.Time
-	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, tried, c.renewed.form).Scan(&stamped)
+	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, tried).Scan(&stamped)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -538,7 +516,7 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 		session = *row.SessionID
 	}
 	receipt := commentDeliveryReceipt(c.comment, c.actor, row)
-	if c.repeatsMessageFrame || c.sendsMessageFrame {
+	if c.repeatsMessageFrame {
 		payload := receipt.Payload.(model.CommentDeliveryEventPayload)
 		payload.DeliveredAsMessage = true
 		receipt.Payload = payload
@@ -596,9 +574,9 @@ func (s *server) recordCommentIntentResolution(
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7")+`
 			  and not `+commentDeletedSQL("$1"),
-		inboxsql.CommentDeliveryColumns+", claimed_at", "$7", "$8"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, claim.form),
-		&renewed.claimedAt, &firstTry, &renewed.form)
+		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+		&renewed.claimedAt, &firstTry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
 			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
