@@ -3725,18 +3725,25 @@ test("a page whose loaded rows reach back past an accepted Send says Dispatch do
   expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
 });
 
-test("an ended session's accepted Send, on a page with no replay, says only that Dispatch does not know whether the agent read it", async () => {
-  const id = "ended-no-replay";
-  const body = "Start an agent on the cache costs";
-  const { view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+test.each([
+  ["with no replay", false],
+  ["whose replay came while the session did not answer", true],
+] as const)(
+  "an ended session's accepted Send, on a page %s, says only that Dispatch does not know whether the agent read it",
+  async (_, replayed) => {
+    const id = "ended-not-live";
+    const body = "Start an agent on the cache costs";
+    const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
 
-  await nextRegistryRead(view, []);
-  reloadWith(view, [], { responding: false });
-  expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
-  expect(screen.getByText(body)).toBeInTheDocument();
-  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
-});
+    await nextRegistryRead(view, []);
+    reloadWith(view, replayed ? [history] : [], { responding: false });
+    expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+    expect(screen.getByText(body)).toBeInTheDocument();
+    expect(screen.queryAllByText("Last turn before sending")).toHaveLength(replayed ? 1 : 0);
+    expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  }
+);
 
 test("a Send its session accepted, once the session leaves the live list with nothing stored, says Dispatch does not know whether the agent read it and Send again posts a new message", async () => {
   const body = "Start an agent on the cache costs";
