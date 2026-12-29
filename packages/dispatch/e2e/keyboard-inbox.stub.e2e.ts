@@ -44,7 +44,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/359c3a9d-c33a-4952-9f0e-fcc25af8ac75",
+    request: "GET //stub/api/v1/artifacts/a1fa95ed-8043-46d5-b825-ed587b85573c",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
