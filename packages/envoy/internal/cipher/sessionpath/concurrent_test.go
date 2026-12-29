@@ -155,7 +155,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
-	request := change("example-session", 1, Legacy, Native)
+	request := asRead(t, s, change("example-session", 1, Legacy, Native))
 	first, g, firstPID := startChange(t, s, offered, request, beforeItsCommit)
 	testwait.Receive(t, "the first request to come to its commit", g.entered)
 	second, _, secondPID := startChange(t, s, offered, request, "")
