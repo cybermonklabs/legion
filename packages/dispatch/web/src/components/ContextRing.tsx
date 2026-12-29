@@ -117,6 +117,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
         escapeAnywhere
         focusOnOpen={false}
         label="Context window"
+        makesRoom={false}
         onOpenChange={onOpenChange}
         open={open}
         side="top"

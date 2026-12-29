@@ -1,10 +1,4 @@
-import {
-  hearPresses,
-  scrollPanelToShow,
-  stuckSide,
-  uncoveredSpan,
-  usePopupLayer,
-} from "@legion/design/ui";
+import { hearPresses, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -18,12 +12,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { firstFocusableIn, focusableIn } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
+import { leastHeight, moveAnchor } from "./panel-room";
 
 const PANEL_WIDTH = 256;
 
@@ -40,46 +34,6 @@ interface Placement {
   readonly left: number;
   readonly maxHeight?: number;
   readonly top: number;
-}
-
-function leastHeight(panel: HTMLElement): number {
-  const { paddingBottom, paddingTop } = getComputedStyle(panel);
-  let least =
-    panel.offsetHeight -
-    panel.clientHeight +
-    (Number.parseFloat(paddingTop) || 0) +
-    (Number.parseFloat(paddingBottom) || 0);
-  const stuck: Element[] = [];
-  for (const child of panel.children) {
-    if (stuckSide(child) === null) continue;
-    stuck.push(child);
-    least += child.getBoundingClientRect().height;
-  }
-  const row = firstFocusableIn(panel, (control) => !stuck.some((child) => child.contains(control)));
-  return least + (row?.getBoundingClientRect().height ?? 0);
-}
-
-function moveAnchor(anchor: HTMLElement, by: number): void {
-  let left = by;
-  for (let box: HTMLElement | null = anchor; box !== null && left !== 0; box = box.parentElement) {
-    const { overflowY, position } = getComputedStyle(box);
-    const page = box === document.documentElement;
-    if (box !== anchor && (page || overflowY === "auto" || overflowY === "scroll")) {
-      const scroller = page ? null : box;
-      const shown = page ? { bottom: window.innerHeight, top: 0 } : uncoveredSpan(box, anchor);
-      const at = anchor.getBoundingClientRect();
-      const scrolled = whereTheReaderIs(scroller);
-      const step =
-        left > 0
-          ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
-          : Math.max(left, -scrolled, at.bottom - shown.bottom);
-      if (Math.sign(step) === Math.sign(left)) {
-        moveTheBox(scroller, step);
-        left -= at.top - anchor.getBoundingClientRect().top;
-      }
-    }
-    if (position === "fixed" || position === "sticky") return;
-  }
 }
 
 export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";

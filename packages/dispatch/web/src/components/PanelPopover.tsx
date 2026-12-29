@@ -9,6 +9,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { firstFocusableIn } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
+import { useRoomToOpen } from "./panel-room";
 
 const COLLISION = { align: "shift", fallbackAxisSide: "none", side: "flip" } as const;
 
@@ -23,6 +24,7 @@ export interface PanelPopoverProps
   readonly escapeAnywhere?: boolean;
   readonly focusOnOpen?: boolean;
   readonly label: string | undefined;
+  readonly makesRoom?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
 }
@@ -35,6 +37,7 @@ export function PanelPopover({
   escapeAnywhere = false,
   focusOnOpen = true,
   label,
+  makesRoom = true,
   onOpenChange,
   open,
   tabLeavesTo = "trigger",
@@ -42,6 +45,7 @@ export function PanelPopover({
 }: PanelPopoverProps): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, () => onOpenChange(false));
+  useRoomToOpen(makesRoom ? popup : null, anchorRef);
   const takesFocus = useRef(focusOnOpen);
   takesFocus.current = focusOnOpen;
   useLayoutEffect(() => {

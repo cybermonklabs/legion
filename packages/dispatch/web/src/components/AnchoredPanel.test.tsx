@@ -6,12 +6,13 @@ import userEvent from "@testing-library/user-event";
 import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { layOutPanel, stacked } from "../__tests__/scroll-box";
+import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
 import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { DisplayMenu } from "./DisplayMenu";
+import { PanelPopover } from "./PanelPopover";
 import { PanelTrigger } from "./PanelTrigger";
 
 function LayeredPanel() {
@@ -827,31 +828,34 @@ test("a control the focus reaches in a panel opened from inside a panel stands w
 function FlooredPanel({ parts }: { parts: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
+  const placed = { anchorRef: anchor, className: "", focusOnOpen: false, label: "Labels" };
+  const drawn = (
+    <>
+      {parts ? (
+        <div data-testid="head" style={{ position: "sticky", top: 0 }}>
+          <input aria-label="Search labels" />
+        </div>
+      ) : null}
+      {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
+      {parts ? (
+        <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>
+          {buttons(["Clear labels"])}
+        </div>
+      ) : null}
+    </>
+  );
   return (
     <>
       <button onClick={() => setOpen(true)} ref={anchor} type="button">
         Labels
       </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          focusOnOpen={false}
-          label="Labels"
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          {parts ? (
-            <div data-testid="head" style={{ position: "sticky", top: 0 }}>
-              <input aria-label="Search labels" />
-            </div>
-          ) : null}
-          {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
-          {parts ? (
-            <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>
-              {buttons(["Clear labels"])}
-            </div>
-          ) : null}
+      {useContext(PanelKind) === "of the design package" ? (
+        <PanelPopover {...placed} onOpenChange={setOpen} open={open}>
+          {drawn}
+        </PanelPopover>
+      ) : open ? (
+        <AnchoredPanel {...placed} onDismiss={() => setOpen(false)} role="dialog">
+          {drawn}
         </AnchoredPanel>
       ) : null}
     </>
@@ -1012,6 +1016,53 @@ test("a scroll of the reader's that leaves an open panel less room than its leas
     laid.restore();
     view.unmount();
   }
+});
+
+// If this test fails because it is brittle, delete it.
+test("under a panel of the design package too the page scrolls the least that gives it its text box, one row and its foot, or as far as it can, and never after a scroll of the reader's", async () => {
+  const user = userEvent.setup();
+  const pages: number[][] = [];
+  for (const [layout, parts] of [
+    [{ height: 360, pageEnd: 400, top: 158 }, true],
+    [{ height: 300, pageAt: 100, pageEnd: 400, top: 140 }, true],
+    [{ height: 120, pageEnd: 400, top: 38 }, false],
+    [{ height: 360, pageEnd: 0, top: 158 }, true],
+    [{ height: 360, pageEnd: 10, top: 158 }, true],
+    [{ height: 900, pageEnd: 1200, top: 1000 }, true],
+  ] as const) {
+    const panel = (
+      <PanelKind.Provider value="of the design package">
+        <FlooredPanel parts={parts} />
+      </PanelKind.Provider>
+    );
+    const resizes = installResizeObserver();
+    const view = render(panel);
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    const laid = layOutWindow(trigger, layout, parts);
+    try {
+      await user.click(trigger);
+      expect(screen.getByRole("dialog", { name: "Labels" })).toBeInTheDocument();
+      const opened = laid.page();
+      document.documentElement.scrollTop = 0;
+      // user-event has no form for a scroll of the page.
+      fireEvent.scroll(window);
+      resizes.resize(screen.getByRole("dialog", { name: "Labels" }));
+      await act(async () => undefined);
+      pages.push([opened, laid.page()]);
+    } finally {
+      laid.restore();
+      view.unmount();
+      resizes.restore();
+    }
+  }
+  expect(pages).toEqual([
+    [22, 0],
+    [60, 0],
+    [20, 0],
+    [0, 0],
+    [10, 0],
+    [0, 0],
+  ]);
 });
 
 function SplitFocusPanel({ separate }: { separate: boolean }) {
