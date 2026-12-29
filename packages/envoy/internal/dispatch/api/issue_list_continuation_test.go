@@ -2196,12 +2196,21 @@ func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
 		var read []string
 		for _, statement := range answer.statements {
 			if statement.sent == byKeyText {
-				keys, _ := statement.arguments[len(statement.arguments)-3].([]string)
+				keysLimitOffset := statement.arguments[len(statement.arguments)-3:]
+				keys, ok := keysLimitOffset[0].([]string)
+				if !ok {
+					t.Fatalf("%s: its read by key takes a %T before its limit and offset, want the page's keys", label, keysLimitOffset[0])
+				}
 				read = append(read, keys...)
 			}
 		}
 		if answered := v2ItemKeys(decodeV2IssueListPage(t, answer.resp).Items); !slices.Equal(read, answered) {
-			t.Errorf("%s: its read by key takes %d keys, want exactly the %d of the issues it answers", label, len(read), len(answered))
+			same := 0
+			for same < min(len(read), len(answered)) && read[same] == answered[same] {
+				same++
+			}
+			t.Errorf("%s: its read by key takes %d keys, want exactly the %d of the issues it answers: at place %d it reads %q, and the page answers %q",
+				label, len(read), len(answered), same, read[same:min(same+1, len(read))], answered[same:min(same+1, len(answered))])
 		}
 		return sentKeyStatement(t, label, answer.statements)
 	}
