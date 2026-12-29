@@ -11,7 +11,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Store, Withdrawal};
-use incremental::world::{Moment, World};
+use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -121,6 +121,14 @@ fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
         (r#"{"answers": [true]}"#, "no reply"),
         (r#"{"answers": [{"answer": "a", "rest_on": []}]}"#, "no reply"),
         (r#"{"answers": [{"complete": true}]}"#, "no answer and no value"),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "start": "yes"}]}}"#,
+            "a boolean",
+        ),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "starts": true}]}}"#,
+            "`starts`",
+        ),
         (r#"{"failed": "a reason"}"#, "a reason"),
         (r#"{"done": 7}"#, "no request"),
     ] {
@@ -240,7 +248,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
 }
 
 #[test]
-fn a_reason_has_the_text_of_both_answers() {
+fn a_reason_has_the_text_of_what_this_process_was_told() {
     let scratch = Scratch::new();
     let now = Cell::new("1");
     let said = |text: &str| (Some(Answer::Found(format!("digest of {text}"))), Some(format!("{text} lines")));
@@ -260,7 +268,7 @@ fn a_reason_has_the_text_of_both_answers() {
     now.set("2");
     let ends = scratch.drive(&mut plugin);
     let End::Ran(Why::Changed { then_text, now_text, .. }, _) = &ends["u"] else { panic!("{ends:?}") };
-    assert_eq!((then_text.as_deref(), now_text.as_deref()), (Some("1 lines"), Some("2 lines")));
+    assert_eq!((then_text.as_deref(), now_text.as_deref()), (None, Some("2 lines")));
 }
 
 #[test]
@@ -440,7 +448,14 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
 /// units. One that waits for the clock leaves none.
 #[test]
 fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
-    for (how, waits) in [("hasty", false), ("copy", true)] {
+    // A tick of the clock can come between the write and the line, on a busy machine in each of the units, so the hasty one
+    // has more than one try.
+    let tries = (0..20).map(|_| ("hasty", false)).chain([("copy", true)]);
+    let mut is_found = false;
+    for (how, waits) in tries {
+        if is_found && !waits {
+            continue;
+        }
         let scratch = Scratch::new();
         let units: Vec<String> = (0..8).map(|n| format!("u{n}={how}:in{n}")).collect();
         for n in 0..8 {
@@ -459,11 +474,12 @@ fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
         if waits {
             assert_eq!((found, checked.status.code()), (0, Some(0)), "{how}: {said} {told}");
         } else {
-            // A tick of the clock can come between the write and the line, so not each unit is found.
-            assert!(found > 0 && checked.status.code() == Some(1), "{how}: {said} {told}");
+            assert_eq!(checked.status.code(), Some(i32::from(found > 0)), "{how}: {said} {told}");
+            is_found = found > 0;
         }
         assert!(told.contains("8 units have a record"), "{how}: {told}");
     }
+    assert!(is_found, "none of the units that did not wait was found in 20 tries");
 }
 
 #[test]
@@ -910,8 +926,12 @@ fn what_the_engine_answers_about_paths() {
     assert_eq!(text(file("/dev/null")), "character device");
     assert_eq!(text(file("d/file")), text(file("d/link")));
     assert_eq!((text(link("d/link")).as_str(), text(link("d/file")).as_str()), ("link file", "file"));
-    for question in [file("none"), link("none"), dir("none"), file("d/file/below")] {
+    for question in [file("none"), link("none"), dir("none"), file("none/below")] {
         assert_eq!(world.answer(&question), Some(Answer::Absent), "{question:?}");
+    }
+    // A program gets another error there than for what is missing (contract, test 43).
+    for question in [file("d/file/below"), link("d/file/below"), dir("d/file/below"), dir("d/file")] {
+        assert_eq!(text(question.clone()), NO_DIRECTORY, "{question:?}");
     }
     assert_eq!(world.answer(&own("k", "v")), None);
     let (both, one) = (text(dir("d")), text(without(&["made"])));

@@ -11,6 +11,7 @@ import collections
 import itertools
 import os
 import posix
+import stat
 import sys
 import tempfile
 import time
@@ -20,7 +21,16 @@ from typing import TypedDict
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
 from incremental_watch._kept import Kept
-from incremental_watch._places import Places, normal, on_path, places, there
+from incremental_watch._places import (
+    PACKAGES,
+    Places,
+    normal,
+    on_path,
+    places,
+    places_of_modules,
+    there,
+    whole,
+)
 
 
 class Record(TypedDict):
@@ -32,6 +42,8 @@ class Record(TypedDict):
     """Where it was asked whether something is there, or where a link points."""
     dirs: list[str]
     """Whose names were read."""
+    before_python: list[str]
+    """Where a module of Python's own was looked for first. What counts is `modules_like_pythons`."""
     made_in: dict[str, list[str]]
     """For each of `dirs`, the names that the stage itself made there."""
     variables: list[str]
@@ -89,6 +101,13 @@ _UNREAD = "nobody looked which variables the command or script of {} names, so n
 _LEFT_UNSEEN = (
     "a stage before it in the same process used {}; if C code or a library kept that, nobody saw it"
 )
+# bun goes up from the project and lists each directory on its way, to see whether one of these is
+# there. If all names counted, what others put beside the project would run the stage again.
+_LOOKED_FOR = ("node_modules", "package.json", "tsconfig.json", "jsconfig.json")
+_ABOVE = (
+    "a program listed directories above the project; of the names there, only these are compared: "
+    + ", ".join(_LOOKED_FOR)
+)
 # So many names are said, and of the others how many there are.
 _NAMED = 5
 _CONTAINERS = {"docker", "podman", "nerdctl"}
@@ -127,6 +146,8 @@ class Seen:
         self.unseen: dict[str, None] = {}  # what no module shows, for earlier ones
         self.began = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
+        self.modules: dict[tuple[str, str], None] = {}  # that it looked for, and where
+        self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
 
     def read(self, path: str) -> None:
         if path in self.wrote:
@@ -157,6 +178,17 @@ class Seen:
         if path not in self.links:
             self.links[path] = None
             _find_askers(path)
+
+    def look_for(self, folder: str, module: str) -> None:
+        if _places.is_installed(folder + "/"):
+            return
+        if module in sys.stdlib_module_names or module == PACKAGES:
+            if folder not in self.before_python:
+                self.before_python[folder] = None
+                _find_askers(folder)
+        elif (folder, module) not in self.modules:
+            self.modules[folder, module] = None
+            _find_askers(folder)
 
     def make(self, path: str) -> None:
         if there(path, follow=False) is None:
@@ -268,10 +300,14 @@ class _Forked:
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
 
+    def look_for(self, folder: str, module: str) -> None:
+        self._tell(b"i", f"{folder}/{module}")
+
     def make(self, path: str) -> None:
         self._tell(b"m", path)
 
-    def remove(self, path: str) -> None: ...
+    def remove(self, path: str) -> None:
+        self._tell(b"g", path)
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self._tell(b"f" if by_project else b"v", name)
@@ -390,7 +426,7 @@ def _find_askers(path: str) -> None:
     if _hooks.listener is None or path in _files or path in _dirs:
         return
     if not _places.is_installed(path + "/"):
-        _kept.asked_by(sys._getframe(3), _hooks.own)
+        _kept.asked_by(_hooks.caller(3), _hooks.own)
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
@@ -435,6 +471,7 @@ def _settle() -> Seen | None:
         if _notes is not None:
             _merge(seen, _notes)
         _find_searches(seen)
+        _find_modules(seen)
         if replaced := _hooks.replaced():
             seen.missed[
                 f"something else stands for {replaced}; what was asked there is unknown"
@@ -454,6 +491,14 @@ def _find_searches(seen: Seen) -> None:
             del seen.links[path]
 
 
+def _find_modules(seen: Seen) -> None:
+    seen.links.update(dict.fromkeys(places_of_modules(seen.modules)))
+    if seen.modules:
+        # Python asks once in a process whether a place for modules is there.
+        places = [whole(entry or ".") for entry in sys.path if isinstance(entry, str)]
+        seen.links.update(dict.fromkeys(path for path in places if there(path) is None))
+
+
 # -- the notes of the library ---------------------------------------------------------------------
 
 
@@ -469,6 +514,8 @@ def _merge(seen: Seen, path: str) -> None:
             programs.hear(kind, text)
         elif kind == "L":
             seen.missed[_library.OWN_CALLS.format(text)] = None
+        elif kind == "I":
+            seen.missed[_library.MODULES.format(text)] = None
         elif kind in "vf":
             if kind == "f" or not text.startswith(_OF_THE_SYSTEM):
                 seen.variable(text, by_project=kind == "f")
@@ -499,10 +546,18 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     elif kind == "b":
         seen.read(path)
         seen.wrote.add(path)
+    elif kind == "d" and _places.is_above(path):
+        seen.missed[_ABOVE] = None
+        for name in _LOOKED_FOR:
+            seen.read(os.path.join(path, name))
     elif kind == "d":  # who changed its names is known only once all notes are heard
         seen.lists.setdefault(path)
     elif kind == "m":
         seen.folders.add(path)
+    elif kind == "g":
+        seen.remove(path)
+    elif kind == "i":
+        seen.look_for(_folder(path), path.rpartition("/")[2])
     else:
         seen.ask(path)
 
@@ -614,7 +669,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     files, left = list[str](), list[str]()
     for path in {**seen.reads, **before.reads}:
         if counts(path):
-            is_changed = path in seen.wrote or (seen.is_deaf and _is_newer(path, seen.began))
+            is_changed = (
+                path in seen.wrote
+                or path in seen.removed
+                or (seen.is_deaf and _is_newer(path, seen.began))
+            )
             (left if is_changed else files).append(path)
     for path in seen.again:
         # A cache that it made is read in its next run too, and a temporary file is not.
@@ -623,13 +682,15 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         if path not in left and is_kept and os.path.isfile(path):
             left.append(path)
     whole_files = {*files, *left}
+    dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
+    listed = set(dirs)
     links = [
         path
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
         if not _places.root.startswith(path + "/")  # which is there, since the project is
+        if not (_folder(path) in listed and _is_named(path))
     ]
-    dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
     made_in = collections.defaultdict[str, list[str]](list)
     if dirs:
         for path in sorted({*seen.made, *seen.folders}):
@@ -649,6 +710,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "files": sorted(map(short, files)),
         "links": sorted(map(short, links)),
         "dirs": sorted(map(short, dirs)),
+        "before_python": sorted(
+            short(path)
+            for path in {**seen.before_python, **before.before_python}
+            if path not in dirs and counts(path)
+        ),
         "made_in": {short(path): made_in[path] for path in sorted(dirs) if path in made_in},
         "variables": sorted(asked.keys() - _OF_A_SESSION),
         "left": sorted(map(short, left)),
@@ -671,6 +737,13 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         },
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
     }
+
+
+def _is_named(path: str) -> bool:
+    """Whether a list of the names in its directory says all of it: that it is there, and what it
+    is. Where a link points is not in there."""
+    found = there(path, follow=False)
+    return found is not None and not stat.S_ISLNK(found.st_mode)
 
 
 def _folder(path: str) -> str:
@@ -749,7 +822,8 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.variables.update(dict.fromkeys(of_libraries))
     asked = {name: None for name in seen.variables if name not in of_libraries}
     takes_all = _ALL_VARIABLES in seen.missed
-    if not (reads or links or lists or asked or seen.searched or takes_all):
+    found = reads or links or lists or asked or seen.before_python
+    if not (found or seen.searched or takes_all):
         return
     if not (seen.is_between or _kept.is_something(seen.set_by_project)):
         _earlier.unseen.update({**reads, **links, **lists, **asked})
@@ -757,6 +831,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.reads.update(reads)
     _earlier.links.update(links)
     _earlier.lists.update(lists)
+    _earlier.before_python.update(seen.before_python)
     for path in (*reads, *links, *lists):
         _earlier.since.setdefault(path, seen.since.get(path, seen.began))
     _earlier.variables.update(asked)

@@ -2,7 +2,7 @@
 //! and checked when it is read.
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
-use crate::file::{self, Texts};
+use crate::file;
 use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::Search;
@@ -79,9 +79,17 @@ pub struct Record {
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
     /// [`Question::Asks`](crate::message::Question::Asks).
     pub notes: Vec<Notes>,
+    /// Whether the last list of [`Record::notes`] holds what earlier runs of the unit asked and this one did not, each with
+    /// its answer when this run was decided ([`Unit::carry_runs`](crate::message::Unit::carry_runs)).
+    pub carried: bool,
 }
 
 impl Record {
+    /// What its run asked itself, and what it carries from earlier runs.
+    pub fn asked_and_carried(&self) -> (&[Notes], &[Notes]) {
+        self.notes.split_at(self.notes.len() - usize::from(self.carried))
+    }
+
     /// The name of the record of the run.
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
@@ -150,13 +158,19 @@ impl Withdrawn {
         Ok(())
     }
 
+    /// Why no record at all may be used, where that is so.
+    pub fn forbids_all(&self) -> Option<String> {
+        let off = self.off.as_ref().map(|why| format!("reuse is switched off: {why}"));
+        off.or_else(|| {
+            let lost = self.lost?;
+            Some(format!("the store lost withdrawal {lost}, and nobody knows what it forbade"))
+        })
+    }
+
     /// Why this record may not be used.
     pub fn forbids(&self, record: &str) -> Option<String> {
         let one = self.records.get(record).map(|why| format!("it was withdrawn: {why}"));
-        let off = || self.off.as_ref().map(|why| format!("reuse is switched off: {why}"));
-        let lost =
-            || self.lost.map(|lost| format!("the store lost withdrawal {lost}, and nobody knows what it forbade"));
-        one.or_else(off).or_else(lost)
+        one.or_else(|| self.forbids_all())
     }
 }
 
@@ -186,6 +200,12 @@ pub struct Packed {
     pub bytes: Vec<u8>,
     /// The names of the objects of its outputs.
     pub objects: BTreeSet<String>,
+    /// [`Record::first`], under which it is withdrawn.
+    pub first: String,
+    /// Why this record was withdrawn here, where it was.
+    pub withdrawn: Option<String>,
+    /// Why no record of this store may be used, where that is so.
+    pub off: Option<String>,
 }
 
 impl Store {
@@ -227,7 +247,7 @@ impl Store {
 
     /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
     /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
-    /// that [`Store::also_from`] reads. The record has no text for a reader, which can show what a plug-in was given.
+    /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
     pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
         let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
             return Ok(None);
@@ -238,9 +258,12 @@ impl Store {
                 self.name(content, &mut objects)?;
             }
         }
-        let first = Record { of: Some(record.first().to_owned()), ..(**record).clone() };
-        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[first], Texts::Without);
-        Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect() }))
+        let first = record.first().to_owned();
+        let withdrawn = self.withdrawn()?;
+        let (of_it, off) = (withdrawn.records.get(&first).cloned(), withdrawn.forbids_all());
+        let carried = Record { of: Some(first.clone()), ..(**record).clone() };
+        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[carried]);
+        Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect(), first, withdrawn: of_it, off }))
     }
 
     /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
@@ -313,12 +336,12 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// The questions of the one record that the other does not have.
+    /// The questions that the run of the one record asked itself and the other record does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
-        let questions = |record: &Record| -> BTreeSet<Question> {
-            record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
+        let questions = |lists: &[Notes]| -> BTreeSet<Question> {
+            lists.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
         };
-        questions(new).difference(&questions(old)).cloned().collect()
+        questions(new.asked_and_carried().0).difference(&questions(&old.notes)).cloned().collect()
     }
 
     /// The records of this unit with the same result for the same answers, itself included.
@@ -349,7 +372,7 @@ impl Store {
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
-        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records, Texts::With);
+        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
         for (place, record) in records.into_iter().enumerate() {
@@ -431,10 +454,14 @@ impl Store {
         }
     }
 
-    /// The time that the file system gives to a file that is written now.
+    /// The time that the file system gives to a file that is written now. Where nothing can be written in the store, it is a
+    /// time before that: more counts as changed since then, and nothing that rests on it is kept, since nothing can be.
     pub fn moment(&self) -> Result<SystemTime> {
         let dir = self.clock_dir();
-        moment_in(&dir).on(dir.display())
+        match moment_in(&dir) {
+            Err(error) if is_shut(&error) => Ok(SystemTime::now() - Duration::from_secs(1)),
+            moment => moment.on(dir.display()),
+        }
     }
 
     /// The withdrawals as they are now.
@@ -848,6 +875,12 @@ pub fn remove(path: &Path) -> Result<()> {
     }
 }
 
+/// Whether nothing can be written at a place, whoever is right about it: a look at a store that is only read still serves.
+fn is_shut(error: &io::Error) -> bool {
+    use ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    matches!(error.kind(), PermissionDenied | QuotaExceeded | ReadOnlyFilesystem | StorageFull)
+}
+
 /// The key with which the values of variables are hidden in the store in this directory, for a host that has none of its own
 /// ([`hidden`]). The first who asks makes it. Nobody else may read it, and a copy of the store that goes
 /// elsewhere is better made without it.
@@ -862,7 +895,11 @@ pub fn key_in(dir: &Path) -> Result<hidden::Key> {
     }
     let (scratch, key) = (scratch_in(&dir.join("scratch")), hidden::Key::random()?);
     let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch);
-    file.and_then(|mut file| file.write_all(key.bytes())).on(scratch.display())?;
+    match file.and_then(|mut file| file.write_all(key.bytes())) {
+        // Nothing that is made with this key can be written there either.
+        Err(error) if is_shut(&error) => return Ok(key),
+        written => written.on(scratch.display())?,
+    }
     match fs::hard_link(&scratch, &path) {
         // Another engine was first, or what is there is no key.
         Err(error) if error.kind() == ErrorKind::AlreadyExists => match read()? {

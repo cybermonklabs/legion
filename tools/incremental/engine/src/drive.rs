@@ -52,18 +52,22 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). A unit that ran or was restored in an earlier pass and is kept in a later one
-/// is told as in the earlier one.
+/// ends with an error ([`Engine::made_anew`]). And so they are once where a unit of the pass may have got "nothing" for a path
+/// that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run ends
+/// as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in a
+/// later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
-    let mut before = BTreeMap::new();
+    let (mut before, mut went_up) = (BTreeMap::new(), false);
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
             // What ended has a result, whatever went wrong after it.
             let _ = engine.rescue();
         })?;
-        for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
-            if let Some(did) = before.remove(unit) {
+        for (unit, end) in &mut ends {
+            if let Some(did) = before.remove(unit)
+                && matches!(end, End::Kept(_))
+            {
                 *end = did;
             }
         }
@@ -71,7 +75,20 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
         engine.close()?;
         if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
-                None => break ends,
+                None => {
+                    let wrote =
+                        ends.values().any(|end| matches!(end, End::Ran(..) | End::Restored(_) | End::Failed(..)));
+                    let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
+                    match engine.went_up_early(wrote, units) {
+                        None => break ends,
+                        Some((unit, read)) if went_up => {
+                            let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
+                            let restored = restored.map(|(unit, _)| unit).collect();
+                            return Err(Error::read_too_early(Early { unit, read, restored }));
+                        }
+                        Some(_) => went_up = true,
+                    }
+                }
                 Some(why) if !engine.loads_again(&why.to_string())? => {
                     let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                     return Err(Error::read_too_early(Early {
@@ -82,7 +99,8 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 Some(_) => {}
             }
         }
-        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))).collect();
+        // A pass that ends early has no end for the units that it did not come to: what an earlier one did with them stays.
+        before.extend(ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))));
     };
     Ok(ends)
 }

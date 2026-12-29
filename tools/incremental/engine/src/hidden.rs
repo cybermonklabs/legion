@@ -3,12 +3,12 @@
 //! A variable can hold a password, and a store is copied, shared and kept for weeks. So no value goes into one. A record has
 //! a digest made with a key ([`Key`]) that the host keeps apart from its store: whoever reads the store without the key can
 //! not even try values. Two runs with the same key can tell that the value is the same, and two with other keys can not,
-//! which then counts as another value.
+//! which then counts as another value. The arguments of a plug-in are hidden in the same way.
 //!
 //! Some variables hold no secret by what they are for, such as the time zone. Their digest is made without the key, so that
 //! machines whose keys differ share results that rest on them.
 
-use crate::message::Answer;
+use crate::message::{Answer, Question};
 use crate::world::hex;
 use crate::{On, Result};
 use sha2::{Digest, Sha256};
@@ -127,7 +127,17 @@ pub fn are_of_two_keys(one: &Answer, other: &Answer) -> bool {
     matches!((key(one), key(other)), (Some(one), Some(other)) if one != other)
 }
 
-/// Whether this answer about a variable can go into a store.
+/// By which name the answer to this question is hidden, where it can hold a secret: a variable has its own, and the arguments
+/// have one that no variable can have.
+pub(crate) fn name_of(question: &Question) -> Option<&str> {
+    match question {
+        Question::Variable(name) => Some(name),
+        Question::Arguments(()) => Some("=arguments"),
+        _ => None,
+    }
+}
+
+/// Whether this answer to a question that [`name_of`] names can go into a store.
 pub(crate) fn is_hidden(answer: &Answer) -> bool {
     !matches!(answer, Answer::Found(text) if !text.starts_with(WITH_KEY) && !text.starts_with(WITHOUT))
 }

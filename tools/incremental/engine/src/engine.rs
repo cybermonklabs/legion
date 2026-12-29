@@ -96,6 +96,8 @@ struct Held {
     standpoint: Option<NoteNo>,
     asks: Asks,
     before: Vec<NoteNo>,
+    /// What earlier runs asked, with the answer of now, where its own run may not ask it ([`Unit::carry_runs`]).
+    carried: Vec<NoteNo>,
     /// What the engine found for the questions of the newest record that it answers itself.
     seen: Map<QuestionNo, Answer>,
     at: Moment,
@@ -330,6 +332,15 @@ impl<'a> Engine<'a> {
         self.part = count.max(1);
     }
 
+    /// Keeps the digests that were worked out here, where any was, after a look that runs nothing. A copy of a project has
+    /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
+    /// which this can not be written serves as before, and the next one works them out again.
+    pub fn keep_digests(&self) {
+        if self.world.learned() {
+            let _ = self.store.keep_stamps(&self.world.seen());
+        }
+    }
+
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
@@ -363,7 +374,7 @@ impl<'a> Engine<'a> {
         let (program, refused) = match starts(self.stamps()) {
             Ok(program) => (Some(program), None),
             Err(why) => {
-                eprintln!("load: nothing that rests on it is kept: it did not start: {why}");
+                crate::aside::tell(&format!("load: nothing that rests on it is kept: it did not start: {why}"));
                 (None, Some(format!("it did not start: {why}")))
             }
         };
@@ -401,6 +412,52 @@ impl<'a> Engine<'a> {
     pub fn are_as<'f>(&self, facts: impl IntoIterator<Item = &'f (Question, Answer)>) -> Result<bool> {
         self.begin_looks()?;
         Ok(facts.into_iter().all(|(question, was)| self.world.answer(question).is_some_and(|now| holds(was, &now))))
+    }
+
+    /// A unit of this pass that may have another answer than the one there now for a path that goes up by `..`, with that path.
+    /// While a directory before the `..` is not there, the path leads nowhere, and a unit that puts something into that
+    /// directory makes it lead somewhere: the answer "nothing" rests on all that is below that directory. A unit of this pass
+    /// can have done that after the answer was found, also the unit itself, or the engine where it put an output back. Each
+    /// such unit is decided once more in another pass: the directory is there then ([`crate::drive`]). Only a pass in which
+    /// something was written can have made it, so nothing is looked at where none was.
+    pub fn went_up_early<'u>(&mut self, wrote: bool, units: impl Iterator<Item = &'u str>) -> Option<(String, String)> {
+        if !wrote {
+            return None;
+        }
+        self.world.moved();
+        let facts = &self.store.facts;
+        for unit in units {
+            let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
+            let held = self.held.get(unit);
+            for note in record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note)) {
+                let question = facts.questions.get(note.question);
+                let (Question::File(path)
+                | Question::Link(path)
+                | Question::Dir(path)
+                | Question::DirWithout(path, _)
+                | Question::OthersIn(path, _)
+                | Question::Tree(path)) = question
+                else {
+                    continue;
+                };
+                if !std::path::Path::new(path).components().any(|part| part == std::path::Component::ParentDir) {
+                    continue;
+                }
+                let now = self.world.answer(question);
+                // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
+                let seen = held.and_then(|held| held.seen.get(&note.question));
+                let ran_unseen = held.is_some_and(|held| {
+                    held.ended && seen.is_none() && self.world.since(question, held.at, false) != Since::Same
+                });
+                if ran_unseen
+                    || now.as_ref() != Some(&note.answer)
+                    || seen.is_some_and(|seen| now.as_ref() != Some(seen))
+                {
+                    return Some((unit.to_owned(), path.clone()));
+                }
+            }
+        }
+        None
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -466,7 +523,7 @@ impl<'a> Engine<'a> {
             Some(state) if state.again < load::AGAIN => state.again += 1,
             _ => return Ok(false),
         }
-        eprintln!("load: the units are decided again: {why}");
+        crate::aside::tell(&format!("load: the units are decided again: {why}"));
         self.load_anew(why.to_owned())?;
         Ok(true)
     }
@@ -500,7 +557,9 @@ impl<'a> Engine<'a> {
         let loaded = match read {
             Ok(read) => read.into_iter().map(|(question, answer)| (question, Some(answer))).collect(),
             Err(why) => {
-                eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
+                crate::aside::tell(&format!(
+                    "load: nobody can tell what it read, so not whether a unit makes that anew: {why}"
+                ));
                 Vec::new()
             }
         };
@@ -540,7 +599,7 @@ impl<'a> Engine<'a> {
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
         let Err(why) = settled else { return Ok(true) };
-        eprintln!("load: nothing that rests on it is kept: {why}");
+        crate::aside::tell(&format!("load: nothing that rests on it is kept: {why}"));
         self.load_anew(why)?;
         Ok(false)
     }
@@ -572,7 +631,9 @@ impl<'a> Engine<'a> {
                 return Err(format!("it gave {} answers to {} questions", given.len(), questions.len()));
             }
             for ((question, (_, kept)), given) in questions.iter().zip(&asked).zip(given) {
-                if !holds(kept, &load::given(given, question)?) {
+                let given =
+                    self.world.hide(question, load::given(given, question)?).map_err(|error| error.to_string())?;
+                if !holds(kept, &given) {
                     return Err(format!("the two loads differ: {}", text(question)));
                 }
             }
@@ -585,7 +646,13 @@ impl<'a> Engine<'a> {
         if let Some(missing) = &seen.missing {
             return Err(format!("the recorder did not see all that it used: {missing}"));
         }
-        let read = load::read(seen, self.world.root(), &load.leaves_out);
+        let mut read = load::read(seen, self.world.root(), &load.leaves_out);
+        for (question, answer) in &mut read {
+            *answer = self
+                .world
+                .hide(question, std::mem::replace(answer, Answer::Unknown))
+                .map_err(|error| error.to_string())?;
+        }
         // What it read is looked at anew, after the units: a change between the two loads, or since, shows here.
         self.world.moved();
         let is_other = |(question, answer): &&Fact| !self.world.answer(question).is_some_and(|now| holds(answer, &now));
@@ -923,6 +990,7 @@ impl<'a> Engine<'a> {
                             standpoint,
                             asks,
                             before,
+                            carried: Vec::new(),
                             seen,
                             at,
                             turn,
@@ -940,10 +1008,48 @@ impl<'a> Engine<'a> {
                 self.held.insert(unit.to_owned(), Held { number, ..held });
                 verdicts.push(verdict);
             }
+            self.carry(units)?;
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
             }
         }
+    }
+
+    /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
+    /// of that run ([`Unit::carry_runs`]). These are the last N runs of this plug-in and version with a complete record, and
+    /// each question that they asked themselves, once. The plug-in is asked in one request for all.
+    fn carry(&mut self, units: &[Unit]) -> Result<()> {
+        let (facts, maker) = (&self.store.facts, &self.maker);
+        let mut carried = Vec::new();
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for unit in units.iter().filter(|unit| unit.carry_runs > 0) {
+            // One that is held again may run already, and has its answers from before it started.
+            let runs = |held: &&Held| held.kept.is_none() && held.carried.is_empty();
+            let Some(held) = self.held.get(&unit.unit).filter(runs) else { continue };
+            let records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
+            let counts = |record: &&Rc<Record>| {
+                let is_of_now = (&record.maker.plugin, &record.maker.version) == (&maker.plugin, &maker.version);
+                is_of_now && record.complete == Complete::Yes
+            };
+            let records = records.filter(counts).take(unit.carry_runs);
+            let mut questions: Set<QuestionNo> =
+                held.before.iter().map(|note| facts.notes.get(*note).question).collect();
+            let notes = records.flat_map(|record| record.asked_and_carried().0).flat_map(|list| list.iter());
+            let new = notes.map(|note| facts.notes.get(*note).question).filter(|question| questions.insert(*question));
+            let new: Vec<QuestionNo> = new.collect();
+            of_asker.entry(held.asker).or_default().extend(&new);
+            carried.push((&unit.unit, held.asker, new));
+        }
+        self.find_all(&of_asker)?;
+        for (unit, asker, questions) in carried {
+            let note = |question| {
+                let answer = self.answer(asker, question).clone();
+                self.store.facts.notes.number(Note { question, answer, for_all: None })
+            };
+            let notes = questions.into_iter().map(note).collect();
+            self.held.entry(unit.clone()).and_modify(|held| held.carried = notes);
+        }
+        Ok(())
     }
 
     /// Looks after the directories on the way to what this unit is known to use, while it runs.
@@ -1798,8 +1904,8 @@ impl<'a> Engine<'a> {
     /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
     fn known_of_plugin(&self, unit: &str) -> Vec<(Key, Answer)> {
         let Some(held) = self.held.get(unit).filter(|_| self.plugin.is_some()) else { return Vec::new() };
-        let notes =
-            held.before.iter().map(|note| (held.asker, note)).chain(held.standpoint.iter().map(|one| (None, one)));
+        let known = held.before.iter().chain(&held.carried).map(|note| (held.asker, note));
+        let notes = known.chain(held.standpoint.iter().map(|one| (None, one)));
         let notes = notes.map(|(asker, note)| (asker, self.store.facts.notes.get(*note)));
         let is_own = |note: &Note| {
             matches!(self.store.facts.questions.get(note.question), Question::Own(..) | Question::Asks(_))
@@ -1894,7 +2000,9 @@ impl<'a> Engine<'a> {
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let decided = held.at;
         let asks_all = held.asks.complete == Complete::Yes;
-        let mut parts: Vec<String> = ran.parts.iter().flat_map(|part| part.files.iter().cloned()).collect();
+        // A part of the start hides nothing where nobody saw how the program used its files, as for a unit that a host ran.
+        let parts = ran.parts.iter().filter(|part| !part.start);
+        let mut parts: Vec<String> = parts.flat_map(|part| part.files.iter().cloned()).collect();
         parts.sort_unstable();
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
@@ -1935,7 +2043,14 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
+        let mut notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
+        // What it carries is known before it runs, as what the plug-in named is, unless its run asked it too.
+        let facts = &self.store.facts;
+        let question_of = |note: &NoteNo| facts.notes.get(*note).question;
+        let itself: Set<QuestionNo> = notes.iter().flat_map(|list| list.iter()).map(question_of).collect();
+        let carried = self.held[&unit].carried.iter().copied();
+        let carried: Vec<NoteNo> = carried.filter(|note| !itself.contains(&question_of(note))).collect();
+        let known: Vec<NoteNo> = before.iter().chain(&carried).copied().collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -1955,8 +2070,8 @@ impl<'a> Engine<'a> {
             let own = &notes[0][before.len()..];
             !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
         };
-        for note in alone.iter().chain(&before) {
-            let (question, is_before) = (self.store.facts.notes.get(*note).question, before.contains(note));
+        for note in alone.iter().chain(&known) {
+            let (question, is_before) = (self.store.facts.notes.get(*note).question, known.contains(note));
             match self.doubt(held, *note, is_before, as_of.get(&question).filter(|_| !is_before)) {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
@@ -1976,7 +2091,7 @@ impl<'a> Engine<'a> {
                 miss(format!("{} {why}", text(question)));
             }
         }
-        for note in &before {
+        for note in &known {
             let question = facts.notes.get(*note).question;
             let is_list = matches!(facts.questions.get(question), Question::Asks(_));
             if !is_list && !matches!(facts.questions.get(question), Question::Own(..)) {
@@ -2015,6 +2130,8 @@ impl<'a> Engine<'a> {
         let is_steady =
             |note: &NoteNo| changed.is_some_and(|all| !all.contains_key(&(None, facts.notes.get(*note).question)));
         let standpoint = held.standpoint.filter(is_steady);
+        let is_carried = !carried.is_empty();
+        notes.extend(is_carried.then(|| carried.into()));
         self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved) = (true, moved));
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended) = (ran.took_ms, ran.ended);
@@ -2032,6 +2149,7 @@ impl<'a> Engine<'a> {
             observed_by: ran.observed_by,
             outputs,
             notes,
+            carried: is_carried,
         })
     }
 

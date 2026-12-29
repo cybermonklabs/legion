@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::{Closures, Scratch, done, file, unit, yes};
+use common::{Closures, Scratch, done, file, layer, own, unit, yes};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Answer, Asked, Ended, Output, Question, Why};
+use incremental::message::{Answer, Asked, Ended, Full, Given, Output, Question, Why};
 use incremental::say::because;
 use incremental::store::{Maker, key_in};
 use incremental::world::World;
@@ -61,12 +61,18 @@ fn no_value_that_a_plug_in_tells_and_no_text_of_a_failure_goes_into_the_store() 
     let run = |name: &str| {
         let mut ran = done(name, vec![Asked::Got(variable("NOT_SET_HERE"), value())]);
         ran.asked.push(Asked::Said(variable("NOR_THIS_ONE"), value(), VALUE.to_owned()));
+        ran.asked.push(Asked::Said(own("param", "p"), Answer::Found("digest".to_owned()), VALUE.to_owned()));
         if name == "bad" {
             (ran.ended, ran.word) = (Ended::Failed, Some(format!("the password {VALUE} is wrong")));
         }
         ran
     };
-    let mut plugin = Closures::new(vec![unit("bad"), unit("good")], |_, asked| yes(asked), run);
+    // What it says for a reader beside an answer that the engine keeps.
+    let answer = |_: Option<&str>, asked: &Question| match (asked, layer("digest", &[file("in")])) {
+        (Question::Own(..), Given::Full(full)) => Given::Full(Full { text: Some(VALUE.to_owned()), ..full }),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("bad"), unit("good")], answer, run);
     plugin.shared = vec![Asked::Got(variable("SHARED"), value())];
     for _ in 0..2 {
         let ends = scratch.drive(&mut plugin);
@@ -77,6 +83,7 @@ fn no_value_that_a_plug_in_tells_and_no_text_of_a_failure_goes_into_the_store() 
         assert!(matches!(ends["good"], End::Ran(..)), "{ends:?}");
         assert!(ends.values().all(|end| !holds_value(reason(end).as_bytes())), "{ends:?}");
         assert_eq!(files_with_value(&scratch.store_dir()), [""; 0].map(PathBuf::from));
+        assert_eq!(fs::read_dir(scratch.store_dir().join("layers")).unwrap().count(), 1);
     }
     let again = scratch.drive(&mut plugin);
     assert_eq!(reason(&again["good"]), r#"{"variable":"NOT_SET_HERE"} is no longer set"#);

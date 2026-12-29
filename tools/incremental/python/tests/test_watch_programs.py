@@ -3,6 +3,7 @@ does some stages one after the other."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -11,12 +12,13 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import zlib
 from collections.abc import Callable
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _explain
+from incremental_watch import _explain, _stage
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -162,6 +164,25 @@ def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str
     assert one["missed"] == []
 
 
+def test_a_program_that_lists_a_directory_above_the_project(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    (root.parent / "beside").mkdir()
+    program, above, stage = stages(
+        "import subprocess; subprocess.run(['ls', '..', '/', '../beside', '.'], check=True)",
+        "import subprocess; subprocess.run(['ls', '..'], check=True)",
+        "import os; os.listdir('..')",
+    )
+    assert program["dirs"] == sorted([".", str(root.parent / "beside")])
+    assert above["dirs"] == []
+    for name in ("node_modules", "package.json", "tsconfig.json", "jsconfig.json"):
+        assert {f"/{name}", str(root.parent / name)} <= {*program["files"]}
+        assert str(root.parent / name) in above["files"] and name not in above["files"]
+    assert _stage._ABOVE in program["missed"] and _stage._ABOVE in above["missed"]
+    assert stage["dirs"] == [str(root.parent)]
+    assert stage["files"] == [] and _stage._ABOVE not in stage["missed"]
+
+
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:
     (one,) = stages(
         "import os; os.system('cat words.txt; echo new >> words.txt; echo x > made.txt; cat made.txt')"
@@ -185,6 +206,11 @@ PUTS = {
     "a shell that lists first": """
         import subprocess
         line = "ls notes; test -e notes/no; echo $$ > notes/tmp; cp notes/tmp notes/own.txt; rm notes/tmp"
+        subprocess.run(["sh", "-c", line], capture_output=True)
+        """,
+    "a shell that removes it first": """
+        import subprocess
+        line = "rm -f notes/own.txt; ls notes; test -e notes/no; echo $$ > notes/own.txt"
         subprocess.run(["sh", "-c", line], capture_output=True)
         """,
     "the stage after a program": """
@@ -274,6 +300,22 @@ def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
     assert "LEVEL" in one["variables"]
 
 
+def test_what_a_forked_process_removes_and_looks_for(stages: Stages) -> None:
+    (one,) = stages("""
+        import os
+        child = os.fork()
+        if not child:
+            open('words.txt').read(); os.remove('words.txt')
+            try:
+                import plugin
+            except ImportError:
+                os._exit(0)
+        os.waitpid(child, 0)
+    """)
+    assert one["left"] == ["words.txt"] and one["files"] == []
+    assert "plugin.py" in one["links"]
+
+
 def test_each_stage_has_its_own_record(stages: Stages) -> None:
     one, two, three = stages(
         "import os; os.system('cat words.txt')", "1", "import os; os.system('cat notes/one.txt')"
@@ -348,13 +390,83 @@ def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
 
 
 def test_programs_do_not_see_the_library(root: pathlib.Path, stages: Stages) -> None:
-    stages(
-        "import os; os.system('env > seen.txt'); open('own.txt', 'w').write(repr(dict(os.environ)))"
-    )
+    stages("""
+        import os
+        os.system("env | cut -d= -f1 > seen.txt")
+        open("own.txt", "w").write(" ".join(os.environ))
+    """)
     for name in ("seen.txt", "own.txt"):
-        text = (root / name).read_text()
-        assert "INCREMENTAL_WATCH" not in text
-        assert "LD_PRELOAD" not in text
+        names = (root / name).read_text().split()
+        assert "PATH" in names
+        assert {"INCREMENTAL_WATCH", "LD_PRELOAD"}.isdisjoint(names)
+
+
+def forms_of(value: str) -> dict[str, bytes]:
+    """The value, and what someone can find it from by trying values."""
+    texts = {"value": value.encode(), "name and value": f"LEVEL={value}".encode()}
+    digests = {
+        f"{kind} of the {what}": hashlib.new(kind, text, usedforsecurity=False).digest()[:8]
+        for kind in ("md5", "sha1", "sha256", "sha512", "sha3_256", "blake2b", "blake2s")
+        for what, text in texts.items()
+    }
+    for size in (8, 16, 20, 32):
+        for what, text in texts.items():
+            digest = hashlib.blake2b(text, digest_size=size).digest()[:8]
+            digests[f"blake2b of {size} bytes of the {what}"] = digest
+    for kind in b"\0bcdefgilmnprsuvwxEFNPSTX":  # as watch.c does it for a note of this kind
+        for what, text in texts.items():
+            seen = 1469598103934665603 ^ kind
+            for byte in text:
+                seen = (seen ^ byte) * 1099511628211 % (1 << 64)
+            digests[f"watch.c's hash of the {what} for {chr(kind)!r}"] = seen.to_bytes(8)
+    found = dict(texts)
+    for name, digest in digests.items():
+        found |= {name: digest, f"{name}, turned": digest[::-1]}
+        found |= {f"{name}, in hex": digest.hex().encode()}
+    return found | {"crc32 in hex": b"%08x" % zlib.crc32(texts["value"])}
+
+
+def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> None:
+    copies = """
+        import shutil
+        before_copy = _library.read
+        def copied(notes):
+            shutil.copy(notes, f"{scratch}/{len(raw)}.copy")
+            return before_copy(notes)
+        _library.read = copied
+    """
+    asks = compiled(root.parent, '#include <stdlib.h>\nint main(void) { return !getenv("LEVEL"); }')
+    records, raw = do(
+        root,
+        library,
+        f"""
+        import os, subprocess, sys
+        level = os.environ["LEVEL"]
+        os.environ["MORE"] = level
+        subprocess.run([{asks!r}], check=True)
+        subprocess.run(["sh", "-c", "echo $LEVEL"], capture_output=True)
+        subprocess.run([sys.executable, "-c", "import os; os.getenv('LEVEL')"], check=True)
+        subprocess.run(["env"], env={{**os.environ, "OTHER": level}}, capture_output=True)
+        """,
+        "import os; dict(os.environ)",
+        before=copies,
+        LEVEL="a value that nobody else has",
+    )
+    assert "LEVEL" in records[0]["of_project"] and "vLEVEL" in raw[1]  # 0 is before the stages
+    written = {
+        str(path): path.read_bytes()
+        for path in (root.parent / "scratch").rglob("*")
+        if path.is_file()
+    }
+    assert len([name for name in written if name.endswith(".copy")]) == len(raw)
+    written["the records"] = json.dumps([records, raw]).encode()
+    shown = [
+        (where, name)
+        for name, form in forms_of("a value that nobody else has").items()
+        for where, data in written.items()
+        if form in data
+    ]
+    assert shown == []
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
