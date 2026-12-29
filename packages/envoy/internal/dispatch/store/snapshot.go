@@ -63,7 +63,7 @@ type ConnSnapshots struct{ Conn *pgx.Conn }
 
 // Snapshot opens a Snapshot on the connection.
 func (c ConnSnapshots) Snapshot(ctx context.Context) (pgx.Tx, error) {
-	if err := refuseConn(c.Conn); err != nil {
+	if err := refuseTextSettings(c.Conn); err != nil {
 		return nil, err
 	}
 	tx, err := c.Conn.BeginTx(ctx, snapshotOptions)
