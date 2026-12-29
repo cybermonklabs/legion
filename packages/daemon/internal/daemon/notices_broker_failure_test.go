@@ -36,7 +36,9 @@ func newNoticeTap(t *testing.T) *noticeTap {
 	t.Helper()
 	tap := &noticeTap{}
 	tap.Server = loopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tap.note(r)
+		if !tap.note(t, w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet:
