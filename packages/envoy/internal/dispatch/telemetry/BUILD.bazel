@@ -61,6 +61,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_one_record_github_rate_test": [
+        "TestOneRecordPart4",
+    ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
@@ -263,7 +266,6 @@ CONTAINER_PARTS = {
         "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
-        "TestOneRecordPart4",
         "TestOneRecordPart5",
     ],
     "telemetry_containers_github_rate_visibility_test": [
@@ -467,6 +469,7 @@ _PART_BUDGETS = {
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_migrations_run_again_test": ("small", 60),
     "telemetry_containers_next_comparable_check_test": ("small", 60),
+    "telemetry_containers_one_record_github_rate_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
     "telemetry_containers_private_rows_test": ("small", 60),
@@ -596,6 +599,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_migrations_run_again_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_next_comparable_check_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_one_record_github_rate_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
@@ -802,6 +806,7 @@ _PART_FIXTURES = {
     "telemetry_containers_github_rate_visibility_test": _GITHUB_RATE_CASE,
     "telemetry_containers_github_use_copied_message_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_github_use_private_rows_test": ["testdata/github-use/fixture.json"],
+    "telemetry_containers_one_record_github_rate_test": _ONE_RECORD_AND_REFUSED_CASES,
     "telemetry_containers_one_record_test": _ONE_RECORD_AND_REFUSED_CASES,
     "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
 }
