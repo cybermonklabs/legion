@@ -42,10 +42,7 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/claude-envoy:bun_test_codex_working_copy',
-    '//packages/daemon/cmd/legion:codex_child_shell_test',
     '//packages/daemon/internal/core/workflow:workflow_test',
-    '//packages/daemon/internal/runtime/sandbox:sandbox_retained_role_init_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',

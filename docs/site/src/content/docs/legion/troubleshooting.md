@@ -2436,10 +2436,9 @@ before every other step, for its read-back
 The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
 the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
 
-Three more name a write of the record itself, which failed, so the message waits for its next
-delivery rather than being given up: `record the give-up of a message that does not decode`,
-`a message that does not decode has no metadata to record it under` and `give up a message whose
-delivery did not end`. A record write that fails after a failed handling writes the warning
+Two more name a write of the record itself, which failed, so the message waits for its next
+delivery rather than being given up: `record the give-up of a message that does not decode` and
+`give up a message whose delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 the warning for the step that failed.
 

@@ -13,14 +13,16 @@ export const installations: Readonly<Record<string, number>> = {
   [own]: 801,
 };
 
-const repositoryIds: Readonly<Record<Repository, number>> = {
+const repositoryIds: Readonly<Record<string, number>> = {
   [linkA]: 802_001,
   [linkB]: 803_001,
   [own]: 801_001,
 };
 
-export function repositoryId(repository: Repository): number {
-  return repositoryIds[repository];
+export function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
 }
 
 const ciRun = "proof";
