@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
@@ -89,12 +90,10 @@ type createAgentTokenResponse struct {
 	Token string `json:"token"`
 }
 
-// agentTokenReach keeps a narrow token from reading the private projects that a wider token of the same
-// person lists. The person's own sign-in reaches every token, so that they can revoke one that lists a
-// project they have lost.
 type agentTokenReach struct {
-	sees []string // nil for every token
-	own  string
+	every bool
+	own   string
+	sees  []string
 }
 
 func (s *server) agentTokenReachOf(r *http.Request) (agentTokenReach, error) {
@@ -103,17 +102,55 @@ func (s *server) agentTokenReachOf(r *http.Request) (agentTokenReach, error) {
 		return agentTokenReach{}, errNoAdmittedCaller
 	}
 	if caller.Kind == "user" && caller.Act == nil {
-		return agentTokenReach{}, nil
+		return agentTokenReach{every: true}, nil
 	}
 	viewer, err := s.callerViewer(r)
-	if err != nil || access.SeesEveryRow(viewer) {
+	if err != nil {
 		return agentTokenReach{}, err
 	}
-	return agentTokenReach{sees: append([]string{}, viewer.Sees...), own: caller.Credential.TokenID}, nil
+	return agentTokenReach{every: access.SeesEveryRow(viewer), own: caller.Credential.TokenID, sees: viewer.Sees}, nil
 }
 
-func agentTokenInReach(sees, own string) string {
-	return `(` + sees + `::text[] is null or id::text = ` + own + `::text or projects <@ ` + sees + `::text[])`
+func agentTokenInReach(every, own, sees string) string {
+	return `(` + every + `::boolean or id::text = ` + own + `::text or projects <@ ` + sees + `::text[])`
+}
+
+func (s *server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
+	reach, err := s.agentTokenReachOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return reach, false
+	}
+	held, id := false, r.PathValue("id")
+	if _, err := uuid.Parse(id); err == nil {
+		if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `select exists (
+				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
+				union all
+				select 1 from agent_read_tokens where id = $1 and owner = $2
+			)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
+		}); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
+			return reach, false
+		}
+	}
+	if !held {
+		s.writeHandlerError(w, r, missing)
+	}
+	return reach, held
+}
+
+func (s *server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Request, missing error) bool {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return false
+	}
+	_, held := s.requireAgentToken(w, r, actor.ID, missing)
+	return held
+}
+
+func (s *server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeStoredAgentToken(w, r, errorf(apicode.NotFound, "not found"))
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
@@ -145,13 +182,13 @@ func (s *server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 		rows, err := q.Query(ctx, `
 			select `+agentTokenColumns+`
 			from agent_tokens
-			where owner = $1 and `+agentTokenInReach("$2", "$3")+`
+			where owner = $1 and `+agentTokenInReach("$2", "$3", "$4")+`
 			union all
 			select `+agentReadTokenColumns+`
 			from agent_read_tokens
 			where owner = $1
 			order by created_at desc
-		`, owner, reach.sees, reach.own)
+		`, owner, reach.every, reach.own, reach.sees)
 		if err != nil {
 			return err
 		}
@@ -344,8 +381,8 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
 			update agent_tokens
 			set scopes = $3
-			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5")+`
-			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.sees, reach.own))
+			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
+			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -559,7 +596,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string, reach
 			with writing as (
 				update agent_tokens
 				set revoked_at = coalesce(revoked_at, now())
-				where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4")+`
+				where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 				returning id
 			), reading as (
 				update agent_read_tokens
@@ -568,7 +605,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string, reach
 				returning id
 			)
 			select (select count(*) from writing) + (select count(*) from reading)
-		`, id, owner, reach.sees, reach.own).Scan(&revoked)
+		`, id, owner, reach.every, reach.own, reach.sees).Scan(&revoked)
 	}); err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}

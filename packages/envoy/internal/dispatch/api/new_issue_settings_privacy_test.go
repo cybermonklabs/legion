@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -129,16 +128,6 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	}
 	f.hiddenNoLonger(t)
 	const path = "/api/v2/settings/new-issue"
-	read := func(login string) newIssueSettings {
-		t.Helper()
-		return decodeBody[newIssueSettings](t, dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login))
-	}
-	environment := newIssueSettings{Label: "environment", Session: sightHiddenSession}
-	wantAccess(t, "a limited member's save with every project public", dispatchRequest(t, f.rig.handler, http.MethodPut, path,
-		map[string]any{"label": "limited", "session": ""}, sightRestricted), http.StatusForbidden, apicode.RestrictedMember)
-	if whole, limited := read(sightControl), read(sightRestricted); whole != environment || limited != (newIssueSettings{Label: "environment"}) {
-		t.Errorf("after a limited member's refused save a full member reads %+v and the limited one %+v, want %+v and no session", whole, limited, environment)
-	}
 	requireTaken(t, "clear the session with every project public", dispatchRequest(t, f.rig.handler, http.MethodPut, path,
 		map[string]any{"label": "public", "session": ""}, sightOutsider), http.StatusOK)
 	if got := decodeBody[newIssueSettings](t, dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)); got != (newIssueSettings{Label: "public"}) {

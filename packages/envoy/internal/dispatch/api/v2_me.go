@@ -164,29 +164,12 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.createAgentTokenFrom(w, r, actor, v2Body[createAgentTokenInput](r))
 }
 
-func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) (agentTokenReach, bool) {
-	reach, err := s.agentTokenReachOf(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return reach, false
-	}
-	held := false
-	if _, err := uuid.Parse(id); err == nil {
-		if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-			return q.QueryRow(r.Context(), `select exists (
-				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4")+`
-				union all
-				select 1 from agent_read_tokens where id = $1 and owner = $2
-			)`, id, owner, reach.sees, reach.own).Scan(&held)
-		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
-			return reach, false
-		}
-	}
-	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
-	}
-	return reach, held
+func missingAgentTokenV2(id string) error {
+	return errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
+}
+
+func (s *server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +177,7 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reach, held := s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id"))
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
 	if !held {
 		return
 	}
@@ -204,7 +187,7 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !revoked {
-		writeError(w, r, apicode.AgentTokenNotFound, "you hold no agent token "+r.PathValue("id"))
+		s.writeHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -215,7 +198,7 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reach, held := s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id"))
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
 	if !held {
 		return
 	}
