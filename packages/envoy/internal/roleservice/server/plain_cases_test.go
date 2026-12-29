@@ -667,6 +667,7 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("private-project", p.privateProject)
 	t.Run("forged-hand-over", p.forgedHandOver)
 	t.Run("daemon-without-a-live-holder", p.daemonWithoutALiveHolder)
+	t.Run("standby", p.standby)
 	t.Run("no-listener", p.noListener)
 }
 
@@ -929,6 +930,39 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Two listeners of one machine run, and only one of them holds the machine's delivery lease. The hub gives each
+// send to either, so the standby answers some as it is, and all of them once the other has stopped.
+func (p *programs) standby(t *testing.T) {
+	active := p.listener
+	p.startListener(t, "ENVOY_INSTANCE_ID=example-second-pod")
+	second := p.listener
+	stands := func() string {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, second.URL+"/healthz", nil)
+		require.NoError(t, err)
+		_, body, err := answerOf(p.http, request)
+		require.NoError(t, err)
+		var health struct{ Role string }
+		require.NoError(t, json.Unmarshal(body, &health), "%s", body)
+		return health.Role
+	}
+	stored := func() string {
+		item := messageOf(p.open)(t, p.role(openProject))
+		answer := p.open.send(t, item)
+		require.Equal(t, native.RoleSendOutcomeStored, answer.Outcome, "%+v", answer)
+		require.Equal(t, answer.EventID, p.storedOnce(t, item.PayloadSummary).EventID)
+		return item.DedupeKey
+	}
+	require.Equal(t, "standby", stands())
+	testwait.Eventually(t, "the hub to give a send to the standby", func() bool {
+		return second.Output.Lines(stored()) != ""
+	})
+	require.Equal(t, "standby", stands(), "the listener that answered took the lease meanwhile")
+
+	active.Terminate(t)
+	active.WaitExit(t, "SIGTERM")
+	stored()
 }
 
 func (p *programs) noListener(t *testing.T) {
