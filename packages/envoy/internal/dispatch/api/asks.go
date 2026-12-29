@@ -412,6 +412,16 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	ask.WaitingOnPerson = waitingOnPerson
+	askedOn := ""
+	if owner.IssueKey != nil {
+		askedOn = *owner.IssueKey
+	} else if owner.ArtifactID != nil {
+		askedOn = *owner.ArtifactID
+	}
+	if err := goingMutation(r.Context()).keepRecordDone(r.Context(), tx, askedOn, http.StatusCreated); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
 	appended = append(appended, event)
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -569,6 +579,12 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil, input.DeleteCount)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	if err := goingMutation(r.Context()).keepRecord(r.Context(), tx, ask.ID,
+		goingRecordValue("question", previous.Question), goingRecordValue("question", ask.Question),
+		http.StatusOK); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

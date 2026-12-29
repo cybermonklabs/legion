@@ -473,8 +473,18 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
+	var was string
+	if goingMutation(ctx) != nil {
+		if err := tx.QueryRow(ctx, `select state from asks where id = $1::uuid`, id).Scan(&was); err != nil {
+			return model.Ask{}, err
+		}
+	}
 	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
 	if err != nil {
+		return model.Ask{}, err
+	}
+	if err := goingMutation(ctx).keepRecord(ctx, tx, ask.ID,
+		goingRecordValue("state", was), goingRecordValue("state", ask.State), http.StatusOK); err != nil {
 		return model.Ask{}, err
 	}
 	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
