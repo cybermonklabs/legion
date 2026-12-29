@@ -511,6 +511,7 @@ a {
   --app-bg: var(--color-bg);
   --app-surface: var(--color-surface);
   --app-surface-hover: var(--color-surface-hover);
+  --app-surface-recessed: var(--color-surface-recessed);
   --app-border: var(--color-border);
   --app-border-strong: var(--color-border-strong);
   --app-text: var(--color-text);
@@ -527,6 +528,7 @@ a {
   --color-bg: var(--color-page-paper);
   --color-surface: var(--color-page-paper);
   --color-surface-hover: var(--color-page-mark);
+  --color-surface-recessed: var(--color-page-paper);
   --color-border: var(--color-page-line);
   --color-border-strong: var(--color-page-hair);
   --color-text: var(--color-page-ink);
@@ -543,6 +545,7 @@ a {
   --color-bg: var(--app-bg);
   --color-surface: var(--app-surface);
   --color-surface-hover: var(--app-surface-hover);
+  --color-surface-recessed: var(--app-surface-recessed);
   --color-border: var(--app-border);
   --color-border-strong: var(--app-border-strong);
   --color-text: var(--app-text);
@@ -741,21 +744,20 @@ html[data-issue-page-drawn] {
   padding-block: 0;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button,
-  [data-control="panel-trigger"],
-  [data-control="display-menu"],
-  [data-control="more-menu"],
-  [data-control="bar-action"]
-),
+[data-inbox-head]
+  :is(
+    [data-control="segmented-control"] button,
+    [data-control="panel-trigger"],
+    [data-control="display-menu"],
+    [data-control="more-menu"],
+    [data-control="bar-action"]
+  ),
 [data-inbox-phone-bar] [data-control="bar-action"] {
   gap: 4px;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button .rounded-full,
-  [data-row-search] span:has(> kbd)
-) {
+[data-inbox-head]
+  :is([data-control="segmented-control"] button .rounded-full, [data-row-search] span:has(> kbd)) {
   padding-inline: 4px;
 }
 
