@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // The verdicts a HoldVerdict names.
