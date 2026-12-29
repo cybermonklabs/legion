@@ -15,13 +15,14 @@ import (
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
-// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
-// check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
-// none), which with RequiredChecks decides the repository's approval source
-// (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed since read_at, which a
-// complete read and some partial reads renew (BuildSnapshot, GiveWayUnreadSince): every subject not
-// queued then gives way (GivesWay).
+// one is), the queue cap (QueueCaps.Apply), and the route's check producer.
+// Unread says why the GitHub facts cannot be trusted as a whole ("" when they can).
+// GitHubReadinessCompleteAt is the start of the last complete read of the readiness facts, or of
+// the first read that listed every open pull request, nil before either; only whether it is set
+// counts, not its age. GiveWay is whether GitHubReadBound
+// has passed since the last read made while the window's events were caught up, or with no complete
+// read (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay). A
+// read a pull request still owes makes only that pull request unread (PullRequest.ReadOwedSince).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -35,11 +36,13 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	Rules                        BranchRules `json:",omitzero"`
-	Private                      bool        `json:",omitempty"`
-	BotHeadChecks                bool        `json:",omitempty"`
-	EventCIEvidence              bool        `json:",omitempty"`
-	ApprovalCheck                ApprovalCheck
+	Rules                        BranchRules       `json:",omitzero"`
+	Private                      bool              `json:",omitempty"`
+	Producer                     AdmissionProducer `json:",omitzero"`
+	Admission                    AdmissionPolicy   `json:",omitzero"`
+	BotRoute                     bool              `json:",omitzero"`
+	BotHeadChecks                bool              `json:",omitempty"`
+	EventCIEvidence              bool              `json:",omitempty"`
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -49,9 +52,9 @@ type Snapshot struct {
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
+	owedReadDue                  time.Time
 	Published                    []string
 	Bot                          *BotFacts `json:",omitempty"`
-	approvalCarry                map[conflicts.ForwardMergePair]rankEligibility
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -215,10 +218,9 @@ const maxChain = 30
 
 type window struct {
 	s                 Snapshot
-	checkMode         bool
 	prs               []PullRequest
 	readiness         []Readiness
-	priority          []rankEligibility
+	bases             map[string]string
 	trunk             []string
 	trunkKnown        []bool
 	chain             [][]int
@@ -244,45 +246,36 @@ type rankSources struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
+	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
-	required := s.RequiredChecks
-	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
-	}
-	var approvalCheck ApprovalCheck
-	if w.checkMode {
-		approvalCheck = s.ApprovalCheck
-	}
+	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
+		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+		layer := w.readiness[i]
+		if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
+			w.readiness[i] = GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+		}
+		if p.Draft && slices.Contains(p.Unread, UnreadState) {
+			p.Draft = false
+			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+		}
+		if layer.Fact == UnreadReviews {
+			o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+			if r := admissionChecks(p, o, s.Producer, s.Admission); r.Failed != "" {
+				layer = r
 				if QueuePlaceUnread(p) {
-					w.strictQueueUnread[i] = true
-					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
+					layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
 				}
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))], Copied: true}
 			}
 		}
-		w.priority[i] = w.approvalRank(p, w.readiness[i])
-		settled := settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
-		if settled {
-			w.priority[i] = rankExcluded
-		}
-		layer := w.readiness[i]
-		if p.Draft && p.stateUnread() {
-			undrafted := p
-			undrafted.Draft = false
-			layer = ReadyWithChecks(undrafted, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-			settled = settledNotReady(p, layer, required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
-		}
-		if layer.Unread != "" && !settled && !approvalRefused(p, s.ApprovalCheck, w.checkMode) && (p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)) {
+		if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
 			w.unreadLayer[i] = layer
 		}
+		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
+			(s.Admission == RequireHeadCIOK || w.readiness[i].Fact == UnreadReviews)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
@@ -361,7 +354,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
 		return true
 	}
-	if w.priority[i] == rankExcluded {
+	if !w.mayLendRank(i) {
 		return false
 	}
 	if w.s.Bot == nil {
@@ -496,18 +489,27 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
+	if w.s.Bot != nil {
+		return !p.Draft
+	}
+	if !w.mayLandOnDefault(i) {
 		return false
 	}
-	return w.mayLandOnDefault(i)
-}
-
-func (w *window) approvalEvidence(p PullRequest) bool {
-	return approvalEvidence(w.checkMode, p)
-}
-
-func checkEvidence(p PullRequest) bool {
-	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
+	if p.Queued {
+		return true
+	}
+	if p.Draft {
+		return false
+	}
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
+		return false
+	}
+	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
+		return true
+	}
+	return o != nil && (o.Review == "APPROVED" ||
+		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 
 func (w *window) mayLandOnDefault(i int) bool {
@@ -521,12 +523,18 @@ func (w *window) queued(i int) bool {
 func (w *window) readyOnDefault(i int) bool {
 	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
+
+func (w *window) mayLendRank(i int) bool {
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready ||
+		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
+}
+
 func (w *window) rankReady(i int) bool {
-	return w.readiness[i].Ready && w.priority[i] == rankEligible
+	return w.readiness[i].Ready && w.mayLendRank(i)
 }
 
 func (w *window) holder(i int) bool {
-	return w.priority[i] == rankEligible && w.readyOnDefault(i)
+	return w.mayLendRank(i) && w.readyOnDefault(i)
 }
 
 // stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
@@ -565,13 +573,10 @@ func (w *window) sharesHead(i int) bool {
 
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	switch {
-	case w.priority[i] == rankExcluded, !w.mayLandOnDefault(i) && !QueuePlaceUnread(p):
+	if !w.mayLendRank(i) || !w.mayLandOnDefault(i) && !QueuePlaceUnread(p) {
 		return false
-	case w.priority[i] == rankCarryUnread:
-		return true
 	}
-	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
+	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
@@ -604,10 +609,7 @@ func (w *window) ruledOut(i int) bool {
 	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
 		return false
 	}
-	if !p.stateUnread() && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
-		return true
-	}
-	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
+	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
 		return true
 	}
 	if w.s.Bot == nil {
@@ -671,7 +673,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		return false, false
 	}
-	byRank = !w.inFlight(i) && w.priority[q] != rankExcluded && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && w.mayLendRank(q) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
@@ -722,18 +724,13 @@ func (w *window) layerRanks(x int, runRanks []int) []int {
 }
 
 func (w *window) countsAgainstRun(q int, ranks []int) bool {
-	sources := w.sources[q]
-	return slices.ContainsFunc(sources.judged, func(s int) bool {
-		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
+	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+		return (s == q || w.mayLendRank(s)) && w.rankCouldHold(s, ranks)
 	})
 }
 
 func (w *window) rankCouldHold(source int, ranks []int) bool {
 	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
-}
-
-func (w *window) carryFact(i int) string {
-	return fmt.Sprintf("whether the approval of #%d carries to its head", w.prs[i].Number)
 }
 
 func (w *window) outranks(q int, places []int) bool {
@@ -964,35 +961,34 @@ func (f *facts) merge(g facts) {
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	if w.mayLandOnDefault(q) {
+		unread := w.unread(q)
 		switch {
-		case w.priority[q] == rankCarryUnread:
-			return w.carryFact(q), ""
-		case w.unread(q) && w.readiness[q].Unread != "":
+		case unread && (!w.trunkKnown[q] || w.chain[q] == nil || w.stackUnread(q)):
+			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		case unread && w.strictQueueUnread[q]:
+			return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+		case unread && w.readiness[q].Unread != "":
 			return w.readiness[q].Unread, w.readiness[q].Cause
 		case w.botUnread(q) != "":
 			return w.botUnread(q), ""
-		case w.unread(q) || !QueuePlaceUnread(p):
+		case unread || !QueuePlaceUnread(p):
 			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 		}
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-func PendingMergeability(number int) string {
-	return fmt.Sprintf("GitHub's mergeable answer of #%d", number)
-}
-
 func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
-	if !q.queueHead && !w.queueUnread(q.q) && w.priority[q.q] != rankCarryUnread {
-		switch w.readiness[q.q].Fact {
-		case UnreadState, UnreadChecks:
-			peer = true
+	if !q.queueHead && !w.queueUnread(q.q) {
+		r := w.readiness[q.q]
+		switch r.Fact {
+		case UnreadState, UnreadChecks, unreadMergeability:
+			peer = fact == r.Unread
 		default:
-			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q) ||
-				p.Mergeable == MergeableUnknown && fact == PendingMergeability(p.Number)
+			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q)
 		}
 	}
 	f.addRead(fact, cause, peer)
@@ -1035,7 +1031,8 @@ func (w *window) canDeferPeerRead(i int) bool {
 		return true
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	return p.Mergeable == MergeableYes && (!answered || take.Take)
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	return o != nil && o.Conflict == MergeableYes && (!answered || take.Take)
 }
 
 func compareFacts(a, b string) int {
@@ -1075,7 +1072,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && !w.s.GiveWay {
+	if w.s.Unread != "" && (!w.s.GiveWay || w.s.BotRoute) {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {
@@ -1168,15 +1165,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				peerRanks := w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
 				if mayLand {
 					mayHold = recordAsked(mayHold, other.Number, peerRanks...)
-				}
-				for _, lender := range w.sources[q.q].judged[1:] {
-					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
-						fact := w.carryFact(lender)
-						unread.add(fact, "")
-						if mayLand {
-							mayHold = recordAsked(mayHold, other.Number, fact)
-						}
-					}
 				}
 			}
 			if w.holderUnread(q.q) {

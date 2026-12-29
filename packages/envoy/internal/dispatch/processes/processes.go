@@ -119,19 +119,18 @@ var ErrNotYet = errors.New("this server process is not ready to register")
 // where it is zero), and a test's hooks into the registration (AfterFenceRow) and into each
 // heartbeat (AfterBeatBegin).
 type Instance struct {
-	Commit             string
-	DashboardBuild     string
-	SigningKeys        []string
-	SchemaVersion      int
-	SchemaCreatable    int
-	EmbedderIdentity   string
-	FileStore          bool
-	GoingRunShape      int
-	MergeableReadSince time.Time
-	Clock              clock.Clock
-	AfterFenceRow      func()
-	HeartbeatTimeout   time.Duration
-	AfterBeatBegin     func(uint32)
+	Commit           string
+	DashboardBuild   string
+	SigningKeys      []string
+	SchemaVersion    int
+	SchemaCreatable  int
+	EmbedderIdentity string
+	FileStore        bool
+	GoingRunShape    int
+	Clock            clock.Clock
+	AfterFenceRow    func()
+	HeartbeatTimeout time.Duration
+	AfterBeatBegin   func(uint32)
 }
 
 // Process is one row of the registry.
@@ -596,10 +595,6 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	var mergeableReadSince *time.Time
-	if !instance.MergeableReadSince.IsZero() {
-		mergeableReadSince = &instance.MergeableReadSince
-	}
 	if _, err := tx.Exec(ctx, `
 		insert into server_process_fence_protocols (instance, fence_protocol)
 		values ($1, $2)
@@ -615,12 +610,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $14::integer from registered
+			select instance, $13::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
@@ -634,17 +629,13 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_version_forms (instance, version_forms)
 			select instance, $12::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
-		), excerpts as (
-			insert into server_process_excerpts_owed_by_document (instance)
-			select instance from registered
-			on conflict (instance) do nothing
 		)
-		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $13::timestamptz from registered where $13::timestamptz is not null
-		on conflict (instance) do update set read_since = excluded.read_since`,
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape); err != nil {
 		return nil, err
 	}
 	return nil, nil

@@ -649,17 +649,37 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	}
 	const page = `"pageInfo":{"hasNextPage":false}`
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
+	const merge = "cccccccccccccccccccccccccccccccccccccccc"
+	rollup := func(sha string, run int) string {
+		return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},
+			"nodes":[{"__typename":"CheckRun","id":"check-%d","databaseId":%d,"name":"build","status":"COMPLETED","conclusion":"SUCCESS",
+			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
+	}
+	pull := func(rollups bool) string {
+		withHead, withMerge := "", ""
+		if rollups {
+			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
+			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
+		}
+		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
+			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
+			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
+			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {
-			return "open pull request list", repo + `,"pullRequests":{` + page + `,"nodes":[` + pull + `]}}`
+			return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
 		}
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}
 		if strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) {
-			return "direct pull request read", repo + `,"p0":` + pull + `}`
+			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+				return "readiness", repo + `,"p0":` + pull(true) + `}`
+			}
+			return "direct pull request read", repo + `,"p0":` + pull(false) + `}`
 		}
 	}
 	g.t.Errorf("unexpected GraphQL request %q with variables %v", query, variables)

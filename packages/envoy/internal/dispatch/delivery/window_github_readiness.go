@@ -269,7 +269,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
 		rules.branch = ref
 		if err == nil {
-			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
+			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, ref == repo.trunk, policies)
 		}
 		cost.readinessRuleTime += r.clock.Now().Sub(begin)
 		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
@@ -317,11 +317,11 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
+			return g.Name == run.Name && (run.AppID == 0 || g.App == int64(run.AppID)) && g.Run > 0 && (run.AppID != 0 && uint64(g.Run) > run.ID ||
 				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
 		}) {
 			return false

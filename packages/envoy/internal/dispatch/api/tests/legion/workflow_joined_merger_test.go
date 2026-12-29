@@ -1382,11 +1382,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					for _, pull := range snapshot.PullRequests {
 						if pull.Number == joinPull {
-							if pull.Head != next || pull.ChecksHead != next || len(pull.Approvals) != 1 || pull.Approvals[0].Commit != joinHead {
-								t.Fatalf("checks for #%d at %s and original GitHub approval at %s: %+v", joinPull, next, joinHead, pull)
+							if o := pull.GitHubReadiness; pull.Head != next || pull.ChecksHead != next || o == nil || o.Head != next || o.Review != "APPROVED" {
+								t.Fatalf("checks for #%d at %s and GitHub's approval from %s: %+v", joinPull, next, joinHead, pull)
 							}
 							return mergebot.Ready(pull, mergewindow.Admission{Number: joinPull, Head: next, Kind: mergewindow.Free},
-								result, snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+								result, snapshot.DefaultBranch, mergewindow.BaseHeads(snapshot)[pull.BaseRef], snapshot.Producer.DispatchApp)
 						}
 					}
 					t.Fatalf("the protection snapshot has no sink #%d at %s", joinPull, next)
@@ -1618,7 +1618,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 
 func requireJoinedProtectedReadiness(t *testing.T, h *mergewindowtest.Harness, number int, base, head string) {
 	t.Helper()
-	h.RequireCodeOwnerReview("* @alice\n")
+	h.RequireCodeOwnerReview()
 	h.GitHub.Edit(number, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 	h.Settle(number, head)
 	h.Approve(number, head)
@@ -1633,12 +1633,12 @@ func requireJoinedProtectedReadiness(t *testing.T, h *mergewindowtest.Harness, n
 		if pull.Number != number {
 			continue
 		}
-		if pull.Head != head || pull.ChecksHead != head || pull.Mergeable != mergewindow.MergeableYes ||
-			!pull.ReviewRules.CodeOwners || len(pull.CodeOwners) == 0 || len(pull.Approvals) != 1 ||
-			pull.Approvals[0].Reviewer != "alice" || pull.Approvals[0].Commit != head {
-			t.Fatalf("want required checks and Alice's code-owner approval at the exact head %s: %+v", head, pull)
+		o := pull.GitHubReadiness
+		if pull.Head != head || pull.ChecksHead != head || o == nil || o.Head != head || o.Conflict != mergewindow.MergeableYes ||
+			o.Review != "APPROVED" || o.Rules == nil || !o.Rules.Reviews.CodeOwners {
+			t.Fatalf("want required checks and GitHub's code-owner approval at the exact head %s: %+v", head, pull)
 		}
-		if r := mergewindow.ApprovalReadiness(pull, snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.ApprovalCheck); !r.Ready {
+		if r := mergewindow.GitHubAdmission(pull, mergewindow.BaseHeads(snapshot)[pull.BaseRef], snapshot.Producer, snapshot.Admission); !r.Ready {
 			t.Fatalf("the protected repository's reviews and checks should stand at %s: %+v", head, r)
 		}
 		return
