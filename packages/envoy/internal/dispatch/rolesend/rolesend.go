@@ -308,6 +308,7 @@ func TellKeptEnd(forwardUnconfirmed bool, cause string) Account {
 var keptEndWords = map[string]string{
 	listenerwire.KeptExpiryCauseDeliveryMode: plainWords[ForbiddenMode],
 	listenerwire.KeptExpiryCauseKeyConflict:  plainWords[keyTaken],
+	listenerwire.KeptExpiryCauseTooLarge:     plainWords[TooLarge],
 }
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
