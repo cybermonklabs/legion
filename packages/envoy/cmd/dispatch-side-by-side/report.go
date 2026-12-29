@@ -562,7 +562,7 @@ func (r report) outcome() (int, string) {
 		}
 	}
 	if len(amiss) > 0 {
-		return 2, "the run is not as its drives meant: " + strings.Join(amiss, ", ")
+		return 2, fmt.Sprintf("the run is not as its drives meant: %s; %d differences in what was sent", strings.Join(amiss, ", "), len(r.Differences))
 	}
 	if len(r.Differences) > 0 {
 		return 1, fmt.Sprintf("%d differences", len(r.Differences))

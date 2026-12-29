@@ -471,6 +471,26 @@ func TestAPartOfTheServerThatNoWorldTurnsOnIsNotCovered(t *testing.T) {
 	}
 }
 
+// A drive that fails as it is recorded sends neither side anything, so its world ends with no
+// difference: the world's own line names the failure, and the run fails.
+func TestAWorldWhoseDrivesFailedSaysSoAsItEnds(t *testing.T) {
+	t.Parallel()
+	log := newRunLog(nil)
+	log.Unbuilt = []sidebyside.Unbuilt{{World: "writes", Mount: "POST /hook", Reason: "its world would never settle"}}
+	if said := log.failedDrives(); said != "" {
+		t.Errorf("a world that leaves out a drive by design says %q, want nothing", said)
+	}
+	log.Unbuilt = append(log.Unbuilt, sidebyside.Unbuilt{World: "writes", Mount: "PATCH /asks", Reason: "its drive failed", Failed: true},
+		sidebyside.Unbuilt{World: "writes", Mount: "GET /runs", Reason: "its drive failed", Failed: true})
+	if said := log.failedDrives(); !strings.HasPrefix(said, "; 2 DRIVES FAILED") {
+		t.Errorf("a world with two failed drives says %q, want their number", said)
+	}
+	found := newReport(nil, nil, log, scope{})
+	if code, verdict := found.verdict(); code != 2 || !strings.Contains(verdict, "2 drives that failed on the recorder") {
+		t.Errorf("a run with no difference and two failed drives ends %d, %q; want 2 and their number", code, verdict)
+	}
+}
+
 // Two empty lists that agree show nothing where the recorder's held items, whatever emptied them, so
 // the run names the request and exits 2. It names the outermost list that is empty on both sides, and
 // no list that one side filled, or that held nothing on the recorder.
