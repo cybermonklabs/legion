@@ -6,6 +6,7 @@ import type {
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
 } from "@legion/contracts";
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import {
@@ -50,33 +51,17 @@ const session = "verification-results-e2e";
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
-
 const repositoryIds: Readonly<Record<string, number>> = {
-  [repo]: 41_001,
-  [hiddenRepo]: 41_002,
-  [sweepRepo]: 41_003,
+  [hiddenRepo]: 257_001,
+  [repo]: 256_001,
+  [sweepRepo]: 258_001,
 };
 
-function pullIdOf(repository: string, number: string): number {
-  const repositoryId = repositoryIds[repository];
-  if (repositoryId === undefined || !/^[1-9][0-9]*$/.test(number) || Number(number) >= 100_000) {
-    throw new Error(`no GitHub id for ${repository}#${number}`);
-  }
-  return repositoryId * 100_000 + Number(number);
-}
-
-function withPullIds(
-  repository: string,
-  pulls: Record<string, FakePullRequest>
-): Record<string, FakePullRequest & { readonly id: number }> {
+function withBaseSHAs(pulls: Record<string, FakePullRequest>): Record<string, FakePullRequest> {
   return Object.fromEntries(
     Object.entries(pulls).map(([number, pull]) => [
       number,
-      {
-        ...pull,
-        base_sha: pull.base_sha ?? baseSHAs[pull.base_ref ?? "main"],
-        id: pullIdOf(repository, number),
-      },
+      { ...pull, base_sha: pull.base_sha ?? baseSHAs[pull.base_ref ?? "main"] },
     ])
   );
 }
@@ -198,28 +183,34 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-function pullEnvelope(payload: Record<string, string>): Record<string, string> {
+function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
+
+function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
   const repository = payload.repo ?? repo;
+  const number = payload.number;
+  if (number === undefined || !/^[1-9][0-9]*$/.test(number))
+    throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
+  const id = repositoryId(repository);
   const base = baseSHAs[payload.base_ref ?? "main"];
   return {
     ...(base === undefined ? {} : { base_sha: base }),
     ...payload,
-    pull_repository_id: String(repositoryIds[repository]),
-    pull_request_id: String(pullIdOf(repository, payload.number ?? "")),
+    pull_repository_id: String(id),
+    pull_request_id: String(pullRequestIdOf(id, Number(number))),
   };
 }
 
-async function publishPullRequest(
-  payload: Record<string, string>,
-  eventID?: string
-): Promise<string> {
-  const envelope = pullEnvelope(payload);
+async function publishPullRequest(payload: Record<string, string>): Promise<string> {
+  const envelope = pullRequestEnvelope(payload);
   return publishPullRequestEnvelope(
     nats,
     envelope.repo ?? repo,
     envelope,
-    "verification-results-pr",
-    eventID
+    "verification-results-pr"
   );
 }
 
@@ -416,15 +407,15 @@ async function seedRepositories(
         commits: [...Object.values(heldCommits), commits.releaseOldBase],
         commit_pulls: githubCommitPulls,
         contents: "read",
-        database_id: repositoryIds[repo],
+        database_id: repositoryId(repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: withPullIds(repo, githubPulls),
+        pulls: withBaseSHAs(githubPulls),
       },
       [hiddenRepo]: {
         contents: "read",
-        database_id: repositoryIds[hiddenRepo],
+        database_id: repositoryId(hiddenRepo),
         installation_id: 257,
         installation_missing: true,
       },
@@ -432,11 +423,11 @@ async function seedRepositories(
         actions: "read",
         commits: [commits.mainHead],
         contents: "read",
-        database_id: repositoryIds[sweepRepo],
+        database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: withPullIds(sweepRepo, sweepGithubPulls),
+        pulls: withBaseSHAs(sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
@@ -1256,9 +1247,9 @@ async function deliverProof(
   action = "edited",
   repository = repo
 ): Promise<void> {
-  const envelope = pullEnvelope(proofEnvelope(number, pull, action, repository));
+  const envelope = pullRequestEnvelope(proofEnvelope(number, pull, action, repository));
   note(`envelope ${id}: ${JSON.stringify(envelope)}`);
-  await publishPullRequest(envelope, id);
+  await publishPullRequestEnvelope(nats, repository, envelope, "verification-results-pr", id);
   await awaitSQL(
     `select count(*) from applied_deliveries where delivery_id = ${sqlText(id)} and effect = 'pull_request_head'`,
     (value) => value === "1"

@@ -105,17 +105,25 @@ wait_value() {
 
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
+pull_request_id() {
+  bun -e '
+    const { pullRequestIdOf } = await import(process.argv[1]);
+    console.log(pullRequestIdOf(Number(process.argv[2]), Number(process.argv[3])));
+  ' "$e2e_dir/fake-github-ids.ts" "$widgets_id" "$1"
+}
+
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
-    --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    def here: .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
-    .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
-    | .pull_request |= (.id = 7000000 + $number | .number = $number | .state = $state | .merged = false | .merged_at = null
+    --arg repo "$repo" --argjson id "$widgets_id" --argjson pull_id "$(pull_request_id "$2")" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def here: .id = $id | .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
+    .action = $action | .number = $number | .installation.id = 1 | .repository |= here
+    | .pull_request |= (.id = $pull_id | .number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
         | .title = "the held commits driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
-        | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= (here | .id = $id)
-        | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
+        | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
+        | .base.ref = "main" | .base.repo |= here)' "$fixture"
 }
 
 deliver() {
@@ -255,12 +263,12 @@ start_ci_listener
 widgets_pulls() {
   jq -cn --arg key "$1" --arg y "${sha[Y]}" --arg y6 "${sha[Y6]}" --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" '
     def names: if $key == "" then "" else "Dispatch: \($key)" end;
-    {"97": {id: 7000097, head_sha: $y, state: "open", title: "the held commits driver, pull request 97", head_ref: "topic-97", body: names},
+    {"97": {head_sha: $y, state: "open", title: "the held commits driver, pull request 97", head_ref: "topic-97", body: names},
      "96": {head_sha: $y6, state: "open", title: "the held commits driver, pull request 96", head_ref: "topic-96",
             base_repo: "upstream/widgets"},
-     "98": {id: 7000098, head_sha: $x1, state: "closed", title: "the held commits driver, pull request 98", head_ref: "topic-98",
+     "98": {head_sha: $x1, state: "closed", title: "the held commits driver, pull request 98", head_ref: "topic-98",
             body: "Dispatch: NOPE-1"},
-     "99": {id: 7000099, head_sha: $x2, state: "open", title: "the held commits driver, pull request 99", head_ref: "topic-99", body: names}}'
+     "99": {head_sha: $x2, state: "open", title: "the held commits driver, pull request 99", head_ref: "topic-99", body: names}}'
 }
 jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pulls "")" \
   --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" --arg x3 "${sha[X3]}" --arg x4 "${sha[X4]}" --arg x5 "${sha[X5]}" \
