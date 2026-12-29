@@ -3893,7 +3893,7 @@
         "the drawer's Mark all read clears the same counts and keeps its rows @phone": 7.25
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 2.4,
+        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 2.4,
         "on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only": 2.81,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 2.42,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 5.37,
@@ -3901,9 +3901,9 @@
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 2.11,
         "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 2.42,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 2.77,
-        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 2.5,
+        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 2.5,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 3.05,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 2.41,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 2.41,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 2.94
       },
       "inbox-reading-pane.e2e.ts": {
@@ -4582,16 +4582,16 @@
         "on a phone the live view's Jump to latest covers none of the composer and changes how far the transcript scrolls not at all": 4.73
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 5.06,
+        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 5.06,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 4.58,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 16.18,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 4.62,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 3.43,
         "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 6.12,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 4.87,
-        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 6.09,
+        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 6.09,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 4.19,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 4.28,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 4.28,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 4.76
       },
       "inbox-reading-pane.e2e.ts": {
