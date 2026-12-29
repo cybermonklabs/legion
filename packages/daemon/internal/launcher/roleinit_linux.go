@@ -186,10 +186,31 @@ func coverReviews(root string) error {
 	return nil
 }
 
+const roleCommandsDir = "commands"
+
+func commandsOwnHomes(cfg RoleInitConfig, homes string) (string, error) {
+	if !cfg.OwnHome {
+		return homes, nil
+	}
+	commands := filepath.Join(homes, roleCommandsDir)
+	if err := os.MkdirAll(commands, 0o755); err != nil {
+		return "", fmt.Errorf("make the directory the role's commands run under: %w", err)
+	}
+	own, err := os.MkdirTemp(commands, "command-")
+	if err != nil {
+		return "", fmt.Errorf("make this command's own directory under the role's: %w", err)
+	}
+	return own, nil
+}
+
 func prepareRoleNamespace(cfg RoleInitConfig) error {
 	role := filepath.Join(cfg.RolesDir, cfg.Role)
 	homes := filepath.Join(cfg.RolesDir, RoleHomesDir, cfg.Role)
-	stage := filepath.Join(homes, "stage")
+	apart, err := commandsOwnHomes(cfg, homes)
+	if err != nil {
+		return err
+	}
+	stage := filepath.Join(apart, "stage")
 	works := filepath.Join(cfg.homeLayerOf(cfg.Role), "work")
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
@@ -211,8 +232,8 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	// limit counts, under this pod's own directory there (RoleCover.HomeLayers).
 	layer := homeLayer{upper: filepath.Join(cfg.homeLayerOf(cfg.Role), "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
 	dirs := []string{stage}
-	if cfg.MicroVM {
-		memory := filepath.Join(homes, homeLayerDir)
+	if cfg.MicroVM || cfg.OwnHome {
+		memory := filepath.Join(apart, homeLayerDir)
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
 	} else {
@@ -263,6 +284,16 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			return fmt.Errorf("bind %s read-only at %s: %w", source, target, err)
 		}
 	}
+	configHomes := homes
+	if cfg.OwnHome {
+		complete, err := configHomeComplete(filepath.Join(homes, RoleConfigHomeDir))
+		if err != nil {
+			return fmt.Errorf("read the role's own config home: %w", err)
+		}
+		if !complete {
+			configHomes = apart
+		}
+	}
 	return eachReplacedOf(replaced, func(replaced roleReplacement, path string) error {
 		place := func(mount func() error) error {
 			if !replaced.carried {
@@ -287,7 +318,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("bind %s at %s: %w", source, path, err)
 			}
 		case roleOverlaid:
-			return privateHome(cfg, path, homes, layer)
+			return privateHome(cfg, path, configHomes, layer)
 		case roleMemory:
 			if err := place(func() error { return mountTmpfs(path, "size=64m") }); err != nil {
 				return fmt.Errorf("give the role its own %s: %w", path, err)

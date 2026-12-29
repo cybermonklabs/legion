@@ -772,6 +772,7 @@ type manager struct {
 	acknowledged       chan struct{}
 	applied            bool
 	agentRuns          bool
+	roleCommands       map[*roleCommandHold]bool
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAck) {
@@ -1202,6 +1203,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	_ = rolefile.RemoveTree(active.dir)
 	close(active.done)
 	m.mu.Unlock()
+	m.endRoleCommands()
 	_ = m.state()
 }
 
