@@ -13,7 +13,7 @@ type goingDeps struct {
 	// Decider serves typed decisions on the leased command-bar socket.
 	Decider *Decider
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
-	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
+	// DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE, under the test hooks), gives the card's seeding search
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
 	// is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch

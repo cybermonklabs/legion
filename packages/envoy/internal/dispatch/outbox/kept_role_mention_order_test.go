@@ -87,8 +87,8 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			})
 
 			if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].role != role || sends[0].session != "" ||
-				sends[0].answered != sendKeptPrefix+roleTopic {
-				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopic, listener.allSends())
+				sends[0].answered != sendKeptPrefix+roleTopicOf(role) {
+				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopicOf(role), listener.allSends())
 			}
 			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)
 			if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {

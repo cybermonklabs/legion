@@ -345,15 +345,19 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	holder := contracts.LegacyAgentSubject("role-holder")
 	for _, tc := range []struct {
 		name     string
+		project  string
+		prefix   string
 		bytes    int
 		recorded bool
 	}{
-		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix), true},
-		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1, false},
-		{"a role of 3,000 bytes", 3000, false},
+		{"a role whose subject is at the bound", contracts.NoProject, "", model.MaxRoleSubjectBytes - len("notifications.role._."), true},
+		{"a role whose subject is a byte past it", contracts.NoProject, "", model.MaxRoleSubjectBytes - len("notifications.role._.") + 1, false},
+		{"a project role whose subject is at the bound", "INFRA", "legion-infra-", model.MaxRoleSubjectBytes - len("notifications.role.INFRA."), true},
+		{"a project role whose subject is a byte past it", "INFRA", "legion-infra-", model.MaxRoleSubjectBytes - len("notifications.role.INFRA.") + 1, false},
+		{"a role of 3,000 bytes", contracts.NoProject, "", 3000, false},
 	} {
-		role := randText(tc.bytes)
-		subject := contracts.RoleTopicPrefix + role
+		role := tc.prefix + randText(tc.bytes-len(tc.prefix))
+		subject := contracts.RoleSubject(tc.project, role)
 		rig.routeTo(t, role)
 		event := rig.comment(t)
 		if reason := recordedReasonOf(t, rig.database, event, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
@@ -398,7 +402,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.routeTo(t, long)
 	persons, agents := rig.comment(t), rig.childAdded(t)
 	rig.publish(t, rig.unheld, persons, agents)
-	if reached, _ := rig.recorded(t, agents, contracts.RoleTopicPrefix+long); !reached {
+	if reached, _ := rig.recorded(t, agents, contracts.RoleSubject(contracts.NoProject, long)); !reached {
 		t.Error("the agent's event, which the bounded index does not hold, does not record the role's subject")
 	}
 	rig.expireKeptCopy(t, long, persons)
@@ -425,7 +429,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.routeTo(t, other)
 	after := rig.comment(t)
 	rig.publish(t, rig.unheld, refused, after)
-	if reached, refused := rig.recorded(t, refused, contracts.RoleTopicPrefix+unsendable); reached || !refused {
+	if reached, refused := rig.recorded(t, refused, contracts.RoleSubject(contracts.NoProject, unsendable)); reached || !refused {
 		t.Errorf("a role no subject can name reads reached: %t and refused: %t, want it refused for good", reached, refused)
 	}
 	if copies := rig.copies(t, envoybustest.KeptRoleSubject(other), after); len(copies) != 1 {
