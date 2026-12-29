@@ -109,6 +109,7 @@ go_library(
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
@@ -205,10 +206,14 @@ _TEST_MEMBERSHIP = {
         "on_request",
         "pg_stat",
         "reads_rest_on",
+        "removal_request",
         "references_access",
         "references_access_backlinks",
         "references_access_hidden_nodes",
         "references_access_reserved",
+        "round_trips",
+        "round_trips_at_a_cut",
+        "round_trips_threads",
         "snapshot_grants",
         "source_guards",
         "term_list_walks",
@@ -264,7 +269,11 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["round_trips"] +
+            _TEST_MEMBERSHIP["round_trips_at_a_cut"] +
+            _TEST_MEMBERSHIP["round_trips_threads"] +
             _TEST_MEMBERSHIP["contracts"] +
+            _TEST_MEMBERSHIP["removal_request"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
@@ -327,7 +336,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 47,  # keep
+    shards = 44,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -381,6 +390,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -443,6 +453,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -485,6 +496,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -528,6 +540,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
@@ -657,6 +670,40 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_round_trips_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_threads_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips_threads"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_cut_bounds_test",
     size = "medium",
     timeout = "moderate",
@@ -694,6 +741,48 @@ go_test_part(
         "bun",
         "git",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_removal_request_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["removal_request"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/cmd/listener:listener_test_plain",
+    ],
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        ENVOY_TEST_BINARIES = json.encode([
+            {
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        "testhooks",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+    ),
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -776,6 +865,23 @@ go_test_part(
     deadline = 60,
     env = _API_ENV,
     shared_inner = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_at_a_cut_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips_at_a_cut"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres_dispatch"],
+    shared = True,
     tags = _API_PART_TAGS,
 )
 
@@ -1070,6 +1176,9 @@ go_test_part(
     env_inherit = [
         "DISPATCH_APPEND_COST",
         "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_HEAD",
+        "DISPATCH_BENCH_OUT",
+        "DISPATCH_BENCH_PASS",
         "DISPATCH_BENCH_TIMING",
         "DISPATCH_PRIORITIES_ANSWER_FILE",
         "DISPATCH_PRIORITIES_CORPUS_URL",
@@ -1079,6 +1188,11 @@ go_test_part(
         "DISPATCH_RECORD_BASE",
         "DISPATCH_RECORD_GOLDENS",
         "DISPATCH_SEARCH_WORKERS_MEASURE",
+        "V1_ANSWERS_CHANGE_REPLY",
+        "V1_ANSWERS_DATABASE_URL",
+        "V1_ANSWERS_OUT",
+        "V1_ANSWERS_SEED",
+        "V1_ANSWERS_STATE",
     ],
     shared = True,
     tags = _API_PART_TAGS + [

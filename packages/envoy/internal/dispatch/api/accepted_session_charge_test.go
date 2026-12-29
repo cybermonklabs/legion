@@ -50,7 +50,8 @@ import (
 // as on a keyed resolve or reword of an ask, where a resolve by the session that asked, or by a
 // token without the person scope, is charged to the body's session whatever ?session= names; and a
 // token without the person scope that names another session than the path is refused at the caller
-// gate and charged as itself. A session id
+// gate and charged as itself, on the report of an unsubscribe request too, whose gate admits the
+// path's own session and charges it. A session id
 // longer than the line keeps is stored with its key, and charged at both calls, cut as the line
 // cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
@@ -175,7 +176,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		{"follower write", http.MethodPut, http.StatusOK, false, func(_, askID string) string {
 			return "/api/v2/asks/" + askID + "/followers/" + pathSession
 		}},
-		{"subscriber removal", http.MethodDelete, http.StatusNoContent, true, func(issueKey, _ string) string {
+		{"subscriber removal", http.MethodDelete, http.StatusAccepted, true, func(issueKey, _ string) string {
 			return "/api/v2/issues/" + issueKey + "/subscribers/" + pathSession
 		}},
 	} {
@@ -229,6 +230,24 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.send(t, pathWrite(t, target, token.Token, "a-gated-"+key), token.ID)
 		})
 	}
+
+	t.Run("both calls of a keyed unsubscribe report by a token without the person scope", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		token := mintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+		report := func(actor, idempotencyKey string) *http.Request {
+			req := jsonRequest(t, http.MethodPut, "/api/v2/agents/"+pathSession+"/unsubscribe-requests/no-such-request/report", token.Token,
+				map[string]any{"actor": map[string]any{"kind": "session", "id": actor}})
+			req.Header.Set("Idempotency-Key", idempotencyKey)
+			return req
+		}
+		refused := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusForbidden)
+		refused.send(t, report(bodySession, "a-gated-report"), token.ID)
+		refused.send(t, report(bodySession, "a-gated-report"), token.ID)
+		accepted := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound)
+		accepted.send(t, report(pathSession, "an-accepted-report"), pathSession)
+		accepted.send(t, report(pathSession, "an-accepted-report"), pathSession)
+	})
 
 	for _, route := range []struct {
 		name       string

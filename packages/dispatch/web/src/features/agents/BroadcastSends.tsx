@@ -1,11 +1,11 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   borderDefault,
@@ -205,14 +205,20 @@ export function BroadcastSends({
                   >
                     Retry
                   </button>
-                  <RefusableButton
-                    look="secondary-compact"
-                    onPress={() => onRestore(row)}
-                    refusal={restoreRefusal}
-                    refusalShownBy={restoreReasonId}
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onRestore(row);
+                    }}
+                    refused={
+                      restoreRefusal === null
+                        ? undefined
+                        : { id: restoreReasonId, words: restoreRefusal }
+                    }
+                    variant="secondary-compact"
                   >
                     Restore draft
-                  </RefusableButton>
+                  </Button>
                   {row.error instanceof SendStoppedError ? (
                     <button
                       className={secondaryButtonCompact}
