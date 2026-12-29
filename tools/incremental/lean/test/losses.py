@@ -2958,6 +2958,31 @@ def beside : Nat := 3
 """, [("Give", "(· + 1)", "(· + 2)")], {"Used": "reads what the start-up left", "Plain": "reads what the start-up left"},
      lakefile="\n[leanOptions]\nElab.inServer = true\n")
 
+# Without the option a file with the header has no such texts, and `Plain` has them in any case.
+case("server-doc", "form", "with that option, the text that explains a definition is another one", """
+== Give
+module
+/-- one -/
+public def give : Nat := 1
+== Used
+module
+import Give
+public meta import Lean.DocString
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"{← findDocString? (← getEnv) ``give}"
+== Plain
+import Give
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"{← findDocString? (← getEnv) ``give}"
+== Beside
+module
+import Give
+def beside : Nat := give
+""", [("Give", "/-- one -/", "/-- two -/")], {"Used": "shows the text", "Plain": "shows the text"},
+     lakefile="\n[leanOptions]\nElab.inServer = true\n")
+
 case("all-import-chain", "form", "a module drops an import of its own that `import all` of it shows", """
 == Give
 module
