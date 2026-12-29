@@ -38,15 +38,6 @@ export function captureIssueEvents(
   return { issueKeys: [...issueKeys], events: { keys, digest: hash.digest("hex") } };
 }
 
-function heldOrigin(db: Database, keys: NonNullable<IssueTimelineReplayProof["events"]>["keys"]) {
-  const hasHold = db.query<{ held: number }, [string, string]>(
-    `SELECT 1 AS held FROM issue_timeline_marker_projects p
-     JOIN issue_timeline_project_holds h USING (project)
-     WHERE p.issue_key = ? AND p.id = ? AND h.active = 1 LIMIT 1`
-  );
-  return keys.some(([issueKey, id]) => hasHold.get(issueKey, id) !== null);
-}
-
 function confirmsIssueEvents(
   db: Database,
   events: NonNullable<IssueTimelineReplayProof["events"]>
@@ -74,11 +65,7 @@ export function checkReplayEvidence(db: Database, saved: IssueEventsProof) {
     const visibility = issueTimelineReplayVisibility(db, saved.projects, saved);
     const { generation, revision } = visibility;
     let state: ReplayState = "unverified";
-    if (
-      visibility.held ||
-      (visibility.possibleOriginHold && saved.events && heldOrigin(db, saved.events.keys))
-    )
-      state = "held";
+    if (visibility.held) state = "held";
     else if (
       !visibility.needsRevalidation ||
       (visibility.witnessesMatch && saved.events && confirmsIssueEvents(db, saved.events))

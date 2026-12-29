@@ -74,6 +74,7 @@ export function issueTimelineVisibility(
 
 export type IssueTimelineReplayProof = {
   revision: string;
+  withdrawalSequence: number;
   issueKeys: string[];
   witnesses: VisibleProject[] | null;
   events: { keys: [issueKey: string, id: string][]; digest: string } | null;
@@ -81,9 +82,9 @@ export type IssueTimelineReplayProof = {
 
 export type IssueTimelineReplayVisibility = IssueTimelineVisibility & {
   generation: string | null;
+  withdrawalSequence: number;
   witnesses: VisibleProject[] | null;
   needsRevalidation: boolean;
-  possibleOriginHold: boolean;
   witnessesMatch: boolean;
 };
 
@@ -120,36 +121,38 @@ export function issueTimelineReplayVisibility(
   const replayProjects = [...recorded, ...addedProjects];
   const generation = db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? null;
   const scoped = issueTimelineVisibility(db, replayProjects);
-  // A certified refresh may give a copied mark a new origin without moving its issue.
-  const extraHolds =
-    saved?.issueKeys.length && hasModelObject(db, "issue_timeline_project_holds")
+  const withdrawalSequence = currentWithdrawalSequence(db);
+  const scope =
+    saved && withdrawalSequence > saved.withdrawalSequence
       ? db
-          .query<{ project: string; withdrawal: string }, [string, string]>(
-            `SELECT DISTINCT h.project, h.withdrawal
-           FROM json_each(?) k JOIN issue_timeline_versions v ON v.issue_key = k.value
-           JOIN issue_timeline_project_holds h ON h.project = v.project
-           WHERE h.active = 1 AND h.project NOT IN (SELECT value FROM json_each(?)) ORDER BY h.project`
+          .query<{ sequence: number | null; held: number }, [string, string, number]>(
+            `WITH copied(issue_key, mark_id) AS (
+               SELECT value, '' FROM json_each(?1)
+               UNION ALL
+               SELECT value ->> 0, value ->> 1 FROM json_each(?2)
+             )
+             SELECT max(s.sequence) AS sequence, coalesce(max(h.active), 0) AS held
+             FROM copied c
+             CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key, mark_id)
+             LEFT JOIN issue_timeline_project_holds h
+               ON h.project = s.project AND h.withdrawal = s.withdrawal
+             WHERE s.sequence > ?3`
           )
-          .all(JSON.stringify(saved.issueKeys), JSON.stringify(replayProjects))
-      : [];
-  const possibleOriginHold = extraHolds.length > 0;
-  // A full restoration can remove an entire origin history, including its link to this issue.
-  const restorations = hasModelObject(db, "issue_timeline_project_holds")
-    ? db
-        .query(
-          "SELECT project, withdrawal FROM issue_timeline_project_holds WHERE active = 0 ORDER BY project"
-        )
-        .all()
-    : [];
-  const revision = JSON.stringify([scoped.revision, restorations, extraHolds]);
+          .get(
+            JSON.stringify(saved.issueKeys),
+            JSON.stringify(saved.events?.keys ?? []),
+            saved.withdrawalSequence
+          )
+      : null;
+  const revision = JSON.stringify([scoped.revision, scope?.sequence ?? null]);
   const needsRevalidation =
     saved !== undefined &&
     (saved.revision !== revision || missingIssue || addedProjects.length > 0);
   const visibility = {
-    held: scoped.held,
+    held: scoped.held || scope?.held === 1,
     revision,
     generation,
-    possibleOriginHold,
+    withdrawalSequence,
     needsRevalidation,
   };
   if (visibility.held || !hasModelObject(db, "visible_projects"))
@@ -198,6 +201,36 @@ export function issueTimelineHistoryProjects(db: Database): string[] {
     .map(({ project }) => project);
 }
 
+function currentWithdrawalSequence(db: Database) {
+  return (
+    db
+      .query<{ sequence: number }, []>(
+        "SELECT coalesce(max(sequence), 0) AS sequence FROM issue_timeline_withdrawal_scope"
+      )
+      .get()?.sequence ?? 0
+  );
+}
+
+export function recordIssueTimelineWithdrawalScope(db: Database, withdrawal?: string) {
+  if (
+    !db
+      .query(
+        `SELECT 1 FROM issue_timeline_project_holds
+     WHERE active = 1 AND (?1 IS NULL OR withdrawal = ?1) LIMIT 1`
+      )
+      .get(withdrawal ?? null)
+  )
+    return;
+  db.run(
+    `INSERT INTO issue_timeline_withdrawal_scope (issue_key, mark_id, project, withdrawal, sequence)
+     SELECT issue_key, mark_id, project, withdrawal, ?2 FROM issue_timeline_held_scope
+     WHERE ?1 IS NULL OR withdrawal = ?1
+     ON CONFLICT (issue_key, mark_id, project) DO UPDATE SET
+       withdrawal = excluded.withdrawal, sequence = excluded.sequence`,
+    [withdrawal ?? null, currentWithdrawalSequence(db) + 1]
+  );
+}
+
 /** Records the withdrawal separately from publication so a failed refresh keeps it in force. */
 export function holdIssueTimelineVisibility(
   db: Database,
@@ -205,13 +238,17 @@ export function holdIssueTimelineVisibility(
   projects: readonly string[]
 ) {
   if (projects.length === 0) return;
-  db.run(
-    `INSERT INTO issue_timeline_project_holds (project, withdrawal, active)
-     SELECT p.value, ?1, 1 FROM json_each(?2) p WHERE EXISTS (SELECT 1 FROM generation WHERE id = ?3)
-     ON CONFLICT (project) DO UPDATE SET withdrawal = excluded.withdrawal, active = 1
-     WHERE issue_timeline_project_holds.active = 0`,
-    [crypto.randomUUID(), JSON.stringify(projects), generation]
-  );
+  db.transaction(() => {
+    const withdrawal = crypto.randomUUID();
+    db.run(
+      `INSERT INTO issue_timeline_project_holds (project, withdrawal, active)
+       SELECT p.value, ?1, 1 FROM json_each(?2) p WHERE EXISTS (SELECT 1 FROM generation WHERE id = ?3)
+       ON CONFLICT (project) DO UPDATE SET withdrawal = excluded.withdrawal, active = 1
+       WHERE issue_timeline_project_holds.active = 0`,
+      [withdrawal, JSON.stringify(projects), generation]
+    );
+    recordIssueTimelineWithdrawalScope(db, withdrawal);
+  })();
 }
 
 /** Carries a legacy hold into the next publication while each saved project is rebuilt. */

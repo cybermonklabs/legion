@@ -56,6 +56,7 @@ import {
   issueTimelineHistoryProjects,
   issueTimelineRefusal,
   issueTimelineVisibility,
+  recordIssueTimelineWithdrawalScope,
   requireIssueTimelineReceipt,
   restoreIssueTimelineVisibility,
   retainLegacyIssueTimelineVisibility,
@@ -1534,6 +1535,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
+    recordIssueTimelineWithdrawalScope(db);
     keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, replica.checked);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);

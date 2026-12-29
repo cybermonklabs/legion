@@ -195,8 +195,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
 
   async function checkReplay(proof: IssueEventsProof, signal: AbortSignal) {
     const running = [...jobs.values()].filter(({ finished }) => finished === undefined).length;
-    if (replaying + running >= maxRunning) throw replayBusy();
     signal.throwIfAborted();
+    if (replaying + running >= maxRunning) return undefined;
     replaying++;
     const done = Promise.withResolvers<z.infer<typeof replayResultSchema>>();
     const stop = () => done.reject(signal.reason);
@@ -229,7 +229,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       return await done.promise;
     } catch {
       signal.throwIfAborted();
-      throw replayBusy();
+      return undefined;
     } finally {
       clearInterval(watchdog);
       signal.removeEventListener("abort", stop);
@@ -255,9 +255,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
     const proof = job.issueEventsProof;
     if (!proof) return job;
     const visibility = visibilityOf(proof);
-    if (!visibility.needsRevalidation && !visibility.possibleOriginHold) return job;
-    if (proof.events === null || (!visibility.possibleOriginHold && !visibility.witnessesMatch))
-      throw replayUnknown();
+    if (!visibility.needsRevalidation) return job;
+    if (proof.events === null || !visibility.witnessesMatch) throw replayUnknown();
     let check = job.replayCheck;
     if (
       !check ||
@@ -267,12 +266,15 @@ export function mainRoutes(deps: MainRouteDependencies) {
       check = await checkReplay(proof, signal);
       ownedJob(id, caller);
       const current = visibilityOf(proof);
-      if (!current.needsRevalidation && !current.possibleOriginHold) return job;
-      if (check.generation !== current.generation || check.revision !== current.revision)
+      if (
+        !check ||
+        check.state === "held" ||
+        check.generation !== current.generation ||
+        check.revision !== current.revision
+      )
         throw replayBusy();
-      if (check.state !== "held") job.replayCheck = check;
+      job.replayCheck = check;
     }
-    if (check.state === "held") throw sourceUnavailable();
     if (check.state !== "confirmed") throw replayUnknown();
     return job;
   }

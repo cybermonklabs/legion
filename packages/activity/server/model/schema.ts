@@ -467,6 +467,27 @@ const issueTimelineProjectHolds: Migration = {
     );`,
 };
 
+const issueTimelineWithdrawalScope: Migration = {
+  id: "issue-timeline-withdrawal-scope.001",
+  sql: `CREATE TABLE issue_timeline_withdrawal_scope (
+    issue_key TEXT NOT NULL, mark_id TEXT NOT NULL, project TEXT NOT NULL,
+    withdrawal TEXT NOT NULL, sequence INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, mark_id, project)
+  ) WITHOUT ROWID, STRICT;
+  CREATE INDEX issue_timeline_withdrawal_scope_sequence ON issue_timeline_withdrawal_scope (sequence);
+  CREATE VIEW issue_timeline_held_scope AS
+    SELECT i.issue_key, '' AS mark_id, h.project, h.withdrawal
+    FROM issue_timeline_project_holds h CROSS JOIN issues i ON i.project = h.project
+    WHERE h.active = 1
+    UNION ALL
+    SELECT p.issue_key, p.id, h.project, h.withdrawal
+    FROM issue_timeline_project_holds h
+    CROSS JOIN issue_timeline_marker_projects p ON p.project = h.project
+    WHERE h.active = 1;
+  INSERT INTO issue_timeline_withdrawal_scope
+    SELECT issue_key, mark_id, project, withdrawal, 1 FROM issue_timeline_held_scope;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -506,6 +527,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueTimeline,
     issueTimelineVisibility,
     issueTimelineProjectHolds,
+    issueTimelineWithdrawalScope,
     ...migrations,
   ];
   const ids = new Set<string>();

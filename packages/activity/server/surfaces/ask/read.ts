@@ -384,9 +384,19 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
         scope ? issueEvents.params : {},
         scope?.project
       );
-      const { held, revision, witnesses } = issueTimelineReplayVisibility(model.db, projects);
+      const { held, revision, witnesses, withdrawalSequence } = issueTimelineReplayVisibility(
+        model.db,
+        projects
+      );
       if (held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
-      issueEventsProof = { projects, issueKeys: [], revision, witnesses, events: null };
+      issueEventsProof = {
+        projects,
+        issueKeys: [],
+        revision,
+        witnesses,
+        withdrawalSequence,
+        events: null,
+      };
     }
     // A rolled-back writer leaves session spans from an older generation; a session read over
     // them would silently miss or add sessions.

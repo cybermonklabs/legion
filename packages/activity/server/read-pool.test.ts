@@ -149,7 +149,7 @@ test("main routes take no read model, sources or store in their dependency type"
       witnesses: null,
       generation: null,
       needsRevalidation: false,
-      possibleOriginHold: false,
+      withdrawalSequence: 0,
       witnessesMatch: false,
     }),
     spawnSurface() {

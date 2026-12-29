@@ -41,7 +41,7 @@ A worker handler keeps no in-memory state that another request needs, because ea
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
 A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
-Their data access is a read-only lookup of issue visibility withdrawal metadata by project.
+Their read-only model lookup reads the generation, current issue projects, and saved withdrawal scope.
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
@@ -337,7 +337,7 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
    The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
-   `deps` holds `dispatchOrigin`, `spawnSurface` and the project visibility metadata lookup.
+   `deps` holds `dispatchOrigin`, `spawnSurface` and the issue visibility metadata lookup.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
    A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
@@ -377,9 +377,13 @@ Ask runs each question as a job.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
-When a question copies issue events, the child records their identities, a digest of their fields, project witnesses and withdrawal identifiers in the same transaction.
+When a question copies issue events, the child records their identities, a digest of their fields, project witnesses and the withdrawal position in the same transaction.
 The answer byte limit applies only to the result.
-Ask checks holds for the original projects, the current projects of the copied issues and the current certified origins of the copied marks.
+At withdrawal, the writer records the affected issue keys and exact committed origin identities in the same transaction as the project hold.
+Publication also records issue keys and committed origin identities that become covered by a hold that is still active.
+Each project and identity keeps its latest record, including after restoration.
+The writer advances the sequence in the same transaction as these records and retains them so the sequence can only advance.
+Ask checks holds for the original projects, the copied issues' current projects and withdrawals that covered their copied evidence after the original read.
 A held project returns 503 `source_unavailable`.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
 The main process checks that the snapshot and holds are still current before replay.

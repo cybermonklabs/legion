@@ -8,11 +8,12 @@ import { withSelection } from "../selection";
 import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
 import { exploreTables } from "../surfaces/ask/evidence";
 import { readModel as readAskModel } from "../surfaces/ask/read";
+import { checkReplayEvidence } from "../surfaces/ask/replay";
 import { routes } from "../surfaces/timeline";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel, openReadModel } from "./index";
-import { IssueTimelineReadError } from "./issue-timeline";
+import { IssueTimelineReadError, issueTimelineReplayVisibility } from "./issue-timeline";
 
 test.each(["project", "repository", "repository with rejected update", "legacy project"] as const)(
   "holds saved Timeline marks after the source withdraws %s visibility proof",
@@ -836,3 +837,182 @@ test.each(["core.034", "core.035"] as const)(
     }
   }
 );
+
+test("a saved project hold preserves exact marker origins through a withdrawal scope upgrade", async () => {
+  const path = join(await visibilityFiles(), "project-hold.sqlite");
+  const withdrawal = "saved-former-withdrawal";
+  const rebuildCut = { ...second, observedAt: 400 };
+  const witnesses = [
+    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "FORMER", issueKey: "FORMER-1" },
+  ];
+  const data: Sources = {
+    async *issues() {
+      for (const { project, issueKey: key } of witnesses)
+        yield { key, project, title: key, status: null, ancestors: [] };
+    },
+    async visibleProjects() {
+      return witnesses;
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+    async issueTimeline({ observedAt }, previous) {
+      if (observedAt === rebuildCut.observedAt) expect(previous).toBeNull();
+      const moved = observedAt !== first.observedAt;
+      return {
+        base: null,
+        checkpoint: {
+          cursor: `cut-${observedAt}`,
+          visibilityGeneration: "fixture-public",
+          observedAt: observedAt ?? 0,
+        },
+        replacements: [
+          { ...old, marks: moved ? [stage] : [stage, pull] },
+          {
+            project: "FORMER",
+            issueKey: "DEMO-1",
+            version: "moved",
+            marks: moved ? [pull, { ...stage, label: "Conflicting former copy" }] : [],
+          },
+          {
+            project: "FORMER",
+            issueKey: "FORMER-1",
+            version: "native",
+            marks: [{ ...stage, id: "stage-former", label: "Former stage" }],
+          },
+        ],
+      };
+    },
+  };
+  const prepareLegacy = async () => {
+    const writer = openModel(path, migrations);
+    try {
+      const original = await writer.refresh(data, first, signal());
+      const saved = withSelection(
+        writer,
+        { scope: { kind: "all" }, window: { hours: 24 } },
+        (read) =>
+          readAskModel(writer, {
+            generation: original.id,
+            statements: [],
+            explore: {
+              tables: exploreTables(writer.db, read, ["DEMO-1"]).tables,
+              rows: [],
+              sql: "SELECT id FROM issue_events ORDER BY id",
+              limit: 2,
+            },
+          }).explore
+      );
+      expect(saved?.rows).toEqual([{ id: "pull-old-opened" }, { id: "stage-history" }]);
+      const proof = saved?.issueEventsProof;
+      if (!proof) throw new Error("The original Ask read did not capture its event proof");
+      expect(proof).toMatchObject({
+        projects: ["DEMO"],
+        issueKeys: ["DEMO-1"],
+        witnesses: [{ project: "DEMO", issueKey: "DEMO-1" }],
+        withdrawalSequence: 0,
+      });
+      expect(proof.events?.keys.toSorted()).toEqual([
+        ["DEMO-1", "pull-old-opened"],
+        ["DEMO-1", "stage-history"],
+      ]);
+
+      const movedGeneration = await writer.refresh(data, second, signal());
+      expect(
+        writer.db
+          .query(`SELECT issue_key, id, project FROM issue_timeline_marker_projects
+            ORDER BY issue_key, id, project`)
+          .values()
+      ).toEqual([
+        ["DEMO-1", "pull-old-opened", "FORMER"],
+        ["DEMO-1", "stage-history", "DEMO"],
+        ["FORMER-1", "stage-former", "FORMER"],
+      ]);
+      writer.db.transaction(() => {
+        writer.db.exec(`DROP VIEW issue_timeline_held_scope;
+          DROP TABLE issue_timeline_withdrawal_scope;
+          DELETE FROM schema_migrations WHERE id = 'issue-timeline-withdrawal-scope.001';`);
+        writer.db.run("INSERT INTO issue_timeline_project_holds VALUES ('FORMER', ?, 1)", [
+          withdrawal,
+        ]);
+      })();
+      return { generation: movedGeneration.id, proof, storage: timelineStorage(writer) };
+    } finally {
+      writer.close();
+    }
+  };
+  const visible = () => {
+    const reader = openReadModel(path, { preload: false });
+    try {
+      return {
+        generation: reader.current()?.id,
+        marks: reader.db
+          .query("SELECT issue_key, id, label FROM visible_markers ORDER BY issue_key, id")
+          .values(),
+      };
+    } finally {
+      reader.close();
+    }
+  };
+  const { generation, proof, storage } = await prepareLegacy();
+  const held = { generation, marks: [["DEMO-1", "stage-history", "pass"]] };
+  expect(visible()).toEqual(held);
+
+  const upgraded = openModel(path, migrations);
+  try {
+    expect(visible()).toEqual(held);
+    expect(timelineStorage(upgraded)).toEqual(storage);
+    const projectHolds = upgraded.db.query(
+      "SELECT project, withdrawal, active FROM issue_timeline_project_holds ORDER BY project"
+    );
+    expect(projectHolds.all()).toEqual([{ project: "FORMER", withdrawal, active: 1 }]);
+    expect(
+      upgraded.db
+        .query(`SELECT issue_key, mark_id, project, withdrawal, sequence
+          FROM issue_timeline_withdrawal_scope ORDER BY issue_key, mark_id, project`)
+        .values()
+    ).toEqual([
+      ["DEMO-1", "pull-old-opened", "FORMER", withdrawal, 1],
+      ["FORMER-1", "", "FORMER", withdrawal, 1],
+      ["FORMER-1", "stage-former", "FORMER", withdrawal, 1],
+    ]);
+    expect(issueTimelineReplayVisibility(upgraded.db, proof.projects, proof)).toMatchObject({
+      generation,
+      held: true,
+      withdrawalSequence: 1,
+    });
+
+    const restored = await upgraded.refresh(data, rebuildCut, signal());
+    expect(restored.id).not.toBe(generation);
+    expect(projectHolds.all()).toEqual([{ project: "FORMER", withdrawal, active: 0 }]);
+    expect(visible()).toEqual({
+      generation: restored.id,
+      marks: [
+        ["DEMO-1", "pull-old-opened", "opened"],
+        ["DEMO-1", "stage-history", "pass"],
+        ["FORMER-1", "stage-former", "Former stage"],
+      ],
+    });
+    expect(issueTimelineReplayVisibility(upgraded.db, proof.projects, proof)).toMatchObject({
+      generation: restored.id,
+      held: false,
+      withdrawalSequence: 1,
+      needsRevalidation: true,
+      witnessesMatch: true,
+    });
+    expect(checkReplayEvidence(upgraded.db, proof)).toMatchObject({
+      generation: restored.id,
+      state: "confirmed",
+    });
+  } finally {
+    upgraded.close();
+  }
+});

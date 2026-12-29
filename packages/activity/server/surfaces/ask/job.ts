@@ -29,7 +29,7 @@ import {
 } from "./evidence";
 import { canBeFollowed, runQuery, SqlPlanRefusal, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
-import { type IssueEventsProof, issueEventsUnavailable } from "./read";
+import type { IssueEventsProof } from "./read";
 import { checkReplayEvidence } from "./replay";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
@@ -54,6 +54,7 @@ export type RunMessage = z.infer<typeof runMessageSchema>;
 const issueEventsProofSchema = z.strictObject({
   projects: z.array(z.string()),
   revision: z.string(),
+  withdrawalSequence: z.number().int().nonnegative(),
   issueKeys: z.array(issueKeySchema),
   witnesses: z
     .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
@@ -276,7 +277,10 @@ export async function runJob(
       } catch {
         send({
           type: "failed",
-          error: { code: "source_unavailable", message: issueEventsUnavailable },
+          error: {
+            code: "answer_unavailable",
+            message: "Activity could not check the saved answer.",
+          },
         });
       }
       return;
