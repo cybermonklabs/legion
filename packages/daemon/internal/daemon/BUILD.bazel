@@ -427,7 +427,7 @@ go_test_part(
     of = "daemon_test",
     args = [
         "-test.run",
-        "^TestStepRecordsLive$",
+        anchored(["TestStepRecordsLive"]),
         "-test.v",
     ],
     data = _DAEMON_TEST_DATA + ["//plugins/pi-dispatch:dispatch_cli_bundle"],

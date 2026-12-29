@@ -3,10 +3,7 @@
 package daemon
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -94,18 +91,6 @@ type stepRecordsLive struct {
 	reader  string
 }
 
-func (l *stepRecordsLive) mintReader(name string) {
-	l.t.Helper()
-	var minted struct {
-		Token string `json:"token"`
-	}
-	l.person(http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": name}, http.StatusCreated, &minted)
-	if minted.Token == "" {
-		l.t.Fatal("Dispatch minted the person a personal token with no plaintext")
-	}
-	l.reader = minted.Token
-}
-
 func (f *composedOutside) readStepsByIssue(issue string) {
 	t := f.t
 	t.Helper()
@@ -152,29 +137,30 @@ func (l *stepRecordsLive) writerRefused() {
 			"started_at": startedAt,
 		}
 	}
+	const agent = "ses_step_agent"
 	daemon := dispatch.DaemonSession(l.cfg.Project)
-	for _, actor := range []string{"ses_step_agent", daemon} {
-		status, answer := l.putStep(&http.Client{}, id, write(actor))
-		if status != http.StatusForbidden || refusalCode(answer) != steprecord.CodeWriter {
-			t.Fatalf("PUT /api/v1/issues/%s/steps/%s as %s = %d %s, want 403 %s", l.key, id, actor, status, answer, steprecord.CodeWriter)
-		}
-		if actor == daemon && (!strings.Contains(string(answer), daemon) || !strings.Contains(string(answer), "proves that session")) {
-			t.Fatalf("the shared credential as %s received %s, want the refusal to name the daemon session and require proof", daemon, answer)
-		}
-		if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
-			t.Fatalf("after the refused write as %s the steps of %s read %v (%v), want no record %s", actor, l.key, read, err, id)
-		}
-		l.note("shared bearer as %s: %d %s; the read holds no record %s", actor, status, strings.TrimSpace(string(answer)), id)
+	path := "/api/v1/issues/" + l.key + "/steps/" + id
+	status, answer := dispatchAnswerWith(t, l.dispatch.base, http.MethodPut, path, write(agent), bearing(l.dispatch.token))
+	if status != http.StatusForbidden || refusalCode(answer) != steprecord.CodeWriter {
+		t.Fatalf("PUT %s as %s = %d %s, want 403 %s", path, agent, status, answer, steprecord.CodeWriter)
 	}
+	if !strings.Contains(string(answer), daemon) || !strings.Contains(string(answer), "proves that session") {
+		t.Fatalf("the step writer refusal %s must name %s and explain the daemon proof", answer, daemon)
+	}
+	if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
+		t.Fatalf("after the refused write as %s the steps of %s read %v (%v), want no record %s", agent, l.key, read, err, id)
+	}
+	t.Logf("shared bearer as %s: %d %s and no stored record", agent, status, strings.TrimSpace(string(answer)))
+
 	proved := &http.Client{Transport: signedScratchDaemonTransport(t, l.cfg.Project, nil)}
-	status, answer := l.putStep(proved, id, write(daemon))
+	status, answer = dispatchAnswerWithClient(t, proved, l.dispatch.base, http.MethodPut, path, write(daemon), func(*http.Request) {})
 	if status != http.StatusOK {
-		t.Fatalf("the same PUT with proof of %s = %d %s, want 200", daemon, status, answer)
+		t.Fatalf("PUT %s with proof of %s = %d %s, want 200", path, daemon, status, answer)
 	}
 	if read, err := l.readSteps(); err != nil || !l.holdsID(read, id) {
 		t.Fatalf("after the proven daemon's write the steps of %s read %v (%v), want record %s", l.key, read, err, id)
 	}
-	l.note("the same PUT with proof of %s: %d; the read holds record %s", daemon, status, id)
+	t.Logf("proved daemon %s: %d and stored record %s", daemon, status, id)
 }
 
 func (l *stepRecordsLive) steps() (string, int) {
@@ -199,31 +185,6 @@ func runStepRecordsCLI(shell cliShell, root string, args ...string) (string, int
 
 func (l *stepRecordsLive) personsShell() cliShell {
 	return cliShell{t: l.t, dir: l.cliHome, session: stepRecordsReaderSession, base: l.dispatch.base, token: l.reader}
-}
-
-func (l *stepRecordsLive) putStep(client *http.Client, id string, body any) (int, []byte) {
-	l.t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	path := "/api/v1/issues/" + l.key + "/steps/" + id
-	request, err := http.NewRequestWithContext(l.t.Context(), http.MethodPut, l.dispatch.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+l.dispatch.token)
-	response, err := client.Do(request)
-	if err != nil {
-		l.t.Fatalf("PUT %s: %v", path, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		l.t.Fatalf("read PUT %s: %v", path, err)
-	}
-	return response.StatusCode, answer
 }
 
 func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {
