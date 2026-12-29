@@ -216,7 +216,7 @@ func TestTaskCarryLocksTheChildWhoseReadyResultItsJoinUses(t *testing.T) {
 		}
 		callStore, pid := oneConnectionStoreOn(t, r.tour.database.Pool.Config())
 		deps := r.tour.served.deps
-		deps.Store = callStore
+		deps.System = callStore
 		gate := NewGateReader(deps, nil)
 		answered := make(chan error, 1)
 		go func() {
