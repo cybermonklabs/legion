@@ -460,6 +460,11 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 		return nil, fmt.Errorf("take the backstop's turn: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
+		with taken as (
+			select lower(split_part(repo, '/', 1)) as account, max(reread_at) as reread_at
+			from commit_pull_reads where reread_at is not null
+			group by 1
+		)
 		select repo, sha, issue from (
 			select held.repo, held.sha, latest.check_issue_key as issue, taken.reread_at as last_taken, row_number() over (
 				partition by lower(split_part(held.repo, '/', 1))
@@ -473,7 +478,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 				order by result.created_at desc
 				limit 1
 			) latest
-			left join commit_pull_account_rereads taken on taken.account = lower(split_part(held.repo, '/', 1))
+			left join taken on taken.account = lower(split_part(held.repo, '/', 1))
 			where held.answered and held.not_before = $1 and held.answered_at < now() - interval '24 hours'
 		) oldest where place <= $2
 		order by place, last_taken nulls first, lower(split_part(repo, '/', 1)), repo, sha
