@@ -32,11 +32,24 @@ type ciCopyEpoch struct {
 
 func (c *ciCopyEpoch) Load() int64 { return c.epoch.Load() }
 
+func openCICopyEpoch(ctx context.Context, client *bus.Client, logger *logging.Logger) *ciCopyEpoch {
+	epoch := &ciCopyEpoch{logger: logger}
+	client.AddReconnectHook(epoch.bind)
+	runStartStep(ciCopyEpochStep(logger), func() (struct{}, error) {
+		return struct{}{}, epoch.bind(ctx, client.Connection())
+	})
+	return epoch
+}
+
+func ciCopyEpochStep(logger *logging.Logger) startStep {
+	return startReadStep(logger, webhookListenerGrant, "CI copies stream", cievidence.CopiesStream, "open the CI copy stream identity")
+}
+
 func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn != conn {
-		js, err := conn.JetStream()
+		js, err := bus.JetStreamReadingRefusals(conn)
 		if err != nil {
 			return err
 		}
