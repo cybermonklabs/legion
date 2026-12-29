@@ -999,18 +999,7 @@ RUN set -eu; \
     printf 'LEGION_LEAK_CHECK_TAG=%s\n' "${LEAK_CHECK_TAG:?}" > /release-env; \
     mkdir /bun-links; ln -s bun /bun-links/bunx
 
-FROM scratch AS dist-input
-COPY --from=dist-plugins /plugin-inventory /
-COPY --from=dist-runtime /omp-inventory /
-COPY --from=dist-codex /codex-inventory /
-COPY --from=dist-runtime /release-env /
-COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
-COPY --from=dist-plugins /out/pi-dispatch /rootfs/opt/legion/pi-dispatch
-COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
-COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
-COPY --from=dist-plugins /out/codex-envoy /rootfs/opt/legion/codex-envoy
-COPY --from=dist-codex /out/codex /rootfs/opt/legion/codex
-COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
+FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
 COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/legion-carry /rootfs/opt/legion/bin/
@@ -1022,6 +1011,25 @@ COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/leg
 COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
 COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
+
+FROM dist-runtime AS dist-direct-inventory
+RUN --mount=type=bind,from=dist-direct,source=/rootfs,target=/direct \
+    cd /direct && find . ! -type d -printf '%P\n' > /direct-inventory
+
+FROM scratch AS dist-input
+COPY --from=dist-direct /rootfs/ /rootfs/
+COPY --from=dist-direct-inventory /direct-inventory /
+COPY --from=dist-plugins /plugin-inventory /
+COPY --from=dist-runtime /omp-inventory /
+COPY --from=dist-codex /codex-inventory /
+COPY --from=dist-runtime /release-env /
+COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
+COPY --from=dist-plugins /out/pi-dispatch /rootfs/opt/legion/pi-dispatch
+COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
+COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
+COPY --from=dist-plugins /out/codex-envoy /rootfs/opt/legion/codex-envoy
+COPY --from=dist-codex /out/codex /rootfs/opt/legion/codex
+COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
 
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion

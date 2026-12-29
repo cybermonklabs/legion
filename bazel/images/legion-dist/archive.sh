@@ -9,7 +9,7 @@ version=${3:?release version required}
 pkg=bazel/images/legion-dist
 inventory=$(mktemp)
 trap 'rm -f -- "$inventory"' EXIT
-cat "$input/plugin-inventory" "$input/omp-inventory" "$input/codex-inventory" > "$inventory"
+cat "$input/plugin-inventory" "$input/omp-inventory" "$input/codex-inventory" "$input/direct-inventory" > "$inventory"
 # Only the files and links are required. The unpacker creates their parent directories.
 (
   cd "$input/rootfs"

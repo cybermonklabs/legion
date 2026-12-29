@@ -21,6 +21,7 @@ class InventoryTest(unittest.TestCase):
         cases = (
             ("missing", expected - {root + "dist/envoy.js"}, "missing: .*envoy.js"),
             ("stray", expected | {root + "extra.js"}, "unexpected: .*extra.js"),
+            ("stray directory", expected, "unexpected: .*extra-dir"),
             ("inert hook", expected, "not executable: .*pre-push"),
             ("inert Codex", expected, "not executable: .*codex/bin/codex"),
             ("inert code mode host", expected, "not executable: .*codex-code-mode-host"),
@@ -33,6 +34,11 @@ class InventoryTest(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 layer = Path(tmp) / "layer.tar.gz"
                 with tarfile.open(layer, "w:gz") as archive:
+                    if name == "stray directory":
+                        directory = tarfile.TarInfo("./" + root + "extra-dir")
+                        directory.type = tarfile.DIRTYPE
+                        directory.mode = 0o755
+                        archive.addfile(directory)
                     for path in paths:
                         member = tarfile.TarInfo("./" + path)
                         member.mode = 0o755 if path in executable else 0o644

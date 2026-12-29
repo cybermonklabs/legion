@@ -466,21 +466,38 @@ The base provides the Legion user and writable home, the launcher mount points, 
 Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, and GitHub CLI at `/usr/local/libexec/gh-real` for the copied wrappers.
 Install stock kubectl at `/usr/local/bin/kubectl` in the base.
 Install any deployment-specific wrappers for the copied executables after this copy.
-Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
 Legion's bundled plugins run on Oh My Pi or Bun, both included.
 The image also carries Pi Dispatch at `/opt/legion/pi-dispatch`.
 The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
 Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
-Set the final image's `LEGION_LEAK_CHECK_TAG` and its `org.opencontainers.image.source`, `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels from the distribution image's configuration.
-Set the final image's worker user and `ENTRYPOINT ["legion"]`.
-Install the matching Gitleaks tool separately and set `PUBLIC_LEAK_CHECK_GITLEAKS` to its path.
+Set the final image's `org.opencontainers.image.source`, `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels from the distribution image's configuration.
+Set the worker user, its home as the working directory, and `ENTRYPOINT ["legion"]`.
+Set these values in the final image's environment:
+
+```text
+AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+CGO_ENABLED=0
+CODEGRAPH_NO_WAL_DEFER=1
+COREPACK_DEFAULT_TO_LATEST=0
+DO_NOT_TRACK=1
+HOME=/home/legion
+LEGION_OMP_PATH=/opt/omp/bin/omp
+OMP_PROFILE=legion
+PATH=/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin
+PUBLIC_LEAK_CHECK_GITLEAKS=/usr/local/bin/gitleaks
+USER=legion
+```
+
+Copy `LEGION_LEAK_CHECK_TAG` from the distribution image's configuration and install the matching Gitleaks binary at `PUBLIC_LEAK_CHECK_GITLEAKS`.
+The daemon reads `LEGION_OMP_PATH` from the image when it starts its worker probe.
 
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
-Run the worker probe as the Legion user on the completed image, with the base tools installed:
+Run the image build's probe as the Legion user on the completed image, with the base tools installed.
+Omit `--skip-browser` when the base provides a browser.
 
 ```sh
-legion probe-image --omp /opt/omp/bin/omp \
+legion probe-image \
   --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy \
-  --skip-agent-models
+  --skip-agent-models --skip-browser
 ```
