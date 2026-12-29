@@ -139,6 +139,40 @@ func TestMarksAdvancesClockDespiteMissingNonsupplyingIndexes(t *testing.T) {
 	}
 }
 
+func TestMarksReadsLaterSupplierBeforeOptionalIndexTimeout(t *testing.T) {
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	const laterRepo = "forge.example/team/zz-later"
+	for _, repo := range []string{lifecycleRepo, laterRepo} {
+		lifecycleWrite(t, filepath.Join(root, engine, repo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west")
+	}
+	var optionalStarted atomic.Bool
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/b/fixture-east/o/v1/"+lifecycleRepo+"/"):
+			optionalStarted.Store(true)
+			<-r.Context().Done()
+		case strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+laterRepo+"/"):
+			writeMarksIndex(w, engine, lifecycleGeneration)
+		case strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+lifecycleRepo+"/"):
+			writeMarksIndex(w, engine, lifecycleOtherGeneration)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	buckets := BucketPair{"us-west1": "fixture-west", "us-central1": "fixture-east"}
+	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: buckets}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := c.Marks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !optionalStarted.Load() {
+		t.Fatal("the timed-out optional index was never attempted")
+	}
+	lifecycleExists(t, filepath.Join(root, engine, laterRepo, "bases", lifecycleGeneration, "withdrawn"), true)
+}
+
 func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 	root := t.TempDir()
 	engine := strings.Repeat("a", 64)
