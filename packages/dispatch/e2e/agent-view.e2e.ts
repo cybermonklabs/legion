@@ -672,19 +672,20 @@ test("a Send no row carries stands below the session's later rows until Dispatch
     );
     await publishAgentStreamFrame(planner.session_id, later);
     await expect(view.getByText("Written after the Send")).toBeVisible();
-    const waiting = ["after-send", send];
+    const waiting = ["a2000", "after-send", send];
     await expect.poll(() => orderOf(page, waiting)).toEqual(waiting);
-    await spendPageTime(page, DELIVERY_ACCEPT_WINDOW_MS - 10_000);
+    await spendPageTime(page, 25_000);
+    await spendPageTime(page, DELIVERY_ACCEPT_WINDOW_MS - 35_000);
     await expect.poll(() => orderOf(page, waiting)).toEqual(waiting);
     await spendPageTime(page, 15_000);
-    await expect.poll(() => orderOf(page, waiting)).toEqual([send, "after-send"]);
+    await expect.poll(() => orderOf(page, waiting)).toEqual(["a2000", send, "after-send"]);
 
     const take = turnFrame(5, "take", storedAt + 2_000, "user", body, stored.id);
     const answer = turnFrame(6, "answer", storedAt + 3_000, "assistant", "The answer to the Send");
     await publishAgentStreamFrame(planner.session_id, take);
     await publishAgentStreamFrame(planner.session_id, answer);
     await expect(view.getByText("The answer to the Send")).toBeVisible();
-    const taken = ["after-send", send, "answer"];
+    const taken = ["a2000", "after-send", send, "answer"];
     await expect.poll(() => orderOf(page, taken)).toEqual(taken);
     await expect(view.getByText(body)).toHaveCount(1);
 
