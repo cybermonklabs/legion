@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -148,5 +153,64 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	want := []string{"-loop-listeners=http://127.0.0.1:1,http://127.0.0.1:2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recorded %q, want %q", got, want)
+	}
+}
+
+func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	tokenFile := credentialFileAt(t, "token", "fixture-token\n")
+	for _, source := range []string{sourceRequests, sourceReplay} {
+		for _, explicit := range []bool{false, true} {
+			for _, tc := range []struct {
+				name, step, sequence string
+				accepted             bool
+			}{
+				{"boundary", strings.Repeat("s", 184), "", true},
+				{"one byte over", strings.Repeat("s", 185), "", false},
+				{"reference seq7 clipped at 259 bytes", strings.Repeat("s", 214), "", false},
+				{"conditional seq10000 clipped at 257 bytes", strings.Repeat("s", 200), "", false},
+				{"conditional seq10 becomes validated", strings.Repeat("s", 214), "10", false},
+				{"conditional seq1000 becomes validated", strings.Repeat("s", 212), "1000", false},
+				{"space", "two words", "", false},
+				{"non-ASCII", "café", "", false},
+			} {
+				t.Run(fmt.Sprintf("%s/explicit=%t/%s", source, explicit, tc.name), func(t *testing.T) {
+					if tc.sequence != "" {
+						agent := "loadgen/1 " + tc.step + " " + tc.sequence + " " + conditionalUnvalidatedAgent
+						clipped := accesslog.Clip(agent)
+						_, _, tag, ok := requestAgentParts(clipped)
+						if len(agent) != 268 || len(clipped) != 256 || !ok || tag != conditionalAgent {
+							t.Fatalf("collision fixture: %d-byte agent clipped to %q, parsed tag %q valid %t", len(agent), clipped, tag, ok)
+						}
+					}
+					dir := t.TempDir()
+					out := filepath.Join(dir, tc.step)
+					args := []string{"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1",
+						"-nats", "nats://127.0.0.1:1", "-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1",
+						"-pg", "postgres://postgres@127.0.0.1:1/dispatch", "-token-file", tokenFile, "-listener-token-file", tokenFile,
+						"-events", "0", "-requests", "0", "-source", source, "-out", out}
+					if explicit {
+						out = filepath.Join(dir, "step")
+						args = append(args, "-name", tc.step, "-out", out)
+					}
+					missing := filepath.Join(dir, "absent-copy.json")
+					if source == sourceRequests {
+						args = append(args, "-sessions", "1")
+					}
+					args = append(args, "-copy-meta", missing)
+					err := runLoad(args)
+					if tc.accepted {
+						if err == nil || !strings.Contains(err.Error(), missing) {
+							t.Fatalf("boundary name did not reach input loading: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "-name") || !strings.Contains(err.Error(), "184") {
+						t.Fatalf("invalid step name: %v, want a -name refusal with the size bound", err)
+					}
+					if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("launch created its output before refusing: %v", err)
+					}
+				})
+			}
+		}
 	}
 }
