@@ -5,6 +5,7 @@ import { issueAsksQuery } from "../../api/queries";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
+import { useAnswersSent } from "../inbox/outstanding-answers";
 
 export const ANSWERING = "data-tree-answering";
 
@@ -24,6 +25,9 @@ export function TreeAnswer({
   const box = useRef<HTMLDivElement>(null);
   const held = useRef(0);
   const [sent, setSent] = useState(false);
+  const taken = useAnswersSent()
+    .filter((each) => each.askId === askId)
+    .at(-1);
   useLayoutEffect(() => {
     if (box.current !== null) held.current = box.current.offsetHeight;
   });
@@ -35,7 +39,19 @@ export function TreeAnswer({
     field?.scrollIntoView({ block: "nearest" });
   }, [answering]);
   if (ask === undefined) return null;
-  if (sent || ask.state !== "open") return <div aria-hidden style={{ height: held.current }} />;
+  if (sent || ask.state !== "open") {
+    return (
+      <div aria-hidden className="flow-root" style={{ height: held.current }}>
+        {sent && taken !== undefined ? (
+          <TreeOptions
+            answer={{ selected: taken.selected, text: taken.text }}
+            askId={askId}
+            issueKey={issueKey}
+          />
+        ) : null}
+      </div>
+    );
+  }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
