@@ -267,6 +267,16 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 				"nor, for a move, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
 			op.Node, b.issue)
 	}
+	switch op.Op {
+	case OpSettle, OpUnsettle, OpDelete, OpRestore:
+		// These four write the node's state alone and read no words, place, serves or fields: a
+		// write that names one believes something was written that was not.
+		if op.Text != "" || op.Under != "" || op.Serves != nil || op.Fields != nil {
+			return key, refuse(apicode.NodeOperationInput,
+				"%s takes node and revision alone: it writes the state of the node, and reads no text, under, serves or fields", op.Op)
+		}
+	}
+
 	held, err := b.lock(ctx, key)
 	if err != nil {
 		return key, err

@@ -1031,3 +1031,31 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 		}
 	}
 }
+
+// settle, unsettle, delete and restore write the state of the node and read nothing else, so a
+// write that names text, under, serves or fields with one of them is refused: the writer would
+// otherwise take it as written.
+func TestASettleUnsettleDeleteOrRestoreNamingWordsAPlaceServesOrFieldsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	proposal := rig.requirement(nodeOperationsAgent, source)
+	named := []struct{ name, member string; value any }{
+		{"text", "text", "Written by the way."},
+		{"a place", "under", source},
+		{"serves", "serves", []string{source}},
+		{"fields", "fields", map[string]any{"when": "before_merge"}},
+	}
+	for _, op := range []string{"settle", "unsettle", "delete", "restore"} {
+		for _, with := range named {
+			rig.refused(op+" naming "+with.name, rig.send("alice", nodeOp(op, proposal, with.member, with.value)),
+				http.StatusBadRequest, "NODE_OPERATION_INPUT")
+		}
+	}
+	// The settle carries the revision the proposal was written at, so it is taken only where the
+	// refused writes left the node as it stood.
+	settled := rig.write("alice settles it with node and revision alone", "alice", nodeOp("settle", proposal))[0]
+	if settled.State != graphstore.StateSettled {
+		t.Errorf("a settle of node and revision alone answers %+v, want it settled", settled)
+	}
+}

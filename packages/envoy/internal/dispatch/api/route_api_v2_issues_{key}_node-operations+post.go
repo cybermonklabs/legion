@@ -35,7 +35,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
 			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
 			"approve keeps it settled and names that writer as the one who settled it. delete and " +
-			"restore act on the node alone, and restore brings back the state the node held before its delete. A restore " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
+			"read no text, under, serves or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
