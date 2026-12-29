@@ -1,0 +1,136 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+const conversationView = "conversation"
+
+func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) {
+	answer, err := s.issueConversationPage(r, tx, who, key, source, query)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
+	ctx := r.Context()
+	var after *displaymodel.IssueTreeEnd
+	if c := query.cursor; c != nil {
+		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
+			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+		}
+		after = c.Node
+	}
+	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, conversationProjection(ctx))
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	if !page.Found {
+		return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
+	}
+	if after != nil && query.cursor.Placement != page.Placement {
+		return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
+	}
+	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, who, key)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	for index := range page.Nodes {
+		node := &page.Nodes[index]
+		reader.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+		if node.Answer != nil {
+			reader.textOf(&node.Answer.TextTree, node.Answer.Text)
+		}
+	}
+	reader.resolve()
+	answer := displaymodel.IssueTreeRead{
+		Issue: key, View: conversationView, Nodes: []displaymodel.IssueTreeNode{},
+		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
+		AgentThreads: &page.AgentThreads, MayWrite: &mayWrite, MaySettle: &maySettle,
+	}
+	continuation := func(node displaymodel.IssueTreeNode) *string {
+		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+	}
+	frame, err := json.Marshal(answer)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	used := len(frame) + 64
+	for index, node := range page.Nodes {
+		encoded, err := json.Marshal(node)
+		if err != nil {
+			return displaymodel.IssueTreeRead{}, err
+		}
+		if index > 0 && used+len(encoded)+len(*continuation(node))+1 > issuetree.ConversationBytes {
+			break
+		}
+		used += len(encoded) + 1
+		answer.Nodes = append(answer.Nodes, node)
+	}
+	if remaining := page.Listed - len(answer.Nodes); remaining > 0 {
+		answer.Remaining = &remaining
+		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
+	}
+	return answer, nil
+}
+
+func conversationProjection(ctx context.Context) issuetree.ConversationProjection {
+	if !viewerHidesRows(ctx) {
+		return func(_ model.Actor, text string) string { return text }
+	}
+	sees := projectSeen(ctx)
+	return func(author model.Actor, text string) string {
+		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
+			text, _ = contracts.RedactDispatchStatusComment(text, sees)
+		}
+		return text
+	}
+}
+
+func conversationWriteRoute() apiRoute {
+	return apiRoute{routeRow: routeRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: callerRule{Kind: callerSignedIn},
+		Scope: scopeProject, ProjectOf: projectPathIssue,
+	}}
+}
+
+func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, who model.Actor, key string) (bool, bool, error) {
+	_, open, err := issueStatus(r.Context(), key, pooledOwnerRead(tx))
+	if err != nil || !open {
+		return false, false, err
+	}
+	admitted, err := s.conversationWriteAdmitted(r, tx)
+	if err != nil || !admitted {
+		return false, false, err
+	}
+	return true, who.Credential.Holds(model.ScopeApprove), nil
+}
+
+func (s *server) conversationWriteAdmitted(r *http.Request, q queryer) (bool, error) {
+	route := conversationWriteRoute()
+	if _, _, refused := s.limitedTokenRefusal(route)(r); refused {
+		return false, nil
+	}
+	if _, required, err := s.signInRequired(r); err != nil || required {
+		return false, err
+	}
+	resolve, _ := s.resolverOf(route.ProjectOf)
+	_, _, admitted, err := s.projectWriteAdmitted(r, q, route, resolve, nil, false)
+	return admitted, err
+}
