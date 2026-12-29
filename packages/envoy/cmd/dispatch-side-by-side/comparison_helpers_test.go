@@ -56,18 +56,3 @@ func row(fields ...any) map[string]any {
 	}
 	return values
 }
-
-func event(id int, owner, key string, seq int, kind, payload string) sidebyside.ComparisonChange {
-	values := row("id", id, "seq", seq, "type", kind, "payload", payload, "issue_key", nil, "artifact_id", nil, "project_key", nil)
-	values[owner] = key
-	return sidebyside.ComparisonChange{Table: "events", Op: "INSERT", New: values}
-}
-
-func mustAnswers(t *testing.T, run *comparer, at int, left, right answer) []sidebyside.ComparisonDifference {
-	t.Helper()
-	got, err := run.answers(at, left, right)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
-}

@@ -20,10 +20,7 @@ var idOrdered = map[string]string{
 		"map of the ids, and holds each side to its own order and its page to its own list",
 }
 
-const (
-	listMember = "items"
-	listPage   = 200
-)
+const listPage = 200
 
 // wholeList reads every page of the list sent asks a page of.
 func (r *runner) wholeList(ctx context.Context, s *sideServers, sent sidebyside.Request) ([]any, error) {

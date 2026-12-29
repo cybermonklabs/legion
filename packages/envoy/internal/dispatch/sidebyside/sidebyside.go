@@ -9,6 +9,9 @@
 // recorder writes WorldFile and waits for the run's ClonedFile before it runs the drives. It keeps
 // the world's fakes up while the run sends. Each side's binary then serves the world on a clone of
 // the seed (ServeTest). Each mode runs only when its flag names its file.
+//
+// ComparisonContext shares the run's reply, published-envelope and stored-row comparison with
+// fixture drivers, retaining one logical pair's learned identities and measured clock windows.
 package sidebyside
 
 import (

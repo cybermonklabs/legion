@@ -71,6 +71,11 @@ func TestAnAcceptedRowLetsTheHeadWriteThatOneRowMore(t *testing.T) {
 			t.Errorf("%s: %d differences and %d rows let pass, want %d and %d: %+v", tc.name, len(got), run.counted[0], tc.found, tc.count, got)
 		}
 	}
+	run := onePlainRequest()
+	run.accepted, run.counted, run.here = []acceptance{entry}, make([]int, 1), []int{0}
+	if got := run.Rows(1, shapes, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then)}); len(got) != 1 || run.counted[0] != 0 {
+		t.Fatal("a row without its request's measured head window was accepted")
+	}
 }
 
 func TestASubjectsAcceptedDifferencesAreReadAndReportedWithTheirCounts(t *testing.T) {

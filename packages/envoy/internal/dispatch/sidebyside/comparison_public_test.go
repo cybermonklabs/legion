@@ -70,3 +70,58 @@ func TestComparisonContextReportsTheSideWhoseQuestionMapStateIsMissing(t *testin
 		t.Fatal("the missing head state did not produce a side-specific error")
 	}
 }
+
+func TestComparisonContextHoldsUnnamedRowTimesOnlyWithinTheSelectedHeadWindow(t *testing.T) {
+	t.Parallel()
+	c := NewComparisonContext()
+	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	row := map[string]any{"kind": "ready", "made": start.Add(time.Second).Format(time.RFC3339Nano)}
+	given := map[string]any{"kind": "ready"}
+	if c.HoldsValues(row, given) {
+		t.Fatal("a row with an unnamed time matched without a head window")
+	}
+	c.SetWindow(ComparisonHead, 0, ComparisonWindow{Started: start, Finished: start.Add(2 * time.Second)})
+	for _, tc := range []struct {
+		request int
+		want    bool
+	}{{0, true}, {-1, false}, {1, false}} {
+		c.SetRequest("POST /notes", tc.request)
+		if got := c.HoldsValues(row, given); got != tc.want {
+			t.Errorf("request %d: row matched %t, want %t", tc.request, got, tc.want)
+		}
+	}
+	c.SetRequest("POST /notes", 0)
+	row["made"] = start.Add(time.Hour).Format(time.RFC3339Nano)
+	if c.HoldsValues(row, given) {
+		t.Fatal("a row made outside the selected head window matched")
+	}
+}
+
+func TestComparisonListsRequiresAuthenticatedStateBeforeEquality(t *testing.T) {
+	t.Parallel()
+	c := NewComparisonContext()
+	left := ComparisonAnswer{
+		Status:           http.StatusOK,
+		Header:           http.Header{"Content-Type": {"application/json"}, "Etag": {`"qm3.private-tag"`}},
+		Body:             []byte(`{"items":[],"private":"private-body"}`),
+		QuestionMapState: json.RawMessage(`{"d":"private-state","dr":4}`),
+	}
+	right := left
+	if got, err := c.Lists(0, left, right, []any{}, []any{}); err != nil || len(got) != 0 {
+		t.Fatal("the control pair with authenticated states did not compare equal")
+	}
+	right.QuestionMapState = nil
+	got, err := c.Lists(0, left, right, []any{}, []any{})
+	if err == nil || len(got) != 0 {
+		t.Fatal("a list with missing authenticated state did not fail before equality")
+	}
+	text := err.Error()
+	for _, secret := range []string{"private-tag", "private-body", "private-state"} {
+		if strings.Contains(text, secret) {
+			t.Fatal("the list error exposed a tag, response body or state")
+		}
+	}
+	if text != "the head answer: the question-map ETag has no authenticated state" {
+		t.Fatal("the list failed at a different branch")
+	}
+}

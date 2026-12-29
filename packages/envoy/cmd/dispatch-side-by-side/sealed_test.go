@@ -288,3 +288,36 @@ func TestAQuestionMapsTagThatCannotOpenEndsTheRunNonZero(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerComparisonPropagatesMissingAuthenticatedStateBeforeEquality(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"GET /api/v1/references/questions", "GET /api/v2/me/marks"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			request := sidebyside.Request{Mount: route, Method: http.MethodGet, Target: strings.TrimPrefix(route, "GET ")}
+			answered := jsonAnswer(http.StatusOK, `{"items":[],"private":"private-body"}`)
+			answered.Header.Set("ETag", `"qm3.private-tag"`)
+			answered.questionMap = json.RawMessage(`{"d":"private-state","dr":4}`)
+			pair := [2]served{{answer: answered, list: []any{}}, {answer: answered, list: []any{}}}
+			control := &runner{cmp: onePlainRequest(), log: newRunLog(nil)}
+			if err := control.compare(0, request, pair); err != nil || len(control.log.Differences) != 0 {
+				t.Fatal("the control pair with authenticated states did not compare equal")
+			}
+			pair[sidebyside.ComparisonHead].answer.questionMap = nil
+			run := &runner{cmp: onePlainRequest(), log: newRunLog(nil)}
+			err := run.compare(0, request, pair)
+			if err == nil || len(run.log.Differences) != 0 {
+				t.Fatal("missing authenticated state became equality or a difference row")
+			}
+			text := err.Error()
+			for _, secret := range []string{"private-tag", "private-body", "private-state"} {
+				if strings.Contains(text, secret) {
+					t.Fatal("the comparison error exposed a tag, response body or state")
+				}
+			}
+			if text != "the head answer: the question-map ETag has no authenticated state" {
+				t.Fatal("the runner comparison failed at a different branch")
+			}
+		})
+	}
+}

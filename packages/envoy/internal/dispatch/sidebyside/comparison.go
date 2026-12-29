@@ -1,4 +1,3 @@
-// Package sidebyside shares the comparison engine used by the command and fixture drivers.
 package sidebyside
 
 import (
@@ -40,8 +39,9 @@ func (c *ComparisonContext) SetRequest(route string, at int) {
 	c.route, c.request = route, at
 }
 
-// Answers compares the next logical pair, retaining learned mappings across calls. It installs
-// the supplied response spans; callers with separately measured settles use SetWindow and AnswersAt.
+// Answers compares sequential logical pairs, numbered from zero, and installs their response spans.
+// Retain one context across the sequence. Do not mix this mode with AnswersAt on that context:
+// its private request counter does not follow the explicit indices and could replace their windows.
 func (c *ComparisonContext) Answers(route string, left, right ComparisonAnswer) ([]ComparisonDifference, error) {
 	l, r, err := comparisonAnswers(left, right)
 	if err != nil {
@@ -56,8 +56,9 @@ func (c *ComparisonContext) Answers(route string, left, right ComparisonAnswer) 
 	return c.answers(at, l, r), nil
 }
 
-// AnswersAt compares a pair at the selected route and an explicit request index. It does not
-// replace settle windows or reorder the command's token and stored-row learning.
+// AnswersAt compares a pair at the selected route and an explicit request index. Callers install
+// settle windows with SetWindow and control token and row learning. Do not mix this explicit-index
+// mode with Answers on the same context.
 func (c *ComparisonContext) AnswersAt(at int, left, right ComparisonAnswer) ([]ComparisonDifference, error) {
 	l, r, err := comparisonAnswers(left, right)
 	if err != nil {
@@ -195,6 +196,9 @@ func (c *ComparisonContext) HoldsValues(row, given map[string]any) bool {
 	for column, value := range row {
 		want, named := given[column]
 		if !named {
+			if c.request < 0 || c.request >= len(c.windows[ComparisonHead]) {
+				return false
+			}
 			text, _ := value.(string)
 			made, ok := parseTime(text)
 			if during := c.windows[ComparisonHead][c.request]; !ok || made.Before(during.start.Add(-windowSlack)) || made.After(during.end.Add(windowSlack)) {
