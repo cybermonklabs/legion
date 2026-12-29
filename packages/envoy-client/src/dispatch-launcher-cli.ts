@@ -99,6 +99,8 @@ async function authenticatedTaskRead(
     return { ok: false, reason: "no credential (DISPATCH_TOKEN is not set)" };
   }
 
+  const redact = (text: string): string => text.replaceAll(credential, "[REDACTED]");
+
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
   const fetchFn = io.fetchImpl ?? fetch;
 
@@ -119,7 +121,7 @@ async function authenticatedTaskRead(
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
       return {
         ok: false,
-        reason: `task-text request failed: ${error instanceof Error ? error.message : String(error)}`,
+        reason: redact(`task-text request failed: ${error instanceof Error ? error.message : String(error)}`),
       };
     }
 
@@ -138,7 +140,7 @@ async function authenticatedTaskRead(
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
       return {
         ok: false,
-        reason: `task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`,
+        reason: redact(`task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`),
       };
     }
 
@@ -171,7 +173,7 @@ async function authenticatedTaskRead(
       if (v2.code === TASK_TEXT_NOT_FOUND) {
         return { ok: true, oldWay: true };
       }
-      const detail = v2.error ?? responseBody.slice(0, 200);
+      const detail = v2.error !== undefined ? redact(v2.error) : redact(responseBody).slice(0, 200);
       return {
         ok: false,
         reason: `task-text: ${v2.code ?? "404"}: ${detail}`,
@@ -179,7 +181,7 @@ async function authenticatedTaskRead(
     }
 
     if (response.status === 403) {
-      const detail = v2.error ?? "forbidden";
+      const detail = redact(v2.error ?? "forbidden");
       return {
         ok: false,
         reason: `task-text: login refused: ${detail}`,
@@ -187,14 +189,14 @@ async function authenticatedTaskRead(
     }
 
     if (response.status === 409) {
-      const detail = v2.error ?? "conflict";
+      const detail = redact(v2.error ?? "conflict");
       return {
         ok: false,
         reason: `task-text: no work to do now: ${detail}`,
       };
     }
 
-    const detail = v2.error ?? responseBody.slice(0, 200);
+    const detail = v2.error !== undefined ? redact(v2.error) : redact(responseBody).slice(0, 200);
     return {
       ok: false,
       reason: `task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${detail}`,

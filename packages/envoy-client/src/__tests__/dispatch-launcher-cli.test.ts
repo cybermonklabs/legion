@@ -567,14 +567,139 @@ describe("start-task reads task text after may-start", () => {
     expect(receivedAuth).toBe("Bearer my-secret-token");
   });
 
-  test("no secrets on stderr for any refusal", async () => {
+  test("credential redacted from 403 server error that echoes it", async () => {
     const dir = tempDir();
     const { socketPath } = mayStartSocket(dir);
-    const secretToken = "SECRET_TOKEN_VALUE_12345";
+    const secretToken = "xdp_live_a1b2c3d4e5f6";
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", error: "forbidden" }), { status: 403 });
+      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", error: `Bearer ${secretToken} is not valid for this launch` }), { status: 403 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("login refused");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential redacted from 409 server error that echoes it", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_conflict_token";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: `token ${secretToken} has a conflict` }), { status: 409 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("no work to do now");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential redacted from generic 400 server error that echoes it", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_bad_request_tok";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "BAD_REQUEST", error: `malformed Authorization: Bearer ${secretToken}` }), { status: 400 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("400");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential redacted from plain-text 404 body that echoes it", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_404_body_token";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(`route not found, your credential was ${secretToken}`, { status: 404 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("route not found");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential redacted from thrown network error that includes it", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_network_err_tok";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      throw new Error(`TLS handshake failed for Bearer ${secretToken} at dispatch.example.com`);
+    };
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("request failed");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential redacted from body-interrupted error that includes it", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_body_interrupt";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{"));
+            controller.error(new Error(`stream reset while reading response for ${secretToken}`));
+          },
+        }),
+        { status: 200 }
+      );
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("interrupted");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential at truncation boundary is fully redacted", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_boundary_token";
+    const padding = "x".repeat(200 - secretToken.length / 2);
+    const body = padding + secretToken + " trailing data";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(body, { status: 404 });
 
     await runStartTaskCommand(
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
@@ -582,7 +707,8 @@ describe("start-task reads task text after may-start", () => {
     );
 
     expect(stderr.join("")).not.toContain(secretToken);
-    expect(stderr.join("")).not.toContain("DISPATCH_TOKEN");
+    const tokenPrefix = secretToken.slice(0, 10);
+    expect(stderr.join("")).not.toContain(tokenPrefix);
   });
 
   test("path-component escaping: issue with special chars", async () => {
