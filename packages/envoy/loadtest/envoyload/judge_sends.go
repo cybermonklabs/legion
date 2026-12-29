@@ -478,7 +478,12 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 		// A drive or a planted fault stores some messages itself: with no request, and also a role's for a
 		// session without it.
 		staged := m.Control && p.undisturbed()
-		wrong.note(m.Role != "" && direct && !staged && !roles.mayHold(m.Role, session, m.StoredAt), "messages to a role on the subject of a session that did not hold it", m.Subject, m.StoredAt)
+		holderSince := func(from time.Time) {
+			wrong.note(m.Role != "" && direct && !staged && !mayHaveHeld(roles, m.Role, session, from, m.StoredAt), "messages to a role on the subject of a session that did not hold it", m.Subject, m.StoredAt)
+		}
+		if copied {
+			holderSince(origin.StoredAt)
+		}
 		if staged || m.Control && m.CopyOf != 0 || copied || m.Family == "envoy_takeover" {
 			continue
 		}
@@ -495,12 +500,25 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 			return s.answered.Before(m.StoredAt) && (p.undisturbed() || !s.leftOpen() || m.StoredAt.Sub(s.answered) > changeWithin)
 		})
 		wrong.note(len(open) == 0, "messages that no stored request of the phase sent", m.Subject, m.StoredAt)
+		from := m.StoredAt
+		if len(open) > 0 {
+			from = open[0].started
+		}
+		holderSince(from)
 		wrong.note(len(open) > 0 && !slices.ContainsFunc(open, func(s sentRequest) bool { return s.source == m.SenderSession }), "messages from another sender than the request that sent them names", m.Subject, m.StoredAt)
 	}
 	for _, what := range slices.Sorted(maps.Keys(wrong)) {
 		issues.addf("phase %s holds %d %s, the first of %s", p.Name, wrong[what].count, what, wrong[what].first)
 	}
 	return issues
+}
+
+// mayHaveHeld says that the session may have held the role at some time between the two. The listener
+// finds the holder first and stores after that, and nothing keeps the role from passing on in between.
+func mayHaveHeld(roles *RecipientLedger, role, session string, from, until time.Time) bool {
+	return roles.mayHold(role, session, from) || roles.mayHold(role, session, until) || slices.ContainsFunc(roles.claims[role], func(c *RoleClaim) bool {
+		return c.Change == ChangeClaim && c.SessionID == session && c.AskedAt.After(from) && c.AskedAt.Before(until)
+	})
 }
 
 // leftOpen says that the answer, or none, did not tell whether the stream took the message, which it can
@@ -594,8 +612,12 @@ type clientStart struct {
 	topics   []string
 }
 
+// placeMovesWithin is how long after the time of an answer its client may move its place: the driver
+// takes the time first, and then waits for the session's lock.
+const placeMovesWithin = 100 * time.Millisecond
+
 // resumes says that the registration resumes where its client was: after the last message that it had
-// answered by then. An answer of the last millisecond may have come after the client read its place.
+// answered by then.
 func (c *clientStart) resumes(r RegistrationTranscript, frames []FrameTranscript) bool {
 	most := c.answered
 	for _, f := range frames {
@@ -603,7 +625,7 @@ func (c *clientStart) resumes(r RegistrationTranscript, frames []FrameTranscript
 			continue
 		}
 		most = max(most, f.StreamSeq)
-		if f.AnsweredAt.Before(r.SentAt.Add(-time.Millisecond)) {
+		if f.AnsweredAt.Before(r.SentAt.Add(-placeMovesWithin)) {
 			c.answered = max(c.answered, f.StreamSeq)
 		}
 	}

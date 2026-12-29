@@ -2037,6 +2037,12 @@ func judgeEvidence(t *testing.T, check string, m jobj, opts JudgeOptions, row ev
 func TestTheJudgeRefusesARecordThatDoesNotHoldItsSchema(t *testing.T) {
 	t.Parallel()
 	whole := string(judgeRecordJSON(madeFrom("runs/h-v-job-head.yaml").jobj()))
+	unfollowed := func(keys string) string {
+		return strings.Replace(whole, `"unfollowed_stored":{`, `"unfollowed_stored":{`+keys, 1)
+	}
+	if _, err := ReadEndRecord([]byte(unfollowed(`"notifications.github.Login.added":1,"notifications.github.login.added":2,"notifications.github.LOGIN.added":3,`))); err != nil {
+		t.Errorf("a map with keys that differ only in their letters does not read: %v", err)
+	}
 	for _, row := range []struct {
 		name string
 		data func() string
@@ -2056,6 +2062,8 @@ func TestTheJudgeRefusesARecordThatDoesNotHoldItsSchema(t *testing.T) {
 			m["events"].(jobj)["reconnect_all"] = []any{json.RawMessage(slices.Concat(reconnect[:len(reconnect)-1], []byte(`,"Reconnect_At":null}`)))}
 			return string(judgeRecordJSON(m))
 		}, []string{"/events/reconnect_all/0/Reconnect_At is given twice, once as reconnect_at"}},
+		{"a key of a map given twice", func() string { return unfollowed(`"notifications.github.Made":1,"notifications.github.Made":2,`) }, []string{"/unfollowed_stored/notifications.github.Made is given twice"}},
+		{"a member given twice in other letters beside the keys of a map", func() string { return strings.Replace(whole, `"device":`, `"Device":"made","device":`, 1) }, []string{"/device is given twice, once as Device"}},
 		{"a value of another type", func() string { return strings.Replace(whole, `"load_offered":true`, `"load_offered":"yes"`, 1) }, []string{"/load_offered is of type string, not boolean"}},
 		{"two values", func() string { return whole + "{}" }, []string{"more than one JSON value"}},
 		{"a cut record", func() string { return whole[:len(whole)/2] }, []string{"does not read"}},

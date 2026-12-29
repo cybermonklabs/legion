@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -1291,12 +1292,15 @@ func (p jvPhase) countIssues(changes *RecipientChanges, settle time.Duration) []
 	var issues issueList
 	left, first, ledger := 0, "", changes.asOf(p.ComparisonCutAt).ledger()
 	for _, subject := range slices.Sorted(maps.Keys(p.UnfollowedStored)) {
-		if ledger.reaches(subject) {
+		// The listener stores a message on a session's own lane only where it knows the session, and the
+		// driver knows each session from its first call on.
+		_, lane := agentSubjectSession(subject)
+		if ledger.reaches(subject) || lane && strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 			left, first = left+p.UnfollowedStored[subject], cmp.Or(first, subject)
 		}
 	}
 	if left > 0 {
-		issues.addf("phase %s counts %d messages as ones that no session follows, on subjects that a session followed, the first %s", p.Name, left, first)
+		issues.addf("phase %s counts %d messages as ones that no session follows, on a session's own lane or a subject that a session followed, the first %s", p.Name, left, first)
 	}
 	counted, shown := *p.Counts, again.summary
 	if !sameLatency(counted.StorageToReceipt, shown.StorageToReceipt) {

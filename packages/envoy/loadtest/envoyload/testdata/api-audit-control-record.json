@@ -1531,7 +1531,7 @@
         }
       ],
       "unfollowed_stored": {
-        "notifications.agent.made": 519,
+        "notifications.agent.made.no.lane": 519,
         "notifications.dispatch.made": 441,
         "notifications.envoy.github_rate.made": 7,
         "notifications.envoy.kept.made": 66,
@@ -2421,7 +2421,7 @@
         }
       ],
       "unfollowed_stored": {
-        "notifications.agent.made": 1050,
+        "notifications.agent.made.no.lane": 1050,
         "notifications.dispatch.made": 882,
         "notifications.envoy.github_rate.made": 15,
         "notifications.envoy.kept.made": 132,
@@ -3311,7 +3311,7 @@
         }
       ],
       "unfollowed_stored": {
-        "notifications.agent.made": 2113,
+        "notifications.agent.made.no.lane": 2113,
         "notifications.dispatch.made": 1764,
         "notifications.envoy.github_rate.made": 30,
         "notifications.envoy.kept.made": 264,
@@ -4201,7 +4201,7 @@
         }
       ],
       "unfollowed_stored": {
-        "notifications.agent.made": 3175,
+        "notifications.agent.made.no.lane": 3175,
         "notifications.dispatch.made": 2646,
         "notifications.envoy.github_rate.made": 45,
         "notifications.envoy.kept.made": 395,
@@ -5091,7 +5091,7 @@
         }
       ],
       "unfollowed_stored": {
-        "notifications.agent.made": 5300,
+        "notifications.agent.made.no.lane": 5300,
         "notifications.dispatch.made": 4410,
         "notifications.envoy.github_rate.made": 75,
         "notifications.envoy.kept.made": 659,

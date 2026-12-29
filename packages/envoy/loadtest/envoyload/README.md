@@ -1559,7 +1559,7 @@ Records that completed or offered load retain the strict observed-cluster schema
 
 The judge takes nothing from the record that the record should be held to.
 
-- `ReadEndRecord` refuses a record that gives a member twice, in the same letters or in others, or does not hold `testdata/results-v1.schema.json`, before any clause reads it, and names each field that the record lacks.
+- `ReadEndRecord` refuses a record that gives a member twice, in the same letters or in others, or does not hold `testdata/results-v1.schema.json`, before any clause reads it, and names each field that the record lacks. The keys of a map, such as the subjects of `unfollowed_stored`, may differ in their letters alone, and none may be given twice.
   The record of an older harness is refused in that way.
 - The judge program holds the committed run files, and a record names its own (`run.file`).
   The phases, steps, events, faults, programs, servers, scale, duration, seed and profile version that a check expects come from that file.
@@ -1699,7 +1699,7 @@ Where its forward is stored in the same measured window, only the forward counts
 Beside `phases`, `recipient_changes` holds the harness's own record over the whole run: `follows`, each call that changed what a session follows; `role_claims`, each claim and each hand-back of a role; and `absences`, each time in which a session read nothing.
 Each row has the time the harness asked and the time the listener answered, `null` for a call that it refused or did not answer.
 From these rows, a phase's `stored_messages` and its transcripts, the judge works out every count and list of the table above but `unreadable_messages`, and fails a phase whose record says anything else.
-No subject of `unfollowed_stored` may be one that a session had followed by the phase's cut: the driver lists each message on such a subject, so one that is only counted there would be a loss that nothing shows.
+No subject of `unfollowed_stored` may be one that a session had followed by the phase's cut, or a session's own lane (`notifications.agent.*`): the driver lists each message on such a subject, so one that is only counted there would be a loss that nothing shows.
 
 **"Received" has two rules, since the two counts answer two questions.**
 `counts.delivered` and `counts.storage_to_receipt` say what the session's client had, so they take a frame from when the client had it (`ReceivedAt`), whether or not its answer went out, and a slow session's wait to answer is no part of the time.
@@ -1743,16 +1743,16 @@ What the event parts hold is a second source for the record:
 - each `load_error` line that names an event, a drive or a planted fault to the time at which that ran, from when the call was due until it ended. An action that was not made since another was refused is held to that refusal, which its `cause` names;
 - each delivery of a replay, by its route and its event, to the one that the corpus and the run's `seed` put in its place;
 - a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines;
-- the subject of each direct and each role message to a `send_direct` or `send_role` line that was open when the stream stored it. Beside an event, an answer that leaves open whether the stream took the message counts for one minute more. A role's message must also be on the subject of a session that `role_claims` lets hold the role then;
+- the subject of each direct and each role message to a `send_direct` or `send_role` line that was open when the stream stored it. Beside an event, an answer that leaves open whether the stream took the message counts for one minute more. A role's message must also be on the subject of a session that `role_claims` lets hold the role at some time from its request on, or for a forward from its kept copy on, since the listener finds the holder before it stores;
 - the sender of each stored message to the one that its request names. A message that a webhook or a wake of the listener brought has none;
 - each message on a kept lane that has the role and the id of an earlier one to that one, which its `CopyOf` must name and whose sender it must have. Each message of the load has an id, and so has each wake. The subject of a role's kept lane names the role.
 
-The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it.
+The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it. So does the subject of a message that a webhook brought, since its request names none.
 
 A drive is held to what the run stored of the same moments (`judge_drives.go`): its messages to the phase's `stored_messages` and `recipient_transcripts`, its calls to the `request_answer` lines, its claims to `recipient_changes`, and each log line that it cites to the output of the program that it names.
 The audit is held to itself and to the run file (`judge_audit.go`): each step's ratio and verdicts to its two totals, `by_program`, `observers` and `unknown_clients` to `by_client`, the whole run to `audit-subjects.json`, the pending limits to the run file's, and `nojs_requests` to its schedule, its share and its advisories.
 Each registration's `ConsumerStart` and `ResumeSeq` must follow from its client's first registration and from what its session received, and its topics from `recipient_changes`.
-`ResumeSeq` is the last message that the client had answered with `done`, or the one before its consumer's start where that is later. This holds beside an event too: an event moves a consumer, and never a client.
+`ResumeSeq` is the last message that the client had answered with `done`, or the one before its consumer's start where that is later. An answer of the last 100 ms may not have moved the client yet. This holds beside an event too: an event moves a consumer, and never a client.
 A session's first consumer starts at the end of the stream, and no later one starts before the last or past the stream's end. A refused registration starts none.
 A listener that deleted the consumer of a session which had just come back makes it again, so the session is told another `ConsumerStart`.
 In a run without events the judge takes such a move only where a listener's own output says so, in a line for that session and that start from between its two registrations, and where no stored message of the session lies between its old position and the new start.

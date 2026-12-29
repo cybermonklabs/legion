@@ -47,15 +47,15 @@ var committedRecordSchemas = sync.OnceValues(func() (recordSchemas, error) {
 })
 
 // ReadEndRecord reads an end record as the judge takes it. It refuses one that gives a member twice, in
-// the same letters or in others, or does not hold testdata/results-v1.schema.json, and its error names
-// each field that the record lacks and the path of each value that is wrong, so that no clause reads a
-// missing field as zero.
+// the same letters or in others, or a key of a map twice in the same letters, or that does not hold
+// testdata/results-v1.schema.json. Its error names each field that the record lacks and the path of each
+// value that is wrong, so that no clause reads a missing field as zero.
 func ReadEndRecord(data []byte) (*EndRecord, error) {
 	schemas, err := committedRecordSchemas()
 	if err != nil {
 		return nil, fmt.Errorf("the record's schema: %w", err)
 	}
-	reader := recordReader{decoder: json.NewDecoder(bytes.NewReader(data)), lacks: map[string]map[string]bool{}}
+	reader := recordReader{decoder: json.NewDecoder(bytes.NewReader(data)), schema: schemas.record, lacks: map[string]map[string]bool{}}
 	reader.decoder.UseNumber()
 	reader.element = func(path string, value any) bool {
 		if path != phasesMember {
@@ -86,6 +86,8 @@ func ReadEndRecord(data []byte) (*EndRecord, error) {
 
 type recordReader struct {
 	decoder *json.Decoder
+	schema  *jsonschema.Schema
+	at      []string // the steps to the value that it reads
 	element func(path string, value any) (taken bool)
 	lacks   map[string]map[string]bool
 	wrong   []string
@@ -106,15 +108,18 @@ func (r *recordReader) value(path string) (any, error) {
 			}
 			name, _ := key.(string)
 			at := path + "/" + name
-			value, err := r.value(at)
+			value, err := r.step(at, name)
 			if err != nil {
 				return nil, err
 			}
 			// The decoder takes a name for a field in whatever letters it stands, and keeps the last value.
-			folded := strings.ToLower(strings.ToUpper(name))
-			if before, repeated := names[folded]; repeated && before == name {
+			folded := foldedName(name)
+			_, again := object[name]
+			before, folds := names[folded]
+			switch {
+			case again:
 				r.add(at + " is given twice")
-			} else if repeated {
+			case folds && !r.mapKey(folded):
 				r.add(at + " is given twice, once as " + before)
 			}
 			object[name], names[folded] = value, name
@@ -124,7 +129,8 @@ func (r *recordReader) value(path string) (any, error) {
 	case json.Delim('['):
 		list := []any{}
 		for i := 0; r.decoder.More(); i++ {
-			value, err := r.value(path + "/" + strconv.Itoa(i))
+			index := strconv.Itoa(i)
+			value, err := r.step(path+"/"+index, index)
 			if err != nil {
 				return nil, err
 			}
@@ -136,6 +142,48 @@ func (r *recordReader) value(path string) (any, error) {
 		return list, err
 	}
 	return token, nil
+}
+
+func (r *recordReader) step(path, name string) (any, error) {
+	r.at = append(r.at, name)
+	defer func() { r.at = r.at[:len(r.at)-1] }()
+	return r.value(path)
+}
+
+func foldedName(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+
+// mapKey says that the name is a key of a map and no member: the schema gives the values of the object
+// that it reads by additionalProperties, and names no member so. A map keeps each key as it stands.
+func (r *recordReader) mapKey(folded string) bool {
+	keyed, named := false, false
+	visitSchema(r.schema, r.at, func(object *jsonschema.Schema) {
+		_, values := object.AdditionalProperties.(*jsonschema.Schema)
+		keyed = keyed || values
+		for name := range object.Properties {
+			named = named || foldedName(name) == folded
+		}
+	})
+	return keyed && !named
+}
+
+// visitSchema visits each part of the schema that holds for the value at the steps.
+func visitSchema(schema *jsonschema.Schema, steps []string, visit func(*jsonschema.Schema)) {
+	if schema == nil {
+		return
+	}
+	for _, part := range slices.Concat([]*jsonschema.Schema{schema.Ref, schema.If, schema.Then, schema.Else}, schema.AllOf, schema.AnyOf, schema.OneOf) {
+		visitSchema(part, steps, visit)
+	}
+	if len(steps) == 0 {
+		visit(schema)
+		return
+	}
+	member, named := schema.Properties[steps[0]]
+	if !named {
+		member, _ = schema.AdditionalProperties.(*jsonschema.Schema)
+	}
+	visitSchema(member, steps[1:], visit)
+	visitSchema(schema.Items2020, steps[1:], visit)
 }
 
 func (r *recordReader) add(issue string) {

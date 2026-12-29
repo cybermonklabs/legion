@@ -392,8 +392,11 @@ func (p *PhaseRecord) count(deliveries int) {
 }
 
 func madeFamilySubject(family string) string {
-	if family == eventline.OtherFamily {
+	switch family {
+	case eventline.OtherFamily:
 		return "notifications.made"
+	case "agent": // in no form of a session's own lane, whose messages a phase lists
+		return "notifications.agent.made.no.lane"
 	}
 	return "notifications." + strings.Replace(family, "envoy_", "envoy.", 1) + ".made"
 }

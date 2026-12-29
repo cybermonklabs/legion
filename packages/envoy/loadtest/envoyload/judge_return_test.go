@@ -694,6 +694,7 @@ func TestAStoredMessageGoesWhereItsRequestAndItsRoleSay(t *testing.T) {
 	}
 	held := []RoleClaim{claim(session, ChangeClaim, -9000, -8999)}
 	toRole := send("send_role", contracts.RoleTopicPrefix+role, "200", -1, 1)
+	slow := send("send_role", contracts.RoleTopicPrefix+role, "200", -1000, 1)
 	for _, row := range []struct {
 		name    string
 		subject string
@@ -703,6 +704,10 @@ func TestAStoredMessageGoesWhereItsRequestAndItsRoleSay(t *testing.T) {
 		claims  []RoleClaim
 		says    string
 	}{
+		{"a role message to the session that held the role at its request", session, role, "", slow, append(held[:1:1], claim(other, ChangeClaim, -500, -499)), ""},
+		{"a role message to a session that held the role for a part of its request", other, role, "", slow, append(held[:1:1], claim(other, ChangeClaim, -800, -799), claim(session, ChangeClaim, -500, -499)), ""},
+		{"a role message to a session that gave the role up before its request", session, role, "", slow, append(held[:1:1], claim(other, ChangeClaim, -5000, -4999)), unheld},
+		{"a role message to a session that takes the role after it", other, role, "", slow, append(held[:1:1], claim(other, ChangeClaim, 500, 501)), unheld},
 		{"a direct message of its request", session, "", "absent_recipients", send("send_direct", session, "200", -1, 1), nil, ""},
 		{"a direct message told as one to another session", other, "", "absent_recipients", send("send_direct", session, "200", -1, 1), nil, unsent},
 		{"a direct message stored after an answer that left it open", session, "", "kill_nats_server", send("send_direct", session, "503", -2000, -1), nil, ""},
@@ -792,6 +797,15 @@ func TestALostMessageIsNoMessageToAnAbsentSession(t *testing.T) {
 func TestAPhaseLeavesOutNoMessageThatASessionFollowed(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.made.added"
+	const nobody, inProject = contracts.AgentTopicPrefix + "load-session-nobody", contracts.AgentTopicPrefix + "load.load-session-nobody"
+	const counts = "counts 1 messages as ones that no session follows, on a session's own lane or a subject that a session followed, the first "
+	lost := func(role, subject string) *madeCase {
+		c := madeLost(2, 2, 3, role)
+		p := &c.phases[0]
+		p.StoredMessages, p.UnfollowedStored[subject] = p.StoredMessages[:len(p.StoredMessages)-1], 1
+		c.recountAs(p)
+		return c
+	}
 	left := func(c *madeCase, subject string) *madeCase {
 		p := &c.phases[0]
 		p.UnfollowedStored[madeFamilySubject(eventline.SubjectFamily(subject))]--
@@ -817,15 +831,11 @@ func TestAPhaseLeavesOutNoMessageThatASessionFollowed(t *testing.T) {
 	}{
 		"a subject that no session follows": {func() *madeCase { return left(madeEvents(), subject) }, ""},
 		"a subject that a session followed for ten seconds": {func() *madeCase { return left(follows(madeEvents(), 30*time.Second, 40*time.Second), subject) },
-			"counts 1 messages as ones that no session follows, on subjects that a session followed, the first " + subject},
-		"a lost message": {func() *madeCase {
-			c := madeLost(2, 2, 3, "")
-			p := &c.phases[0]
-			lost := p.StoredMessages[len(p.StoredMessages)-1]
-			p.StoredMessages, p.UnfollowedStored[lost.Subject] = p.StoredMessages[:len(p.StoredMessages)-1], 1
-			c.recountAs(p)
-			return c
-		}, "counts 1 messages as ones that no session follows, on subjects that a session followed, the first " + contracts.LegacyAgentSubject(madeSession(2))},
+			counts + subject},
+		"a lost message": {func() *madeCase { return lost("", contracts.LegacyAgentSubject(madeSession(2))) }, counts + contracts.LegacyAgentSubject(madeSession(2))},
+		"a lost message on the lane of a session of no run":      {func() *madeCase { return lost("", nobody) }, counts + nobody},
+		"a lost role message on the lane of a session of no run": {func() *madeCase { return lost("load-role-lost", nobody) }, counts + nobody},
+		"a lost message on the project lane of such a session":   {func() *madeCase { return lost("", inProject) }, counts + inProject},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1185,6 +1195,38 @@ func TestAConsumerMadeAgainMovesTheStartOfItsSession(t *testing.T) {
 	}
 }
 
+func TestAForwardGoesToASessionThatHeldItsRole(t *testing.T) {
+	t.Parallel()
+	const former, holder, role = "load-session-a", "load-session-b", "load-role-1"
+	const unheld = "1 messages to a role on the subject of a session that did not hold it"
+	stored := madeAt(time.Minute)
+	claim := func(session string, before time.Duration) RoleClaim {
+		return RoleClaim{Role: role, SessionID: session, Change: ChangeClaim, AskedAt: stored.Add(-before), AnsweredAt: new(stored.Add(-before))}
+	}
+	claims := []RoleClaim{claim(former, 10*time.Second), claim(holder, time.Second)}
+	for name, row := range map[string]struct {
+		kept time.Duration
+		to   string
+		says string
+	}{
+		"to the holder": {5 * time.Second, holder, ""},
+		"to the one that held the role when it was resolved": {5 * time.Second, former, ""},
+		"to one that gave the role up before it was kept":    {500 * time.Millisecond, former, unheld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kept := StoredMessage{StreamSeq: 6, Role: role, EventID: "made", StoredAt: stored.Add(-row.kept), KeepUntil: stored.Add(roleholder.KeptRoleWindow - row.kept)}
+			forward := kept
+			forward.StreamSeq, forward.Subject, forward.StoredAt = 7, contracts.LegacyAgentSubject(row.to), stored
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour)}, StoredMessages: []StoredMessage{forward}}
+			said := strings.Join(p.addressedIssues(nil, map[uint64]StoredMessage{7: kept}, RecipientChanges{Claims: claims}.ledger()), "; ")
+			if row.says == "" && said != "" || !strings.Contains(said, row.says) {
+				t.Errorf("the phase says %q, want %q", said, row.says)
+			}
+		})
+	}
+}
+
 // An event disconnects sessions and has their consumers made again, but it moves no client: each still
 // resumes after the last message that it answered.
 func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
@@ -1217,6 +1259,9 @@ func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
 		"after a message that it had not answered yet":  {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4000, 9000)}, []RegistrationTranscript{first, registration(client, 5000, 160, 100)}, resumes},
 		"before a message that it answered at that moment": {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4999, 5000)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100),
 			registration(client, 7000, 160, 100)}, ""},
+		"before a message whose answer has yet to move its place": {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4949, 4950)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100),
+			registration(client, 7000, 160, 100)}, ""},
+		"before a message that it answered a while ago":      {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4799, 4800)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100)}, resumes},
 		"before a message that it had answered":              {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 149, 100)}, resumes},
 		"after a message that it never had":                  {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 170, 100)}, resumes},
 		"nowhere, though it had answered a message":          {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 0, 100)}, resumes},
