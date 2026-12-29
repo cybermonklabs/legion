@@ -24,7 +24,6 @@ const (
 	issueFactResolved issueFact = iota
 	issueFactSpec
 	issueFactBlocker
-	issueFactUnseenBlocker
 	issueFactOpenAsk
 	issueFactChild
 	issueFactAdvance
@@ -55,17 +54,9 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
 		holds: `t.key is not null and ` + seenBlockerHolds("k.key"),
+		also:  `case when t.key is null then k.key in (` + issuesUnseenBlockersHold + `) else false end`,
 		from: `listed k join page_links l on l.issue_key = k.key
 			left join page_targets t on t.key = l.target_key`,
-	},
-	issueFactUnseenBlocker: {
-		places: `k.place`,
-		from: `listed k join (
-				select distinct l.issue_key from page_links l left join page_targets t on t.key = l.target_key where t.key is null
-			) unseen on unseen.issue_key = k.key
-			where case when k.key in (
-				select l.issue_key from page_links l join page_targets t on t.key = l.target_key where ` + seenBlockerHolds("l.issue_key") + `
-			) then false else public.dispatch_issue_has_unmet_blocker(k.key, ` + asof.CutArgument + `) is not false end`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -106,6 +97,18 @@ var issueFactReads = [issueFactCount]issueFactRead{
 func seenBlockerHolds(dependent string) string {
 	return `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` + store.IssueBlockerFact("t", "t", dependent) + `))) > 0`
 }
+
+// issuesUnseenBlockersHold selects the issues of a block that a blocker their reader does not see holds and none that
+// the reader sees does, and asks once for an issue. PostgreSQL runs it at the first missing blocker, so it costs a
+// reader of every blocker nothing. offset 0 keeps the planner from asking for an issue before it knows that a blocker
+// of it is missing.
+var issuesUnseenBlockersHold = `select unseen.issue_key
+			from (
+				select distinct l.issue_key from page_links l left join page_targets t on t.key = l.target_key where t.key is null offset 0
+			) unseen
+			where case when unseen.issue_key in (
+				select l.issue_key from page_links l join page_targets t on t.key = l.target_key where ` + seenBlockerHolds("l.issue_key") + `
+			) then false else public.dispatch_issue_has_unmet_blocker(unseen.issue_key, ` + asof.CutArgument + `) is not false end`
 
 var issueFactsQuery = func() string {
 	query := `with listed as materialized (
@@ -301,10 +304,9 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
 		if blockers.holds[at] {
 			row.unmet = append(row.unmet, &blockers.first[at])
+		} else if blockers.also[at] {
+			row.unmet = append(row.unmet, nil)
 		}
-	}
-	if len(facts[issueFactUnseenBlocker].at(place)) > 0 {
-		row.unmet = append(row.unmet, nil)
 	}
 	if row.issue.ClosedAt == nil {
 		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))

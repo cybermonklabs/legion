@@ -6,12 +6,15 @@
 -- With at it takes the links and the blockers as they stood then, from the issue events that the past-time reads of
 -- issues and issue_links take them from; those reads find no planned merge at a cut, so none counts here either. Who
 -- may read the issue is judged now.
+-- The reads of issues force a plan for the values of each run, and a function takes that setting from its caller: with
+-- it, PostgreSQL would plan the statements below again for each issue.
 create function public.dispatch_issue_has_unmet_blocker(
   dependent text,
   at timestamptz
 ) returns boolean
 language plpgsql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
 as $$
 begin
   if at is null then

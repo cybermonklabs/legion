@@ -353,7 +353,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			}
 		}
 		if taskForm {
-			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, issueEligibilityActor)
+			eligibility, err = readEligibilityNotices(ctx, tx, []string{key})
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -695,8 +695,15 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
-	for i := range eligibility {
-		if eligibility[i], err = s.appendEvent(ctx, tx, eligibility[i]); err != nil {
+	if len(eligibility) > 0 {
+		if err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+			for i := range eligibility {
+				if eligibility[i], err = s.appendEvent(ctx, tx, eligibility[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -967,6 +967,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									if sent.As.Login != "" || sent.As.Token == "" {
 										sent.As = world.callers["shared-agent"]
 									}
+									if caller == "as-the-drive" && (original.Login != "" || original.Token == "") {
+										sent.As = compatibilityProvenSessionCaller(t, world.tour, route, sent)
+									}
 									sent = compatibilitySessionRequest(t, world.tour, route, sent, sent.As)
 									sessionExpected = world.prepareSessionDrive(t, drive, &sent, original, caller)
 								}
