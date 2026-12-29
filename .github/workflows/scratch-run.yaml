@@ -1,0 +1,102 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14615 · last-join-7-first · ec83322f77dc'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-last-join-7-first'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ec83322f77dc2b6d9c65a028bc62e36843045237'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          (
+          export CGO_ENABLED=0 GOWORK=off; cd "$(git rev-parse --show-toplevel)/packages/envoy" || exit 2
+          s=0; git log -1 --format='HEAD %H'
+          echo "FMT $(gofmt -l cmd/listener internal/session internal/bus internal/testnats internal/kvwatch | wc -l) files"
+          for tags in '' testhooks; do
+            for q in internal/kvwatch internal/session internal/bus internal/testnats cmd/listener; do
+              go test -tags "$tags" -gcflags=-e -c -o /tmp/one.test ./$q > /tmp/c.log 2>&1; r=$?; [ $r = 0 ] || s=1
+              grep -E '\.go:[0-9]+' /tmp/c.log | sort -u | sed "s/^/COMPILE [$tags] /" | cut -c1-260
+              echo "BUILD [$tags] $q exit=$r tests=$([ $r = 0 ] && (cd $q && /tmp/one.test -test.list '.*' | grep -cE '^(Test|Fuzz|Example)'))"
+              [ $r = 0 ] && (cd $q && /tmp/one.test -test.list '.*' | grep -E '^(Test|Fuzz|Example)' | sort | sed "s/^/NAME [$tags] ${q//\//.} /")
+            done
+            go vet -tags "$tags" ./cmd/listener ./internal/session ./internal/bus ./internal/testnats ./internal/kvwatch > /tmp/v.log 2>&1 && echo "VET [$tags] clean" || { s=1; echo "VET [$tags] red"; grep -E '\.go:[0-9]+' /tmp/v.log | sed "s/^/VET [$tags] /" | cut -c1-240 | head -n 40; }
+          done
+          # The test of the two calls before each 200 has to be green as the join has them, and red with the two calls turned round.
+          if [ -e cmd/listener/expiry_presence_test.go ]; then
+            T='^TestALossIsToldBeforeThePresenceIsWrittenAndNeitherTakesTheTimeOfTheOther$'
+            meet() { go test -tags testhooks -count="$2" -v -timeout 10m -run "$T" ./cmd/listener >/tmp/meet.log 2>&1; r=$?; echo "MEET $1 exit=$r pass=$(grep -cE '^ +--- PASS' /tmp/meet.log) fail=$(grep -cE '^ +--- FAIL' /tmp/meet.log)"; grep -E '^ +--- FAIL|expiry_presence_test\.go:[0-9]+: |\.go:[0-9]+:[0-9]+: ' /tmp/meet.log | sed 's/^ */MEET   /' | cut -c1-300 | sed -n 1,16p; return $r; }
+            meet 'as it is, five times' 5 || s=1
+            cp cmd/listener/api.go /tmp/api.go
+            python3 - <<'PY' && { meet 'with the presence first, which has to be red' 1 && s=1; grep -q 'tells of the loss: false, want true' /tmp/meet.log || { echo 'MEET not red in its own words'; s=1; }; } || s=1
+          import re
+          p = "cmd/listener/api.go"; t = open(p).read(); w = "\t+d\\.presence\\.registered\\(r\\.Context\\(\\), present, budgetEnds\\)\n"
+          t, a = re.subn("(\t+told := d\\.tellExpiry\\([^\n]*\n)(" + w + ")", r"\2\1", t)
+          t, b = re.subn("(\tvar told func\\(\\)\n\tif err == nil \\{\n[^\n]*\n\t\\}\n)(" + w + ")", r"\2\1", t)
+          assert (a, b) == (1, 1), (a, b)
+          open(p, "w").write(t)
+          PY
+            cp /tmp/api.go cmd/listener/api.go
+          fi
+          # The test of a session's list has to be green as the join has it, and red without our line for lists.
+          if [ -e cmd/listener/expiry_list_test.go ]; then
+            L='^TestAListThatExpiresUnderAFollowOfAnEarlierListenerIsNoLoss$'
+            list() { go test -tags testhooks -count="$2" -v -timeout 10m -run "$L" ./cmd/listener >/tmp/list.log 2>&1; r=$?; echo "MEET list, $1 exit=$r pass=$(grep -cE '^ +--- PASS' /tmp/list.log) fail=$(grep -cE '^ +--- FAIL' /tmp/list.log)"; grep -E '^ +[a-z_]+_test\.go:[0-9]+:' /tmp/list.log | grep -v 'listener log' | cut -c1-260 | sort | uniq -c | head -n 6 | sed 's/^/MEET /'; return $r; }
+            list 'as it is, five times' 5 || s=1
+            cp cmd/listener/expiry_owed.go /tmp/expiry_owed.go
+            sed -i 's/ || strings\.HasPrefix(stored\.Subject, bus\.ListTopicPrefix)//' cmd/listener/expiry_owed.go
+            cmp -s cmd/listener/expiry_owed.go /tmp/expiry_owed.go && { echo 'MEET list: the control changed nothing'; s=1; }
+            list 'without our line, which has to be red' 1 && s=1
+            grep -q 'after the walk passed the list' /tmp/list.log || { echo 'MEET list: not red in its own words'; s=1; }
+            cp /tmp/expiry_owed.go cmd/listener/expiry_owed.go
+          fi
+          echo "END $s"; exit $s
+          ); a=$?
+          (
+          cd "$(git rev-parse --show-toplevel)" || exit 2
+          s=0; W=$(mktemp -d); git log -1 --format='HEAD %H'
+          MAIN=db1544a55fd8dd8edb9bbae635be3287d9e69459
+          . .github/scripts/ci-tools.sh
+          bin=$W/bazel-bin home=$W/bazelisk
+          version=$(ci_tools_field bazel version)
+          digest=$(ci_tools_digest bazel)
+          mkdir -p "$bin" "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
+          ci_tools_fetch bazelisk "$bin/bazel" && ci_tools_fetch bazel "$home/downloads/sha256/$digest/bin/bazel" || { echo 'RESULT Bazel could not be installed'; exit 1; }
+          chmod +x "$bin/bazel" "$home/downloads/sha256/$digest/bin/bazel"
+          printf '%s' "$digest" >"$home/downloads/metadata/bazelbuild/bazel-$version-linux-x86_64"
+          export BAZELISK_HOME=$home BAZELISK_VERIFY_SHA256=$digest PATH=$bin:$PATH
+          set +e
+          bazel run //:gazelle >$W/gazelle.log 2>&1; r=$?; [ $r = 0 ] || s=1
+          echo "RESULT gazelle exit $r"; tail -n 6 $W/gazelle.log | cut -c1-300 | sed 's/^/LOG /'
+          drift=$(git diff --stat | tr '\n' ';'); echo "RESULT drift [$drift]"; [ -z "$drift" ] || s=1
+          git diff | grep -E '^[-+@]' | cut -c1-160 | sed -n 1,60p | sed 's/^/LOG drift /'
+          git checkout -q -- .
+          git fetch -q --depth 1 origin $MAIN; bun install --frozen-lockfile --ignore-scripts >$W/bun.log 2>&1 || tail -n 5 $W/bun.log
+          LEGION_BASE_SHA=$MAIN bash bazel/test-inventory.sh >$W/inventory.log 2>&1; r=$?; [ $r = 0 ] || s=1
+          echo "RESULT test-inventory exit $r"; tail -n 25 $W/inventory.log | cut -c1-400 | sed 's/^/LOG inventory /'
+          echo "END $s $(date -u +%T)"; exit $s
+          ); b=$?
+          echo "ALL compile=$a gazelle=$b"; [ $a = 0 ] && [ $b = 0 ]
