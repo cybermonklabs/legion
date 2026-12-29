@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -72,7 +73,7 @@ func newPostRig(t *testing.T) *postRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
-	var deps api.Deps
+	var deps core.Deps
 	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
@@ -391,7 +392,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
 				s := testserver.DirectServer(deps)
 				post := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+servedRole).Post
-				for api.DerefForTest(intentOfPost(t, database, post.ID).LastError) != receiptTimeout {
+				for core.DerefForTest(intentOfPost(t, database, post.ID).LastError) != receiptTimeout {
 					requireRelayed(t, s, post.ID)
 				}
 				row.end(t, database, &refuses, post.ID)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func RelayOf(deps api.Deps) model.RelayFunc {
+func RelayOf(deps core.Deps) model.RelayFunc {
 	return api.ServerBackgroundForTest(DirectServer(deps)).RelayIntent
 }
 
@@ -81,7 +82,7 @@ func RelaySeededIntents(t *testing.T, served *api.ServerForTest, database *store
 	t.Fatalf("the delivery intents of %v are still pending after %d passes of the relay", posts, tries)
 }
 
-func ReadDeliveryIntents(ctx context.Context, db api.QueryerForTest, where string, args ...any) ([]model.DeliveryIntent, error) {
+func ReadDeliveryIntents(ctx context.Context, db core.QueryerForTest, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := db.Query(ctx, `select `+apitest.DeliveryIntentColumns+` from delivery_intents where `+where+` order by created_at, id`, args...)
 	if err != nil {
 		return nil, err

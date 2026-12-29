@@ -13,21 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-type mergeBotShadowReads interface {
-	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
-	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
-	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error)
-	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
-	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error)
-	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
-}
 
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
@@ -106,47 +97,47 @@ type mergeBotShadowDiagnosticV2 struct {
 	Detail string `json:"detail"`
 }
 
-var mergeBotShadowAnswers = []routeAnswer{
+var mergeBotShadowAnswers = []core.RouteAnswer{
 	{Status: http.StatusNotFound}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
 }
 
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if s.deps.MergeBot == nil {
-		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	if s.Deps.MergeBot == nil {
+		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
 		return
 	}
-	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
-		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
+	if !slices.Contains(s.Deps.MergeWindowRepos, repo) {
+		core.WriteError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
-	if _, err := s.readyPool(); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.ReadyPool(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
+	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
+	report, err := mergeBotShadow(r.Context(), s.Deps.MergeBot, s.Deps.GitHub, viewer, repo, day, s.Clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
-		writeError(w, r, apicode.GitHubAppUnconfigured, err.Error())
+		core.WriteError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case errors.As(err, &unread):
-		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read %s: %s", unread.what, gitHubReason(unread.err)))
+		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read %s: %s", unread.what, core.GitHubReason(unread.err)))
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	default:
-		WriteJSON(w, http.StatusOK, report)
+		core.WriteJSON(w, http.StatusOK, report)
 	}
 }
 
@@ -158,7 +149,7 @@ type mergeBotGitHubUnread struct {
 func (e *mergeBotGitHubUnread) Error() string { return "read " + e.what + ": " + e.err.Error() }
 func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 
-func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
+func mergeBotShadow(ctx context.Context, reads core.MergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
 	if err != nil {

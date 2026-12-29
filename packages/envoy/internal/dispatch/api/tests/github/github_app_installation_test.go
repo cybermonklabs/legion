@@ -9,9 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -34,7 +35,7 @@ func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET app-installation %s: status=%d body=%s", repo, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeStrict[api.AppInstallationResponseForTest](t, response); got.Installed != want {
+		if got := apitest.DecodeStrict[github.AppInstallationResponseForTest](t, response); got.Installed != want {
 			t.Fatalf("app-installation %s = %+v, want installed %v", repo, got, want)
 		}
 	}
@@ -54,7 +55,7 @@ func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET app-installation: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeStrict[api.AppInstallationResponseForTest](t, response); got.Installed {
+	if got := apitest.DecodeStrict[github.AppInstallationResponseForTest](t, response); got.Installed {
 		t.Fatalf("app-installation = %+v, want installed false", got)
 	}
 }
@@ -85,7 +86,7 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 
 func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
-	page := "<html>" + strings.Repeat("x", 4*api.GitHubReasonBytesForTest) + "</html>"
+	page := "<html>" + strings.Repeat("x", 4*core.GitHubReasonBytesForTest) + "</html>"
 	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, page)
@@ -100,14 +101,14 @@ func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 		!strings.Contains(said, fmt.Sprintf("… (%d bytes)", len(page))) {
 		t.Fatalf("the refusal reads %.300q, want the repository, the start of the page and its size named", said)
 	}
-	if longest := api.GitHubReasonBytesForTest + 512; len(said) > longest {
+	if longest := core.GitHubReasonBytesForTest + 512; len(said) > longest {
 		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's page went in whole", len(said), longest)
 	}
 }
 
 func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
-	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*api.GitHubReasonBytesForTest)
+	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*core.GitHubReasonBytesForTest)
 	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"message":"`+message+`"}`)
@@ -126,7 +127,7 @@ func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.
 	if strings.Contains(said, message) {
 		t.Fatalf("the refusal holds GitHub's %d-byte message whole", len(message))
 	}
-	if longest := api.GitHubReasonBytesForTest + 512; len(said) > longest {
+	if longest := core.GitHubReasonBytesForTest + 512; len(said) > longest {
 		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's message went in whole", len(said), longest)
 	}
 }

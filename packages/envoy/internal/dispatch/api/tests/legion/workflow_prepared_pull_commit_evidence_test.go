@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type preparedCommitEvidenceRead struct {
@@ -59,10 +60,10 @@ func TestPreparedPullCheckRefusesWhenFinalAttributionNeedsUnreadCommits(t *testi
 	read := &preparedCommitEvidenceRead{}
 	tour := testserver.NewRouteTourTracing(t, read)
 	issue := tour.Issue(t)
-	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 	read.issue = issue.Key
 	servePreparedRepositoryRead(rig)
-	testserver.SetDefaultRepository(t, tour.Handler, api.LegionProjectOfForTest(issue.Key), apitest.PreparedFixtureRepo)
+	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(issue.Key), apitest.PreparedFixtureRepo)
 	plan := testserver.CreateIssueDocument(t, tour.Handler, issue.Key, "plan.md", "A legacy plan.")
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	apitest.WantStatus(t, "record a legacy plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{

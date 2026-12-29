@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,7 +28,7 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
 	doer := &handlerDoer{handler: tour.Handler, login: "alice"}
-	caller := api.GoingCaller{Catalogue: api.ServerGoingV2ForTest(tour.Served), BaseURL: "https://dispatch.invalid", Session: apitest.TourRecipient, Doer: doer}
+	caller := core.GoingCaller{Catalogue: api.ServerGoingV2ForTest(tour.Served), BaseURL: "https://dispatch.invalid", Session: apitest.TourRecipient, Doer: doer}
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -96,16 +97,16 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	if len(before) != len(links) {
 		t.Fatalf("the issue links %v, want the %d links written", before, len(links))
 	}
-	for name, catalogue := range map[string]api.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
+	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
 		doer := &handlerDoer{handler: tour.Handler, login: "alice"}
-		caller := api.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 		response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{
 			"issue": issue.Key, "remove_external_link": links[0]["url"],
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		var refusal api.ErrorBodyForTest
+		var refusal core.ErrorBodyForTest
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			t.Fatalf("%s: read the refusal: %v", name, err)
 		}
@@ -122,7 +123,7 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	}
 }
 
-func jsonMembersOf(body api.RequestBodyForTest) map[string]bool {
+func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
 	types := []any{body.Type}
 	for _, arm := range body.Arms {
@@ -132,7 +133,7 @@ func jsonMembersOf(body api.RequestBodyForTest) map[string]bool {
 		if value == nil {
 			continue
 		}
-		for name := range api.MembersDeclaredByForTest(reflect.TypeOf(value)) {
+		for name := range core.MembersDeclaredByForTest(reflect.TypeOf(value)) {
 			members[name] = true
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -41,7 +42,7 @@ func requireFormRows(t *testing.T, tree testserver.SpecFormTree, rows []formRow)
 				t.Fatalf("request: status=%d body=%s, want 409 SPEC_FORM naming %q", response.Code, response.Body.String(), row.want)
 			}
 			var got []string
-			for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings {
+			for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings {
 				got = append(got, fmt.Sprintf("%s %s %s", finding.Kind, finding.Node, finding.Rule))
 			}
 			if !slices.Equal(got, row.want) {

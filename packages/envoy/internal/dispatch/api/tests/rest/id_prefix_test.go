@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -158,7 +159,7 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			if shared.Code != http.StatusConflict {
 				t.Fatalf("read by the prefix %s: status=%d body=%s, want 409", prefixes.two, shared.Code, shared.Body.String())
 			}
-			ambiguous := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, shared)
+			ambiguous := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, shared)
 			if ambiguous.Code != contracts.IDAmbiguous {
 				t.Fatalf("refusal = %+v, want %s", ambiguous, contracts.IDAmbiguous)
 			}
@@ -247,7 +248,7 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 		if shared.Code != http.StatusConflict {
 			t.Fatalf("read %s: status=%d body=%s, want 409", route.path, shared.Code, shared.Body.String())
 		}
-		candidates := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, shared).Candidates
+		candidates := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, shared).Candidates
 		if len(candidates) != 2 {
 			t.Fatalf("candidates of %s = %+v, want the two the prefix names", route.path, candidates)
 		}
@@ -370,7 +371,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	if shared.Code != http.StatusConflict {
 		t.Fatalf("a block prefix two blocks carry: status=%d body=%s, want 409", shared.Code, shared.Body.String())
 	}
-	ambiguous := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, shared)
+	ambiguous := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, shared)
 	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("refusal = %+v, want %s naming both blocks", ambiguous, contracts.IDAmbiguous)
 	}
@@ -508,7 +509,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	if outside.Code != http.StatusConflict {
 		t.Fatalf("an ambiguous prefix as s2: status=%d body=%s, want 409", outside.Code, outside.Body.String())
 	}
-	ambiguous := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, outside)
+	ambiguous := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, outside)
 	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("refusal = %+v, want %s with both messages", ambiguous, contracts.IDAmbiguous)
 	}
@@ -525,7 +526,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	if person.Code != http.StatusConflict {
 		t.Fatalf("an ambiguous prefix as a person: status=%d body=%s, want 409", person.Code, person.Body.String())
 	}
-	for nth, candidate := range apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, person).Candidates {
+	for nth, candidate := range apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, person).Candidates {
 		if candidate.FirstLine == "" {
 			t.Fatalf("candidate %d = %+v, want the line a person reads to tell them apart", nth, candidate)
 		}

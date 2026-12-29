@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -26,7 +27,7 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	var logs logtest.Buffer
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(pasted),
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(pasted),
 		envoy.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))}})
 
 	response := httptest.NewRecorder()

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,7 +22,7 @@ func AgentsHandler(t *testing.T, envoyURL string) http.Handler {
 
 func AgentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store) http.Handler {
 	t.Helper()
-	deps := api.Deps{
+	deps := core.Deps{
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
@@ -37,7 +38,7 @@ func AnswerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
 	}
-	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+	core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling",
 	})
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
@@ -177,8 +178,8 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				return
 			}
 			if row.upload {
-				landed := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, first)
-				repeat := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, again)
+				landed := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, first)
+				repeat := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, again)
 				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
 					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
 						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
@@ -187,7 +188,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				t.Fatalf("the repeat answers %s, want %s, what the write made", againMembers["id"], firstMembers["id"])
 			}
 			carried := false
-			for _, name := range api.ReplayKeptMembersForTest {
+			for _, name := range core.ReplayKeptMembersForTest {
 				value, kept := firstMembers[name]
 				carried = carried || kept
 				switch still, present := againMembers[name]; {
@@ -198,7 +199,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				}
 			}
 			if carried != row.carries {
-				t.Fatalf("the first answer carries a member of %v: %t, want %t: %s", api.ReplayKeptMembersForTest, carried, row.carries, first.Body.String())
+				t.Fatalf("the first answer carries a member of %v: %t, want %t: %s", core.ReplayKeptMembersForTest, carried, row.carries, first.Body.String())
 			}
 		})
 	}

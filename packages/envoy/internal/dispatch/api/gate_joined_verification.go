@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -21,7 +22,7 @@ func (*joinedLiveVerification) Error() string {
 }
 
 func (s *server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, repo, branch string, proof *checkapply.VerificationBasis, results []string, legacySeq *int64, finalSeq int64, mergeUpper time.Time, live *joinedLiveVerification) (bool, error) {
-	artifact, held, err := s.verificationDocument(ctx, tx, issue, "")
+	artifact, held, err := s.VerificationDocument(ctx, tx, issue, "")
 	if err != nil {
 		return false, err
 	}
@@ -44,7 +45,7 @@ func (s *server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 	if !held {
 		return true, nil
 	}
-	version, required, err := readVerificationApproval(ctx, tx, artifact.ID)
+	version, required, err := core.ReadVerificationApproval(ctx, tx, artifact.ID)
 	if err != nil {
 		return false, err
 	}
@@ -62,11 +63,11 @@ func (s *server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 		if len(versions) == 0 || versions[0] == 0 {
 			return false, nil
 		}
-		checks, err := approvedCheckBlocks(ctx, tx, artifact.ID, versions[0], "", nil)
+		checks, err := core.ApprovedCheckBlocks(ctx, tx, artifact.ID, versions[0], "", nil)
 		if err != nil {
 			return false, err
 		}
-		proof.Checks = proof.ChecksFor(repo, checkapplyChecks(checks))
+		proof.Checks = proof.ChecksFor(repo, core.CheckapplyChecks(checks))
 		holds, err := joinedVerificationResultsHold(ctx, tx, issue, *proof, results)
 		if err != nil || !holds {
 			return holds, err
@@ -80,8 +81,8 @@ func (s *server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 			}
 			continue
 		}
-		checks, err := approvedCheckBlocks(ctx, tx, artifact.ID, version, "", nil)
-		if err != nil || !proof.Matches(repo, checkapplyChecks(checks)) {
+		checks, err := core.ApprovedCheckBlocks(ctx, tx, artifact.ID, version, "", nil)
+		if err != nil || !proof.Matches(repo, core.CheckapplyChecks(checks)) {
 			return false, err
 		}
 	}
@@ -97,7 +98,7 @@ func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, issue string,
 		return false, err
 	}
 	for _, result := range prior {
-		checks, err := approvedCheckBlocks(ctx, tx, proof.Artifact, result.Version, result.Block, nil)
+		checks, err := core.ApprovedCheckBlocks(ctx, tx, proof.Artifact, result.Version, result.Block, nil)
 		if err != nil {
 			return false, err
 		}
@@ -123,16 +124,16 @@ func joinedLiveVerificationHolds(ctx context.Context, tx pgx.Tx, issue, repo str
 	// version applies on the proof's branch.
 	latest := proof
 	for _, v := range versions {
-		checks, err := approvedCheckBlocks(ctx, tx, proof.Artifact, v.Number, "", nil)
+		checks, err := core.ApprovedCheckBlocks(ctx, tx, proof.Artifact, v.Number, "", nil)
 		if err != nil {
 			return false, err
 		}
-		held := checkapplyChecks(checks)
+		held := core.CheckapplyChecks(checks)
 		if !v.AfterWrite && !proof.Matches(repo, held) {
 			return false, nil
 		}
 		latest.Checks = proof.ChecksFor(repo, held)
 	}
 	// Later versions explain the live read without changing the proof at the write.
-	return latest.Matches(repo, checkapplyChecks(live.checks)), nil
+	return latest.Matches(repo, core.CheckapplyChecks(live.checks)), nil
 }

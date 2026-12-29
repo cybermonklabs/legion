@@ -3,8 +3,8 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type AskReachRead struct {
@@ -21,7 +21,7 @@ func (reach AskReachRead) String() string {
 }
 
 func (reach AskReachRead) Matches(want AskReachRead) bool {
-	return api.StringPointersEqualForTest(reach.Claimant, want.Claimant) && api.StringPointersEqualForTest(reach.Route, want.Route) &&
-		api.StringPointersEqualForTest(reach.RouteStatus, want.RouteStatus) &&
-		api.StringPointersEqualForTest(reach.RouteHolder, want.RouteHolder)
+	return core.StringPointersEqualForTest(reach.Claimant, want.Claimant) && core.StringPointersEqualForTest(reach.Route, want.Route) &&
+		core.StringPointersEqualForTest(reach.RouteStatus, want.RouteStatus) &&
+		core.StringPointersEqualForTest(reach.RouteHolder, want.RouteHolder)
 }

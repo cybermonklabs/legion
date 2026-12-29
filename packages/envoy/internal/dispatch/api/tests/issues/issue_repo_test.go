@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -145,12 +145,12 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
 	root := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice"))
-	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, api.ParentDepthCapForTest)...)
+	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
 	listed := map[string]displaymodel.IssueSummary{}
 	for _, issue := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")) {
 		listed[issue.Key] = issue
 	}
-	for _, depth := range []int{api.ParentDepthCapForTest - 1, api.ParentDepthCapForTest} {
+	for _, depth := range []int{core.ParentDepthCapForTest - 1, core.ParentDepthCapForTest} {
 		key := keys[depth]
 		detail := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice"))
 		if detail.ResolvedRepo == nil || *detail.ResolvedRepo != "acme/gadgets" {
@@ -163,9 +163,9 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 			t.Errorf("depth %d issue.created resolved_repo=%v, want acme/gadgets", depth, created["resolved_repo"])
 		}
 	}
-	deeper := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "One link too deep", "parent": keys[api.ParentDepthCapForTest], "force": true}, "alice")
+	deeper := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "One link too deep", "parent": keys[core.ParentDepthCapForTest], "force": true}, "alice")
 	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), "PARENT_INPUT") || !strings.Contains(deeper.Body.String(), "at most 32 links") {
-		t.Fatalf("create %d links below the root: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", api.ParentDepthCapForTest+1, deeper.Code, deeper.Body.String())
+		t.Fatalf("create %d links below the root: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", core.ParentDepthCapForTest+1, deeper.Code, deeper.Body.String())
 	}
 }
 
@@ -237,11 +237,11 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	}
 	want := 0
 	for below := range length {
-		want += min(below, api.ParentDepthCapForTest) + 1
+		want += min(below, core.ParentDepthCapForTest) + 1
 	}
 	if steps != want {
 		t.Fatalf("the walk of a %d-issue chain took %d steps, want %d: one per issue and one per link within %d links above it",
-			length, steps, want, api.ParentDepthCapForTest)
+			length, steps, want, core.ParentDepthCapForTest)
 	}
 	started := time.Now()
 	rows, err := database.Pool.Query(ctx, `
@@ -255,11 +255,11 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	resolved, refused := 0, 0
 	for rows.Next() {
 		var key string
-		var repo api.RepoScanForTest
-		if err := rows.Scan(append([]any{&key}, api.RepoScanTargetsForTest(&repo)...)...); err != nil {
+		var repo core.RepoScanForTest
+		if err := rows.Scan(append([]any{&key}, core.RepoScanTargetsForTest(&repo)...)...); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		if _, resolvedRepo, err := api.RepoScanResolveForTest(&repo, key); err != nil {
+		if _, resolvedRepo, err := core.RepoScanResolveForTest(&repo, key); err != nil {
 			if !strings.Contains(err.Error(), "deeper than 32 links") {
 				t.Fatalf("%s: %v, want a refusal naming the 32-link limit", key, err)
 			}
@@ -274,8 +274,8 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 		t.Fatalf("walk %d issues in a %d-link chain: %v", length, length-1, err)
 	}
 	t.Logf("walked %d issues of a %d-link chain in %s", length, length-1, time.Since(started))
-	if resolved != api.ParentDepthCapForTest+1 || refused != length-api.ParentDepthCapForTest-1 {
-		t.Fatalf("resolved %d and refused %d, want the %d issues within 32 links of the root resolved and the other %d refused", resolved, refused, api.ParentDepthCapForTest+1, length-api.ParentDepthCapForTest-1)
+	if resolved != core.ParentDepthCapForTest+1 || refused != length-core.ParentDepthCapForTest-1 {
+		t.Fatalf("resolved %d and refused %d, want the %d issues within 32 links of the root resolved and the other %d refused", resolved, refused, core.ParentDepthCapForTest+1, length-core.ParentDepthCapForTest-1)
 	}
 	started = time.Now()
 	if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=DEEP", nil, "alice"); listed.Code != http.StatusInternalServerError {

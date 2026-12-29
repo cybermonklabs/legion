@@ -20,10 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api.ApiRouteForTest) {
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
@@ -51,7 +52,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api
 	answers := 0
 	reads := testserver.DeclaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != api.AsOfAnswersForTest {
+		if reads[name].AsOf != core.AsOfAnswersForTest {
 			continue
 		}
 		answers++
@@ -143,7 +144,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		t.Run(pass.name, func(t *testing.T) {
 			query := ""
 			if pass.asOf != "" {
-				query = "?" + url.Values{api.AsOfParameterForTest: {pass.asOf}}.Encode()
+				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
 			for _, route := range table {
@@ -178,7 +179,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					}
 				}
 				switch {
-				case route.Method != http.MethodGet || entry.Writes != api.ReadWritesNothingForTest:
+				case route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest:
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.Runs))
 					}
@@ -186,13 +187,13 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
 					}
 					readOnly++
-				case entry.AsOf == api.AsOfAnswersForTest && missingScope != "":
+				case entry.AsOf == core.AsOfAnswersForTest && missingScope != "":
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusForbidden || refusal.Code != apitest.ReadWalkScopeCode {
 						t.Errorf("%s ran its handler %d times and answered %d %s, want its scopes' 403 %s (%s) and no handler",
 							name, len(recorder.Runs), response.Code, strings.TrimSpace(response.Body.String()), apitest.ReadWalkScopeCode, missingScope)
 					}
 					scopes++
-				case entry.AsOf == api.AsOfAnswersForTest:
+				case entry.AsOf == core.AsOfAnswersForTest:
 					if response.Code != http.StatusNoContent || !slices.Equal(recorder.Runs, []string{cut.String()}) {
 						t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the token's cut %s",
 							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs, cut)
@@ -221,9 +222,9 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						Cut *string `json:"cut"`
 					}
 					if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
-						answer.Cut == nil || *answer.Cut != api.CutTextForTest(cut.Time()) || !slices.Equal(recorder.Runs, []string{""}) {
+						answer.Cut == nil || *answer.Cut != core.CutTextForTest(cut.Time()) || !slices.Equal(recorder.Runs, []string{""}) {
 						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut and 200 naming the cut %s",
-							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs, api.CutTextForTest(cut.Time()))
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs, core.CutTextForTest(cut.Time()))
 					}
 					answered++
 				default:
@@ -266,18 +267,18 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		opened++
 		w.WriteHeader(http.StatusNoContent)
 	})
-	name := http.MethodGet + " " + api.LiveSocketPatternForTest
+	name := http.MethodGet + " " + core.LiveSocketPatternForTest
 
 	response := httptest.NewRecorder()
-	live.ServeHTTP(response, caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, token, nil))
+	live.ServeHTTP(response, caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, token, nil))
 	if opened != 0 {
-		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", api.LiveSocketPatternForTest, cut, opened)
+		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", core.LiveSocketPatternForTest, cut, opened)
 	}
 	if why := testserver.CutTokenRefusalDifference(response, cut, name); why != "" {
-		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", api.LiveSocketPatternForTest, cut, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
+		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", core.LiveSocketPatternForTest, cut, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
 	}
-	if why := testserver.CutTokenRefusalDifference(rig.Serve(caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, token, nil)), cut, name); why != "" {
-		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", api.LiveSocketPatternForTest, cut, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
+	if why := testserver.CutTokenRefusalDifference(rig.Serve(caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, token, nil)), cut, name); why != "" {
+		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", core.LiveSocketPatternForTest, cut, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
 	}
 	documentOpened := 0
 	document := api.ServerDocumentSocketHandlerForTest(rig.Served, apitest.SocketStandIn(func(w http.ResponseWriter, _ *http.Request) {
@@ -285,7 +286,7 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	documentName := http.MethodGet + " " + api.DocumentSocketPatternForTest
+	documentName := http.MethodGet + " " + core.DocumentSocketPatternForTest
 	response = httptest.NewRecorder()
 	document.ServeHTTP(response, caller.Presenting(t, http.MethodGet, room, token, nil))
 	if documentOpened != 0 {
@@ -306,12 +307,12 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	}
 	rig.Broker.Says(uncut, control)
 	response = httptest.NewRecorder()
-	live.ServeHTTP(response, caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, uncut, nil))
+	live.ServeHTTP(response, caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, uncut, nil))
 	if opened != 0 {
-		t.Fatalf("GET %s under the token with no cut opened the socket %d times, want none", api.LiveSocketPatternForTest, opened)
+		t.Fatalf("GET %s under the token with no cut opened the socket %d times, want none", core.LiveSocketPatternForTest, opened)
 	}
 	if why := apitest.NotTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
-		t.Errorf("GET %s under the token with no cut %s, want 403 %s", api.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
+		t.Errorf("GET %s under the token with no cut %s, want 403 %s", core.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
 	}
 	response = httptest.NewRecorder()
 	document.ServeHTTP(response, caller.Presenting(t, http.MethodGet, room, uncut, nil))

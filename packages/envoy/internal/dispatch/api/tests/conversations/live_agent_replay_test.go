@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -214,7 +215,7 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 	close(first.Gate)
 	for {
 		frame := first.Next(t, "the end of the view that fell behind")
-		if _, ok := frame.(api.LiveAgentFrame); ok {
+		if _, ok := frame.(core.LiveAgentFrame); ok {
 			continue
 		}
 		requireLife()
@@ -293,7 +294,7 @@ func noReplayInTime(t *testing.T, rig *replayRig) {
 		if data := agentFrameOf(t, again, api.AgentEventReplayForTest); data != replay {
 			t.Fatalf("the view opened again after the relay ended the held one got the replay %s, want %s", data, replay)
 		}
-	case api.LiveAgentFrame:
+	case core.LiveAgentFrame:
 		if first.Sub != "agent" || first.Event != api.AgentEventReplayForTest {
 			t.Fatalf("the view got the session's %s %s with no replay before it", first.Event, first.Data)
 		}
@@ -372,7 +373,7 @@ func paddedFrame(seq, size int) agentstream.Frame {
 
 func agentFrameOf(t *testing.T, stream *testserver.GatedStream, event string) string {
 	t.Helper()
-	frame, ok := stream.Next(t, "the "+event+" of agent").(api.LiveAgentFrame)
+	frame, ok := stream.Next(t, "the "+event+" of agent").(core.LiveAgentFrame)
 	if !ok || frame.Sub != "agent" || frame.Event != event {
 		t.Fatalf("frame = %+v, want the %s of agent", frame, event)
 	}

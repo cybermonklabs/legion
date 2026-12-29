@@ -6,11 +6,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (f *SightFixture) ServeReadControl(t *testing.T, route api.ApiRouteForTest, call apitest.SightCall) *httptest.ResponseRecorder {
+func (f *SightFixture) ServeReadControl(t *testing.T, route core.ApiRouteForTest, call apitest.SightCall) *httptest.ResponseRecorder {
 	t.Helper()
 	if caller, ok := f.WalkReadAs[route.Method+" "+route.Pattern]; ok {
 		request := caller.Broker.Presenting(t, route.Method, call.Target, caller.Token, nil)

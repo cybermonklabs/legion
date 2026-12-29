@@ -43,3 +43,10 @@ go_test(
     srcs = ["references_access_scalars_test.go"],
     embed = [":apitest"],
 )
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["issue_tree_history_fields_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

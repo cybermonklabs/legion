@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,7 +29,7 @@ func SayCutToken(t *testing.T, rig *BrokerTokenRig, caller *BrokerCaller, token 
 }
 
 func CutTokenRefusal(cut asof.Cut, name string) string {
-	return "this token reads Dispatch as of " + api.CutTextForTest(cut.Time()) + "; " + name + " holds no past answer"
+	return "this token reads Dispatch as of " + core.CutTextForTest(cut.Time()) + "; " + name + " holds no past answer"
 }
 
 func CutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut, name string) string {

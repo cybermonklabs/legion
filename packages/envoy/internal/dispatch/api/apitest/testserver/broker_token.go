@@ -12,18 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func LiveDaemonToken(jkt string) ciphertoken.Introspection {
 	token := apitest.LiveNamedToken(jkt)
-	token.Session, token.Scope = api.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject, ciphertoken.ScopeLegionStatus
+	token.Session, token.Scope = core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject, ciphertoken.ScopeLegionStatus
 	return token
 }
 
 func LiveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
 	token := apitest.LiveNamedToken(jkt)
-	token.Session, token.Scope, token.Projects = api.LegionDaemonSessionPrefixForTest+key, ciphertoken.ScopeLegionStatus, []string{key}
+	token.Session, token.Scope, token.Projects = core.LegionDaemonSessionPrefixForTest+key, ciphertoken.ScopeLegionStatus, []string{key}
 	return token
 }
 
@@ -61,7 +62,7 @@ func (c *BrokerCaller) PresentingUpload(t *testing.T, path, token, filename, con
 
 type BrokerTokenRig struct {
 	Handler  http.Handler
-	Deps     api.Deps
+	Deps     core.Deps
 	Database *store.Store
 	Broker   *ciphertokentest.StubBroker
 	Served   *api.ServerForTest

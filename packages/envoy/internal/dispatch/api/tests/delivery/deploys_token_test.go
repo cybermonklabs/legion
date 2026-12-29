@@ -13,15 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
-	s := api.NewServerForTest(api.ServerFieldsForTest{DeploysRefusal: "deploy token cannot use this route"})
+	s := api.NewServerForTest(core.ServerFieldsForTest{DeploysRefusal: "deploy token cannot use this route"})
 	for _, allowed := range []bool{false, true} {
-		route := api.ApiRouteForTest{Method: http.MethodPost, DeploysScope: allowed}
+		route := core.ApiRouteForTest{Method: http.MethodPost, DeploysScope: allowed}
 		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
-		req = api.AdmitCallerForTest(req, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{
+		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
 			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
@@ -53,7 +54,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 	return testserver.LimitedToken{
 		Kind:   "a deploys token",
 		Answer: apitest.DeploysOnlyToken,
-		Listed: func(route api.ApiRouteForTest) bool {
+		Listed: func(route core.ApiRouteForTest) bool {
 			switch route.Method + " " + route.Pattern {
 			case v1Deploy, v2Deploy, whoami, me:
 				return true
@@ -98,7 +99,7 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 	}
 	empty := mustDeployRecorderRows(t, "")
 	service := "workflow"
-	if api.DeployRecorderRowsAllowsForTest(empty, model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
+	if core.DeployRecorderRowsAllowsForTest(empty, model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
 		t.Fatal("an unset policy admitted a recorder")
 	}
 }
@@ -164,7 +165,7 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 	}
 }
 
-func mustDeployRecorderRows(t *testing.T, value string) api.DeployRecorderRows {
+func mustDeployRecorderRows(t *testing.T, value string) core.DeployRecorderRows {
 	t.Helper()
 	rows, err := api.ParseDeployRecorderRows(value)
 	if err != nil {

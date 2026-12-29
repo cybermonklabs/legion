@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -110,7 +111,7 @@ func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []api.KnownSessionForTest {
+func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.KnownSessionForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
 	if response.Code != http.StatusOK {
@@ -131,7 +132,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	got := askKnownSessions(t, handler,
 		knownNever, knownFollower, knownTitled, knownActivity, knownUntitled, knownPersonOnly,
 		knownConversation, knownDelivery, knownMention, knownFile, knownTitled, knownFollower)
-	want := []api.KnownSessionForTest{
+	want := []core.KnownSessionForTest{
 		{SessionID: knownFollower},
 		{SessionID: knownTitled, Title: new("Planner")},
 		{SessionID: knownActivity},
@@ -237,7 +238,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 	for index := range overBound {
 		overBound[index] = fmt.Sprintf("s-%d", index)
 	}
-	longest := strings.Repeat("s", api.KnownSessionIDMaxForTest)
+	longest := strings.Repeat("s", core.KnownSessionIDMaxForTest)
 	for name, path := range map[string]string{
 		"a value holding whitespace":           knownSessionsPath("s one"),
 		"a value holding a slash":              knownSessionsPath("agent/s1"),
@@ -275,7 +276,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.test"
-	longest := strings.Repeat("s", api.KnownSessionIDMaxForTest)
+	longest := strings.Repeat("s", core.KnownSessionIDMaxForTest)
 	got := text.Extract("dispatch://agent/"+longest, text.NewOrigins(server))
 	if len(got) != 1 || got[0].Kind != "session" || got[0].ID != longest {
 		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want that session", len(longest), got)
@@ -354,7 +355,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	}
 }
 
-func knownSessionsText(sessions []api.KnownSessionForTest) string {
+func knownSessionsText(sessions []core.KnownSessionForTest) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {
 		title := "-"

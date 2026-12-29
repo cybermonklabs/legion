@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,12 +46,12 @@ func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) 
 	served, client := upgradedPair(t)
 	deadlines := clocktest.New(time.Now())
 	socket := api.NewLiveSocketForTest(t.Context(), served, nil, deadlines)
-	testcleanup.Add(t, api.LiveSocketStopReadDeadlineFuncForTest(socket))
+	testcleanup.Add(t, core.LiveSocketStopReadDeadlineFuncForTest(socket))
 
 	const wait = time.Second
-	api.LiveSocketAwaitPongForTest(socket, wait)
+	core.LiveSocketAwaitPongForTest(socket, wait)
 	deadlines.Advance(wait)
-	api.LiveSocketAwaitPongForTest(socket, wait)
+	core.LiveSocketAwaitPongForTest(socket, wait)
 
 	if err := client.WriteMessage(gws.TextMessage, []byte("after the renewal")); err != nil {
 		t.Fatalf("the client's write: %v", err)
