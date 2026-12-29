@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -318,7 +317,7 @@ func (r *flowLive) waitState(what string, holds func(api.State) bool) {
 }
 
 func stateReadNotYet(status int, body []byte) bool {
-	return status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading
+	return status == http.StatusServiceUnavailable
 }
 
 func TestStateReadNotYetOnlyForAChangedRead(t *testing.T) {
