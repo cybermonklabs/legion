@@ -469,7 +469,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0
-	for _, event := range missed {
+	for _, event := range missed[min(1, len(missed)):] {
 		encoded, err := encodeLiveEvent(event)
 		if err != nil {
 			return eventReplay{lag: lag}, err
