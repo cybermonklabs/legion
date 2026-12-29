@@ -191,8 +191,8 @@ type Reconciler struct {
 	// rather than keeping one. It fails while NATS is not connected, and while the listener has
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
 	// later one. Every writer it binds lists the verify requests from one watch of them that its
-	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
-	// of its own.
+	// caller keeps while the loop runs (cistore.VerifyWatch), so a verify pass makes no watch of
+	// its own.
 	Open         func() (Writer, error)
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is

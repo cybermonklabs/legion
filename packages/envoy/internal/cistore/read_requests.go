@@ -70,7 +70,18 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	return w.requests.reads.list(ctx, w.store.kv())
+	requests, err := w.requests.reads.list(ctx, w.store.kv())
+	if err != nil {
+		return nil, err
+	}
+	for _, request := range w.requests.reads.answeredToDelete() {
+		if err := w.DoneReading(ctx, request); err != nil {
+			w.store.logger.Warn("checks answered read request not deleted",
+				slog.String("sha", request.Head.SHA), slog.String("number", request.Head.Number), slog.String("error", err.Error()))
+			break
+		}
+	}
+	return requests, nil
 }
 
 func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadRequest) error {
@@ -83,6 +94,7 @@ func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadReques
 		return kv.GetFromLeader(ctx, key)
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
+		w.requests.reads.keepAnswered(key, request)
 		return nil
 	}
 	if err != nil {

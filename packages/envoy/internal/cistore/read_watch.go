@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -19,15 +20,21 @@ import (
 // ReadWatch is a process's one watch of the read requests, shared by every writer it binds.
 // Listings wait for the newest acknowledged revision in the current storage incarnation.
 // A broken watch is repaired once for all callers, independently of their listing deadlines.
-// End cancels that repair and ends the watch with the process.
+// So is one whose connection was made again (VerifyWatch).
+// An answered request whose key the leader does not find stays out of the listings, and later
+// listings try its delete again, because a key that comes back refuses each new request for its head.
+// End cancels that repair and ends the watch.
 type ReadWatch struct {
 	logger *logging.Logger
 
 	mu        sync.Mutex
 	watcher   *kvwatch.Watcher
+	life      connLife
 	ended     bool
 	done      chan struct{}
 	requests  kvwatch.Copy[contracts.CIReadRequest]
+	answered  map[string]answeredRead
+	tries     uint64
 	stream    int64
 	applied   uint64
 	advanced  chan struct{}
@@ -38,6 +45,13 @@ type ReadWatch struct {
 	repairErr error
 	now       func() time.Time
 }
+
+type answeredRead struct {
+	request contracts.CIReadRequest
+	tried   uint64
+}
+
+const readDeletesPerListing = 8
 
 type readRepair struct {
 	done   chan struct{}
@@ -58,8 +72,17 @@ func NewReadWatch(logger *logging.Logger) *ReadWatch {
 	return &ReadWatch{
 		logger:   logger,
 		done:     make(chan struct{}),
-		requests: kvwatch.NewCopy(kvwatch.Rows[contracts.CIReadRequest]{Decode: decodeReadRequest}),
+		requests: newReadCopy(),
+		answered: map[string]answeredRead{},
 	}
+}
+
+func newReadCopy() kvwatch.Copy[contracts.CIReadRequest] {
+	return kvwatch.NewCopy(kvwatch.Rows[contracts.CIReadRequest]{Decode: decodeReadRequest})
+}
+
+func sameRead(a, b contracts.CIReadRequest) bool {
+	return a.Revision == b.Revision && a.Created.Equal(b.Created)
 }
 
 func decodeReadRequest(entry kvwatch.Entry) (contracts.CIReadRequest, bool, error) {
@@ -81,10 +104,8 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 		return nil, err
 	}
 	for {
-		if watcher.Err() != nil || watcher.NeedsRead() {
-			if err := v.repair(ctx, watcher, kv, 0); err != nil {
-				return nil, err
-			}
+		if err := v.repair(ctx, watcher, kv, 0); err != nil {
+			return nil, err
 		}
 		if err := watcher.WaitFollowing(ctx); err != nil {
 			return nil, fmt.Errorf("%w yet: %w", errReadWatchDown, err)
@@ -114,23 +135,59 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 			return nil, errReadWatchEnded
 		}
 		_, watched = watcher.StreamHandle()
-		if v.stream != stream || watched.UnixNano() != stream || v.applied < newest || !watcher.Following() {
+		if v.stream != stream || watched.UnixNano() != stream || v.applied < newest || !watcher.Following() || v.life.over(watcher) {
 			return nil, errReadWatchDown
 		}
 		v.repairs, v.repairAt = 0, time.Time{}
 		v.repairErr = nil
 		now := v.clock()
+		expired := func(request contracts.CIReadRequest) bool {
+			return v.maxAge > 0 && now.Sub(request.Created) > v.maxAge
+		}
+		maps.DeleteFunc(v.answered, func(_ string, answered answeredRead) bool { return expired(answered.request) })
 		requests := make([]contracts.CIReadRequest, 0, v.requests.Len())
 		for key, request := range v.requests.All() {
-			if v.maxAge > 0 && now.Sub(request.Created) > v.maxAge {
+			if expired(request) {
 				v.requests.Forget(key)
 				continue
 			}
-			requests = append(requests, request)
+			if _, answered := v.answered[key]; !answered {
+				requests = append(requests, request)
+			}
 		}
 		slices.SortFunc(requests, func(a, b contracts.CIReadRequest) int { return cmp.Compare(a.Revision, b.Revision) })
 		return requests, nil
 	}
+}
+
+func (v *ReadWatch) keepAnswered(key string, request contracts.CIReadRequest) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if held, ok := v.requests.Get(key); !ok || !sameRead(held, request) {
+		return
+	}
+	if _, kept := v.answered[key]; !kept {
+		v.answered[key] = answeredRead{request: request}
+	}
+}
+
+func (v *ReadWatch) answeredToDelete() []contracts.CIReadRequest {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	keys := slices.SortedFunc(maps.Keys(v.answered), func(a, b string) int {
+		return cmp.Or(cmp.Compare(v.answered[a].tried, v.answered[b].tried),
+			cmp.Compare(v.answered[a].request.Revision, v.answered[b].request.Revision))
+	})
+	keys = keys[:min(len(keys), readDeletesPerListing)]
+	requests := make([]contracts.CIReadRequest, 0, len(keys))
+	for _, key := range keys {
+		v.tries++
+		answered := v.answered[key]
+		answered.tried = v.tries
+		v.answered[key] = answered
+		requests = append(requests, answered.request)
+	}
+	return requests
 }
 
 func (v *ReadWatch) waitApplied(ctx context.Context, stream int64, revision uint64) error {
@@ -191,7 +248,8 @@ func (v *ReadWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus
 	}
 	repair := v.repairing
 	if repair == nil {
-		if watcher.Err() == nil && !watcher.NeedsRead() && (stream == 0 || v.stream == stream) {
+		if watcher.Err() == nil && !watcher.NeedsRead() && (stream == 0 || v.stream == stream) &&
+			!v.life.over(watcher) {
 			v.mu.Unlock()
 			return nil
 		}
@@ -212,12 +270,16 @@ func (v *ReadWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus
 		repair = &readRepair{done: make(chan struct{}), cancel: cancel}
 		v.repairing = repair
 		go func() {
+			life := lifeOf(kv.Conn())
 			err := watcher.Rewatch(run, kv.Conn())
 			if err == nil {
 				err = watcher.WaitFollowing(run)
 			}
 			cancel()
 			v.mu.Lock()
+			if err == nil {
+				v.life = life
+			}
 			repair.err = err
 			v.repairErr = err
 			v.repairing = nil
@@ -256,6 +318,7 @@ func (v *ReadWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 			kvwatch.WithRereadBackoff(readRereads),
 			kvwatch.WithStaleBound(readStaleBound),
 			kvwatch.WithLogger(v.logger.Slog()))
+		v.life = lifeOf(kv.Conn())
 		v.watcher.Start()
 	}
 	return v.watcher, nil
@@ -290,8 +353,12 @@ type readCache struct{ v *ReadWatch }
 func (c readCache) BeginRead(read kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
+	c.v.requests = newReadCopy()
 	c.v.requests.BeginRead(read)
-	c.v.stream = read.Stream.UnixNano()
+	if stream := read.Stream.UnixNano(); stream != c.v.stream {
+		clear(c.v.answered)
+		c.v.stream = stream
+	}
 	c.v.applied = 0
 	if c.v.advanced != nil {
 		close(c.v.advanced)
@@ -303,8 +370,12 @@ func (c readCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
 	_ = c.v.requests.Delivered(entry)
-	if _, kept := c.v.requests.Get(entry.Key); !kept {
+	request, kept := c.v.requests.Get(entry.Key)
+	if !kept {
 		c.v.requests.Forget(entry.Key)
+	}
+	if answered, ok := c.v.answered[entry.Key]; ok && (!kept || !sameRead(answered.request, request)) {
+		delete(c.v.answered, entry.Key)
 	}
 	c.v.advance(entry.Revision)
 }

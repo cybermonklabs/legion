@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop no longer misses a request after a NATS crash that loses writes the
+  server had acknowledged. The server gives the lost revision numbers out again, and the process's
+  watches of the verify requests and of the read requests had passed them, so a new request at one
+  of them was not listed, and nothing logged an error, until a restart of Dispatch made the watch
+  again. A listing after a reconnect now does that, once however many reconnects came before it.
+  A read request that Dispatch answered, and whose key the bucket no longer finds, is no longer
+  listed again, so its head is not read from GitHub in every pass. Each listing tries the delete of
+  up to 8 such requests again, because a key that comes back would refuse every new request for its
+  head.
+  Where the job list of a re-run hangs or is slow, the answer to its head now passes it over in time
+  to write the rest of what it read. The list could use up the request's whole time, and then nothing
+  was written.
+time: 2026-12-28T19:15:00Z
+custom:
+    Issue: INFRA-7885

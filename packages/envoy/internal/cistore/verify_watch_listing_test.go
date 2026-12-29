@@ -277,6 +277,7 @@ func TestDoneVerifyingKeepsTheSameClaimRestoredBeforeRefillCompletes(t *testing.
 		kvwatch.WithStreamProbeInterval(0),
 	}, waits.options()...)
 	writer.requests.watcher = kvwatch.New("ci verify requests", base, paused, options...)
+	writer.requests.life = lifeOf(conn)
 	writer.requests.watcher.Start()
 	old := listedRequest(t, writer, revision)
 	asked, err := base.Get(key)

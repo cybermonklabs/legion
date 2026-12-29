@@ -39,6 +39,10 @@ const (
 	// enough for the GitHub client's 20-second call timeout and a final write.
 	verifyRequestTimeout = 25 * time.Second
 
+	// verifyWriteReserve is the end of that budget that a list the answer can do without leaves to
+	// the final write.
+	verifyWriteReserve = 5 * time.Second
+
 	VerifyLease = "ci-verify"
 
 	// verifyRetry is the default wait after the first failed answer of an episode before the
@@ -165,6 +169,8 @@ func currentnessKey(request contracts.CIVerifyRequest) verifyCurrentnessKey {
 var errWriteNotLanded = errors.New("the CI store did not take a write of what GitHub answered")
 
 var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
+
+var errVerifyWriteReserve = errors.New("the rest of the request's time is kept for its write")
 
 var errVerifyStartLate = errors.New("a limited request's budget would end after its pass")
 
