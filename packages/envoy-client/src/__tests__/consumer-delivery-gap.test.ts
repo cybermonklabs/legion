@@ -742,4 +742,56 @@ describe("keyed gaps", () => {
     expect(after.registration().confirmed_gap).toEqual(FIRST);
     expect(rows).toHaveLength(1);
   });
+
+  test("a rejected write after display of another key does not suppress the rejected key on restart", async () => {
+    const entered: ConsumerGapNotice[] = [];
+    const delayed = Promise.withResolvers<void>();
+    const writes: ConsumerDeliverySnapshot[] = [];
+    const prior = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (n) => {
+          entered.push(n);
+          if (entered.length === 2) return delayed.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: (x) => {
+        writes.push(x);
+        return true;
+      },
+      now: () => AT,
+    });
+    prior.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+    prior.registration();
+    prior.answered(answer(true, FIRST));
+    prior.registration();
+    prior.answered(answer(true, SECOND));
+    await turn();
+    expect(entered.map((n) => n.key)).toEqual([FIRST, SECOND]);
+
+    prior.gapDisplayed();
+    delayed.reject(new Error("second write failed"));
+    await turn();
+
+    const saved = JSON.parse(JSON.stringify(writes.at(-1)));
+    expect(saved.gap_pending).toBe(true);
+    expect(saved.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
+
+    const later = setup();
+    later.delivery.restore(saved);
+    later.delivery.registration();
+    later.delivery.answered(answer(true, SECOND));
+    await turn();
+    expect(later.told.map((n) => n.key)).toEqual([SECOND]);
+
+    later.delivery.gapDisplayed();
+    later.delivery.registration();
+    later.delivery.answered(answer(true, FIRST));
+    await turn();
+    expect(later.told.map((n) => n.key)).toEqual([SECOND]);
+  });
 });

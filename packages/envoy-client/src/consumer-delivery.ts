@@ -836,7 +836,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             },
             () => {
               if (gapGeneration === epoch) {
-                if (keyId !== undefined) keyedGaps.delete(keyId);
+                if (keyId !== undefined) {
+                  keyedGaps.delete(keyId);
+                  displayedKeys.delete(keyId);
+                }
                 pendingFloor = undefined;
                 gapPending = true;
                 gapRestored = true;
@@ -860,7 +863,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapDisplayQueued = true;
             persist();
           } else if (acceptance === "rejected") {
-            if (keyId !== undefined) keyedGaps.delete(keyId);
+            if (keyId !== undefined) {
+              keyedGaps.delete(keyId);
+              displayedKeys.delete(keyId);
+            }
             pendingFloor = undefined;
             gapPending = true;
             gapRestored = true;
