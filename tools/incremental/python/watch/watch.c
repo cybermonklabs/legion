@@ -895,24 +895,96 @@ static int before_start(int given, const char *path, char *const argv[], long se
     return verdict;
 }
 
-// The real functions of the C library.
+// The real functions: the next definition after this library, found at the first call. A thread that is finding one, in a
+// dlsym of another library that calls these functions, gets the C library's own, which is not kept.
 
-#define REAL(name, ...) \
-    static __typeof__(&name) real_; \
-    if (!real_) real_ = (__typeof__(&name))dlsym(RTLD_NEXT, #name); \
+static __thread volatile int finding __attribute__((tls_model("initial-exec")));  // dlsym is declared a leaf function
+
+static uintptr_t table_address(const struct dl_phdr_info *info, uintptr_t value) {
+    return value >= info->dlpi_addr ? value : info->dlpi_addr + value;
+}
+
+struct wanted {
+    const char *name, *version;
+    void *found;
+};
+
+static int version_named(const char *strings, const ElfW(Verdef) *d, unsigned index, const char *version) {
+    for (; d; d = d->vd_next ? (const void *)((const char *)d + d->vd_next) : NULL)
+        if (d->vd_ndx == index) return !strcmp(strings + ((const ElfW(Verdaux) *)((const char *)d + d->vd_aux))->vda_name, version);
+    return 0;
+}
+
+// A function of the C library by its table of hashes (DT_GNU_HASH): the default version, or the one named.
+static int find_in_c_library(struct dl_phdr_info *info, size_t size, void *state) {
+    (void)size;
+    struct wanted *w = state;
+    const char *name = strrchr(info->dlpi_name, '/');
+    if (!name || strcmp(name, "/libc.so.6")) return 0;
+    const ElfW(Dyn) *dynamic = NULL;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dynamic = (const void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+    uintptr_t strings = 0, symbols = 0, hashes = 0, versions = 0, definitions = 0;
+    for (const ElfW(Dyn) *d = dynamic; d && d->d_tag != DT_NULL; d++) switch (d->d_tag) {
+        case DT_STRTAB: strings = table_address(info, d->d_un.d_ptr); break;
+        case DT_SYMTAB: symbols = table_address(info, d->d_un.d_ptr); break;
+        case DT_GNU_HASH: hashes = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERSYM: versions = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERDEF: definitions = table_address(info, d->d_un.d_ptr); break;
+        }
+    if (!strings || !symbols || !hashes) return 1;
+    const uint32_t *h = (const void *)hashes, buckets = h[0], first = h[1], words = h[2], shift = h[3];
+    const uint64_t *bloom = (const void *)(h + 4);
+    const uint32_t *bucket = (const void *)(bloom + words), *chain = bucket + buckets;
+    uint32_t want = 5381;
+    for (const unsigned char *c = (const void *)w->name; *c; c++) want = want * 33 + *c;
+    uint64_t word = bloom[(want / 64) % words];
+    if (!((word >> (want % 64)) & (word >> ((want >> shift) % 64)) & 1)) return 1;
+    for (uint32_t i = bucket[want % buckets]; i && i >= first; i++) {
+        uint32_t link = chain[i - first];
+        const ElfW(Sym) *s = (const ElfW(Sym) *)symbols + i;
+        unsigned version = versions ? ((const uint16_t *)versions)[i] : 1;
+        if ((link | 1) == (want | 1) && ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx != SHN_UNDEF &&
+            !strcmp((const char *)strings + s->st_name, w->name) &&
+            (w->version ? version_named((const char *)strings, (const void *)definitions, version & 0x7fff, w->version)
+                        : !(version & 0x8000))) {
+            w->found = (void *)(info->dlpi_addr + s->st_value);
+            break;
+        }
+        if (link & 1) break;
+    }
+    return 1;
+}
+
+static void *next_of(const char *name, const char *version, _Atomic(void *) *slot) {
+    struct wanted w = {name, version, NULL};
+    if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;
+    finding = 1;
+    void *found = version ? dlvsym(RTLD_NEXT, name, version) : dlsym(RTLD_NEXT, name);
+    finding = 0;
+    if (found) atomic_store_explicit(slot, found, memory_order_relaxed);
+    return found;
+}
+
+#define REAL_IN(slot, name, version, ...) \
+    __typeof__(&name) real_ = (__typeof__(&name))atomic_load_explicit(&slot, memory_order_relaxed); \
+    if (!real_) real_ = (__typeof__(&name))next_of(#name, version, &slot); \
     if (!real_) return errno = ENOSYS, __VA_ARGS__
+#define REAL_OF(name, version, ...) \
+    static _Atomic(void *) found_; \
+    REAL_IN(found_, name, version, __VA_ARGS__)
+#define REAL(name, ...) REAL_OF(name, NULL, __VA_ARGS__)
 
-static __typeof__(&execve) real_execve;
+static _Atomic(void *) found_execve;
 
 static int run_execve(const char *path, char *const argv[], char *const envp[]) {
-    if (!real_execve) real_execve = (__typeof__(&execve))dlsym(RTLD_NEXT, "execve");
-    if (!real_execve) return errno = ENOSYS, -1;
+    REAL_IN(found_execve, execve, NULL, -1);
     int before = errno;
     long me = listening() ? K0(SYS_getpid) : 0;
     int verdict = before_start(-1, path, argv, me);
     char *const *env = hand_on(envp, verdict);
     errno = before;
-    real_execve(path, argv, env);
+    real_(path, argv, env);
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, AT_FDCWD, path);
@@ -1488,7 +1560,7 @@ __attribute__((constructor)) static void start(void) {
     Dl_info info;
     if (dladdr((void *)start, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof self)
         self_size = strlen(info.dli_fname), memcpy(self, info.dli_fname, self_size + 1);
-    real_execve = (__typeof__(&execve))dlsym(RTLD_NEXT, "execve");
+    next_of("execve", NULL, &found_execve);
     char **env = environ, **watch = NULL, **preload = NULL;
     for (size_t i = 0; env && env[i]; i++)
         if (!strncmp(env[i], WATCH, sizeof WATCH - 1)) watch = &env[i];
@@ -1747,10 +1819,6 @@ static int tabled_count;
 struct tables {
     int changed, error, first;
 };
-
-static uintptr_t table_address(const struct dl_phdr_info *info, uintptr_t value) {
-    return value >= info->dlpi_addr ? value : info->dlpi_addr + value;
-}
 
 // A slot in a part that the loader made read-only after it filled it, or in one that may be written.
 static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t relro, uintptr_t relro_end) {
