@@ -282,8 +282,11 @@ func (task PlanTask) ReviewsWork() bool {
 
 func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
 	if placement.PullRequest > 0 {
-		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
-			return []*TaskPull{pull}
+		for i := range w.PullRequests {
+			pull := &w.PullRequests[i]
+			if strings.EqualFold(pull.Repository, placement.Repository) && pull.Head == head {
+				return []*TaskPull{pull}
+			}
 		}
 		return nil
 	}
