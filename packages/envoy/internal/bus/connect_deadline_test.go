@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,10 +68,7 @@ func (d deadlineDialer) DialContext(ctx context.Context, network, address string
 	return dialed, nil
 }
 
-// The dial, the TLS handshake and the exchange with the server each have the client's whole connect
-// timeout at the first connect and at each reconnect, also when the connect's caller had less time
-// left. A connected client has no deadline.
-func TestEachPartOfAConnectHasTheWholeTimeoutAndAConnectedClientNoDeadline(t *testing.T) {
+func TestNoDeadlineOfAConnectIsBelowItsTimeoutAndAConnectedClientHasNone(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	dials, reconnected := make(deadlineDialer, 8), make(chan struct{}, 8)
@@ -131,4 +129,29 @@ func TestAConnectEndsItsConnectionWhenItsCallerGoes(t *testing.T) {
 			testwait.Receive(t, "the connection to end with its caller", ended)
 		})
 	}
+}
+
+func TestAConnectResetsAConnectionInItsHandshakeWhenItsCallerGoes(t *testing.T) {
+	t.Parallel()
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	go func() {
+		_, _ = connectTrying(caller, 1, 0, clock.Real(), newCallbackLines(slog.Default(), "caller-gone"), "caller-gone",
+			[]string{"wss://" + listener.Addr().String()}, nats.Timeout(time.Hour), nil, connectCallbacks{}, nil)
+	}()
+	conn, err := listener.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = conn.Read(make([]byte, 1))
+	require.NoError(t, err)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, conn)
+		ended <- err
+	}()
+	leave()
+	require.ErrorIs(t, testwait.Receive(t, "the connection to end with its caller", ended), syscall.ECONNRESET)
 }

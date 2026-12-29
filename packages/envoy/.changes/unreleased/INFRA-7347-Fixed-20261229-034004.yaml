@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A client's connection to a `wss://` NATS server closes when its TLS handshake or its WebSocket
+  upgrade failed, at the latest one connect timeout later. Before, it stayed open until Go
+  collected memory, so a client that tried such a server again and again held several at once.
+time: 2026-12-29T03:40:05Z
+custom:
+    Issue: INFRA-7347

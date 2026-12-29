@@ -666,7 +666,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
+  The one exception is `probe` in `natscred/service.go`, which asks the hub whether it takes a new token: it dials with the dialer and the timeout of the connection it asks for, so what follows holds for it too.
   nats.go sets no deadline until the TLS handshake of a `wss://` connection has ended, so a server that never answers it would hold the client, and the connection's lock, without end.
+  It also leaves a `wss://` connection open when its TLS handshake or WebSocket upgrade failed, so `natsconn.WithHandshakeDeadline`, which both dial through, closes it: at once when a read fails, and otherwise three connect timeouts after its dial.
 
 - A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.

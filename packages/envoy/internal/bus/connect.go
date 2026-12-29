@@ -330,7 +330,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
-		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
+		dial := (&socketRecordingDialer{net.Dialer{Timeout: next.Timeout}}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
 		}
