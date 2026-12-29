@@ -1,10 +1,10 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { useLastError } from "../api/page-error";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { errorGoes } from "./focus-place";
-import { useRefusal } from "./RefusableButton";
 import { attach, type ButtonRead, ownRead, useReadButton } from "./read-button";
 
 export interface QueryErrorProps {
@@ -41,7 +41,6 @@ export function QueryError({
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(useLastError(error));
-  const { props: reason, words } = useRefusal(refusal);
   const retry = useReadButton({
     held: refusal !== null,
     reads: reads ?? [ownRead(retrying)],
@@ -64,19 +63,15 @@ export function QueryError({
       {}
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
-        <>
-          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
-          <button
-            className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-            {...retry.props}
-            {...reason}
-            data-acts-at-once={reads === undefined ? "" : undefined}
-            type="button"
-          >
-            {retry.label}
-          </button>
-          {words}
-        </>
+        <Button
+          {...retry.props}
+          data-acts-at-once={reads === undefined ? "" : undefined}
+          pending={retry.out}
+          refused={refusal ?? undefined}
+          variant="link"
+        >
+          {retry.label}
+        </Button>
       )}
     </div>
   );

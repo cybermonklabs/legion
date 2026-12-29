@@ -55,6 +55,30 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   }
 });
 
+test("a refused Retry is the shared link button, says why it cannot read and sends nothing", async () => {
+  let reads = 0;
+  const view = render(
+    <QueryError
+      message="Could not load the references."
+      onRetry={() => (reads += 1)}
+      refusal="Sign in again first."
+    />
+  );
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toHaveAttribute("data-design-focus", "");
+    expect(retry.className).toContain("text-primary");
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    const said = retry.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(said)?.textContent).toBe("Sign in again first.");
+    await userEvent.setup().click(retry);
+    expect(reads).toBe(0);
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
 function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
   const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);
