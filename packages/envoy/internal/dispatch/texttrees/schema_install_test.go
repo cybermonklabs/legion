@@ -199,7 +199,7 @@ func TestSeparateProcessesKeepTheDeploymentsTreesAndNoLaterSchemaReadsAStaleOne(
 		t.Fatalf("a process booting on the later schema took digest %s and identity %q", later.Digest, later.Identity)
 	}
 	if stale := later.Before[schemaCallout]; len(stale) != 0 {
-		t.Fatalf("process %d on the later schema read the deployment's trees: %q", later.PID, stale)
+		t.Fatalf("process %d on the later schema read the deployment's trees: %v", later.PID, stale)
 	}
 	for _, mode := range treeModes {
 		stored := later.After[schemaCallout][mode]
@@ -228,7 +228,7 @@ func TestSeparateProcessesKeepTheDeploymentsTreesAndNoLaterSchemaReadsAStaleOne(
 		}
 	}
 	if rolled := restarted.Before[rollText]; len(rolled) != 0 {
-		t.Errorf("process %d on the later schema read the older process's legacy trees: %q", restarted.PID, rolled)
+		t.Errorf("process %d on the later schema read the older process's legacy trees: %v", restarted.PID, rolled)
 	}
 
 	control := readEveryMode(t, table, []string{schemaCallout, rollText})
