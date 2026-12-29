@@ -69,6 +69,11 @@ func (s kubeSource) StatefulSet(ctx context.Context, namespace, name string) (St
 	if held.Spec.Ordinals != nil {
 		sts.FirstOrdinal = int(held.Spec.Ordinals.Start)
 	}
+	for _, volume := range held.Spec.Template.Spec.Volumes {
+		if volume.ConfigMap != nil {
+			sts.ConfigMaps = append(sts.ConfigMaps, volume.ConfigMap.Name)
+		}
+	}
 	return sts, nil
 }
 

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `envoy-infra barrier-read` and `step-read` refuse a `--configmap` that the hub's StatefulSet does not mount, as `configmap-not-mounted`.
+  Before, a wrong name was judged as the hub's own `auth.conf`, so a hub whose own file was below the needed login level could pass.
+time: 2026-12-29T20:00:00Z
+custom:
+  Issue: INFRA-9582

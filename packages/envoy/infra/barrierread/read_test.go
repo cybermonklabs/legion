@@ -26,6 +26,20 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 	}
 }
 
+func TestTheReadsRefuseAConfigMapThatTheHubDoesNotMount(t *testing.T) {
+	for name, read := range both {
+		t.Run(name, func(t *testing.T) {
+			s := releaseStack(t)
+			s.copyOf("configmap", hubConfigMap, "example-other-config")
+			s.setAuthConf(strings.Replace(releaseRender(t), "auth_callout", "auth_hook", 1))
+			s.in.HubConfigMap = "example-other-config"
+			result, err := read(s)
+			requireRefused(t, result, err, Refusal{Rule: RuleConfigMapNotMounted, Object: "example-other-config"})
+			require.ErrorContains(t, err, hubConfigMap)
+		})
+	}
+}
+
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string

@@ -13,6 +13,7 @@ const (
 	RuleUnreadable Rule = "unreadable"
 
 	RuleNoClusteredHub         Rule = "no-clustered-hub"
+	RuleConfigMapNotMounted    Rule = "configmap-not-mounted"
 	RuleAuthConfInvalid        Rule = "auth-conf-invalid"
 	RuleAuthConfNoUser         Rule = "auth-conf-no-user"
 	RuleAuthConfBelowLevel     Rule = "auth-conf-below-level"

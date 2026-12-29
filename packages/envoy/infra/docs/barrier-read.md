@@ -30,7 +30,7 @@ The broker must be the one that serves this hub: its answer on the hold names no
 | --- | --- |
 | `--namespace` | The hub's namespace, also the census request's hub namespace. |
 | `--statefulset` | The hub's StatefulSet, `<name>`. A stack without one is refused; a VM hub runs neither a layout step nor a barrier capture. |
-| `--configmap` | The hub's ConfigMap holding `auth.conf`, `<name>-config`. |
+| `--configmap` | The hub's ConfigMap holding `auth.conf`, `<name>-config`. One that the StatefulSet's pods do not mount is refused. |
 | `--kubeconfig` | A kubeconfig file; both reads use its current context. A file whose server address carries user information is refused: its `users` entry holds the credentials. |
 | `--census-namespace` | The namespace of CronJob `nats-census`. A stack without the census refuses. |
 | `--broker-url` | The broker API URL, HTTPS except for loopback HTTP. |

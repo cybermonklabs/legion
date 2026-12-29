@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
@@ -300,6 +302,38 @@ func stringList(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// The read refuses a ConfigMap that it finds no volume of, so a chart that mounts the hub's file in
+// another form would make it refuse every hub.
+func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	configMap := r.release + "-config"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var object map[string]any
+		switch request.URL.Path {
+		case "/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release:
+			object = r.one(t, "StatefulSet", r.release)
+		case "/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:
+			object = r.one(t, "ConfigMap", configMap)
+		default:
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(object)
+	}))
+	t.Cleanup(server.Close)
+	source, err := barrierread.OpenKubernetes(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL))
+	require.NoError(t, err)
+	statefulSet, err := source.StatefulSet(testwait.Context(t), r.namespace, r.release)
+	require.NoError(t, err)
+	require.Contains(t, statefulSet.ConfigMaps, configMap)
+	authConf, err := source.AuthConf(testwait.Context(t), r.namespace, configMap)
+	require.NoError(t, err)
+	require.Equal(t, r.authConf, string(authConf))
 }
 
 // If this test fails because it is brittle, delete it.
