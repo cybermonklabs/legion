@@ -541,9 +541,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		adopted = queued.ID
 	}
+	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
+	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	sessionOwed := readyProcess && launch.Session == ""
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
-			if launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+			if !sessionOwed && (running || launch.ProcessGeneration != 0) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}
 			adopted = c.Pending.ID
@@ -573,7 +576,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
-		if launch.ProcessGeneration == 0 {
+		if launch.ProcessGeneration == 0 || sessionOwed {
 			w.deferTaskLaunch(launch, snapshot.Revision,
 				fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
 		}
@@ -598,7 +601,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		break
 	}
-	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
@@ -687,8 +689,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		if adoptQueued {
-			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
+		if adopted != "" {
+			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
 				return err
 			}
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})

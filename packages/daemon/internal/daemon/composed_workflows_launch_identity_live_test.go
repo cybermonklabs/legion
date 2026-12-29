@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"io"
 	"maps"
 	"net/http"

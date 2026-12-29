@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -67,15 +70,40 @@ func (d *pacedLaunchDispatch) WorkflowSnapshot(context.Context, string) (dispatc
 	return shown, nil
 }
 
-func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, sent report.Binding) (report.Confirmation, error) {
+func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, sent report.Binding) (report.Confirmation, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.sent = append(d.sent, sent)
 	if err := d.refuse(sent); err != nil {
 		return report.Confirmation{}, err
 	}
-	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
-		Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}}, nil
+	at := slices.IndexFunc(d.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == attempt })
+	if at < 0 {
+		return report.Confirmation{}, unknownLaunch
+	}
+	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}
+	launches := slices.Clone(d.snapshot.Attempts[at].Launches)
+	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number })
+	if row < 0 {
+		row = len(launches)
+		launches = append(launches, dispatch.WorkflowLaunch{Number: number, BindingID: sent.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
+	}
+	if launches[row].BindingID != sent.BindingID || *launches[row].Placement != placement {
+		return report.Confirmation{}, staleLaunch
+	}
+	launches[row].Session = cmp.Or(sent.Session, launches[row].Session)
+	d.snapshot.Attempts[at].Launches = launches
+	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement}, nil
+}
+
+func (d *pacedLaunchDispatch) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return session != "" && slices.ContainsFunc(d.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+		return a.ID == launch.Attempt && a.Current && a.TeamRun == proof.TeamRun && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
+			return l.Number == launch.Launch && l.BindingID == proof.BindingID && l.Session == session && !l.Retired
+		})
+	}), nil
 }
 
 func (d *pacedLaunchDispatch) change(edit func()) {
@@ -231,6 +259,11 @@ func (p *pacedLaunchRig) waiting(warnings int, reason string) {
 	if launch.Launch != 1 || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || len(p.rt.CallsOf("Spawn")) != 0 {
 		p.t.Fatalf("the refused launch = %+v after %d spawns, want launch 1 bound to no process", launch, len(p.rt.CallsOf("Spawn")))
 	}
+	p.warned(warnings, reason)
+}
+
+func (p *pacedLaunchRig) warned(warnings int, reason string) {
+	p.t.Helper()
 	lines := loggedLines(p.t, p.logs.String(), pacedLaunchLine)
 	if len(lines) != warnings {
 		p.t.Fatalf("the log holds %d warnings of the refused launch, want %d", len(lines), warnings)
@@ -451,53 +484,263 @@ func TestAFailedCustodyReadAfterARefusalLeavesTheLaunchToThePacedRead(t *testing
 	p.started(pacedLaunchHead)
 }
 
-func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
-	t.Parallel()
+type deliveryCheckedConn struct {
+	*fake.Conn
+	mayRun  func(context.Context, runtime.Send) error
+	refused atomic.Int64
+}
+
+func (c *deliveryCheckedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	if err := c.mayRun(ctx, send); err != nil {
+		c.refused.Add(1)
+		return errors.Join(runtime.ErrPromptRefused, err)
+	}
+	return c.Conn.Prompt(ctx, send, message)
+}
+
+type importedStart struct {
+	*pacedLaunchRig
+	worker claim.Token
+	queued supervise.Delivery
+	conn   *deliveryCheckedConn
+	daemon string
+}
+
+func newImportedStart(t *testing.T) *importedStart {
+	t.Helper()
 	task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
-	p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
-	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-	recordImportedQueuedStart(t, p.st, worker, p.dispatch.snapshot.Attempts[0].TeamRun)
-	queued := supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: claim.RoleImplementer,
-		Generation: 1, Entry: 7, PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}
-	held := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
-		Role: claim.RoleImplementer, State: supervise.StateQueued, Pending: &queued}
-	if _, err := p.st.PutClaimAndDelivery(p.ctx, held, queued); err != nil {
+	return newImportedStartOf(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+}
+
+func newImportedStartOf(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *importedStart {
+	t.Helper()
+	role := claim.Role(task.Role)
+	p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, change), worker: mustClaimToken(t, custodyTestIssue, role)}
+	p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
+	recordImportedQueuedStart(t, p.st, p.worker, role, p.dispatch.snapshot.Attempts[0].TeamRun)
+	p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: role,
+		Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}
+	held := supervise.Claim{Token: p.worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+		Role: role, State: supervise.StateQueued, Pending: &p.queued}
+	if _, err := p.st.PutClaimAndDelivery(p.ctx, held, p.queued); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.sup.restore(p.ctx, []supervise.Claim{held}); err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	p.conns.Register(worker, conn)
+	p.conn = &deliveryCheckedConn{Conn: fake.NewConn(), mayRun: p.mayRun}
+	p.conns.Register(p.worker, p.conn)
+	p.serve()
+	return p
+}
 
+func (p *importedStart) serve() {
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: p.sup, BootTokens: api.NewBootTokens(p.st), Project: p.project,
+		DispatchProject: "LEGION", Pool: p.st.Pool(), Record: record.NewStore(), Trees: p.st, Dispatch: p.dispatch,
+		Pause: retroLaunchPause{store: p.st}, Log: quietLogger()}).Handler)
+	p.t.Cleanup(server.Close)
+	p.daemon = server.URL
+}
+
+func (p *importedStart) mayRun(ctx context.Context, send runtime.Send) error {
+	spawns := p.rt.CallsOf("Spawn")
+	if send.TaskLaunch == nil || len(spawns) == 0 {
+		return errors.New("the task names no launch, or no process of it started")
+	}
+	spec := spawns[len(spawns)-1].Spec
+	return claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
+		DeliveryID: send.Delivery, TaskLaunch: *send.TaskLaunch}.Check(ctx, http.DefaultClient, p.daemon)
+}
+
+func (p *importedStart) machine() *supervise.Machine {
+	p.t.Helper()
+	machine, unpin, found, err := p.sup.MachineOf(p.ctx, p.worker)
+	if err != nil || !found {
+		p.t.Fatalf("load the worker: found %t, %v", found, err)
+	}
+	p.t.Cleanup(unpin)
+	return machine
+}
+
+func (p *importedStart) stored() supervise.Claim {
+	p.t.Helper()
+	c, found, err := p.st.ReadClaim(p.ctx, p.worker)
+	if err != nil || !found {
+		p.t.Fatalf("read the worker's claim: found %t, %v", found, err)
+	}
+	return c
+}
+
+func (p *importedStart) readyWorker() supervise.Claim {
+	p.t.Helper()
+	p.started(pacedLaunchHead)
+	machine := p.machine()
+	p.sayReady(p.worker, machine)
+	machine.Wait()
+	p.untold()
+	return p.stored()
+}
+
+func (p *importedStart) untold() {
+	p.t.Helper()
+	if prompts, refused, launch := p.conn.Prompts(), p.conn.refused.Load(), p.launch(); len(prompts) != 0 || refused != 0 || launch.Session != "" {
+		p.t.Fatalf("the ready worker was sent %d tasks and refused %d while its launch records the session %q, want none before it records one",
+			len(prompts), refused, launch.Session)
+	}
+}
+
+func (p *importedStart) sessionWaits(worker supervise.Claim, warnings int, reason string) {
+	p.t.Helper()
+	p.machine().Wait()
+	p.untold()
+	c, launch := p.stored(), p.launch()
+	if c.State != supervise.StateReady || c.Generation != worker.Generation || c.Locator == nil || !c.ProcessEndedAt().IsZero() ||
+		launch.Launch != 1 || launch.EndedAt != nil || launch.ProcessGeneration != worker.Generation || len(p.rt.CallsOf("Spawn")) != 1 {
+		p.t.Fatalf("the waiting worker = %+v of launch %+v after %d spawns, want the one process kept", c, launch, len(p.rt.CallsOf("Spawn")))
+	}
+	p.warned(warnings, reason)
+}
+
+func (p *importedStart) told(worker supervise.Claim) {
+	p.t.Helper()
+	machine := p.machine()
+	machine.Wait()
+	c, launch := p.stored(), p.launch()
+	if worker.Session == "" || launch.Session != worker.Session || launch.ProcessGeneration != worker.Generation ||
+		c.Session != worker.Session || c.Generation != worker.Generation || len(p.rt.CallsOf("Spawn")) != 1 {
+		p.t.Fatalf("the launch %+v of worker %+v after %d spawns, want session %q of process %d recorded",
+			launch, c, len(p.rt.CallsOf("Spawn")), worker.Session, worker.Generation)
+	}
+	prompts, refused := p.conn.Prompts(), p.conn.refused.Load()
+	if len(prompts) != 1 || refused != 0 || prompts[0].DeliveryID != p.queued.ID || !strings.Contains(prompts[0].Message, pacedLaunchHead) {
+		p.t.Fatalf("the worker got %+v and refused %d, want the imported delivery once, naming %s", prompts, refused, pacedLaunchHead)
+	}
+	if c.Budgets != (supervise.Budgets{}) || c.Pending == nil || c.Pending.SendFailures != 0 {
+		p.t.Fatalf("the told worker's claim charges %+v and holds %+v, want no failed launch, prompt or send", c.Budgets, c.Pending)
+	}
+	if err := machine.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: p.queued.ID}); err != nil {
+		p.t.Fatal(err)
+	}
+	if c := p.stored(); c.State != supervise.StateWorking {
+		p.t.Fatalf("the worker's claim is %s once its turn started, want %s", c.State, supervise.StateWorking)
+	}
+	p.deliverSettled()
+	machine.Wait()
+	if again := p.conn.Prompts(); len(again) != 1 || p.w.taskIssues.owesRetry() {
+		p.t.Fatalf("another pass over the running task sent %d prompts and owes a paced read: %t, want neither", len(again), p.w.taskIssues.owesRetry())
+	}
+}
+
+func (p *importedStart) restart() {
+	p.t.Helper()
+	p.sup.stop()
+	stored := p.stored()
+	restarted := newSupervisor(p.ctx, p.st, "legion", "LEGION", p.t.TempDir(), quietLogger())
+	restarted.deps = p.sup.deps
+	p.t.Cleanup(restarted.stop)
+	if _, err := restarted.restore(p.ctx, []supervise.Claim{stored}); err != nil {
+		p.t.Fatal(err)
+	}
+	p.sup, p.w.outbox = restarted, &outbox{supervisor: restarted}
+	p.serve()
+	p.conns.Register(p.worker, p.conn)
+	if err := p.machine().Handle(p.ctx, supervise.StreamHello{Claim: p.worker, Generation: stored.Generation}); err != nil {
+		p.t.Fatal(err)
+	}
+	p.machine().Wait()
+}
+
+func TestAnImportedStartGetsItsTaskOnceItsLaunchRecordsItsSession(t *testing.T) {
+	t.Parallel()
+	p := newImportedStart(t)
+	p.deliverSettled()
+	worker := p.readyWorker()
+	p.deliverSettled()
+	p.told(worker)
+}
+
+func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	p := newImportedStart(t)
 	p.refuseBeforeTheProcess(staleLaunch)
 	p.deliverSettled()
 	p.waiting(1, staleLaunch.Code)
-	if c, _, err := p.st.ReadClaim(p.ctx, worker); err != nil || c.Pending == nil || c.Pending.ID != queued.ID || c.Pending.TaskLaunch == nil {
-		t.Fatalf("the refused start's claim holds %+v, %v, want the imported delivery bound to the launch", c.Pending, err)
+	if c := p.stored(); c.Pending == nil || c.Pending.ID != p.queued.ID || c.Pending.TaskLaunch == nil {
+		t.Fatalf("the refused start's claim holds %+v, want the imported delivery bound to the launch", c.Pending)
 	}
 	p.nextPacedRead(2)
 	p.waiting(2, staleLaunch.Code)
-	p.dispatch.change(func() {
-		p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
-		p.dispatch.refuse = func(report.Binding) error { return nil }
-	})
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 	p.nextPacedRead(4)
-	p.started(pacedLaunchNextHead)
-
-	machine, unpin, found, err := p.sup.MachineOf(p.ctx, worker)
-	if err != nil || !found {
-		t.Fatalf("load the started worker: found %t, %v", found, err)
-	}
-	defer unpin()
-	p.sayReady(worker, machine)
+	worker := p.readyWorker()
 	p.deliverSettled()
-	machine.Wait()
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || prompts[0].DeliveryID != queued.ID || !strings.Contains(prompts[0].Message, pacedLaunchNextHead) ||
-		strings.Contains(prompts[0].Message, pacedLaunchHead) {
-		t.Fatalf("the started worker got %+v, want the imported delivery once, naming %s alone", prompts, pacedLaunchNextHead)
-	}
+	p.told(worker)
+}
+
+func TestAReadyWorkerKeepsItsTaskWhileDispatchRefusesItsSession(t *testing.T) {
+	t.Parallel()
+	p := newImportedStart(t)
+	p.deliverSettled()
+	worker := p.readyWorker()
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.deliverSettled()
+	p.sessionWaits(worker, 1, staleLaunch.Code)
+	p.nextPacedRead(3)
+	p.sessionWaits(worker, 2, staleLaunch.Code)
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.nextPacedRead(4)
+	p.told(worker)
+}
+
+func TestAReadyWorkerKeepsItsTaskWhileItsPullCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const plan = "7d9b0f9e-8a51-4b51-9a8c-6b8b1f3f1c11"
+	p := newImportedStartOf(t, dispatch.WorkflowTask{ID: "build", Role: "tester"}, func(s *dispatch.WorkflowSnapshot) {
+		s.Plan = &dispatch.WorkflowPlan{ID: plan, Source: "default"}
+		s.Attempts[0].PlanID = plan
+		s.OpeningPullRequest = &report.ResultPullRequest{Repository: pacedLaunchRepo, Number: pacedLaunchPull}
+		s.PullRequests = openPullAt(pacedLaunchHead)
+	})
+	p.deliverSettled()
+	worker := p.readyWorker()
+	p.dispatch.change(func() { p.dispatch.snapshot.PullRequests = nil })
+	p.deliverSettled()
+	p.sessionWaits(worker, 1, "names no commit of acme/widgets#41")
+	p.nextPacedRead(2)
+	p.sessionWaits(worker, 2, "names no commit of acme/widgets#41")
+	p.dispatch.change(func() { p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchHead) })
+	p.nextPacedRead(2)
+	p.told(worker)
+}
+
+func TestARestartedDaemonGivesAnImportedStartItsTaskOnce(t *testing.T) {
+	t.Parallel()
+	t.Run("before its launch records its session", func(t *testing.T) {
+		t.Parallel()
+		p := newImportedStart(t)
+		p.deliverSettled()
+		worker := p.readyWorker()
+		p.restart()
+		p.untold()
+		p.deliverSettled()
+		p.told(worker)
+	})
+	t.Run("after its launch records its session", func(t *testing.T) {
+		t.Parallel()
+		p := newImportedStart(t)
+		p.deliverSettled()
+		worker := p.readyWorker()
+		p.conns.Remove(p.worker)
+		p.deliverSettled()
+		p.machine().Wait()
+		if launch := p.launch(); launch.Session != worker.Session || len(p.conn.Prompts()) != 0 {
+			t.Fatalf("the launch of the unconnected worker records the session %q with %d prompts, want %q and none",
+				launch.Session, len(p.conn.Prompts()), worker.Session)
+		}
+		p.restart()
+		p.deliverSettled()
+		p.told(worker)
+	})
 }
 
 type heldStartOutage struct {

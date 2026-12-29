@@ -638,7 +638,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 			worker := f.worker(t, "session-0123456789abcdef")
 			if tc.conflictingReads {
 				refused, _ := f.launchAt(t, attempt, worker, taskWorkflowHead)
-				requireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				requireRefused(t, refused, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if launches := len(taskAttemptIn(t, f.workflow(t), attempt).Launches); launches != 0 {
 					t.Fatalf("contradictory answers left %d launches, want none", launches)
 				}

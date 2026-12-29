@@ -620,6 +620,16 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if p.TaskLaunch != nil {
+		if m.deps.TaskSessionOwed != nil {
+			owed, err := m.deps.TaskSessionOwed(ctx, *p)
+			if err != nil {
+				m.log.Warn("supervise: the store did not answer whether this task's launch records its session; the worker's own check of the task decides",
+					"delivery", p.ID, "error", err)
+			}
+			if owed {
+				return nil
+			}
+		}
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
 		}
