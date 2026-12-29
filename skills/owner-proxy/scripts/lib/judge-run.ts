@@ -10,7 +10,6 @@ import {
   readInitialJudgeReads,
   readLoggedJudgeArgument,
 } from "./judge-files.ts";
-import { finalJudgeMode } from "./judge-instructions.ts";
 import { type JudgeModelSession, judgeModel } from "./judge-model.ts";
 import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
 import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
@@ -155,9 +154,11 @@ async function runJudge(job: JudgeJob) {
       records: latestRecords,
       mode,
       validate,
-    } = await verdictAuthority(job, current, (rows) =>
-      finalJudgeMode(job, rows, item.evidence_at, judgedRevision, instructionsRevision)
-    );
+    } = await verdictAuthority(job, current, [
+      item.evidence_at,
+      judgedRevision,
+      instructionsRevision,
+    ]);
     if (mode === "off") {
       await cancel();
       return;

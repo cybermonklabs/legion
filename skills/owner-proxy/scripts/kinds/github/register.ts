@@ -1,5 +1,6 @@
-import { effectiveMode, loadConfig, type Mode, type ProxyConfig } from "../../lib/config.ts";
+import { effectiveMode, loadConfig, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
+import { finalJudgeMode, readJudgeInstructions } from "../../lib/judge-instructions.ts";
 import { resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
 import {
   type JudgeJob,
@@ -38,7 +39,13 @@ function githubWorkInScope(
 export class GitHubAuthorityChanged extends Error {}
 
 export function githubVerdictValidator(
-  { kind, item, project, mode }: Pick<ProxyEntry, "kind" | "item" | "project" | "mode">,
+  {
+    kind,
+    item,
+    project,
+    mode,
+    instructions_revision,
+  }: Pick<ProxyEntry, "kind" | "item" | "project" | "mode" | "instructions_revision">,
   configPath?: string
 ) {
   if (kind !== "code_owner_reviews" && kind !== "deployments") return undefined;
@@ -68,19 +75,30 @@ export function githubVerdictValidator(
       ))
     )
       throw changed();
+    if (
+      mode === "decide" &&
+      (await readJudgeInstructions(config, project, snapshot)).revision !== instructions_revision
+    )
+      throw new GitHubAuthorityChanged(
+        "GitHub instructions changed before the verdict was recorded"
+      );
   };
 }
 
 export async function verdictAuthority(
   job: JudgeJob,
   current: () => Promise<ProxyEntry[]>,
-  resolveMode: (records: readonly ProxyEntry[]) => Promise<Mode>
+  [cut, judged, materialized]: [string | undefined, string, string]
 ) {
   const { work } = job;
   const records = await current();
-  const mode = stopIsCurrent(records) ? "off" : await resolveMode(records);
+  const mode = stopIsCurrent(records)
+    ? "off"
+    : await finalJudgeMode(job, records, cut, judged, materialized);
   const validate =
-    mode === "off" ? undefined : githubVerdictValidator({ ...work, mode }, job.configPath);
+    mode === "off"
+      ? undefined
+      : githubVerdictValidator({ ...work, mode, instructions_revision: judged }, job.configPath);
   return { records, mode, validate };
 }
 

@@ -32,6 +32,7 @@ async function finishReview(
     const packetDir = join(directory, "packet");
     const ledgerPath = join(dir, "ledger.md");
     const configPath = join(dir, "config.json");
+    const principlesPath = join(dir, "principles.md");
     const item = "https://github.com/example/service/pull/5";
     const kind = "code_owner_reviews";
     const at = new Date().toISOString();
@@ -46,6 +47,7 @@ async function finishReview(
       entry_id: null,
     };
     await mkdir(packetDir, { recursive: true });
+    await Bun.write(principlesPath, "Use the original principles.");
     await Bun.write(
       configPath,
       JSON.stringify({
@@ -55,7 +57,7 @@ async function finishReview(
         github: { orgs: ["example"] },
         kinds: { approvals: "off", questions: "off", deployments: "off", [kind]: "decide" },
         projects: {
-          FIRST: { kinds: { [kind]: "decide" } },
+          FIRST: { kinds: { [kind]: "decide" }, principles: { path: principlesPath } },
           SECOND: { kinds: { [kind]: otherMode } },
           DISABLED: { kinds: { [kind]: "off" } },
         },
@@ -127,9 +129,14 @@ async function finishReview(
         })
       );
     }
-    const { revision } = await readJudgeInstructions(config, work.project, await ledger.readDays());
-    const instructions_revision = staleInstructions ? "e".repeat(64) : revision;
-    const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
+    const { revision: instructions_revision } = await readJudgeInstructions(
+      config,
+      work.project,
+      await ledger.readDays()
+    );
+    const first = staleInstructions
+      ? { verdict: "act", action: "approve", act_text: "Approve.", evidence: [] }
+      : { verdict: "hold", hold_reason: "credential", evidence: [] };
     const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
     await ledger.append(
       newEntry({
@@ -146,6 +153,7 @@ async function finishReview(
         initial_reads: "fixture",
       })
     );
+    if (staleInstructions) await Bun.write(principlesPath, "Use the revised principles.");
     await Bun.write(
       join(directory, "job.json"),
       JSON.stringify({
@@ -226,9 +234,11 @@ printf '%s\\n' '${JSON.stringify(mappings)}'
       stderr: "pipe",
       stdout: "pipe",
     });
-    if (directRecord && otherMode !== "decide") {
+    if (directRecord && (otherMode !== "decide" || staleInstructions)) {
       expect(exitCode, stdout.toString()).toBe(1);
-      expect(stdout.toString()).toContain("GitHub authority changed");
+      expect(stdout.toString()).toContain(
+        staleInstructions ? "GitHub instructions changed" : "GitHub authority changed"
+      );
     } else {
       expect(exitCode, stderr.toString()).toBe(0);
     }
@@ -261,7 +271,7 @@ test("a saved GitHub judgement with changed instructions finishes in shadow", as
   expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
   expect(rows[1]).toMatchObject({
     mode: "shadow",
-    verdict: "hold",
+    verdict: "act",
     instructions_revision: rows[0]?.instructions_revision,
   });
 });
@@ -276,6 +286,11 @@ test("record rejects a stale GitHub final verdict and accepts the current bindin
   expect(stale.map((row) => row.type)).toEqual(["verdict_before"]);
   const current = await finishReview("decide", { directRecord: true });
   expect(current.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+});
+
+test("record refuses a deciding GitHub verdict after its principles change", async () => {
+  const rows = await finishReview("decide", { directRecord: true, staleInstructions: true });
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before"]);
 });
 
 test("a sibling hold on the next day blocks a stale GitHub verdict retry", async () => {
