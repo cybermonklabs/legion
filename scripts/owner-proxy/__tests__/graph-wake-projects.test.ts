@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { graphWake } from "../graph/graph-wake.ts";
-import { readWakes } from "../graph/wakes.ts";
+import { graphWake } from "../../../skills/owner-proxy/scripts/kinds/graph-items/graph-wake.ts";
+import { readWakes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
 import { A, config, openItem } from "./fixtures/graph-kind.ts";
 import { wakeDeps, wakeGet } from "./fixtures/wake-harness.ts";
 

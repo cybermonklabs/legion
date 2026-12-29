@@ -7,10 +7,10 @@ import {
   unknownWritesLine,
   verdictAgeAlerts,
   wakesLine,
-} from "../graph/daily-counts.ts";
-import type { GraphEntry } from "../graph/entry.ts";
-import { sha256Hex } from "../graph/frontmatter.ts";
-import type { WakeRecord } from "../graph/wakes.ts";
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/daily-counts.ts";
+import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import type { WakeRecord } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
 import { A, B, CLOSE, config, entry, HOUR_MS, NOW } from "./fixtures/graph-kind.ts";
 
 const DAY = "2026-12-10";

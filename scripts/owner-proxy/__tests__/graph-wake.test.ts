@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
-import { type GraphWakeDeps, graphWake } from "../graph/graph-wake.ts";
-import { readWakes } from "../graph/wakes.ts";
+import { type GraphWakeDeps, graphWake } from "../../../skills/owner-proxy/scripts/kinds/graph-items/graph-wake.ts";
+import { readWakes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
 import { A, B, type CtxStub, config, NOW, openItem } from "./fixtures/graph-kind.ts";
 import { SESSION, wakeDeps } from "./fixtures/wake-harness.ts";
 

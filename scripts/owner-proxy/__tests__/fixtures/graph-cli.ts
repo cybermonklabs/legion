@@ -1,8 +1,8 @@
-import type { CtxResult, RunCtx } from "../../graph/ctx.ts";
-import type { GraphEntry } from "../../graph/entry.ts";
-import { recordFacts, sha256Hex } from "../../graph/frontmatter.ts";
-import type { GraphCliDeps } from "../../graph.ts";
-import { main } from "../../graph.ts";
+import type { CtxResult, RunCtx } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import type { GraphEntry } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { recordFacts, sha256Hex } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import type { GraphCliDeps } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/cli.ts";
+import { main } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/cli.ts";
 import { config, NOW } from "./graph-kind.ts";
 
 export const ASK =

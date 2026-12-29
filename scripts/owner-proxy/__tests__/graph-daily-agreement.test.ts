@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { agreementLine, recordOutcomes } from "../graph/daily-agreement.ts";
-import { DAY_MS } from "../graph/day.ts";
-import type { GraphEntry } from "../graph/entry.ts";
-import type { Outcome, RecordOutcomes } from "../graph/outcome.ts";
+import { agreementLine, recordOutcomes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/daily-agreement.ts";
+import { DAY_MS } from "../../../skills/owner-proxy/scripts/kinds/graph-items/day.ts";
+import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import type { Outcome, RecordOutcomes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { A, B, CLOSE, config, entry, graphCtx, LINK, NOW } from "./fixtures/graph-kind.ts";
 import { C, recordHistory } from "./fixtures/record-history.ts";

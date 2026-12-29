@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { recordFacts } from "../../owner-proxy/graph/frontmatter.ts";
+import { recordFacts } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import { FIXTURE_FILES, seedTree } from "../ctx-local.ts";
 
 const scratch = temporaryDirectory("ctx-local");

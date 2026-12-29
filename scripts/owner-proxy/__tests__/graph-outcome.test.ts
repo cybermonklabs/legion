@@ -3,23 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import type { CtxResult, RunCtx } from "../graph/ctx.ts";
-import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
-import {
-  agreementOf,
-  type DatedFacts,
-  datedFacts,
-  gitHistory,
-  githubHistory,
-  type Outcome,
-  type OutcomeEvent,
-  outcomeEvents,
-  outcomeOf,
-  type RecordVersion,
-  renderHeader,
-  type UndatedOutcome,
-  verdictOutcomes,
-} from "../graph/outcome.ts";
+import type { CtxResult, RunCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import type { GraphEntry, GraphVerdict } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { type DatedFacts, type Outcome, type OutcomeEvent, outcomeEvents, type RecordVersion, type UndatedOutcome } from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
+import { agreementOf, outcomeOf, verdictOutcomes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome-agreement.ts";
+import { datedFacts } from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome-facts.ts";
+import { gitHistory, githubHistory, renderHeader } from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome-history.ts";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 const directories = temporaryDirectories("graph-outcome");

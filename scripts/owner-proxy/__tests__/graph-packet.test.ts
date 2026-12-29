@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import type { Coverage, PullRequest } from "../graph/coverage.ts";
-import type { CtxResult, RunCtx } from "../graph/ctx.ts";
-import { sha256Hex } from "../graph/frontmatter.ts";
-import type { GraphWorkItem } from "../graph/listing.ts";
-import { buildPacket, type PacketDeps, PacketUnreadable, packetText } from "../graph/packet.ts";
+import type { Coverage, PullRequest } from "../../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
+import type { CtxResult, RunCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import type { GraphWorkItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/listing.ts";
+import { buildPacket, type PacketDeps, PacketUnreadable, packetText } from "../../../skills/owner-proxy/scripts/kinds/graph-items/packet.ts";
 
 const root = temporaryDirectory("graph-packet");
 

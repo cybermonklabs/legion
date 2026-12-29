@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GhGet } from "../graph/coverage.ts";
+import type { GhGet } from "../../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
 import { cli, fakeCtx } from "./fixtures/graph-cli.ts";
 
 const FIXED = "01930000-0000-7000-8000-000000000001";

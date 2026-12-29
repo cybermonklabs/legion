@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { sha256Hex } from "../graph/frontmatter.ts";
-import { reversalFault } from "../graph/judging.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import { reversalFault } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
 import {
   AFTER,
   ASK,

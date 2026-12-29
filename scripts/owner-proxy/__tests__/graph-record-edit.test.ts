@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { editRecord, RecordEditError } from "../graph/record-edit.ts";
+import { editRecord, RecordEditError } from "../../../skills/owner-proxy/scripts/kinds/graph-items/record-edit.ts";
 import {
   CRLF_RECORD,
   FLAT_LIST_RECORD,

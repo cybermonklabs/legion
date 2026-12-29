@@ -1,23 +1,20 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "../../skills/owner-proxy/scripts/lib/ask-marker.ts";
-import { askRef, type GhGet } from "../owner-proxy/graph/coverage.ts";
-import { CTX_READ_TIMEOUT_MS, type RunCtx } from "../owner-proxy/graph/ctx.ts";
+import { askRef, type GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
+import { CTX_READ_TIMEOUT_MS, type RunCtx } from "../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
 import {
   type RecordFacts,
   RecordTextError,
   recordFacts,
-} from "../owner-proxy/graph/frontmatter.ts";
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import type { DispatchGet } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { field, listField, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
-import {
-  type OutcomeEvent,
-  type RecordVersion,
-  renderHeader,
-} from "../owner-proxy/graph/outcome.ts";
-import { knownIssueKeys } from "../owner-proxy/graph/packet.ts";
-import { rolesOf } from "../owner-proxy/graph/roles.ts";
-import { envelopeData } from "../owner-proxy/graph/source.ts";
+import { type OutcomeEvent, type RecordVersion } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
+import { renderHeader } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-history.ts";
+import { knownIssueKeys } from "../../skills/owner-proxy/scripts/kinds/graph-items/packet.ts";
+import { rolesOf } from "../../skills/owner-proxy/scripts/kinds/graph-items/roles.ts";
+import { envelopeData } from "../../skills/owner-proxy/scripts/kinds/graph-items/source.ts";
 
 export type DispatchReadAt = (
   key: string,

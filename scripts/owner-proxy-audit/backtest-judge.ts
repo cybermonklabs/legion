@@ -1,4 +1,4 @@
-import { readJudgeAnswer } from "../owner-proxy/graph/answer.ts";
+import { readJudgeAnswer } from "../../skills/owner-proxy/scripts/kinds/graph-items/answer.ts";
 import { answerOf, isolationFault } from "../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
 import {
   checkJudge,
@@ -7,8 +7,8 @@ import {
   prepareJudgeHome,
   runJudge,
 } from "../../skills/owner-proxy/scripts/lib/graph-judge.ts";
-import { GRAPH_JUDGE_LIMIT_MS } from "../owner-proxy/graph/listing.ts";
-import { OUTCOMES, type Outcome } from "../owner-proxy/graph/outcome.ts";
+import { GRAPH_JUDGE_LIMIT_MS } from "../../skills/owner-proxy/scripts/kinds/graph-items/listing.ts";
+import { OUTCOMES, type Outcome } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
 
 export type Exclusion = "contaminated" | "toolsUnknown" | "unpriced" | "failed" | "refused";
 

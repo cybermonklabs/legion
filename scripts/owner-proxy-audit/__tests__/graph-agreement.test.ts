@@ -3,10 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
-import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
-import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
-import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
+import type { GhGet } from "../../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
+import type { RunCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import type { GraphEntry, GraphVerdict } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import type { JudgeAnswer } from "../backtest-judge.ts";
 import { type AgreementDeps, main } from "../graph-agreement.ts";
 import {

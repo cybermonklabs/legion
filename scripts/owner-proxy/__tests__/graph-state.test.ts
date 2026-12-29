@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
-import { sha256Hex } from "../graph/frontmatter.ts";
-import { readStateEntries } from "../graph/state.ts";
+import { type GraphEntry, parseGraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import { readStateEntries } from "../../../skills/owner-proxy/scripts/kinds/graph-items/state.ts";
 
 const dir = temporaryDirectory("graph-state");
 

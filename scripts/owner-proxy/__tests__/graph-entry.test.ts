@@ -5,7 +5,7 @@ import {
   GraphEntryError,
   parseGraphEntry,
   renderGraphEntry,
-} from "../graph/entry.ts";
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 
 const H0 = "0".repeat(64);
 const H1 = "1".repeat(64);

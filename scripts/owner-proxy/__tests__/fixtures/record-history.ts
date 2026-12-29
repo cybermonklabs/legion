@@ -1,4 +1,4 @@
-import type { GhGet } from "../../graph/coverage.ts";
+import type { GhGet } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
 import { A, B, recordText } from "./graph-kind.ts";
 
 export const C = "questions/c.md";

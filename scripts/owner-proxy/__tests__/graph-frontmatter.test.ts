@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { RecordTextError, recordFacts, sha256Hex } from "../graph/frontmatter.ts";
+import { RecordTextError, recordFacts, sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 
 const RECORD = `---
 type: question

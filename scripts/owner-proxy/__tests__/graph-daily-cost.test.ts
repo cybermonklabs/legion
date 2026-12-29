@@ -2,8 +2,8 @@ import { beforeEach, expect, test } from "bun:test";
 import { linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { modelCostLine, readKeptRuns } from "../graph/daily-cost.ts";
-import { judgeGraphItem } from "../graph/judging.ts";
+import { modelCostLine, readKeptRuns } from "../../../skills/owner-proxy/scripts/kinds/graph-items/daily-cost.ts";
+import { judgeGraphItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
 import { A, CLOSE, fenced, judgeRun, NOW, work } from "./fixtures/graph-kind.ts";
 import { judging } from "./fixtures/judging-harness.ts";
 

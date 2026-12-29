@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
+import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import {
   ASK,
   ASK2,

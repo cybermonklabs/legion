@@ -11,13 +11,13 @@ import {
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { DispatchDocuments } from "../../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
-import type { CtxResult } from "../../../owner-proxy/graph/ctx.ts";
+import type { CtxResult } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
 import {
   type GraphEntry,
   parseGraphEntry,
   renderGraphEntry,
-} from "../../../owner-proxy/graph/entry.ts";
-import { sha256Hex } from "../../../owner-proxy/graph/frontmatter.ts";
+} from "../../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import { recordName } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { gitRunner } from "../../commits.ts";
 import { type AuditDeps, main } from "../../graph-items.ts";

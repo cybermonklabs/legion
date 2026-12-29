@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import type { GraphConfig, Mode } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
-import type { EntryState, GraphEntry } from "../graph/entry.ts";
-import { type GraphWorkItem, listGraphWork } from "../graph/listing.ts";
-import type { AskState, GraphOpenItem } from "../graph/source.ts";
+import type { EntryState, GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { type GraphWorkItem, listGraphWork } from "../../../skills/owner-proxy/scripts/kinds/graph-items/listing.ts";
+import type { GraphOpenItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/source.ts";
+import type { AskState } from "../../../skills/owner-proxy/scripts/kinds/graph-items/asks.ts";
 
 const H1 = "1".repeat(64);
 const H2 = "2".repeat(64);

@@ -1,21 +1,13 @@
 import { expect, test } from "bun:test";
-import {
-  actedOn,
-  COST_LINE,
-  costLine,
-  dayCost,
-  dayOutcomes,
-  type MetricPoint,
-  type MetricsGet,
-  monitoringGet,
-  monitoringToken,
-} from "../graph/cost.ts";
+import { actedOn, COST_LINE, costLine, dayCost, dayOutcomes } from "../../../skills/owner-proxy/scripts/kinds/graph-items/cost.ts";
+import { type MetricPoint, type MetricsGet } from "../../../skills/owner-proxy/scripts/kinds/graph-items/metrics.ts";
+import { monitoringGet, monitoringToken } from "../../../skills/owner-proxy/scripts/kinds/graph-items/metrics.ts";
 import type {
   OutcomeEvent,
   RecordOutcomes,
   RecordVersion,
   UndatedOutcome,
-} from "../graph/outcome.ts";
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 const DAY = "2026-12-09";

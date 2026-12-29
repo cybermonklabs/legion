@@ -1,4 +1,4 @@
-import type { Outcome, OutcomeEvent } from "../owner-proxy/graph/outcome.ts";
+import type { Outcome, OutcomeEvent } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
 import type { Exclusion, JudgeAnswer } from "./backtest-judge.ts";
 
 export const DEFAULT_CONFIDENCE = 0.95;

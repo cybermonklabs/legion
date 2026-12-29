@@ -1,7 +1,7 @@
 import { type DispatchGet, Unreadable } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { recordName } from "../../skills/owner-proxy/scripts/lib/record-doc.ts";
-import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
-import { type RecordEntries, readDayRecord } from "../owner-proxy/graph/record.ts";
+import type { GraphEntry } from "../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { type RecordEntries, readDayRecord } from "../../skills/owner-proxy/scripts/kinds/graph-items/record.ts";
 import type { Findings } from "./findings.ts";
 
 export interface Log {

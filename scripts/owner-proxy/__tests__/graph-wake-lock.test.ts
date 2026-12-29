@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { withWakeLock } from "../graph/wake-lock.ts";
+import { withWakeLock } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wake-lock.ts";
 
 const scratch = temporaryDirectories("graph-wake-lock");
 let state: string;

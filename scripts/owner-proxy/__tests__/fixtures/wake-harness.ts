@@ -1,4 +1,4 @@
-import type { GraphWakeDeps } from "../../graph/graph-wake.ts";
+import type { GraphWakeDeps } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/graph-wake.ts";
 import type { DispatchGet } from "../../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { type CtxStub, graphCtx, NOW } from "./graph-kind.ts";
 

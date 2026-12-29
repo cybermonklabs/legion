@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { flag } from "../owner-proxy/graph/args.ts";
+import { flag } from "../../skills/owner-proxy/scripts/kinds/graph-items/args.ts";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 
 const CALLER = "Owner Proxy Test <proxy-test@example.org>";

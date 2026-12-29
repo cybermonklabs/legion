@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { performAct } from "../graph/act.ts";
-import { type GraphAct, type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
+import { performAct } from "../../../skills/owner-proxy/scripts/kinds/graph-items/act.ts";
+import { type GraphAct, type GraphEntry, parseGraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { A, CLOSE, config, entry, LINK, NOW, work } from "./fixtures/graph-kind.ts";
 
 const ITEM = work(A, { mode: "decide" });

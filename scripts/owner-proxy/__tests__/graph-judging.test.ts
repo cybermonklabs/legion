@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import type { GraphEntry } from "../graph/entry.ts";
-import { promptOf, reversalFault } from "../graph/judging.ts";
-import { printable } from "../graph/print.ts";
+import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { promptOf, reversalFault } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
+import { printable } from "../../../skills/owner-proxy/scripts/kinds/graph-items/print.ts";
 import { CLOSE, entry, NOW, recordText } from "./fixtures/graph-kind.ts";
 
 const PARTS = { reference: "REFERENCE-MARKER\n\n", packet: "PACKET-MARKER", now: NOW };

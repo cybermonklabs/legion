@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { type JudgeReading, readJudgeAnswer } from "../graph/answer.ts";
+import { type JudgeReading, readJudgeAnswer } from "../../../skills/owner-proxy/scripts/kinds/graph-items/answer.ts";
 import { graphAskLine } from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import {
   type GraphAct,
   type GraphEntry,
   type GraphVerdict,
   renderGraphEntry,
-} from "../graph/entry.ts";
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 
 const ITEM = "questions/a.md";
 

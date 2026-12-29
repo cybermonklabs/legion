@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { spawnCtx } from "../graph/ctx.ts";
+import { spawnCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
 
 const dir = temporaryDirectory("graph-ctx");
 const bin = join(dir, "ctx");

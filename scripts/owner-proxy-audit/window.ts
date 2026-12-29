@@ -1,4 +1,4 @@
-import { DAY_MS } from "../owner-proxy/graph/day.ts";
+import { DAY_MS } from "../../skills/owner-proxy/scripts/kinds/graph-items/day.ts";
 
 export function inside(at: string, from: Date, to: Date): boolean {
   const ms = Date.parse(at);

@@ -12,7 +12,7 @@ import {
   previousOf,
   readWakes,
   type WakeRecord,
-} from "../graph/wakes.ts";
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
 import { A, B } from "./fixtures/graph-kind.ts";
 
 const scratch = temporaryDirectories("graph-wakes");

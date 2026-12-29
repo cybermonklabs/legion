@@ -1,10 +1,10 @@
 import type { GraphConfig } from "../../../../skills/owner-proxy/scripts/lib/graph-config.ts";
-import type { CtxResult, RunCtx } from "../../graph/ctx.ts";
-import { type GraphEntry, parseGraphEntry } from "../../graph/entry.ts";
-import { sha256Hex } from "../../graph/frontmatter.ts";
+import type { CtxResult, RunCtx } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import { type GraphEntry, parseGraphEntry } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import type { JudgeRun } from "../../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
-import type { GraphWorkItem } from "../../graph/listing.ts";
-import type { PacketDeps } from "../../graph/packet.ts";
+import type { GraphWorkItem } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/listing.ts";
+import type { PacketDeps } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/packet.ts";
 
 export const A = "questions/a.md";
 export const B = "questions/b.md";
