@@ -403,3 +403,29 @@ func TestADurationTheServerMeasuredIsLeftOut(t *testing.T) {
 		t.Fatalf("a stored call that differs in its tokens: got %+v, want one difference in calls", got)
 	}
 }
+
+// Each side answers a 304 with the ETag of its own body, which the 200 before it has paired. The 304 shows no
+// body, so equal bodies are no reason to hold its tags equal, and a tag that the 200 did not show differs.
+func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
+	t.Parallel()
+	tagged := func(status int, tag, body string) answer {
+		return answer{Status: status, Header: http.Header{"Etag": {tag}}, Body: []byte(body)}
+	}
+	const (
+		baseID, headID   = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+		baseTag, headTag = `"fa612cbacf47976e02225809ebac0dcb1ccc25a7115248056d92d497bc9f6e70"`, `"1a3537461c2565e23ccaf658d986b955385a58babd75c02c8e499756dab7f764"`
+		otherTag         = `"2de5d192a0736fd0368ecb437fef90280be234b9e63fc80b9fb9e646866989bb"`
+	)
+	run := onePlainRequest()
+	run.route = "GET /api/v2/issues/{key}/workflow"
+	if found := run.answers(0, tagged(200, baseTag, `{"id":"`+baseID+`"}`), tagged(200, headTag, `{"id":"`+headID+`"}`)); len(found) != 0 {
+		t.Fatalf("the two bodies: %+v, want no difference", found)
+	}
+	if found := run.answers(0, tagged(304, baseTag, ""), tagged(304, headTag, "")); len(found) != 0 {
+		t.Errorf("each side's own tag: %+v, want no difference", found)
+	}
+	want := []difference{{Request: 0, Where: "header Etag", Base: baseTag, Head: otherTag}}
+	if found := run.answers(0, tagged(304, baseTag, ""), tagged(304, otherTag, "")); !slices.Equal(found, want) {
+		t.Errorf("a tag that no body had: %+v, want %+v", found, want)
+	}
+}
