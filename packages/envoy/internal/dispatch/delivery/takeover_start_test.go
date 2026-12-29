@@ -29,9 +29,10 @@ import (
 // for one that has delivered nothing, and creates a durable that is gone at the start its hold
 // recorded. A start past the end of the one read of the stream moves to the first message that read
 // names, whatever the server reports of the durable's last delivery, and a stream created after the
-// durable moves the start to its first message and keeps nothing. The rows of a stream created
-// after the durable fail at c18c605a, where the stream's creation time is not read: a start within
-// the read is kept, and a durable that delivered nothing starts after the stream's last message.
+// durable moves the start down to its first message where that lies below, and keeps nothing. The
+// rows of a stream created after the durable whose first message lies below the floor rule's start
+// fail at c18c605a, where the stream's creation time is not read: a start within the read is kept,
+// and a durable that delivered nothing starts after the stream's last message.
 //
 // Each row whose durable and stream set no creation time has a stream created a day before the
 // durable, so the creation times show nothing there and the row keeps the answer the floor rule
@@ -162,14 +163,14 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 2, pastEnd: 21},
 		},
 		{
-			name: "a durable whose stream was created after it and no longer holds the sequence after its floor starts at the first message the stream holds, above that sequence, as the stream holds nothing between them",
+			name: "a durable whose stream was created after it and holds nothing below the sequence after its floor starts at that sequence, as the floor rule alone gives, though the stream's first message lies above it",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
 				Created:  durableCreated,
 				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19, Last: &deliveredAt},
 			},
 			ends: streamEnds{first: 25, last: 30, created: deliveredAt},
-			want: startPlan{start: 25, pastEnd: 21},
+			want: startPlan{start: 21},
 		},
 		{
 			name:     "a start recorded for a durable that is gone, past the end of a stream that no longer holds sequence 1, moves back to the first message the stream holds, as the stream may have been created again",
