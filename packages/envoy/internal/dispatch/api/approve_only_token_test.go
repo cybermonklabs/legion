@@ -201,7 +201,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	deps := rig.deps
 	deps.ProcessRoles = roles.Of(roles.Rooms)
 	mux := http.NewServeMux()
-	mountComposed(composedByApp, mux, t.Context(), deps)
+	mountComposed(t, mux, t.Context(), deps)
 	answer := httptest.NewRecorder()
 	mux.ServeHTTP(answer, rig.caller.presenting(t, http.MethodGet, room, rig.approveOnly, nil))
 	if !refusedAsApproveOnly(answer) || gateRefusalOf(answer) != gateRefusalOf(api) {
