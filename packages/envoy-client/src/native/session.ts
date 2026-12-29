@@ -12,7 +12,14 @@ import { wholeList } from "./list-answer";
 import { cut, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
-import { callEnds, callList, callRead, callReceipt, callRefusals } from "./session-calls";
+import {
+  callEnds,
+  callList,
+  callRead,
+  callReceipt,
+  callRefusals,
+  restLanes,
+} from "./session-calls";
 import { give, live, movedStore, restore, takeCapabilities, word } from "./session-delivery";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
@@ -144,6 +151,7 @@ export function step(
       callReceipt(turn);
       callRefusals(turn);
     }
+    restLanes(turn);
     watch(turn);
     if (turn.acts.length === 0 && !event.isStarting) give(turn);
   }
