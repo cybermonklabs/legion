@@ -654,3 +654,16 @@ func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 		})
 	}
 }
+
+func TestErrorTextKeepsAnIncompleteLimitWhole(t *testing.T) {
+	const partial = `{"message":"API rate limit`
+	err := fmt.Errorf("%w: %s", &RateLimitError{
+		Status: http.StatusForbidden, Wait: time.Minute, Body: partial, Incomplete: true,
+	}, partial)
+	if got := ErrorText(err, false); got != err.Error() {
+		t.Errorf("ErrorText = %q, want %q", got, err.Error())
+	}
+	if got := Reason(err); got != err.Error() {
+		t.Errorf("Reason = %q, want %q", got, err.Error())
+	}
+}
