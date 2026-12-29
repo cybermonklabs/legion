@@ -546,7 +546,7 @@ func TestACallerThatHangsUpEndsOnlyItsOwnWait(t *testing.T) {
 func hungUpCaller(t *testing.T, issuer *oidctest.Issuer, jwksURI string, readEndsFirst bool, run, runs int) {
 	t.Helper()
 	keys := NewKeysAt(jwksURI)
-	keys.FetchTimeout = testwait.Remaining(t, 30*time.Second)
+	keys.FetchTimeout = testwait.Remaining(t, testwait.Margin())
 	release, letGo := context.WithCancel(context.Background())
 	defer letGo()
 	keys.HTTPClient = &http.Client{Transport: heldRead{release: release.Done()}}
