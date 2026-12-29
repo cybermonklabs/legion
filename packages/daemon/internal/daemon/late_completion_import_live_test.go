@@ -175,7 +175,7 @@ func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session
 		backend = pane.harness
 	}
 	locator, err := r.rt.Resume(context.Background(), nil, runtime.SpawnSpec{
-		Claim: token, Project: r.cfg.Project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
+		Claim: token, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
 		Generation: 1, BootToken: boot, Backend: backend, Repository: repo, DefaultBranch: "main",
 		ResumeSessionFile: file, ResumeSessionID: session,
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
