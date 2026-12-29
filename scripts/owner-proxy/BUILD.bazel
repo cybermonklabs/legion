@@ -6,11 +6,13 @@ _DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/test-fixtures:srcs",
+    "//scripts/owner-proxy-audit:all_files",
     "//skills:owner_proxy_files",
 ]
 
 _CHECK_DATA = glob(["**"]) + [
     "//packages/test-fixtures:srcs",
+    "//scripts/owner-proxy-audit:all_files",
     "//skills:owner_proxy_files",
 ]
 
