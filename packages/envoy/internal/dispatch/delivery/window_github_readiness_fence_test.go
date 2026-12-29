@@ -416,6 +416,101 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 }
 
+func TestReadinessFenceRejectsAnOlderRunAfterTheHeadReturnsOrReopens(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/widgets", 7
+	const head = "7777777777777777777777777777777777777777"
+	const otherHead = "8888888888888888888888888888888888888888"
+	for _, reset := range []string{"head leaves and returns", "pull request closes and reopens"} {
+		t.Run(reset, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+
+			answerRun := func(sha, state, conclusion string, run int64) {
+				p := readinessTestPull("MERGEABLE", "base")
+				p["headRefOid"] = sha
+				reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
+				reviews[0].(map[string]any)["commit"] = map[string]any{"oid": sha}
+				merge := p["potentialMergeCommit"].(map[string]any)
+				merge["oid"] = "test-merge-" + sha
+				merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": sha}}}
+				p["readinessHead"] = readinessCheckRollup(sha, "ci-ok", state, conclusion, run)
+				fake.pulls = []map[string]any{p}
+			}
+			requireRun := func(step, sha, state, conclusion string, run int64) {
+				t.Helper()
+				got := readGitHubReadinessTest(t, r)
+				checks, _ := got["head_checks"].(map[string]any)
+				runs, _ := checks["contexts"].([]any)
+				if got["head"] != sha || checks["commit"] != sha || len(runs) != 1 {
+					t.Fatalf("%s: readiness = %v, want one check run at %s", step, got, sha)
+				}
+				check, _ := runs[0].(map[string]any)
+				if check["name"] != "ci-ok" || check["app"] != float64(15368) || check["run"] != float64(run) ||
+					check["state"] != state || (conclusion != "" && check["conclusion"] != conclusion) {
+					t.Fatalf("%s: check = %v, want ci-ok from App 15368, run %d %s %s", step, check, run, state, conclusion)
+				}
+			}
+			deliver := func(action, state, before, sha, at string) {
+				t.Helper()
+				body := windowPullRequestBody(action, number, sha, at, 1, 1, 0)
+				pull := body["pull_request"].(map[string]any)
+				pull["state"] = state
+				if before != "" {
+					body["before"], body["after"] = before, sha
+				}
+				fake.mu.Lock()
+				fake.rest[number] = pull
+				fake.mu.Unlock()
+				e := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: action + "-" + at, Body: body})
+				if _, err := in.route(ctx, nil, &e); err != nil {
+					t.Fatalf("deliver %s at %s: %v", action, sha, err)
+				}
+				if got := readHead(t, ctx, r.pool, repo, number); got.HeadSHA != sha || got.State != state {
+					t.Fatalf("after %s: #%d is %s at %s, want %s at %s", action, number, got.State, got.HeadSHA, state, sha)
+				}
+			}
+
+			deliver("opened", "open", "", head, "2026-09-03T12:02:00Z")
+			answerRun(head, "QUEUED", "", 20)
+			primeReadiness(t, r)
+			requireRun("before the reset", head, "QUEUED", "", 20)
+
+			switch reset {
+			case "head leaves and returns":
+				deliver("synchronize", "open", head, otherHead, "2026-09-03T12:03:00Z")
+				answerRun(otherHead, "COMPLETED", "SUCCESS", 30)
+				if err := r.sweepGitHubReadiness(ctx); err != nil {
+					t.Fatalf("read readiness while the pull holds the other head: %v", err)
+				}
+				requireRun("while the pull holds the other head", otherHead, "COMPLETED", "SUCCESS", 30)
+				deliver("synchronize", "open", otherHead, head, "2026-09-03T12:04:00Z")
+			case "pull request closes and reopens":
+				deliver("closed", "closed", "", head, "2026-09-03T12:03:00Z")
+				deliver("reopened", "open", "", head, "2026-09-03T12:04:00Z")
+			}
+			if checks := readGitHubReadinessTest(t, r)["head_checks"]; checks != nil {
+				t.Fatalf("the reset left old check readiness visible: %v", checks)
+			}
+
+			answerRun(head, "COMPLETED", "SUCCESS", 10)
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)
+			if got["head"] != head || got["head_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
+				t.Errorf("after the older successful run 10, readiness = %v (sweep %v), want %s with checks unread", got, err, head)
+			}
+
+			answerRun(head, "COMPLETED", "SUCCESS", 21)
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("read readiness for the newer run: %v", err)
+			}
+			requireRun("after the newer run 21", head, "COMPLETED", "SUCCESS", 21)
+		})
+	}
+}
+
 // TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst
 // accepts a later, verified approval even if GitHub never returned the intervening denial.
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
