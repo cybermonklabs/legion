@@ -2545,11 +2545,11 @@ var copyRules = map[string]copyTableRule{
 	"search_text_versions_spec": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"id"},
-		MetaTextCols: []string{"spec_vector"},
-		KeptCols:     map[string]copyKeptField{"fill_token": {Why: "the token of the keyword fill's one cursor row, which the copy keeps (search_text_versions_fill): a mark counts only under it"}},
+		MetaTextCols: []string{"spec_vector", "fill_token"},
 		PKCols:       []string{"id", "event_seq"},
 		Why: "which issue versions of search_text_versions hold their spec's words without positions; a replica's row is narrowed as its source's is " +
-			"(copyKeywordVectorSQL) and marked so, or textversions would narrow each again during the window",
+			"(copyKeywordVectorSQL) and marked so, or textversions would narrow each again during the window; fill_token is the token of the keyword " +
+			"fill's one cursor row, which the copy keeps (search_text_versions_fill), and a mark counts only under it",
 	},
 	"server_process_excerpts_owed_by_document": {
 		Table: copyRuleOmit,
