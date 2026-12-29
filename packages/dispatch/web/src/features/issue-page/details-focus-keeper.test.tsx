@@ -870,6 +870,7 @@ const REVIEWER = subscriber("c3c3c3c3c3c3c3c3", "Reviewer");
 interface Reached {
   readonly claimant?: Subscriber;
   readonly followers?: readonly Subscriber[];
+  readonly routed?: Subscriber;
   readonly subscribers?: readonly Subscriber[];
 }
 
@@ -890,7 +891,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
       subscribers = afterWrite.subscribers ?? [];
     }),
   ];
-  const box = drawBox(true, first, ({ claimant, followers = [] }, setReached) => (
+  const box = drawBox(true, first, ({ claimant, followers = [], routed }, setReached) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <AskRecipients
@@ -902,7 +903,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
           }))}
           owner={{ artifact_id: null, issue_key: "CORE-1" }}
           removeFollower={async () => setReached(afterWrite)}
-          route={null}
+          route={routed === undefined ? null : `session:${routed.session_id}`}
           routeHolder={null}
           routeStatus={null}
         />
@@ -974,6 +975,8 @@ const SUBSCRIBES: Reached = { subscribers: [PLANNER, TESTER] };
 const FOLLOWS_AND_CLAIMS: Reached = { claimant: TESTER, followers: [PLANNER, TESTER] };
 const SUBSCRIBES_AND_CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER, TESTER] };
 const CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER] };
+const FOLLOWS_AND_ROUTED: Reached = { followers: [PLANNER, TESTER], routed: TESTER };
+const ROUTED: Reached = { routed: TESTER, subscribers: [PLANNER] };
 
 test.each([
   { first: FOLLOWS, from: "followers", next: SUBSCRIBES, to: "subscribers" },
@@ -982,6 +985,7 @@ test.each([
   { first: CLAIMS, from: "claim", next: FOLLOWS_AND_CLAIMS, to: "followers" },
   { first: SUBSCRIBES_AND_CLAIMS, from: "subscribers", next: CLAIMS, to: "claim" },
   { first: CLAIMS, from: "claim", next: SUBSCRIBES_AND_CLAIMS, to: "subscribers" },
+  { first: FOLLOWS_AND_ROUTED, from: "followers", next: ROUTED, to: "route" },
 ])(
   "the focus on an agent's name follows it when another person moves the agent from a question's $from to its $to",
   async ({ first, next }) => {
