@@ -1325,16 +1325,10 @@ async function runSharedCodexOwner(
           threads.size === 0
         ) {
           const candidates = [...ready]
-          const registered = new Set(
-            state.liveRegistrations.map(({ record }) => record.session_id),
-          )
-          const selected =
-            candidates.find(([thread]) => registered.has(thread)) ?? candidates[0]
+          const registered = new Set(state.liveRegistrations.map(({ record }) => record.session_id))
+          const selected = candidates.find(([thread]) => registered.has(thread)) ?? candidates[0]
           ready = selected === undefined ? [] : [selected]
-        } else if (
-          options.podSession !== undefined &&
-          options.markerFile === undefined
-        ) {
+        } else if (options.podSession !== undefined && options.markerFile === undefined) {
           ready = []
         }
         for (const [thread, record] of ready) {

@@ -182,13 +182,11 @@ test("a pod session activates one thread at a time: the second starts only after
 
   const relay = deliverSubject(POD_SESSION)
   expect(run.hub.openSubscribers(relay)).toHaveLength(1)
-  expect([...new Set(run.registrations.map(({ dir }) => dir))]).toEqual([
-    join(run.root, "alpha"),
-  ])
+  expect([...new Set(run.registrations.map(({ dir }) => dir))]).toEqual([join(run.root, "alpha")])
 
-  await expect(
-    run.settled("thread B rejects before A ends", threadWhoami(run, B)),
-  ).rejects.toThrow("Envoy is not ready")
+  await expect(run.settled("thread B rejects before A ends", threadWhoami(run, B))).rejects.toThrow(
+    "Envoy is not ready",
+  )
 
   run.send(POD_SESSION, 1, "only for A", "_INBOX.single")
   await run.until("message queued to A", () => run.queued().length === 1)
@@ -202,11 +200,12 @@ test("a pod session activates one thread at a time: the second starts only after
   expect(run.hub.openSubscribers(relay)).toHaveLength(1)
 
   run.send(POD_SESSION, 2, "only for B", "_INBOX.transfer")
-  await run.until("message queued to B", () =>
-    run.queued().some((args) => args[2] === B),
-  )
+  await run.until("message queued to B", () => run.queued().some((args) => args[2] === B))
   expect(
-    run.queued().map((args) => args[2]).sort(),
+    run
+      .queued()
+      .map((args) => args[2])
+      .sort(),
   ).toEqual([A, B])
 })
 
@@ -235,8 +234,8 @@ test("a cold pod scan with both records selects one thread and transfers after i
 
   await run.end(activatedThread)
   await run.until("the waiting thread takes over", () =>
-    run.registrations.some(({ dir }) =>
-      dir === join(run.root, waitingThread === A ? "alpha" : "beta"),
+    run.registrations.some(
+      ({ dir }) => dir === join(run.root, waitingThread === A ? "alpha" : "beta"),
     ),
   )
   expect(run.hub.openSubscribers(relay)).toHaveLength(1)
@@ -245,7 +244,12 @@ test("a cold pod scan with both records selects one thread and transfers after i
   await run.until("second message queued", () =>
     run.queued().some((args) => args[2] === waitingThread),
   )
-  expect(run.queued().map((args) => args[2]).sort()).toEqual([A, B])
+  expect(
+    run
+      .queued()
+      .map((args) => args[2])
+      .sort(),
+  ).toEqual([A, B])
 })
 
 test("the replacement pod owner keeps the previously registered thread", async () => {
