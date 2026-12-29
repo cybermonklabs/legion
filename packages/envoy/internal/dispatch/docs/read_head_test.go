@@ -174,7 +174,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	if storedText, storedToken := storedMarkdown(t, pair.database, pair.artifactID), tokenOfStored(t, pair.database, pair.artifactID); text != storedText || token != storedToken {
 		t.Fatalf("the reader's read = %q (token %s), want the stored document %q (token %s)", text, token, storedText, storedToken)
 	}
-	if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, written); err != nil {
+	if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, written); err != nil {
 		t.Fatalf("docTree on the reader right after the writer's edit: %v; want the block holding the edit", err)
 	}
 	if err := pair.joinedRead(t, func(ctx context.Context) error {
@@ -185,7 +185,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 		if err != nil {
 			return err
 		}
-		_, err = pair.reader.BlockForQuote(ctx, pair.artifactID, written)
+		_, err = quoteBlock(ctx, pair.reader, pair.artifactID, written)
 		return err
 	}); err != nil {
 		t.Fatalf("the reader's joined reads right after the writer's edit: %v", err)
@@ -211,7 +211,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	if text, err := pair.reader.Text(ctx, pair.artifactID); err != nil || !strings.Contains(text, written) {
 		t.Fatalf("the reader's read once caught up = %q, %v; want the edit", text, err)
 	}
-	if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, written); err != nil {
+	if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, written); err != nil {
 		t.Fatalf("docTree on the reader once caught up: %v", err)
 	}
 	if err := pair.joinedRead(t, func(ctx context.Context) error {
@@ -254,7 +254,7 @@ func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(
 		}
 	}
 	for _, quote := range []string{typed, written} {
-		if _, err := pair.reader.BlockForQuote(ctx, pair.artifactID, quote); err != nil {
+		if _, err := quoteBlock(ctx, pair.reader, pair.artifactID, quote); err != nil {
 			t.Fatalf("docTree on the room holding an unstored keystroke, asked for %q: %v; want its block", quote, err)
 		}
 	}

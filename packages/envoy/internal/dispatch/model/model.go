@@ -1028,6 +1028,8 @@ type AskEventPayload struct {
 	Quiet           bool     `json:"quiet,omitempty"`
 	ThreadLogins    []string `json:"thread_logins,omitzero"`
 	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -1702,6 +1704,8 @@ type CommentEventPayload struct {
 	ReferenceChangesPayload
 	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 }
 
 //carry:part posts_model.go

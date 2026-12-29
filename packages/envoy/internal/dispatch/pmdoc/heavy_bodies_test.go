@@ -184,7 +184,7 @@ func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() count
 		var tree *Node
 		var err error
 		if whole {
-			tree, err = parseForWrite(body, nil, wholeWriteBudget())
+			tree, _, err = parseForWrite(body, nil, wholeWriteBudget())
 			if err == nil {
 				_, misread, refused, readErr := documentMisread(tree)
 				err = refuseMisread(misread, refused, readErr)

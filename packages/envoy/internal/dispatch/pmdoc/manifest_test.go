@@ -606,11 +606,11 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 		return map[string]func() (*Node, error){
 			"a write into no document": func() (*Node, error) { return ParseForWrite(task(sized(written)), nil) },
 			"the whole document over one whose task holds no size": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), unsized)
+				tree, _, _, err := ParseWritten(task(sized(written)), unsized)
 				return tree, err
 			},
 			"the whole document over one whose task holds 45": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), held45)
+				tree, _, _, err := ParseWritten(task(sized(written)), held45)
 				return tree, err
 			},
 			"a fragment put into a document whose task holds 45": func() (*Node, error) {
