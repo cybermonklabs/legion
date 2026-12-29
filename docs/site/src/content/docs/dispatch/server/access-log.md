@@ -92,7 +92,9 @@ The deadline does not reach these answers:
 
 - an answer from the moment its handler declares it a download, an event stream, the unpaged issue listing or a socket upgrade;
   before that moment the 20 s holds, except that the unpaged listing declares a bound of its own at its start (below) and names itself only at its first write, so an error before that write is a whole answer;
+
 - a request of any other method, an upload among them;
+
 - a read whose route declares a bound of its own: from that declaration the read ends at the declared bound, with the same 503 naming that bound.
 
 A route declares its own bound where its code bounds the work before its answer begins longer than 20 s, 5 s past that bound so that its own bound ends the work first, with the answer it gives today:
