@@ -155,10 +155,12 @@ async function killedAroundTheNote(
   }
 }
 
+/** The program is killed after it noted that it hands a message over, while the agent works on it and its line is not saved. */
 export async function killedAfterTheNote(scenarios: PiScenarios, dir: string): Promise<void> {
   await killedAroundTheNote(scenarios, dir, true);
 }
 
+/** The program is killed while it still saves its note, so the agent has not got the message. */
 export async function killedBeforeTheNote(scenarios: PiScenarios, dir: string): Promise<void> {
   await killedAroundTheNote(scenarios, dir, false);
 }
@@ -181,6 +183,7 @@ async function uploadedPicture({ relay, rig }: PiScenarios): Promise<string> {
   return `![pixel](dispatch://${issue}/artifact/${artifact.slug}@v${version.number})`;
 }
 
+/** The program is killed while the picture of a person's message loads, so the agent has not got the message that is noted. */
 export async function killedWhileAPictureLoads(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, rig, door } = scenarios;
   const gate = new PiHttpGate(rig.dispatch, join(dir, "route-to-dispatch.jsonl"));
