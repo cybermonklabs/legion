@@ -10,6 +10,7 @@ go_library(
         "ids.go",
         "lists.go",
         "main.go",
+        "places.go",
         "private.go",
         "procs.go",
         "replay.go",
