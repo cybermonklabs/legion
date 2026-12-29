@@ -121,10 +121,14 @@ The three share one module, which pins their dependency versions, and one image;
   A read of one ask or one comment asks the document service, once, for the block that its anchor stands at (`anchorBlock`), which can read the database; no list does.
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
   The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
-  Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run: the stage goes again without it, on a connection of its own after the transaction, so its rows can be newer than the read's snapshot.
+  Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run.
+  A read whose stages share a snapshot, `GET /api/v1/inbox` or `GET /api/v2/asks`, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
   A call to the listener itself waits until the transaction is over.
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
+  The reads of asks and of the Inbox, `GET /api/v2/me/inbox` too, take the listener's answer as it arrives, and the server's background work stores it for every process; every other read that waits for that answer waits until it is stored.
+  A process stores one answer at a time: an answer that arrives while an earlier one is still being stored serves that process alone.
+  Before a process calls the listener, it reads the stored answer once more outside a transaction, so it makes no call where another process stored a newer answer behind a read's snapshot.
   A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
   At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
 

@@ -203,6 +203,8 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 type routedLists struct {
 	database            *store.Store
 	served, noListener  http.Handler
+	server              *server
+	listenerURL         string
 	listings, inSession atomic.Int32
 	ask, reply          string
 }
@@ -231,7 +233,7 @@ func newRoutedLists(t *testing.T) *routedLists {
 	storeFreshRouteRoster(t, database, listener.URL)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	testwait.Receive(t, "the server's boot mark", served.bootMark)
-	lists.served = handler
+	lists.served, lists.server, lists.listenerURL = handler, served, listener.URL
 	return lists
 }
 
@@ -253,10 +255,11 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
 		name       string
+		readsAgain bool
 		statements []string
 	}{
-		{"the stored answer cannot be read", []string{`alter table route_roster rename to route_roster_unreadable`}},
-		{"the connection ends at the lookup", []string{
+		{"the stored answer cannot be read", true, []string{`alter table route_roster rename to route_roster_unreadable`}},
+		{"the connection ends at the lookup", false, []string{
 			`alter table route_roster rename to route_roster_stored`,
 			`create function end_this_connection() returns boolean language plpgsql volatile as $$
 			begin
@@ -283,6 +286,28 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 			for _, target := range slices.Repeat(routedListTargets, 2) {
 				if got, want := lists.read(t, lists.served, target), lists.read(t, lists.noListener, target); !reflect.DeepEqual(got, want) {
 					t.Errorf("%s with a failed lookup answers\n%v\nwant every route unknown and each other member as without a listener:\n%v", target, got, want)
+				}
+			}
+			snapshot := &heldSnapshot{}
+			unprepared, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: lists.database, settle: time.Hour, envoyURL: lists.listenerURL, tracer: snapshot})
+			for index, target := range routedListTargets {
+				want := lists.read(t, lists.noListener, target)
+				snapshot.act = func() {
+					edited := sessionRequest(t, lists.noListener, http.MethodPatch, "/api/v1/comments/"+lists.reply, map[string]any{
+						"body": fmt.Sprintf("[reader](dispatch://agent/reader-%d) please look.", index), "actor": sessionActor(),
+					})
+					requireRoundTripSeedResponse(t, edited, http.StatusOK, "edit the reply")
+				}
+				snapshot.armed.Store(true)
+				got := lists.read(t, unprepared, target)
+				if snapshot.armed.Load() {
+					t.Fatalf("%s never read its rows in a batch, so the reply was not edited behind its snapshot", target)
+				}
+				if failure.readsAgain {
+					want = lists.read(t, lists.noListener, target)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s with a failed lookup and a reply edited behind its snapshot answers\n%v\nwant one snapshot of the reply (read after the edit: %t):\n%v", target, got, failure.readsAgain, want)
 				}
 			}
 		})
@@ -326,6 +351,7 @@ func TestTheAskListsCallTheListenerWithNoTransactionOpen(t *testing.T) {
 		if !strings.Contains(body, liveRouteMember) || lists.listings.Load() != before+1 {
 			t.Errorf("%s with a stale stored answer listed the sessions %d times, want once and a live route: %s", target, lists.listings.Load()-before, body)
 		}
+		testwait.Returns(t, "the storage of the listener's answer to end", lists.server.readWorkers.Wait)
 	}
 	if open := lists.inSession.Load(); open != 0 {
 		t.Errorf("the listener was called with %d transactions open", open)
