@@ -413,10 +413,10 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 }
 
 // The CONNECT user check takes the users a service presents beside its platform token: service,
-// stepdown, capture-read, audit-drill and audit-drill-control, the hold's census user, and an
-// operator user, operator- and one account word of lower-case letters, digits and '_'. It takes no
-// other name, ClickHouse's user among them, so a client naming another user never reaches the
-// service entries. Which entry and which account admit a user is the auth service's to decide: a
+// stepdown, capture-read, role-service, audit-drill and audit-drill-control, the hold's census user,
+// and an operator user, operator- and one account word of lower-case letters, digits and '_'. It
+// takes no other name, ClickHouse's user among them, so a client naming another user never reaches
+// the service entries. Which entry and which account admit a user is the auth service's to decide: a
 // well-formed operator user that no step declares is refused there.
 func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 	t.Parallel()
@@ -425,6 +425,8 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"stepdown":                true,
 		"capture-read":            true,
 		"Capture-read":            false,
+		"role-service":            true,
+		"Role-service":            false,
 		"audit-drill":             true,
 		"audit-drill-control":     true,
 		"audit-read":              false,
