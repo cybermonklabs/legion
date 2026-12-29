@@ -4,7 +4,9 @@ body: |-
   access lines, so a blocked stderr pipe does not delay those requests. ERROR lines
   keep their text form. The access-line counter now labels each line by kind and
   outcome, and a WARN reports dropped request and ERROR lines before queued output
-  resumes. Boot, shutdown, background-job and process-exit lines remain direct.
+  resumes. Request-key release, near-copy failures and multipart cleanup use the
+  request's logger too. Boot, shutdown, background-job and process-exit lines
+  remain direct.
 time: 2026-12-29T08:00:00Z
 custom:
   Issue: INFRA-7368

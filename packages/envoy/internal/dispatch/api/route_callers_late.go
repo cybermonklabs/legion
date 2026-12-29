@@ -404,7 +404,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 		var upload *artifactUploadPreparation
 		defer func() {
 			if upload != nil {
-				upload.close()
+				upload.close(r.Context())
 			}
 		}()
 		r, prepared, ready := s.prepareKeyedRequest(w, r, &route, wildcards, keyedRoute{refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {

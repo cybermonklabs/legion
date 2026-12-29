@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -1487,7 +1488,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 		  and recovery is null and committed_at is null
 	`, claim.login, claim.key, claim.attempt, claim.createdAt); err != nil {
-		slog.Error("dispatch: release a keyed request's key", "error", err)
+		errorlines.Logger(ctx, nil).Error("dispatch: release a keyed request's key", "error", err)
 	}
 }
 

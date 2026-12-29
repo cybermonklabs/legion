@@ -9,15 +9,23 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,22 +42,27 @@ func (p errorPipe) Write(line []byte) (int, error) {
 	return p.Writer.Write(line)
 }
 
-func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
+func blockedLines(t *testing.T, registry *metrics.Registry, maxLines, maxBytes int) (reader *io.PipeReader, requestWriter, errorWriter io.Writer) {
+	t.Helper()
 	reader, output := io.Pipe()
 	entered := make(chan struct{}, 16)
-	registry := metrics.New()
-	lines := accesslog.NewLines(errorPipe{Writer: output, entered: entered}, registry, 2, 8192)
-	requestWriter, errorWriter := lines.Writer(accesslog.RequestLine), lines.Writer(accesslog.ErrorLine)
-	logger := slog.New(slog.NewTextHandler(errorWriter, nil))
+	lines := accesslog.NewLines(errorPipe{Writer: output, entered: entered}, registry, maxLines, maxBytes)
+	requestWriter, errorWriter = lines.Writer(accesslog.RequestLine), lines.Writer(accesslog.ErrorLine)
 	logtest.SetDefault(t, slog.NewTextHandler(output, nil))
 	t.Cleanup(accesslog.SetOutput(requestWriter))
 	t.Cleanup(func() {
 		_ = reader.Close()
-		_ = output.Close()
 		lines.Close(time.Second)
 	})
 	_, _ = io.WriteString(requestWriter, "held\n")
 	testwait.Receive(t, "the pipe writer to block", entered)
+	return reader, requestWriter, errorWriter
+}
+
+func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
+	registry := metrics.New()
+	reader, requestWriter, errorWriter := blockedLines(t, registry, 2, 8192)
+	logger := slog.New(slog.NewTextHandler(errorWriter, nil))
 	_, _ = io.WriteString(errorWriter, "queued error\n")
 	_, _ = io.WriteString(requestWriter, "queued request\n")
 	served := &server{}
@@ -72,7 +85,6 @@ func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
 	}), httpanswer.Options{Logger: logger, Metrics: registry}))
 	defer func() {
 		_ = reader.Close()
-		_ = output.Close()
 		listener.Close()
 	}()
 	client := listener.Client()
@@ -121,6 +133,141 @@ func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
 		if got := scanner.Text(); !strings.HasSuffix(got, want) {
 			t.Fatalf("output line %d=%q, want suffix %q", index, got, want)
 		}
+	}
+}
+
+type uploadTail struct {
+	io.ReadCloser
+	left  int64
+	ended func()
+}
+
+func (b *uploadTail) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	if b.left == 0 && b.ended != nil {
+		b.ended()
+		b.ended = nil
+	}
+	return n, err
+}
+
+func keepSpooledUpload(t *testing.T, spool string) {
+	t.Helper()
+	spooled, err := filepath.Glob(filepath.Join(spool, "multipart-*"))
+	if err != nil || len(spooled) != 1 {
+		t.Errorf("the upload's spooled files: %v (%v), want one", spooled, err)
+		return
+	}
+	if err := errors.Join(os.Remove(spooled[0]), os.MkdirAll(filepath.Join(spooled[0], "kept"), 0o700)); err != nil {
+		t.Errorf("replace the upload's spooled file: %v", err)
+	}
+}
+
+func refuseRows(t *testing.T, database *store.Store, event, table string) {
+	t.Helper()
+	for _, statement := range []string{
+		fmt.Sprintf(`create function refuse_%[2]s() returns trigger language plpgsql as $$
+		begin raise exception '%[2]s refuses the %[1]s'; end $$`, event, table),
+		fmt.Sprintf(`create trigger refuse_%[2]s before %[1]s on %[2]s for each row execute function refuse_%[2]s()`, event, table),
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make %s refuse each %s: %v", table, event, err)
+		}
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) and sets the process-wide TMPDIR.
+func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
+	const keptUpload = `msg="dispatch: remove a multipart upload's spooled files" error="remove \S+/multipart-\d+: directory not empty"`
+	for _, row := range []struct {
+		name, path, key string
+		body            string
+		fail            func(t *testing.T, database *store.Store)
+		line            string
+	}{
+		{
+			name: "request key release", path: "/api/v1/projects", key: "release-fails",
+			body: `{"key":"OTHER","name":"Other project"}`,
+			fail: func(t *testing.T, database *store.Store) {
+				refuseRows(t, database, "insert", "projects")
+				refuseRows(t, database, "delete", "request_keys")
+			},
+			line: `msg="dispatch: release a keyed request's key" error=".*request_keys refuses the delete.*"`,
+		},
+		{
+			name: "near-copy check", path: "/api/v1/issues",
+			body: `{"project":"TEST","title":"Orchard pickers cannot log a crate"}`,
+			fail: func(t *testing.T, database *store.Store) {
+				if _, err := database.Pool.Exec(t.Context(), `alter table search_term_totals rename to search_term_totals_away`); err != nil {
+					t.Fatalf("take away the table the near-copy check reads: %v", err)
+				}
+				refuseRows(t, database, "insert", "issues")
+			},
+			line: `msg="dispatch: the near-copy check failed" project=TEST read_ms=\d+ read_stage=terms error="near-copy read, step terms: .*search_term_totals.*"`,
+		},
+		{name: "v1 upload cleanup", path: "/api/v1/projects/TEST/artifacts", line: keptUpload},
+		{name: "v2 upload cleanup", path: "/api/v2/projects/TEST/artifacts", line: keptUpload},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			setup, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+			createDuplicateTestProject(t, setup, "TEST")
+			registry := metrics.New()
+			reader, _, errorWriter := blockedLines(t, registry, 64, 64<<10)
+			deps.Logger, deps.ErrorLines = nil, slog.New(slog.NewTextHandler(errorWriter, nil))
+			mux := http.NewServeMux()
+			served := register(mux, t.Context(), deps)
+			served.duplicateBound = nearCopyVerdictBound(t)
+			testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+
+			var handler http.Handler = mux
+			var body io.Reader = strings.NewReader(row.body)
+			contentType := "application/json"
+			if row.fail != nil {
+				row.fail(t, database)
+			} else {
+				spool := t.TempDir()
+				t.Setenv("TMPDIR", spool)
+				upload, uploadType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, 2<<20))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, contentType = upload, uploadType
+				handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.Body = &uploadTail{ReadCloser: r.Body, left: r.ContentLength, ended: func() { keepSpooledUpload(t, spool) }}
+					mux.ServeHTTP(w, r)
+				})
+			}
+			listener := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{Logger: deps.ErrorLines, Metrics: registry}))
+			defer func() {
+				_ = reader.Close()
+				listener.Close()
+			}()
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+row.path, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Content-Type", contentType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			if row.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			client := listener.Client()
+			client.Timeout = 10 * time.Second
+			response, sendErr := client.Do(request)
+
+			logged := &logtest.Buffer{}
+			go func() { _, _ = io.Copy(logged, reader) }()
+			want := regexp.MustCompile(`^time=\S+ level=ERROR ` + row.line + `$`)
+			line := testwait.Next(t, "the second failure's ERROR line", logged.Stream(), want.MatchString)
+			if sendErr != nil {
+				t.Fatalf("the answer waited for stderr to take %s: %v", line, sendErr)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("%s answered %d, want 500", row.path, response.StatusCode)
+			}
+		})
 	}
 }
 

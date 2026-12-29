@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 type pageQuery struct {
@@ -985,7 +986,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			errorlines.Logger(r.Context(), nil).Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
 	if refusal := unstorableForm(form.Value); refusal != nil {
