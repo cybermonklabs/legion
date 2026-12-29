@@ -80,6 +80,7 @@ go_test(
     services = ["postgres"],
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/sidebyside",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg",
