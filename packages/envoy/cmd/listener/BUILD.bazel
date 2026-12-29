@@ -1500,7 +1500,6 @@ go_test_part(
     deadline = 60,
     env = {"ENVOY_TEST_BINARIES": _MULTIPROCESS_BINARIES},
     gotags = ["multiprocess"],
-    package_test_files = False,
     race = "off",
     services = [],
     shared_inner = True,
