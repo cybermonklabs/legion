@@ -954,9 +954,9 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				"in %s. %s; want it to read its stopped claim before the retry and go on", late, other, stopped.StoppedStartRow, taskRetryStart,
 				r.say("after its release"))
 		}
-		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
 		r.retryPastRow(late)
-		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
+		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
 		waiting := r.claim(r.token)
 		if waiting.State != supervise.StateQueued || waiting.StopHolds() || late >= waiting.LastStartRow {
 			t.Fatalf("the premise does not stand: the retry did not leave the worker queued with its stop lifted at a start newer than row %d. %s",
@@ -983,7 +983,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 			t.Fatalf("the daemon said nothing of the phase start row %d, so this case reads no evidence of what the row did. %s",
 				late, r.say("after the row ran"))
 		}
-		releaseRead()
+		releaseBind()
 		next, successor := r.awaitNext("the retry")
 		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
 			t.Fatalf("launch %d did not keep its %s worker after the phase start row %d ran: the runtime was asked %v against its process. %s; "+
