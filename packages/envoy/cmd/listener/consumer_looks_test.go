@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -58,44 +59,79 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 	}
 }
 
-func TestARepairsCreatePastTheKeptOnesCountsLost(t *testing.T) {
+// The listener and each relay keep the last 256 creates that got no answer. A start that finds the
+// consumer of one still kept takes that create's cause, reading and maker, and where the relay sent
+// it, its boundary and gap. Past them the start knows none of it: the boundary stays where the
+// relay's last start left it, no gap is told, and the restart counts lost under the start's own run.
+func TestAnOlderCreatePastTheKeptOnesIsForgotten(t *testing.T) {
 	t.Parallel()
-	const sessionID = "ses_past_the_kept_creates"
-	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
-	for _, row := range []struct {
-		later  int
-		counts string
-		writes relayRecreation
-	}{
-		{later: openCreatesKept - 1, counts: consumerRestartRepair, writes: relayRecreation{streamID: "stream-1", read: true, lastSeq: 10}},
-		{later: openCreatesKept, counts: consumerRestartLost, writes: relayRecreation{lastSeq: 900}},
-	} {
-		t.Run(fmt.Sprintf("%d later creates with no answer", row.later), func(t *testing.T) {
-			t.Parallel()
-			var counted []string
-			looks := &consumerLooks{
-				relays:    func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 1 },
-				restarted: func(reason string) { counted = append(counted, reason) },
-			}
-			relay := looks.relayBegins(sessionID, "relay-1")
-			missing := bus.SessionConsumerStep{Kind: bus.ConsumerMissing}
-			looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", start: bus.SessionConsumerStart{Name: "s-old", CreatedAt: at(1)}})
-			looks.look(sessionID, consumerLook{by: lookRepair, steps: []bus.SessionConsumerStep{missing, unansweredCreate("s-repair", 10)}})
-			for later := range row.later {
-				looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", steps: []bus.SessionConsumerStep{missing, unansweredCreate(fmt.Sprintf("s-later-%d", later), 20)}})
-			}
-			found := bus.SessionConsumerStart{Name: "s-repair", StreamID: "stream-1", CreatedAt: at(2)}
-			looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-2", start: found})
-			if want := []string{row.counts}; !slices.Equal(counted, want) {
-				t.Errorf("counted %v, want %v", counted, want)
-			}
-			_, owed := looks.relayStarts(relay, found)
-			want := row.writes
-			want.sessionID, want.relayID, want.runID, want.created, want.boundary = sessionID, "relay-1", "run-2", at(2), 300
-			if got := (relayRan{relayID: "relay-1", runID: "run-2", lastSeq: 900, boundary: 300}).writes(owed); !slices.Equal(got, []relayRecreation{want}) {
-				t.Errorf("the relay's start writes %+v, want %+v", got, want)
-			}
-		})
+	const (
+		byItsEarlierRun  = "the relay's earlier run"
+		byAnEarlierRelay = "an earlier relay"
+		byARepair        = "a repair"
+	)
+	const oldReading, createReading, laterReading, startReading = 5, 10, 20, 30
+	for _, maker := range []string{byItsEarlierRun, byAnEarlierRelay, byARepair} {
+		for _, later := range []int{openCreatesKept - 1, openCreatesKept} {
+			t.Run(fmt.Sprintf("made by %s, %d later creates with no answer", maker, later), func(t *testing.T) {
+				t.Parallel()
+				p := newWalkProduct(&walkWorld{bound: true, entry: walkHere, order: 1})
+				missing := bus.SessionConsumerStep{Kind: bus.ConsumerMissing}
+				fails := func(run *relayRun, create bus.SessionConsumerStep) {
+					p.relays.looked(t.Context(), run, bus.SessionConsumerStart{Steps: []bus.SessionConsumerStep{missing, create}}, errors.New("the create got no answer"))
+				}
+				starts := func(run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
+					p.relays.looked(t.Context(), run, start, nil)
+					return p.relays.relayStarted(run, start)
+				}
+				first := p.runs(nil, "run-1")
+				starts(first, bus.SessionConsumerStart{Name: "s-old", StreamID: walkStream, CreatedAt: time.Unix(1, 0), LastSeq: oldReading})
+				older := unansweredCreate("s-older", createReading)
+				older.Create.Plan.StreamID, older.Create.Plan.Gap = walkStream, true
+				if maker == byARepair {
+					p.relays.looks.look(walkSessionID, consumerLook{by: lookRepair, steps: []bus.SessionConsumerStep{missing, older}})
+				} else {
+					fails(first, older)
+				}
+				previous, firstRelay := first, first.relay.id
+				if maker == byAnEarlierRelay {
+					p.exits(first, relayCancelNotOurs)
+					previous = nil
+				}
+				run := p.runs(previous, "run-2")
+				for i := range later {
+					fails(run, unansweredCreate(fmt.Sprintf("s-later-%d", i), laterReading))
+				}
+				started := starts(run, bus.SessionConsumerStart{Name: "s-older", StreamID: walkStream, CreatedAt: time.Unix(2, 0), LastSeq: startReading})
+
+				cause, gap := consumerRestartLost, false
+				record := walkWriter{relay: run.relay.id, run: run.id, reading: startReading, boundary: oldReading}
+				if maker == byAnEarlierRelay {
+					record.boundary = startReading
+				}
+				if later < openCreatesKept {
+					record.reading = createReading
+					switch maker {
+					case byItsEarlierRun:
+						record.run, record.boundary, gap = first.id, createReading, true
+					case byAnEarlierRelay:
+						record.relay, record.run = firstRelay, first.id
+					case byARepair:
+						cause = consumerRestartRepair
+					}
+				}
+				causes, records := p.drain()
+				if want := []string{cause}; !slices.Equal(causes, want) {
+					t.Errorf("counted %v, want %v", causes, want)
+				}
+				if want := []walkWriter{record}; !slices.Equal(records, want) {
+					t.Errorf("the relay's start writes %+v, want %+v", records, want)
+				}
+				if boundary := run.relay.positions[walkStream].boundary; boundary != record.boundary || started.Gap != gap {
+					t.Errorf("the relay starts with its boundary at %d and a gap told %t, want %d and %t", boundary, started.Gap, record.boundary, gap)
+				}
+			})
+		}
 	}
 }
 

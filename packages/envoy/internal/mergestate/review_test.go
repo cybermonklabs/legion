@@ -122,7 +122,7 @@ type clockedGitHub struct {
 	t     *testing.T
 }
 
-func (g *clockedGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *clockedGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
 	if g.calls > 1 {
 		for _, p := range pulls {
@@ -145,7 +145,7 @@ func TestReviewLaterChunksHaveFreshClaims(t *testing.T) {
 		}
 	}
 	gh := &clockedGitHub{b: b, now: &now, t: t}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }}
+	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }}
 	for range 2 {
 		reader.Pass(context.Background())
 	}

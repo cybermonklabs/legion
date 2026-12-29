@@ -68,7 +68,7 @@ func (r *landedCreateRig) gain(evidence *bindEvidence) {
 	r.relays.setOwned(true)
 }
 
-func (r *leftReplacement) awaitNoRelay(t *testing.T) {
+func (r *landedCreateRig) awaitNoRelay(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the session's relay on this process to end", func() (relayView, bool) {
 		view, ok := r.relayOf(landedCreateSession)
@@ -110,7 +110,7 @@ func (r *leftReplacement) restartElsewhere(t *testing.T) int {
 	return reported
 }
 
-func (r *leftReplacement) endSession(t *testing.T) {
+func (r *landedCreateRig) endSession(t *testing.T) {
 	t.Helper()
 	if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
 		t.Fatalf("delete the session's record: %v", err)
@@ -118,9 +118,40 @@ func (r *leftReplacement) endSession(t *testing.T) {
 	r.awaitNoRelay(t)
 }
 
-func (r *leftReplacement) deleteConsumer(t *testing.T) consumerDelete {
+func (r *landedCreateRig) deleteConsumer(t *testing.T) consumerDelete {
 	t.Helper()
 	return r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+}
+
+// runsThatLooked tells which runs' starts have looked at the consumer from here on. A relay that
+// another run takes over stays started, so its record does not tell when that run has.
+func (r *landedCreateRig) runsThatLooked() func(runID string) bool {
+	var looked sync.Map
+	looks := &r.relays.looks
+	looks.mu.Lock()
+	defer looks.mu.Unlock()
+	onLook := looks.onLook
+	looks.onLook = func(look consumerLook) {
+		onLook(look)
+		if look.by == lookRestart {
+			looked.Store(look.runID, true)
+		}
+	}
+	return func(runID string) bool {
+		_, has := looked.Load(runID)
+		return has
+	}
+}
+
+func (r *landedCreateRig) requireForgottenAtTheEnd(t *testing.T) {
+	t.Helper()
+	r.endSession(t)
+	if done := r.deleteConsumer(t); done != consumerDeleted {
+		t.Fatalf("the delete ended %v, want the consumer deleted", done)
+	}
+	if r.relays.looks.remembers(landedCreateSession) {
+		t.Error("the listener still remembers the session once it ended and its consumer was deleted")
+	}
 }
 
 func TestARecreationIsReportedByOneProcess(t *testing.T) {
@@ -163,16 +194,18 @@ func TestARecreationIsReportedByOneProcess(t *testing.T) {
 				case kept:
 					want, records = map[string]float64{consumerRestartRedeliver: 1}, 1
 					r.gain(&bindEvidence{heldBefore: true})
-				case stopped:
-					r.endSession(t)
-					if done := r.deleteConsumer(t); done != consumerDeleted {
-						t.Fatalf("the delete ended %v, want the consumer deleted", done)
-					}
-					r.requireRestarts(t, "after the delete", nil, 0)
-					return
 				}
-				r.awaitStarted(t, landedCreateSession)
-				r.requireRestarts(t, "after this process's relay started again", want, records)
+				if row != stopped {
+					r.awaitStarted(t, landedCreateSession)
+					awaitRelayRecords(t, r.lines, relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession}, records)
+					r.requireRestarts(t, "after this process's relay started again", want, records)
+				}
+				r.requireForgottenAtTheEnd(t)
+				for _, got := range r.requireRestarts(t, "after the session's end and its consumer's delete", want, records) {
+					if got["relay_id"] != r.relay.id || got["run_id"] != r.relay.owner {
+						t.Errorf("the record names relay %q and run %q, want %q and %q, whose restart made the consumer", got["relay_id"], got["run_id"], r.relay.id, r.relay.owner)
+					}
+				}
 			})
 		}
 	}
@@ -341,9 +374,16 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 				if !r.relays.looks.remembers(landedCreateSession) {
 					t.Fatal("the plant did not take: the listener remembers no consumer of the session")
 				}
-				r.awaitStarted(t, landedCreateSession)
+				old := r.awaitStarted(t, landedCreateSession)
+				begun := streamLastSeq(t, r.harness.client)
 				counted := &restartRig{landedCreateRig: r}
 				counted.counts = counted.reasons(t)
+				var before float64
+				for _, count := range counted.counts {
+					before += count
+				}
+				counted.wrote = len(awaitRelayRecords(t, r.lines, relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession}, int(before)))
+				started := r.runsThatLooked()
 				switch row.event {
 				case loopMoved, loopMovedUnheard:
 					if row.event == loopMovedUnheard {
@@ -373,12 +413,33 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 				if got := counted.since(t); !maps.Equal(got, want) {
 					t.Errorf("after the registration %s counted %v, want %v", consumerRestartsMetric, got, want)
 				}
+				elsewhere := r.info(t).Created
+				storeAs(t, r.relayRig, "ses_restart_reading", "reading-")
 				release()
-				r.awaitStarted(t, landedCreateSession)
-				got := counted.since(t)
-				delete(got, consumerRestartRedeliver)
-				if !maps.Equal(got, want) {
-					t.Errorf("after the relay's start %s counted %v beside its own restarts, want %v", consumerRestartsMetric, got, want)
+				r.awaitRelay(t, landedCreateSession, "start again in a new run", func(view relayView) bool {
+					return view.owner != old.owner && started(view.owner)
+				})
+				if !r.info(t).Created.Equal(elsewhere) {
+					want[consumerRestartRedeliver] = 1
+				}
+				if got := counted.since(t); !maps.Equal(got, want) {
+					t.Errorf("after the relay's start %s counted %v, want %v", consumerRestartsMetric, got, want)
+				}
+				if row.event == loopMovedUnheard {
+					r.relays.stopChange = r.harness.sessions.OnChange(r.relays.onChange)
+				}
+				r.requireForgottenAtTheEnd(t)
+				if got := counted.since(t); !maps.Equal(got, want) {
+					t.Errorf("after the session's end and its consumer's delete %s counted %v, want %v", consumerRestartsMetric, got, want)
+				}
+				wrote := counted.recreatedRecords()[counted.wrote:]
+				if len(wrote) != len(want) {
+					t.Fatalf("the relay log holds %d new consumer_recreated records, want one for each count of %v: %v", len(wrote), want, wrote)
+				}
+				if row.event == loopHeldUnseen {
+					if got := wrote[0]; got["relay_id"] != old.id || got["run_id"] != old.owner || got["last_seq"] != float64(begun) || got["boundary"] != float64(old.boundary) {
+						t.Errorf("the registration's count is recorded as %v, want relay %s and run %s, which ran at it, with the last_seq %d and boundary %d of their start", got, old.id, old.owner, begun, old.boundary)
+					}
 				}
 			})
 		}

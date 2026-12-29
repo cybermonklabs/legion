@@ -1,0 +1,16 @@
+# nats-session-path-actor-asked-for-its-program: an actor's session is moved only where its program said that it can run the path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAnActorIsMovedWhateverItsProgramSaid/nothing
+# must fail: TestAnActorIsMovedWhateverItsProgramSaid/legacy-alone
+# must fail: TestAnActorIsMovedWhateverItsProgramSaid/a-login
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -281,7 +281,7 @@
+ 		return RefusedChangeOpen
+ 	case transfer.elsewhere:
+ 		return RefusedTransferUsed
+-	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
++	case !slices.Contains(row.programs, Path(r.To)):
+ 		return RefusedProgramTooOld
+ 	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
+ 		return RefusedNotOffered

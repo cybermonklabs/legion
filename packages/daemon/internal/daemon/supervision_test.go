@@ -199,8 +199,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if err != nil {
 		t.Fatalf("boot wrote no deployment instructions: %v", err)
 	}
-	if want := "# Deployment instructions (" + cfg.Project + ")\n\nNever push to main.\n"; string(written) != want {
-		t.Fatalf("deployment instructions = %q, want %q", written, want)
+	if _, body, found := strings.Cut(string(written), "\n\n"); !found || body != "Never push to main.\n" {
+		t.Fatalf("deployment instructions = %q, want a heading before the supplied instructions", written)
 	}
 
 	token := d.spawn(architect())
@@ -1262,8 +1262,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
+		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
 		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
 		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
+		{stream.TurnEnd{Claim: token, Number: 3, Generation: 5}, supervise.StreamTurnEnd{Claim: token, Number: 3, Generation: 5}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",

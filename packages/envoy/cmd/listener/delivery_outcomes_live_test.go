@@ -1172,8 +1172,9 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	p.c = p.listener(t, outcomesMachineA, false, `"msg":"subscribe failed, retrying"`)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.c, fresh, "epoch-1")
-	storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding before C binds")
+	beforeC := storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding before C binds")
 	aInbox := relayInbox(nextOf(t, stand, "binding before C binds"))
+	p.settled(t, fresh, beforeC)
 	if got := processSeries(t, p.a, outcomeSeries(outcomeSent)); got == 0 {
 		t.Fatal("UNKNOWN: A has sent nothing")
 	}
@@ -1200,10 +1201,13 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	if got := processSeries(t, p.b, moveSeries(moveMachine)); got != bMachine {
 		t.Errorf("B's machine moves read %g after the deploy, want %g", got, bMachine)
 	}
-	storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding after C binds")
+	atC := outcomeSnapshot(t, p.c)
+	afterC := storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding after C binds")
 	if inbox := relayInbox(nextOf(t, stand, "binding after C binds")); inbox == aInbox {
 		t.Errorf("the new session's frame after the deploy came from A's inbox %s", inbox)
 	}
+	p.settled(t, fresh, afterC)
+	p.delta(t, p.c, atC, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 
 	ends := map[string]int{}
 	var stopOpen float64
@@ -1246,8 +1250,15 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 		}
 		return listenertest.Done(f)
 	})
+	mark := p.c.Control.Seq(t)
 	p.registerAt(t, p.c, recreated, "epoch-1")
-	requireFrameOf(t, recreatedStand, p.publisher, recreated, "relayed by C before D starts")
+	awaitGainRelays(t, p.c, mark, []string{recreated})
+	atC := outcomeSnapshot(t, p.c)
+	relayed := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "relayed by C before D starts")
+	nextOf(t, recreatedStand, "relayed by C before D starts")
+	p.settled(t, recreated, relayed)
+	p.delta(t, p.c, atC, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
+	atC, relayedFrames, relayedReceipts := outcomeSnapshot(t, p.c), recreatedStand.Frames(), recreatedStand.Sent(bus.RelayReplyReceived)
 	startedFrom := serverNow(t, p.publisher)
 	p.d = p.listener(t, outcomesMachineA, true, "")
 	startedTo := serverNow(t, p.publisher)
@@ -1258,6 +1269,13 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	nextOf(t, recreatedStand, "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
 	p.settled(t, recreated, seq)
+	sent := float64(recreatedStand.Frames() - relayedFrames)
+	if receipts := recreatedStand.Sent(bus.RelayReplyReceived) - relayedReceipts; receipts < 2 {
+		t.Fatalf("UNKNOWN: %s answered received %d times, want it at two copies, of which C counts one", recreated, receipts)
+	}
+	p.delta(t, p.c, atC, outcomeCounts{
+		outcomeSeries(outcomeSent): sent, outcomeSeries(outcomeRedelivered): sent - 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1,
+	})
 	if info := sessionConsumerInfo(t, p.publisher, recreated); !info.Created.After(startedTo) || info.Delivered.Consumer == 0 {
 		t.Fatalf("UNKNOWN: %s's consumer reads created %s, delivered %d; want it recreated after D's start (%s) and delivered from", recreated, info.Created, info.Delivered.Consumer, startedTo)
 	}
@@ -1290,15 +1308,23 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.c.Terminate(t)
 	p.c.WaitExit(t, "SIGTERM")
 	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
-	mark := p.d.Control.Seq(t)
+	mark = p.d.Control.Seq(t)
 	releaseFirstBind(t, p.d)
 	p.d.Control.Await(t, mark, "D's first gain", func(e listenertest.Event) bool { return e.Kind == listenertest.EventGainStart })
 	awaitGainRelays(t, p.d, mark, listed)
-	requireFrameOf(t, freshStand, p.publisher, fresh, "E's new session through D")
+	atD := outcomeSnapshot(t, p.d)
+	throughD := storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "E's new session through D")
+	nextOf(t, freshStand, "E's new session through D")
+	p.settled(t, fresh, throughD)
+	p.delta(t, p.d, atD, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 	requireProcessMoves(t, p.d, 0, counted)
 	p.e.Control.Release(t, initialBindHold(t, p.e).ID)
 	p.e.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
-	requireProcessMoves(t, p.e, 0, 0)
+	for series, value := range outcomeSnapshot(t, p.e) {
+		if value != 0 {
+			t.Errorf("E, which never bound, counts %g in %s, want none", value, series)
+		}
+	}
 }
 
 // The named step is the D12 case of a frame gap with a framed copy, driven through the processes'
