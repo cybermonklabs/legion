@@ -66,6 +66,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
 		AttributionReason: noAttributionReason,
 		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		PullRepositoryID:  testRepositoryID("acme/widgets"), PullRequestID: testPullRequestID("acme/widgets", number),
 	}
 	if source == sourceBranch {
 		head.AttributionReason = "the head branch " + head.HeadRef
