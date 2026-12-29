@@ -157,21 +157,41 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	qp := q(probePath)
 	qd := q(probePath + ".diag")
 	qs := q(probePath + ".diag.js")
-	// Shell wrapper: save PLUGIN_DATA, capture stdin, run the real hook with
-	// original stdin (capturing stdout and stderr separately), run the
-	// diagnostic extractor, clean up temp files, preserve the hook's exit code.
+	// Shell wrapper: save PLUGIN_DATA, capture stdin, check inbox state
+	// before the hook runs, run the real hook, check inbox state after,
+	// and pass all data to the diagnostic extractor.
 	instrumentedCmd := strings.Join([]string{
 		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
 		`_in=` + qp + `.in.$$`,
 		`_out=` + qp + `.out.$$`,
 		`_err=` + qp + `.err.$$`,
+		`_pre=` + qp + `.pre.$$`,
 		`cat > "$_in"`,
+		// Extract session_id from stdin JSON for inbox path construction.
+		// The hook uses encodeURIComponent(session_id) but for UUID values
+		// this is a no-op. We check both the raw and URI-safe path.
+		`_sid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_in" | head -1)`,
+		// Pre-hook inbox check: classify the waiting directory state.
+		`_wdir="$PLUGIN_DATA/codex-inbox/$_sid/waiting"`,
+		`if [ -z "$PLUGIN_DATA" ]; then printf "pre_class=no_plugin_data pre_count=0\n" > "$_pre"`,
+		`elif [ -z "$_sid" ]; then printf "pre_class=no_session_id pre_count=0\n" > "$_pre"`,
+		`elif [ ! -e "$_wdir" ]; then printf "pre_class=enoent pre_count=0\n" > "$_pre"`,
+		`elif [ ! -d "$_wdir" ]; then printf "pre_class=not_dir pre_count=0\n" > "$_pre"`,
+		`elif [ ! -r "$_wdir" ]; then printf "pre_class=eacces pre_count=0\n" > "$_pre"`,
+		`else _c=0; for _f in "$_wdir"/*.json; do [ -f "$_f" ] && _c=$((_c+1)); done; printf "pre_class=ok pre_count=%d\n" "$_c" > "$_pre"; fi`,
+		// Run the real hook.
 		originalCmd + ` < "$_in" > "$_out" 2>"$_err"`,
 		`_rc=$?`,
+		// Post-hook inbox check: append to the pre file.
+		`if [ -d "$_wdir" ] && [ -r "$_wdir" ]; then _c=0; for _f in "$_wdir"/*.json; do [ -f "$_f" ] && _c=$((_c+1)); done; printf "post_class=ok post_count=%d\n" "$_c" >> "$_pre"`,
+		`elif [ ! -e "$_wdir" ]; then printf "post_class=enoent post_count=0\n" >> "$_pre"`,
+		`else printf "post_class=other post_count=0\n" >> "$_pre"; fi`,
+		// Replay hook output.
 		`cat "$_out"`,
 		`cat "$_err" >&2`,
-		`bun ` + qs + ` "$_in" "$_out" "$_err" "$_rc" >> ` + qd + ` 2>/dev/null`,
-		`rm -f "$_in" "$_out" "$_err"`,
+		// Run diagnostic extractor.
+		`bun ` + qs + ` "$_in" "$_out" "$_err" "$_pre" "$_rc" >> ` + qd + ` 2>/dev/null`,
+		`rm -f "$_in" "$_out" "$_err" "$_pre"`,
 		`exit "$_rc"`,
 	}, "; ")
 	serializedOrig, _ := json.Marshal(originalCmd)
@@ -193,10 +213,11 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 
 // writeDiagScript creates the diagnostic extractor script that the hook
 // wrapper calls after each invocation. It parses the hook's stdin JSON,
-// stdout and stderr to record booleans and counts only. It replicates the
-// rolloutThreadId logic from codex-tool-hook.ts and also checks whether the
-// inbox path the hook would construct (using encodeURIComponent) has waiting
-// files at the time of the call.
+// stdout, stderr and the shell wrapper's pre/post inbox check file. The
+// pre-check runs before the hook and the post-check runs after, so a
+// change in waiting count reveals whether the hook took the file. It
+// replicates the rolloutThreadId logic from codex-tool-hook.ts. It also
+// classifies stderr into known error categories instead of hiding errors.
 func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
 	sid, _ := json.Marshal(sessionID)
@@ -207,7 +228,18 @@ const inp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const out = fs.readFileSync(process.argv[3], "utf8");
 let hookStderr = "";
 try { hookStderr = fs.readFileSync(process.argv[4], "utf8"); } catch {}
-const rc = parseInt(process.argv[5], 10);
+// Parse the shell wrapper's pre/post inbox check file.
+let preClass = "missing", preCount = 0, postClass = "missing", postCount = 0;
+try {
+  const lines = fs.readFileSync(process.argv[5], "utf8").trim().split("\n");
+  for (const line of lines) {
+    const m1 = line.match(/^pre_class=(\S+)\s+pre_count=(\d+)/);
+    if (m1) { preClass = m1[1]; preCount = parseInt(m1[2], 10); }
+    const m2 = line.match(/^post_class=(\S+)\s+post_count=(\d+)/);
+    if (m2) { postClass = m2[1]; postCount = parseInt(m2[2], 10); }
+  }
+} catch {}
+const rc = parseInt(process.argv[6], 10);
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const ROLLOUT_FILE_NAME = new RegExp(
   `+"`"+`^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`+"`"+`
@@ -228,28 +260,32 @@ function rolloutThreadId(tp) {
 const parentSID = %s;
 const canaryStr = %s;
 const threadFromPath = rolloutThreadId(inp.transcript_path);
-// Replicate codexInboxDirectory: join(pluginData, "codex-inbox", encodeURIComponent(sessionId))
-const pluginData = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "";
-const hookSessionId = typeof inp.session_id === "string" ? inp.session_id : "";
-const encodedSid = encodeURIComponent(hookSessionId);
-const inboxWaiting = pluginData ? join(pluginData, "codex-inbox", encodedSid, "waiting") : "";
-let waitingCount = 0;
-try {
-  if (inboxWaiting) waitingCount = fs.readdirSync(inboxWaiting).filter(n => n.endsWith(".json")).length;
-} catch {}
+const hookSid = typeof inp.session_id === "string" ? inp.session_id : "";
+// Classify stderr into known categories.
+let stderrClass = "none";
+if (hookStderr.length > 0) {
+  if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
+  else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
+  else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
+  else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
+  else stderrClass = "info";
+}
 const d = {
   agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
-  session_is_parent: inp.session_id === parentSID,
+  session_is_parent: hookSid === parentSID,
   rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
   rollout_thread_valid: threadFromPath !== undefined,
   canary_in_output: out.includes(canaryStr),
   tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
   exit: rc,
-  hook_stderr_nonempty: hookStderr.length > 0,
-  hook_stderr_has_error: hookStderr.toLowerCase().includes("error"),
-  sid_encoded_differs: encodedSid !== hookSessionId,
-  waiting_files_at_hook: waitingCount,
-  has_plugin_data: pluginData.length > 0,
+  stderr_class: stderrClass,
+  sid_encoded_differs: encodeURIComponent(hookSid) !== hookSid,
+  pre_class: preClass,
+  pre_count: preCount,
+  post_class: postClass,
+  post_count: postCount,
+  canary_visible_pre: preClass === "ok" && preCount > 0,
+  has_plugin_data: (process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "").length > 0,
 };
 process.stdout.write(JSON.stringify(d) + "\n");
 `, string(sid), string(can))
@@ -267,10 +303,13 @@ type diagEntry struct {
 	CanaryInOutput     bool   `json:"canary_in_output"`
 	ToolName           string `json:"tool_name"`
 	Exit               int    `json:"exit"`
-	HookStderrNonempty bool   `json:"hook_stderr_nonempty"`
-	HookStderrHasError bool   `json:"hook_stderr_has_error"`
+	StderrClass        string `json:"stderr_class"`
 	SidEncodedDiffers  bool   `json:"sid_encoded_differs"`
-	WaitingFilesAtHook int    `json:"waiting_files_at_hook"`
+	PreClass           string `json:"pre_class"`
+	PreCount           int    `json:"pre_count"`
+	PostClass          string `json:"post_class"`
+	PostCount          int    `json:"post_count"`
+	CanaryVisiblePre   bool   `json:"canary_visible_pre"`
 	HasPluginData      bool   `json:"has_plugin_data"`
 }
 
@@ -740,23 +779,32 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	diag := parseDiag(t, dataProbe)
 	t.Logf("diagEntries=%d", len(diag))
 	for i, e := range diag {
-		t.Logf("diag[%d]: agent_id=%t session_parent=%t thread_match=%t thread_valid=%t canary_out=%t tool=%s exit=%d stderr=%t stderr_err=%t sid_enc=%t waiting=%d plugin=%t",
+		t.Logf("diag[%d]: agent_id=%t parent=%t thread_match=%t thread_valid=%t canary_out=%t tool=%s exit=%d stderr=%s sid_enc=%t pre=%s:%d post=%s:%d plugin=%t",
 			i, e.AgentIDNonempty, e.SessionIsParent, e.RolloutThreadMatch, e.RolloutThreadValid,
 			e.CanaryInOutput, e.ToolName, e.Exit,
-			e.HookStderrNonempty, e.HookStderrHasError, e.SidEncodedDiffers,
-			e.WaitingFilesAtHook, e.HasPluginData)
+			e.StderrClass, e.SidEncodedDiffers,
+			e.PreClass, e.PreCount, e.PostClass, e.PostCount, e.HasPluginData)
 	}
 
-	// At least one diagnostic entry must come from the Bash tool calls
-	// (the native PostToolUse event name for exec_command).
-	var diagFromBash int
+	// Assert both child and parent Bash probes ran in their expected scopes.
+	// Child Bash: agent_id_nonempty=true (child agent). Parent Bash without
+	// agent_id: the root's tool probes (root_probe and postchild_probe).
+	var childBash, parentBash int
 	for _, e := range diag {
-		if e.ToolName == "Bash" {
-			diagFromBash++
+		if e.ToolName != "Bash" {
+			continue
+		}
+		if e.AgentIDNonempty {
+			childBash++
+		} else {
+			parentBash++
 		}
 	}
-	if diagFromBash == 0 {
-		t.Error("no diagnostic entries from Bash tool calls")
+	if childBash == 0 {
+		t.Error("no Bash diagnostic from child scope (agent_id_nonempty=true)")
+	}
+	if parentBash == 0 {
+		t.Error("no Bash diagnostic from parent scope (agent_id_nonempty=false)")
 	}
 
 	if gotHelperReqs < 2 {
