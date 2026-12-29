@@ -1489,6 +1489,46 @@ fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
 }
 
 #[test]
+fn a_unit_that_only_read_does_not_start_twice_in_a_run_where_the_host_says_so() {
+    let new_name = |scratch: &Scratch, name: &str| scratch.write(&format!("new-{name}"), "");
+    for (starts_once, first_run, next_run) in
+        [(false, &["lists", "makes", "lists"][..], &[][..]), (true, &["lists", "makes"][..], &["lists"][..])]
+    {
+        let scratch = Scratch::new();
+        scratch.write("data/first", "");
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let path = format!("data/{name}");
+            scratch.write(&path, "always the same");
+            if name == "lists" {
+                return with_path(done(name, vec![Asked::Alone(Question::Dir(String::new()))]), "text", &path);
+            }
+            // A name that no unit has as its output, in a directory above the output.
+            new_name(&scratch, &fs::read_to_string(scratch.path("in")).unwrap());
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &path)
+        };
+        let mut plugin = Closures::new(vec![unit("lists"), needs("makes", &["lists"])], |_, asked| yes(asked), run);
+        let started = |plugin: &mut Closures| {
+            plugin.started.borrow_mut().clear();
+            let mut engine = scratch.engine(plugin);
+            if starts_once {
+                engine.start_once();
+            }
+            assert!(drive(&mut engine, &[], 4).unwrap().values().all(End::is_good));
+            drop(engine);
+            plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(started(&mut plugin), first_run, "once: {starts_once}");
+        assert_eq!(started(&mut plugin), next_run, "its record says what it saw");
+        assert!(started(&mut plugin).is_empty(), "nothing changed");
+        // `lists` is kept when `makes` runs, so it has not started in this run yet.
+        scratch.write("in", "2");
+        assert_eq!(started(&mut plugin), ["makes", "lists"], "once: {starts_once}");
+        assert!(started(&mut plugin).is_empty(), "nothing changed");
+    }
+}
+
+#[test]
 fn a_check_asks_for_the_units_before_anything_else() {
     let scratch = Scratch::new();
     let question = own("text", "in");

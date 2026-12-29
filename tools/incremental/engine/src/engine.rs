@@ -88,6 +88,8 @@ pub struct Engine<'a> {
     forced: BTreeSet<String>,
     /// Whether all do.
     forces_all: bool,
+    /// Whether a unit that ran stays as it is for this run ([`Engine::start_once`]).
+    starts_once: bool,
     /// The units whose result was given out, each under a withdrawal number.
     out: BTreeMap<String, u64>,
     /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
@@ -331,6 +333,7 @@ impl<'a> Engine<'a> {
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
+            starts_once: false,
             out: BTreeMap::new(),
             restored: BTreeMap::new(),
             open: HashMap::new(),
@@ -771,6 +774,18 @@ impl<'a> Engine<'a> {
     pub fn only<'u>(&mut self, units: impl Iterator<Item = &'u str>) {
         let units: BTreeSet<&str> = units.collect();
         self.made.retain(|_, unit| units.contains(unit.as_str()));
+    }
+
+    /// Starts no unit again in the same run for what it only read. A unit that listed a directory, in which one that ran
+    /// after it made something, then keeps its result for this run. Its record says what it saw, so the next run decides. A
+    /// unit runs again all the same where one that it needs got another result.
+    pub fn start_once(&mut self) {
+        self.starts_once = true;
+    }
+
+    /// Whether it does ([`Engine::start_once`]).
+    pub fn starts_once(&self) -> bool {
+        self.starts_once
     }
 
     /// Makes these units run, also where a record holds.

@@ -387,10 +387,13 @@ impl<'a, 'b> Drive<'a, 'b> {
                 };
                 // Whoever lists a directory counts as reading from all that make something below it. That matters only where
                 // the unit would see something else now. Two units can read from each other, so this ends where one of them
-                // made its outputs a second time. Its record says what it saw, so the next run goes on from there.
+                // made its outputs a second time. Its record says what it saw, so the next run goes on from there. For a host
+                // that starts each unit once it ends before that.
                 let late = self.plan.reads(&unit.unit).filter(|other| !is_before(one, other));
                 let late: BTreeSet<&str> = late.collect();
-                if !late.is_empty() && !self.twice.contains(&unit.unit) && self.engine.sees_another(&unit.unit, &late) {
+                let has_started = matches!(one.end, End::Ran(..) | End::Failed(..));
+                let is_over = self.twice.contains(&unit.unit) || has_started && self.engine.starts_once();
+                if !late.is_empty() && !is_over && self.engine.sees_another(&unit.unit, &late) {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }

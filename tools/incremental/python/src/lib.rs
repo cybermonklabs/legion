@@ -339,6 +339,8 @@ struct Asked {
     does_run: bool,
     /// Whether a call that runs nothing keeps the digests of the files that it read ([`Engine::keep_digests`]).
     saves: bool,
+    /// Whether no unit starts again in the same run for what it only read ([`Engine::start_once`]).
+    starts_once: bool,
     store: PathBuf,
     root: PathBuf,
     wanted: Vec<String>,
@@ -461,6 +463,9 @@ fn whole(
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    if asked.starts_once {
+        engine.start_once();
+    }
     let told = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
@@ -505,9 +510,12 @@ fn whole(
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
 ///
+/// Where `starts_once` is true, a unit that ran is not started again in the same call because one that ran after it changed
+/// what it had read, such as a directory that it listed: the next call decides that. Else the call goes on until that settles.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, starts_once = false))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -532,6 +540,7 @@ fn settle(
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
+    starts_once: bool,
 ) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -547,6 +556,7 @@ fn settle(
     let asked = Asked {
         does_run,
         saves,
+        starts_once,
         store,
         root,
         wanted,
