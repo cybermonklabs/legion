@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
+# gazelle:build_tags testhooks
 
 # keep
 _EVENT_STORE_PARTS = 8
@@ -138,6 +139,7 @@ go_library(
         "session_consumer_sweep.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_presence.go",
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
@@ -192,6 +194,7 @@ go_library(
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
         "//packages/envoy/pace",
+        "//packages/envoy/presence",
         "//packages/envoy/roleholder",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
@@ -1067,6 +1070,8 @@ go_test(
         "session_fresh_malformed_test.go",
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
+        "session_presence_rig_test.go",
+        "session_presence_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
