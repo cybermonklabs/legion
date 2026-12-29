@@ -68,9 +68,8 @@ var (
 	errWatchEnded        = errors.New("the watch of the merge-state records ended")
 )
 
-// WatchWrites calls wrote after each write to the merge-state records that wakes the reader, and
-// each time it starts to watch, since it saw no write before then. It watches again after a new
-// connection or a watch that ended, until ctx ends.
+// WatchWrites calls wrote when a merge-state write leaves work owed, when the connection changes,
+// and when the watch attaches. It retries a failed watch until ctx ends.
 func WatchWrites(ctx context.Context, client Watched, log *slog.Logger, wrote func()) {
 	wait, failing := watchFirstRetry, ""
 	for ctx.Err() == nil {
@@ -82,12 +81,16 @@ func WatchWrites(ctx context.Context, client Watched, log *slog.Logger, wrote fu
 		}
 		if message := err.Error(); message != failing {
 			failing = message
+			if errors.Is(err, errWatchNotConnected) {
+				wrote()
+			}
 			log.Info("merge state write watch is not attached; it tries again", slog.Duration("retry_in", wait), slog.String("error", message))
 		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 		case <-changed:
+			wrote()
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -128,6 +131,7 @@ func followWrites(ctx context.Context, updates <-chan jetstream.KeyValueEntry, c
 		case <-ctx.Done():
 			return nil
 		case <-changed:
+			wrote()
 			var same bool
 			if changed, same = again(); !same {
 				return nil

@@ -23,7 +23,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Each other process whose roles include `worker` tries to take it every 10 seconds.
   A process gives the hold up when it stops, and also when it cannot read: after 10 failures in a row, or 4 minutes after a query or a lookup failed if GitHub has answered no query since.
   It then leaves the hold to the others for a minute.
-  A short loss of NATS is one failure and does not start the 4 minutes.
+  A NATS disconnect wakes the reader, even when it was idle.
+  A pass that fails because NATS is unavailable counts toward the ten consecutive failures and does not start the four-minute GitHub deadline.
   A new holder sends its first query after 10 seconds, because the last holder's final query can still owe a rest that long.
   The log has `merge state hold taken`, and `merge state hold ended` with the `reason`.
 
@@ -34,7 +35,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The `merge state records enumerated` log gives the counts for each initial listing, each listing triggered by the watch, and each empty listing.
   An enumeration with no readable records reports `result=UNKNOWN`.
   Without another write the reader waits for the first known deadline, such as a retry while GitHub is still computing mergeability, a conflict confirmation, a claim ending, or the four-minute hold release deadline after GitHub fails.
-  An idle reader with no known deadline waits for another write.
+  An idle reader with no known deadline waits for a write or a change to its NATS connection.
   The reader claims each due record for 30 seconds (`mergestate.ClaimWait`) with a fresh clock before it asks GitHub.
   The claim keeps a Dispatch that does not take the hold, such as the release before this one while a deploy rolls, off the same pull request.
   It claims for at most 5 seconds: on a slow NATS the query then reads the pull requests claimed so far, at least one, and the others keep their place.

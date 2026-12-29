@@ -563,6 +563,66 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 	waitForAnswer(2)
 }
 
+func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	healthy := bustest.HeldClient(t, url)
+	if err := Open(testwait.Context(t), healthy, 1); err != nil {
+		t.Fatal(err)
+	}
+	proxy := testnats.StartProxy(t, url)
+	client := bustest.HeldClient(t, proxy.URL())
+	ctx, cancel := context.WithCancel(t.Context())
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+
+	var writes Writes
+	log := slog.New(slog.DiscardHandler)
+	attached := writes.Changed()
+	workers.Go(func() { WatchWrites(ctx, client, log, writes.Wrote) })
+	testwait.Receive(t, "the merge-state watch to attach", attached)
+
+	bucket := &countingBucket{Bucket: &Bound{Client: client, Log: log}, counts: pullKeys}
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, Log: log, Wake: writes.Changed}
+	var shared loadShared
+	dead := func() bool { return false }
+	workers.Go(func() {
+		reader.Run(ctx, func(context.Context) (Hold, error) { return shared.take(dead), nil })
+	})
+	testwait.Until(t, "the holder to finish its empty pull-request listing", func() (int64, bool) {
+		scans := bucket.scans.Load()
+		return scans, scans > 0
+	})
+	if other := shared.take(dead); other != nil {
+		_ = other.Release(ctx)
+		t.Fatal("a second worker could take the hold before the first lost NATS")
+	}
+
+	changed := client.ConnectionChanged()
+	cutAt := time.Now()
+	proxy.Cut()
+	t.Cleanup(proxy.Restore)
+	testwait.Receive(t, "the holder's bus client to report the cut connection", changed)
+	if !healthy.Connection().IsConnected() {
+		t.Fatal("the cut reached the healthy worker's connection")
+	}
+	testwait.Until(t, "the cut-off reader to release the hold", func() (bool, bool) {
+		shared.mu.Lock()
+		defer shared.mu.Unlock()
+		released := shared.holder == nil
+		return released, released
+	})
+	other := shared.take(dead)
+	if other == nil {
+		t.Fatal("the healthy worker could not take the released hold")
+	}
+	defer func() { _ = other.Release(ctx) }()
+	t.Logf("the healthy worker took the hold %s after the connection was cut", time.Since(cutAt))
+}
+
 func TestTheWriteWatchRecoversItsLastDroppedDelivery(t *testing.T) {
 	url := testnats.URL(t)
 	writer := bustest.HeldClient(t, url)
