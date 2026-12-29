@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The issue page reads a check that failed at one current head as Failed, also where a later result passed at another head. It used to read Passed on the newest result alone. A check that passed at one head and has no result at another now reads No result.
+time: 2026-12-29T01:45:00Z
+custom:
+  Issue: INFRA-7332
