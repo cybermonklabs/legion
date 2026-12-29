@@ -289,3 +289,56 @@ func TestADiscoveryOfARemovedTopicRecordDoesNotResolveTheNewOne(t *testing.T) {
 		t.Errorf("after the topic record was made again during a discovery, acme/site_io#1 was read %d times and the topic looked up %d times, want 1 and 2", a, lookups)
 	}
 }
+
+// A discovery whose lookup fails makes its topic record wait before the next lookup. When a scan
+// removed that topic record and made it again during the lookup, the new record starts its OwedSeq
+// at 1 again, and only its incarnation tells it from the record the failed lookup listed. The new
+// record must stay due, so the next round looks the topic up at once and owes its repository a
+// read.
+func TestAFailedDiscoveryOfARemovedTopicRecordLeavesTheNewOneDue(t *testing.T) {
+	t.Parallel()
+	topic := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	added := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
+	r := newPacedRig(t)
+	listener := rigListener(r, topicSubscribers{subject: topic, sessions: []string{"s1"}})
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	listed := r.record(topic)
+	lookups := 0
+	var made Record
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		lookups++
+		if lookups > 1 {
+			return []PullRequest{added}, nil
+		}
+		// The topic record is removed and a scan makes it again while the lookup runs; then the
+		// lookup fails.
+		_, revision, err := r.bucket.Get(Key(topic))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.bucket.Delete(Key(topic), revision); err != nil {
+			t.Fatal(err)
+		}
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		made = r.record(topic)
+		return nil, errors.New("GitHub answered 502 Bad Gateway")
+	})
+	r.reader.ResolveTopics(t.Context())
+	if lookups != 1 || made.OwedSeq != listed.OwedSeq || !made.Owed {
+		t.Fatalf("control: the failed discovery looked the topic up %d times and the topic record made again holds owed=%t at sequence %d, want 1 lookup and owed at the listed sequence %d, which only its incarnation tells apart",
+			lookups, made.Owed, made.OwedSeq, listed.OwedSeq)
+	}
+	if rec := r.record(topic); rec.NextReadAt != made.NextReadAt || !rec.Due(r.now) {
+		t.Errorf("the failed discovery of the removed topic record made the new one wait until %d (it was %d, now is %d), want it due at once",
+			rec.NextReadAt, made.NextReadAt, ms(r.now))
+	}
+	r.reader.ResolveTopics(t.Context())
+	if rec := r.record(added); lookups != 2 || !rec.Owed || !r.record(topic).Resolved {
+		t.Errorf("the next round looked the topic up %d times in all, left acme/site_io#1 owed=%t, and the topic resolved=%t, want 2 lookups, a read owed, and the topic resolved",
+			lookups, rec.Owed, r.record(topic).Resolved)
+	}
+}
