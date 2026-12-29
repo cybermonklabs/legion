@@ -54,3 +54,66 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 		})
 	}
 }
+
+func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	for _, row := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, ""},
+		{http.MethodGet, "/broadcasts"},
+		{http.MethodPost, "/broadcasts"},
+		{http.MethodGet, "/broadcasts/00000000-0000-0000-0000-000000000001"},
+		{http.MethodPost, "/definitions"},
+		{http.MethodGet, "/definitions/00000000-0000-0000-0000-000000000001"},
+		{http.MethodGet, "/definitions/00000000-0000-0000-0000-000000000001/stream"},
+		{http.MethodGet, "/events"},
+		{http.MethodGet, "/events/pages"},
+		{http.MethodGet, "/lens-kinds"},
+		{http.MethodGet, "/lenses"},
+		{http.MethodGet, "/limit-set"},
+		{http.MethodGet, "/members"},
+		{http.MethodPut, "/members/alice@example.test"},
+		{http.MethodGet, "/openapi"},
+		{http.MethodGet, "/priorities"},
+		{http.MethodPost, "/priorities"},
+		{http.MethodDelete, "/priorities/absent"},
+		{http.MethodPatch, "/priorities/absent"},
+		{http.MethodGet, "/priorities/absent/acts"},
+		{http.MethodGet, "/request-keys/absent/received"},
+		{http.MethodGet, "/server-processes"},
+		{http.MethodGet, "/source-maps/absent"},
+		{http.MethodGet, "/users"},
+	} {
+		t.Run(row.method+" "+row.path, func(t *testing.T) {
+			response := dispatchRequest(t, handler, row.method, "/api/v2"+row.path+"?unknown_parameter=1", nil, "alice")
+			body := decodeBody[struct {
+				Type   string `json:"type"`
+				Title  string `json:"title"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+				Code   string `json:"code"`
+				Error  string `json:"error"`
+			}](t, response)
+			if response.Code < 400 || response.Header().Get("Content-Type") != "application/problem+json" ||
+				body.Status != response.Code || body.Type == "" || body.Title == "" || body.Code == "" ||
+				body.Error == "" || body.Detail != body.Error {
+				t.Errorf("refusal = %d %s %s, want a problem describing the refusal",
+					response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
+	}
+	for _, path := range []string{"/api/v1/broadcasts", "/api/v2/agents"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path+"?unknown_parameter=1", nil, "")
+		if response.Code < 400 || response.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("unswitched %s = %d %s %s, want a plain refusal",
+				path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+		}
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2", nil, "alice")
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("the index = %d %s, want its successful JSON answer", response.Code, response.Body.String())
+	}
+}

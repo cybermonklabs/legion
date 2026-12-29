@@ -9,8 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: callerRule{Kind: callerPerson},
-		Sight: sightOwn,
-		Read:  readNoHistory,
+		RefusalForm: RefusalProblem,
+		Sight:       sightOwn,
+		Read:        readNoHistory,
 		Description: "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, " +
 			"then defined or failed. The asking session's answer appears once it comes. Another person's definition " +
 			"or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.",

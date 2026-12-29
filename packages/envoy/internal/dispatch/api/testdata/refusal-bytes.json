@@ -97,7 +97,7 @@
         "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"envoy listener unavailable: GET /v1/registry/tester returned 503: the listener is draining\"}\n"
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n"
   },
   "v1/broker-declared": {
     "status": 403,
@@ -635,9 +635,9 @@
   },
   "v2/deploys-only-token": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
   },
   "v2/deploys-recorder-ownership": {
     "status": 403,

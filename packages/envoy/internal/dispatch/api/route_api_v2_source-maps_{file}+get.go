@@ -9,8 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  readNoHistory,
+		RefusalForm: RefusalProblem,
+		Sight:       sightDeployment,
+		Read:        readNoHistory,
 		Description: "The hidden source map of one chunk of a dashboard build, to any signed-in caller: a browser " +
 			"sign-in or a bearer token. {file} is the chunk's file name with .map added, matching " +
 			"^[A-Za-z0-9._-]+\\.js\\.map$ (index-<hash>.js.map for the chunk /assets/index-<hash>.js); the map is " +

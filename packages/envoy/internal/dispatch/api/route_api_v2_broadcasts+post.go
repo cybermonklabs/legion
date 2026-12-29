@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		RefusalForm: RefusalProblem,
+		Sight:       sightUntilPrivate,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +

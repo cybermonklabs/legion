@@ -9,8 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events/pages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  readNoHistory,
+		RefusalForm: RefusalProblem,
+		Sight:       sightUntilPrivate,
+		Read:        readNoHistory,
 		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
 			"events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer " +
@@ -27,8 +28,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  s.listEventPagesV2,
 		Resource: "pages", Kind: kindReport,
-		Query:    eventPagesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, positionRefusal},
+		Query: eventPagesV2Query{},
+		Shape: routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, positionRefusal,
+			{Condition: apicode.EventPagesIssuesInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

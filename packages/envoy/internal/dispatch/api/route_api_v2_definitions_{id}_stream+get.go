@@ -9,8 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: callerRule{Kind: callerPerson},
-		Sight: sightOwn,
-		Read:  readNoHistory,
+		RefusalForm: RefusalProblem,
+		Sight:       sightOwn,
+		Read:        readNoHistory,
 		Description: "A person's own Define draft, as server-sent events. A draft frame carries the meanings so far " +
 			"as {\"definitions\":[{\"words\",\"meaning\"}]}, or null when a new attempt starts. The end frame carries {}. " +
 			"Read GET /definitions/{id} for the completed result. An absent definition or one kept for another person " +
