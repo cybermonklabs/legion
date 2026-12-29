@@ -157,9 +157,12 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	qp := q(probePath)
 	qd := q(probePath + ".diag")
 	qs := q(probePath + ".diag.js")
-	// Shell wrapper: save PLUGIN_DATA, capture stdin, check inbox state
-	// before the hook runs, run the real hook, check inbox state after,
-	// and pass all data to the diagnostic extractor.
+	// Shell wrapper: save PLUGIN_DATA, capture stdin, run a bun pre-check
+	// for the specific canary before the hook, run the real hook, then run
+	// the full bun diagnostic after. All inbox path construction uses the
+	// production rules (encodeURIComponent, PLUGIN_DATA/CLAUDE_PLUGIN_DATA
+	// fallback). The canary filename is read from probePath+".canary" which
+	// the Go injection goroutine writes.
 	instrumentedCmd := strings.Join([]string{
 		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
 		`_in=` + qp + `.in.$$`,
@@ -167,30 +170,16 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 		`_err=` + qp + `.err.$$`,
 		`_pre=` + qp + `.pre.$$`,
 		`cat > "$_in"`,
-		// Extract session_id from stdin JSON for inbox path construction.
-		// The hook uses encodeURIComponent(session_id) but for UUID values
-		// this is a no-op. We check both the raw and URI-safe path.
-		`_sid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_in" | head -1)`,
-		// Pre-hook inbox check: classify the waiting directory state.
-		`_wdir="$PLUGIN_DATA/codex-inbox/$_sid/waiting"`,
-		`if [ -z "$PLUGIN_DATA" ]; then printf "pre_class=no_plugin_data pre_count=0\n" > "$_pre"`,
-		`elif [ -z "$_sid" ]; then printf "pre_class=no_session_id pre_count=0\n" > "$_pre"`,
-		`elif [ ! -e "$_wdir" ]; then printf "pre_class=enoent pre_count=0\n" > "$_pre"`,
-		`elif [ ! -d "$_wdir" ]; then printf "pre_class=not_dir pre_count=0\n" > "$_pre"`,
-		`elif [ ! -r "$_wdir" ]; then printf "pre_class=eacces pre_count=0\n" > "$_pre"`,
-		`else _c=0; for _f in "$_wdir"/*.json; do [ -f "$_f" ] && _c=$((_c+1)); done; printf "pre_class=ok pre_count=%d\n" "$_c" > "$_pre"; fi`,
+		// Pre-hook: bun probes inbox state for the specific canary file.
+		`bun ` + qs + ` pre "$_in" > "$_pre" 2>/dev/null`,
 		// Run the real hook.
 		originalCmd + ` < "$_in" > "$_out" 2>"$_err"`,
 		`_rc=$?`,
-		// Post-hook inbox check: append to the pre file.
-		`if [ -d "$_wdir" ] && [ -r "$_wdir" ]; then _c=0; for _f in "$_wdir"/*.json; do [ -f "$_f" ] && _c=$((_c+1)); done; printf "post_class=ok post_count=%d\n" "$_c" >> "$_pre"`,
-		`elif [ ! -e "$_wdir" ]; then printf "post_class=enoent post_count=0\n" >> "$_pre"`,
-		`else printf "post_class=other post_count=0\n" >> "$_pre"; fi`,
 		// Replay hook output.
 		`cat "$_out"`,
 		`cat "$_err" >&2`,
-		// Run diagnostic extractor.
-		`bun ` + qs + ` "$_in" "$_out" "$_err" "$_pre" "$_rc" >> ` + qd + ` 2>/dev/null`,
+		// Post-hook: full diagnostic with all captured data.
+		`bun ` + qs + ` post "$_in" "$_out" "$_err" "$_pre" "$_rc" >> ` + qd + ` 2>/dev/null`,
 		`rm -f "$_in" "$_out" "$_err" "$_pre"`,
 		`exit "$_rc"`,
 	}, "; ")
@@ -211,35 +200,62 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
-// writeDiagScript creates the diagnostic extractor script that the hook
-// wrapper calls after each invocation. It parses the hook's stdin JSON,
-// stdout, stderr and the shell wrapper's pre/post inbox check file. The
-// pre-check runs before the hook and the post-check runs after, so a
-// change in waiting count reveals whether the hook took the file. It
-// replicates the rolloutThreadId logic from codex-tool-hook.ts. It also
-// classifies stderr into known error categories instead of hiding errors.
+// writeDiagScript creates a two-phase diagnostic bun script invoked by the
+// shell wrapper. The "pre" phase runs BEFORE the real hook and probes the
+// inbox for the specific canary file. The "post" phase runs AFTER and
+// collects the full diagnostic line. Both phases use production directory
+// rules: PLUGIN_DATA with CLAUDE_PLUGIN_DATA fallback, and
+// encodeURIComponent(session_id). The canary filename is read from
+// probePath+".canary" which the Go injection goroutine writes.
 func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
 	sid, _ := json.Marshal(sessionID)
 	can, _ := json.Marshal(canary)
+	canaryFile, _ := json.Marshal(probePath + ".canary")
 	script := fmt.Sprintf(`const { basename, join } = require("path");
 const fs = require("fs");
-const inp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const out = fs.readFileSync(process.argv[3], "utf8");
-let hookStderr = "";
-try { hookStderr = fs.readFileSync(process.argv[4], "utf8"); } catch {}
-// Parse the shell wrapper's pre/post inbox check file.
-let preClass = "missing", preCount = 0, postClass = "missing", postCount = 0;
-try {
-  const lines = fs.readFileSync(process.argv[5], "utf8").trim().split("\n");
-  for (const line of lines) {
-    const m1 = line.match(/^pre_class=(\S+)\s+pre_count=(\d+)/);
-    if (m1) { preClass = m1[1]; preCount = parseInt(m1[2], 10); }
-    const m2 = line.match(/^post_class=(\S+)\s+post_count=(\d+)/);
-    if (m2) { postClass = m2[1]; postCount = parseInt(m2[2], 10); }
+const phase = process.argv[2]; // "pre" or "post"
+const parentSID = %s;
+const canaryStr = %s;
+const canaryNameFile = %s;
+
+function pluginData() {
+  return process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "";
+}
+function inboxWaitingDir(sid) {
+  const pd = pluginData();
+  if (!pd || !sid) return "";
+  return join(pd, "codex-inbox", encodeURIComponent(sid), "waiting");
+}
+function inboxTakenDir(sid) {
+  const pd = pluginData();
+  if (!pd || !sid) return "";
+  return join(pd, "codex-inbox", encodeURIComponent(sid), "taken");
+}
+function readCanaryName() {
+  try { return fs.readFileSync(canaryNameFile, "utf8").trim(); } catch { return ""; }
+}
+function probeInbox(sid) {
+  const wdir = inboxWaitingDir(sid);
+  const name = readCanaryName();
+  if (!wdir) return { dir_class: pluginData() ? "no_session" : "no_plugin_data", count: 0, canary_found: false, other_items: 0 };
+  let entries;
+  try { entries = fs.readdirSync(wdir).filter(n => n.endsWith(".json")); }
+  catch (e) {
+    if (e.code === "ENOENT") return { dir_class: "enoent", count: 0, canary_found: false, other_items: 0 };
+    if (e.code === "EACCES") return { dir_class: "eacces", count: 0, canary_found: false, other_items: 0 };
+    return { dir_class: "io_" + (e.code || "unknown"), count: 0, canary_found: false, other_items: 0 };
   }
-} catch {}
-const rc = parseInt(process.argv[6], 10);
+  const found = name !== "" && entries.includes(name);
+  return { dir_class: "ok", count: entries.length, canary_found: found, other_items: entries.length - (found ? 1 : 0) };
+}
+function probeTaken(sid) {
+  const tdir = inboxTakenDir(sid);
+  const name = readCanaryName();
+  if (!tdir || !name) return false;
+  try { fs.accessSync(join(tdir, name)); return true; } catch { return false; }
+}
+
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const ROLLOUT_FILE_NAME = new RegExp(
   `+"`"+`^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`+"`"+`
@@ -257,38 +273,58 @@ function rolloutThreadId(tp) {
     Number(hr) < 24 && Number(mi) < 60 && Number(se) < 60;
   return valid ? thread.toLowerCase() : undefined;
 }
-const parentSID = %s;
-const canaryStr = %s;
-const threadFromPath = rolloutThreadId(inp.transcript_path);
-const hookSid = typeof inp.session_id === "string" ? inp.session_id : "";
-// Classify stderr into known categories.
-let stderrClass = "none";
-if (hookStderr.length > 0) {
-  if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
-  else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
-  else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
-  else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
-  else stderrClass = "info";
+
+if (phase === "pre") {
+  // Pre-hook: read input JSON, probe inbox, write result.
+  const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const sid = typeof inp.session_id === "string" ? inp.session_id : "";
+  const result = probeInbox(sid);
+  process.stdout.write(JSON.stringify(result) + "\n");
+} else {
+  // Post-hook: full diagnostic.
+  const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const out = fs.readFileSync(process.argv[4], "utf8");
+  let hookStderr = "";
+  try { hookStderr = fs.readFileSync(process.argv[5], "utf8"); } catch {}
+  let pre = { dir_class: "missing", count: 0, canary_found: false, other_items: 0 };
+  try { pre = JSON.parse(fs.readFileSync(process.argv[6], "utf8").trim()); } catch {}
+  const rc = parseInt(process.argv[7], 10);
+  const sid = typeof inp.session_id === "string" ? inp.session_id : "";
+  const threadFromPath = rolloutThreadId(inp.transcript_path);
+  const post = probeInbox(sid);
+  const canaryInTaken = probeTaken(sid);
+  let stderrClass = "none";
+  if (hookStderr.length > 0) {
+    if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
+    else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
+    else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
+    else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
+    else stderrClass = "info";
+  }
+  const d = {
+    agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
+    session_is_parent: sid === parentSID,
+    rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
+    rollout_thread_valid: threadFromPath !== undefined,
+    canary_in_output: out.includes(canaryStr),
+    tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
+    exit: rc,
+    stderr_class: stderrClass,
+    sid_encoded_differs: encodeURIComponent(sid) !== sid,
+    pre_class: pre.dir_class,
+    pre_count: pre.count,
+    pre_canary: pre.canary_found,
+    pre_other: pre.other_items,
+    post_class: post.dir_class,
+    post_count: post.count,
+    post_canary: post.canary_found,
+    post_other: post.other_items,
+    canary_in_taken: canaryInTaken,
+    has_plugin_data: pluginData().length > 0,
+  };
+  process.stdout.write(JSON.stringify(d) + "\n");
 }
-const d = {
-  agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
-  session_is_parent: hookSid === parentSID,
-  rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
-  rollout_thread_valid: threadFromPath !== undefined,
-  canary_in_output: out.includes(canaryStr),
-  tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
-  exit: rc,
-  stderr_class: stderrClass,
-  sid_encoded_differs: encodeURIComponent(hookSid) !== hookSid,
-  pre_class: preClass,
-  pre_count: preCount,
-  post_class: postClass,
-  post_count: postCount,
-  canary_visible_pre: preClass === "ok" && preCount > 0,
-  has_plugin_data: (process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "").length > 0,
-};
-process.stdout.write(JSON.stringify(d) + "\n");
-`, string(sid), string(can))
+`, string(sid), string(can), string(canaryFile))
 	if err := os.WriteFile(probePath+".diag.js", []byte(script), 0o600); err != nil {
 		t.Fatalf("write diag script: %v", err)
 	}
@@ -307,9 +343,13 @@ type diagEntry struct {
 	SidEncodedDiffers  bool   `json:"sid_encoded_differs"`
 	PreClass           string `json:"pre_class"`
 	PreCount           int    `json:"pre_count"`
+	PreCanary          bool   `json:"pre_canary"`
+	PreOther           int    `json:"pre_other"`
 	PostClass          string `json:"post_class"`
 	PostCount          int    `json:"post_count"`
-	CanaryVisiblePre   bool   `json:"canary_visible_pre"`
+	PostCanary         bool   `json:"post_canary"`
+	PostOther          int    `json:"post_other"`
+	CanaryInTaken      bool   `json:"canary_in_taken"`
 	HasPluginData      bool   `json:"has_plugin_data"`
 }
 
@@ -720,6 +760,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			close(messageInjected)
 			return
 		}
+		// Write the canary filename so the bun diagnostic can check for
+		// the specific file rather than just counting .json entries.
+		if err := os.WriteFile(dataProbe+".canary", []byte(canaryName), 0o600); err != nil {
+			t.Errorf("write canary name file: %v", err)
+		}
 		t.Logf("canary injected: bytes=%d", len(data))
 		close(messageInjected)
 	}()
@@ -779,32 +824,42 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	diag := parseDiag(t, dataProbe)
 	t.Logf("diagEntries=%d", len(diag))
 	for i, e := range diag {
-		t.Logf("diag[%d]: agent_id=%t parent=%t thread_match=%t thread_valid=%t canary_out=%t tool=%s exit=%d stderr=%s sid_enc=%t pre=%s:%d post=%s:%d plugin=%t",
-			i, e.AgentIDNonempty, e.SessionIsParent, e.RolloutThreadMatch, e.RolloutThreadValid,
-			e.CanaryInOutput, e.ToolName, e.Exit,
-			e.StderrClass, e.SidEncodedDiffers,
-			e.PreClass, e.PreCount, e.PostClass, e.PostCount, e.HasPluginData)
+		t.Logf("diag[%d]: agent_id=%t parent=%t thread=%t:%t canary_out=%t tool=%s exit=%d stderr=%s enc=%t pre=%s:%d:canary=%t:other=%d post=%s:%d:canary=%t:other=%d taken=%t plugin=%t",
+			i, e.AgentIDNonempty, e.SessionIsParent,
+			e.RolloutThreadMatch, e.RolloutThreadValid,
+			e.CanaryInOutput, e.ToolName, e.Exit, e.StderrClass,
+			e.SidEncodedDiffers,
+			e.PreClass, e.PreCount, e.PreCanary, e.PreOther,
+			e.PostClass, e.PostCount, e.PostCanary, e.PostOther,
+			e.CanaryInTaken, e.HasPluginData)
 	}
 
-	// Assert both child and parent Bash probes ran in their expected scopes.
-	// Child Bash: agent_id_nonempty=true (child agent). Parent Bash without
-	// agent_id: the root's tool probes (root_probe and postchild_probe).
-	var childBash, parentBash int
-	for _, e := range diag {
+	// Require that a parent Bash (agent_id_nonempty=false) appears AFTER a
+	// child Bash (agent_id_nonempty=true) in the diagnostic ordering. The
+	// entries are appended in hook invocation order, so the array index is
+	// the temporal sequence. The root_probe Bash fires before spawn, so it
+	// alone cannot satisfy this. Only the postchild_probe Bash (which runs
+	// after the child finishes) satisfies the ordering constraint.
+	lastChildBash := -1
+	lastParentBash := -1
+	for i, e := range diag {
 		if e.ToolName != "Bash" {
 			continue
 		}
 		if e.AgentIDNonempty {
-			childBash++
+			lastChildBash = i
 		} else {
-			parentBash++
+			lastParentBash = i
 		}
 	}
-	if childBash == 0 {
+	if lastChildBash < 0 {
 		t.Error("no Bash diagnostic from child scope (agent_id_nonempty=true)")
 	}
-	if parentBash == 0 {
+	if lastParentBash < 0 {
 		t.Error("no Bash diagnostic from parent scope (agent_id_nonempty=false)")
+	}
+	if lastParentBash >= 0 && lastChildBash >= 0 && lastParentBash <= lastChildBash {
+		t.Errorf("parent Bash at diag[%d] is not after child Bash at diag[%d]; postchild_probe may not have fired", lastParentBash, lastChildBash)
 	}
 
 	if gotHelperReqs < 2 {
