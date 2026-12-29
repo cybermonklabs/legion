@@ -4394,7 +4394,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerClassifierMarksNoAgent"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerClassifierMarksNoAgent"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainPIDOneHelper"]	300	-
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainRunningHeldPIDOneHelper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestControllerDrainRunningHeldPIDOneHelper"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300	-

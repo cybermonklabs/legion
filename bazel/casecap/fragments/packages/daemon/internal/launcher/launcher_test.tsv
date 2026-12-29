@@ -248,7 +248,6 @@
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
 ["TestControllerClassifierMarksNoAgent"]	300
 ["TestControllerDrainPIDOneHelper"]	300
-["TestControllerDrainRunningHeldPIDOneHelper"]	300
 ["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300
