@@ -321,6 +321,45 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 	listener.waitHealthy(t)
 }
 
+// A grant that lets the listener read the session bucket and make no consumer on it passes the
+// copied-bucket preflight, and the session registry's open is refused. The listener stays live and
+// unready, names the bucket, the grant and the refused subject at each try, and becomes ready once
+// the grant has the subject.
+func TestAListenerWhoseGrantRefusesAStoreBucketsOpenNamesItAndStaysUnready(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	create := "$JS.API.CONSUMER.CREATE.KV_" + bus.SessionBucket + "."
+	server, uri := testnats.StartConfig(t, publishDeniedConfig(public), []string{"-js"}, false)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	listenertest.Provision(t, uri, env)
+	if err := server.Reload(t, publishDeniedConfig(public, create+">")); err != nil {
+		t.Fatalf("refuse the consumers of the session bucket after provisioning: %v", err)
+	}
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-open-refused", env...)
+	const while = "the NATS grant refused the consumer of its " + bus.SessionBucket + " bucket"
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), storeBucketRefusedLine,
+			map[string]any{"level": "ERROR", "bucket": bus.SessionBucket, "grant": listenerGrant})
+	}
+	if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused open of %s %d times within 45 s, want it named at each try:\n%s",
+			bus.SessionBucket, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		record := refusals()[index]
+		if subject := fmt.Sprint(record["subject"]); record["retry_in"] != wait || !strings.HasPrefix(subject, create) {
+			t.Fatalf("refusal %d = %v, want retry_in %s and a subject under %s", index+1, record, wait, create)
+		}
+	}
+	if err := server.Reload(t, publishDeniedConfig(public)); err != nil {
+		t.Fatalf("restore the session bucket's grant: %v", err)
+	}
+	listener.waitHealthy(t)
+}
+
 func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, while string) {
 	t.Helper()
 	subject := "$JS.API.STREAM.INFO.KV_" + bucket
