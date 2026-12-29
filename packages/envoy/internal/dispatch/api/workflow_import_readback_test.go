@@ -251,6 +251,24 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 	}
 }
 
+func TestALaunchCutsTheEarlierReviewOfAnotherTeam(t *testing.T) {
+	for name, pull := range map[string]importedPull{"unknown": {hidden: true, decided: true}, "hidden": {stored: true, hidden: true, decided: true}} {
+		t.Run(name, func(t *testing.T) {
+			f, earlier := importPull(t, pull)
+			seedExec(t, f.database, "give the earlier review to another team", `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2`,
+				f.issue.Key, earlier, f.project(t))
+			confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the prepared launch",
+				f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1", f.daemon, f.binding(t)), http.StatusOK))
+			if confirmed.Placement == nil || *confirmed.Placement != f.want {
+				t.Fatalf("the launch starts at %+v, want the place that its own daemon imported: %+v", confirmed.Placement, f.want)
+			}
+			if before := confirmed.PrecedingReview; before == nil || before.Run != earlier || before.Commit != "" || before.PullRequest != nil {
+				t.Fatalf("the launch came with the other team's review %+v, want it without its commit and its pull request", before)
+			}
+		})
+	}
+}
+
 // The daemon sends a checker's launch without a revision where the report that it checks lost its commit. Dispatch
 // then places the checker at the head of the default branch, and nothing says that it does not check the work.
 func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
