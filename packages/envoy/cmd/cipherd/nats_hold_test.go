@@ -138,6 +138,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		podAccount      = "system:serviceaccount:example:example-worker"
 		operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 		listenerAccount = "system:serviceaccount:example-ns:example-listener"
+		cutAccount      = "system:serviceaccount:example-ns:example-broker"
 		secretName      = "SERVICE_KEY"
 		secretValue     = "service-value"
 	)
@@ -165,7 +166,8 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		"BROKER_SERVICE_LOGINS="+service+"="+loginAccount,
 		"BROKER_SERVICES="+service+"="+podAccount,
 		"BROKER_NATS_URLS="+hub,
-		"BROKER_NATS_SERVICES=operator/-/*="+operatorAccount+" listener/example-hub/*="+listenerAccount,
+		"BROKER_NATS_SERVICES=operator/-/*="+operatorAccount+" listener/example-hub/*="+listenerAccount+" connection-cut/-/*="+cutAccount,
+		"BROKER_NATS_SERVER_NAMES=example-hub-0",
 		"BROKER_NATS_K8S_AUDIENCE="+natsAudience,
 		"BROKER_NATS_HOLD_READ=true",
 		"BROKER_NATS_HOLD_SIGNING_KEYS="+signingKey,
@@ -201,6 +203,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		}
 		return n, n >= 1
 	})
+
+	t.Log("--- with no hold row, the login that ends connections is let in")
+	if err := connectService(t, hub, natscred.ConnectionCutUser, natsToken(cutAccount)); err != nil {
+		t.Fatalf("the connection-cut entry was refused while the broker holds no hold row: %v", err)
+	}
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
 	pod := pods.Enroll(login, "pod-a", podAccount)
