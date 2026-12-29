@@ -435,11 +435,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
+	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
-		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
+		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
 		if err != nil {
 			return false, err
 		}
@@ -493,7 +494,8 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
+		evidenceRun.Completed = true
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, cache)
 		if err != nil {
 			return false, err
 		}
