@@ -37,6 +37,18 @@ type savedReports struct {
 	log      *slog.Logger
 }
 
+func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store, log *slog.Logger) error {
+	if runs == nil {
+		return nil
+	}
+	sender, ok := client.(reportBodies)
+	if !ok {
+		return errors.New("the daemon runs agent programs, and its Dispatch client cannot send a saved report")
+	}
+	runs.sends(savedReports{launches: st, dispatch: sender, log: log})
+	return nil
+}
+
 // send returns the final answer to a saved report, of Dispatch or of the daemon itself, and an error
 // while there is none.
 func (s savedReports) send(ctx context.Context, role claim.Token, file json.RawMessage) (status int, body string, err error) {

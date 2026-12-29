@@ -326,7 +326,9 @@ func TestTheRunsOfTheDaemonSendASavedReportFromItsStoreToDispatch(t *testing.T) 
 	if status, _, err := runs.SendReport(t.Context(), role, file); !errors.Is(err, errReportsUnwired) {
 		t.Fatalf("a daemon that cannot send a report yet gave the status %d and the error %v, want errReportsUnwired", status, err)
 	}
-	runs.sends(savedReports{launches: st, dispatch: dispatch.New(server.URL, 1, server.Client().Transport), log: quietLogger()})
+	if err := wireAgentReports(runs, dispatch.New(server.URL, 1, server.Client().Transport), st, quietLogger()); err != nil {
+		t.Fatal(err)
+	}
 	status, body, err := runs.SendReport(t.Context(), role, file)
 	if err != nil || status != http.StatusOK || body != `{"id":"r1","status":"accepted"}` {
 		t.Fatalf("got the status %d, the body %q and the error %v, want Dispatch's receipt", status, body, err)

@@ -138,12 +138,16 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
-	issue, _ := token.Issue()
-	if hold, err := n.hold(ctx, issue); err != nil || hold != taskWorkFree {
-		return err
-	}
 	var sendErrors error
 	for _, row := range due {
+		hold, err := n.hold(ctx, row.Issue)
+		if err != nil {
+			sendErrors = errors.Join(sendErrors, err)
+			continue
+		}
+		if hold != taskWorkFree {
+			continue
+		}
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
