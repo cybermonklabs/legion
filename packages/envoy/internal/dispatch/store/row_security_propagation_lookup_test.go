@@ -302,8 +302,9 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
 			}
 			statement, _, _ := strings.Cut(strings.TrimSuffix(found, ";"), "\n  returning case when ")
+			beforeAnyFill := strings.ReplaceAll(statement, "any(started)", "any('{}'::text[])")
 			lookup := propagationLookup{source: source, child: child[1], alias: child[2],
-				row: propagationRow.FindStringSubmatch(found)[1], sql: statement,
+				row: propagationRow.FindStringSubmatch(found)[1], sql: beforeAnyFill,
 				insert: index == 0, update: strings.HasPrefix(found, "update")}
 			if upper := propagationUpper.FindStringSubmatch(found); upper != nil {
 				lookup.upper = upper[1]

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -934,5 +935,336 @@ func TestADeployRecorderStoresTheRunAsItStandsOnceItHoldsItsProject(t *testing.T
 	var commit string
 	if err := pool.QueryRow(ctx, `select commit_sha from deploys where source = 'delivery_run' and run_id = 100`).Scan(&commit); err != nil || commit != formerH3 {
 		t.Errorf("the deploy is at %.4s (%v), want the run's newer %.4s", commit, err, formerH3)
+	}
+}
+
+func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
+	for _, row := range []struct {
+		name, state    string
+		notices, cited bool
+	}{
+		{name: "closed", state: "closed"},
+		{name: "merged", state: "merged"},
+		{name: "protected_merge_notice", state: "merged", notices: true},
+		{name: "closed_cited_link", state: "closed", cited: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 97)
+			dependent := seedHeadIssue(t, ctx, pool, 98)
+			const number = 197
+			open := attributedHeadRow(number, &issue, sourceBranch)
+			if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
+				t.Fatal(err)
+			}
+			final := open
+			final.State = row.state
+			if row.state == "merged" {
+				final.MergeCommitSHA = finalizedMerge
+			}
+			url := open.URL
+			if row.cited {
+				url = "https://github.com/acme/widgets/issues/797"
+				final.itemEvidence = &itemHeadEvidence{
+					check:       headAttributionCheck{facts: attributionFacts{Repo: deliveryRepo}},
+					inputs:      AttributionInputs{CitedIssues: []string{url}, HeadRepo: new(deliveryRepo)},
+					commitsRead: true, whole: true,
+				}
+			}
+			owner := issue
+			if row.notices {
+				owner = dependent
+				if _, err := pool.Exec(ctx, `insert into issue_links (issue_key, target_key, kind)
+					values ($1, $2, 'blocked_by')`, dependent, issue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hold := &statementHold{}
+			writer, writerPID := crossingPool(t, pool, hold, endsTheCycle)
+			reached, release := hold.arm(statementWith("public.owner_lock("))
+			defer release()
+			done := make(chan error, 1)
+			go func() { done <- UpsertPullRequestHead(ctx, writer, events.NewBroker(), final) }()
+			testwait.UntilBeforeAnswer(t, "the final head to request an event owner", "the final head", done, func() (bool, bool) {
+				select {
+				case <-reached:
+					return true, true
+				default:
+					return false, false
+				}
+			})
+			locked := rowLockedByAnother(t, ctx, pool,
+				`select 1 from pull_request_heads where repo = $1 and number = $2`, deliveryRepo, number)
+			other, otherPID := crossingPool(t, pool, nil, leavesTheCycle)
+			linked := make(chan error, 1)
+			go func() { linked <- writeIssueLinkInPatchOrder(ctx, other, owner, url) }()
+			linkErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: pool}, writerPID, otherPID, linked)
+			t.Logf("link writer queued behind final head: %t; head row already locked: %t", !ended, locked)
+			release()
+			headErr := testwait.Receive(t, "the finalized head", done)
+			if !ended {
+				linkErr = testwait.Receive(t, "the issue link writer", linked)
+			}
+			requireNotDeadlocked(t, "the issue link writer", linkErr)
+			requireNotDeadlocked(t, "the final head", headErr)
+			if locked {
+				t.Error("the final head requested an event owner after locking its head row")
+			}
+			if headErr == nil {
+				found := finalizedPayloads(t, ctx, pool, issue)
+				if len(found) != 1 || found[0].State != row.state {
+					t.Errorf("finalized events = %+v, want one %s", found, row.state)
+				}
+				if row.notices {
+					var notices int
+					if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = $2`,
+						dependent, model.IssueEligibilityChangedEventType).Scan(&notices); err != nil || notices != 1 {
+						t.Errorf("eligibility notices = %d (%v), want one", notices, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirCommits(t *testing.T) {
+	t.Parallel()
+	r := newItemProtectionRig(t)
+	const number = 933
+	for _, repo := range []string{gadgetsRepo, gadgetsRepo + ".git"} {
+		head := crossingHead(repo, number, r.own, formerH0, formerHeadsAt(0))
+		if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.settle(t)
+	push := func(repo string) crossingWriter {
+		return crossingWriter{repo, func(ctx context.Context, pool *store.Pool) error {
+			head := crossingHead(repo, number, r.own, formerH1, formerHeadsAt(20))
+			head.Before, head.FromEvent = formerH0, true
+			return UpsertPullRequestHead(ctx, pool, nil, head)
+		}}
+	}
+	crossBehindALock(t, r.pool, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
+		store.ValueLockKey("pull_request_item_heads", "'"+formerH1+"'")), push(gadgetsRepo), push(gadgetsRepo+".git"))
+	r.settle(t)
+	var heads int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from pull_request_heads where number = $1 and head_sha = $2`, number, formerH1).Scan(&heads); err != nil || heads != 2 {
+		t.Errorf("pushed heads = %d (%v), want both spellings", heads, err)
+	}
+}
+
+type finalOwnerGrowth struct {
+	t            *testing.T
+	pool         *store.Pool
+	issue        string
+	added, limit int
+}
+
+func (g *finalOwnerGrowth) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	g.grow(ctx, data.SQL)
+	return ctx
+}
+
+func (*finalOwnerGrowth) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (g *finalOwnerGrowth) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		g.grow(ctx, query.SQL)
+	}
+	return ctx
+}
+
+func (*finalOwnerGrowth) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*finalOwnerGrowth) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+func (g *finalOwnerGrowth) grow(ctx context.Context, sql string) {
+	if !strings.Contains(sql, "public.owner_lock(") || g.added >= g.limit {
+		return
+	}
+	dependent := seedHeadIssue(g.t, ctx, g.pool, 980+g.added)
+	g.added++
+	if _, err := g.pool.Exec(ctx, `insert into issue_links (issue_key, target_key, kind)
+		values ($1, $2, 'blocked_by')`, dependent, g.issue); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestAFinalHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
+	t.Parallel()
+	for _, growing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owners_keep_growing_%t", growing), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 979)
+			head := attributedHeadRow(979, &issue, sourceBranch)
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			head.State, head.MergeCommitSHA = "merged", finalizedMerge
+			limit := 1
+			if growing {
+				limit = 3
+			}
+			growth := &finalOwnerGrowth{t: t, pool: pool, issue: issue, limit: limit}
+			traced := storetest.Traced(t, pool, growth, nil)
+			err := UpsertPullRequestHead(ctx, traced, events.NewBroker(), head)
+			if growing {
+				if !errors.Is(err, ErrHeadNotStored) || !strings.Contains(err.Error(), "3 attempts") {
+					t.Fatalf("a changing owner set answered %v, want an unwritten head after three attempts", err)
+				}
+				if got := readHead(t, ctx, pool, head.Repo, head.Number); got.State != "open" {
+					t.Errorf("the refused attempts left state %q, want open", got.State)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if growth.added != limit {
+				t.Errorf("the write made %d attempts with a new owner, want %d", growth.added, limit)
+			}
+			want := 1
+			if growing {
+				want = 0
+			}
+			if got := finalizedPayloads(t, ctx, pool, issue); len(got) != want {
+				t.Errorf("the attempts appended %d finalized events, want %d", len(got), want)
+			}
+		})
+	}
+}
+
+func TestASettledClosedHeadNeedsNoOwnerLockOrExtraStatement(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 978)
+	head := attributedHeadRow(978, &issue, sourceBranch)
+	head.State = "closed"
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &storetest.StatementRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	if err := UpsertPullRequestHead(ctx, traced, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range recorder.Statements() {
+		if strings.Contains(sql, "public.owner_lock(") || strings.Contains(sql, "h(repo, number, issue_key") {
+			t.Errorf("the settled head took an owner lock or predicted an event: %s", sql)
+		}
+	}
+	t.Logf("settled closed head statements: %d", len(recorder.Statements()))
+	if got := finalizedPayloads(t, ctx, pool, issue); len(got) != 1 {
+		t.Errorf("the repeat left %d finalized events, want one", len(got))
+	}
+}
+
+func TestAStoredFinalizationAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	claimMarkExec(t, m.pool, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/gadgets', 'main', 'base', '{}', now()) on conflict (repo) do update set default_branch = 'main'`)
+	const number = 2391
+	const cited = "https://github.com/acme/gadgets/issues/8391"
+	pull := &firstSourcePull{title: "Work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Work"}}
+	m.merge(number, pull)
+	m.link(m.issues.own, firstSourceURL(number))
+	dependent := seedGadgetsIssue(t, m.ctx, m.pool, 8392)
+	claimMarkExec(t, m.pool, `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`,
+		dependent, m.issues.own)
+	claimMarkExec(t, m.pool, `update delivery_pull_requests
+		set attribution_cited_issues = array[$2::text], attribution_checked_at = null where number = $1`, number, cited)
+	hold := &statementHold{}
+	writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
+	requests := 0
+	reached, release := hold.arm(func(sql string, _ []any) bool {
+		if !strings.Contains(sql, "public.owner_lock(") {
+			return false
+		}
+		requests++
+		return requests == 2
+	})
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewAttributor().AttributePullRequests(m.ctx, writer, m.broker, AttributionResolveBatch)
+		done <- err
+	}()
+	early := testwait.UntilBeforeAnswer(t, "the stored pass's second owner request or its end", "the stored pass", done,
+		func() (bool, bool) {
+			select {
+			case <-reached:
+				return false, true
+			default:
+			}
+			select {
+			case err := <-done:
+				done <- err
+				return true, true
+			default:
+				return false, false
+			}
+		})
+	if early {
+		if err := testwait.Receive(t, "the stored pass", done); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		other, otherPID := crossingPool(t, m.pool, nil, leavesTheCycle)
+		linked := make(chan error, 1)
+		go func() { linked <- writeIssueLinkInPatchOrder(m.ctx, other, dependent, cited) }()
+		linkErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, writerPID, otherPID, linked)
+		release()
+		requireNotDeadlocked(t, "the stored finalization", testwait.Receive(t, "the stored pass", done))
+		if !ended {
+			linkErr = testwait.Receive(t, "the cited link writer", linked)
+		}
+		requireNotDeadlocked(t, "the cited link writer", linkErr)
+	}
+	m.credited(number, "the stored finalization", m.issues.own)
+}
+
+func TestAnObservedFinalHeadAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2393
+	const cited = "https://github.com/acme/gadgets/issues/8393"
+	m.link(m.issues.own, firstSourceURL(number))
+	head := crossingHead(gadgetsRepo, number, m.issues.own, firstSourceHead(number), formerHeadsAt(0))
+	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	pull := &firstSourcePull{title: "Work", body: "Dispatch: " + m.issues.own + "\nFixes " + cited,
+		branch: head.HeadRef, commits: []string{"Work"}, merged: true}
+	serveFirstSourcePull(t, m.fake, number, pull)
+	hold := &statementHold{}
+	writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
+	reached, release := hold.arm(statementWith("public.owner_lock("))
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		r := NewReconcile(writer, m.fake.newTestClient(), m.broker, NewAttributor())
+		r.readsEveryWord = true
+		done <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number},
+			time.Now(), newCallBudget(attributionBackfillCalls))
+	}()
+	testwait.Receive(t, "the observed head's first owner acquisition", reached)
+	if rowLockedByAnother(t, m.ctx, m.pool, `select 1 from pull_request_heads where repo=$1 and number=$2`, gadgetsRepo, number) {
+		t.Error("the observed head locked its row before its event owners")
+	}
+	other, otherPID := crossingPool(t, m.pool, nil, leavesTheCycle)
+	linked := make(chan error, 1)
+	go func() { linked <- writeIssueLinkInPatchOrder(m.ctx, other, m.issues.own, cited) }()
+	linkErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, writerPID, otherPID, linked)
+	release()
+	requireNotDeadlocked(t, "the observed finalization", testwait.Receive(t, "the observed head", done))
+	if !ended {
+		linkErr = testwait.Receive(t, "the observed head's cited link writer", linked)
+	}
+	requireNotDeadlocked(t, "the observed head's cited link writer", linkErr)
+	if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || got[0].State != "merged" {
+		t.Errorf("the observed final head appended %+v, want one merged event", got)
 	}
 }

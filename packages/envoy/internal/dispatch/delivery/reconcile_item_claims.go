@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -213,8 +214,9 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		if err := lockHeadLinkReadOf(ctx, tx, pull.Repo, pull.Number); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, pull.Repo, pull.Number)
-		return err
+		batch := &pgx.Batch{}
+		store.QueueItemSettlement(batch, pull.Repo, pull.Number)
+		return tx.SendBatch(ctx, batch).Close()
 	}); err != nil {
 		return fmt.Errorf("settle the item claims of %s#%d before its input read: %w", pull.Repo, pull.Number, err)
 	}
@@ -265,6 +267,14 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		Branch: payload.Head.Ref, Title: payload.Title, EventAt: payload.UpdatedAt,
 		URL: payload.HTMLURL, Inputs: inputs,
 	}
+	return retryFinalizationOwners(ctx, func(ahead []store.Owner) error {
+		return r.storeObservedItemClaims(ctx, pull, now, itemBefore, payload, facts, headRepo, words, ahead)
+	})
+}
+
+func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullRequestKey, now time.Time, itemBefore string,
+	payload pullRequestPayload, facts attributionFacts, headRepo string, words itemOwnInputs, ahead []store.Owner,
+) error {
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -278,6 +288,33 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		}
 		if err := lockStoredPullRequestHeads(ctx, tx, []string{pull.Repo, spelling}, []int{pull.Number, pull.Number}); err != nil {
 			return fmt.Errorf("lock the head of %s#%d: %w", pull.Repo, pull.Number, err)
+		}
+		attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, headRepo)
+		if err != nil {
+			return err
+		}
+		attributed.messages = facts.CommitMessages
+		head := headRow(spelling, "", payload, attributed, &now)
+		head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: headRepo}
+		credit, err := readStoredCredit(ctx, tx, spelling, pull.Number)
+		if err != nil {
+			return err
+		}
+		heldOwners := slices.Clone(ahead)
+		if r.events != nil {
+			predicted, err := predictedFinalizationOwners(ctx, tx, head, credit)
+			if err != nil {
+				return err
+			}
+			heldOwners = append(heldOwners, predicted...)
+		}
+		for _, issue := range []*string{credit.issue, head.IssueKey} {
+			if issue != nil {
+				heldOwners = append(heldOwners, store.IssueOwner(*issue))
+			}
+		}
+		if err := store.LockOwners(ctx, tx, heldOwners...); err != nil {
+			return err
 		}
 		if err := store.ExecLockWait(ctx, tx, lockItemHeads, pull.Repo, pull.Number); err != nil {
 			return fmt.Errorf("lock the head rows of %s#%d: %w", pull.Repo, pull.Number, err)
@@ -300,14 +337,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, pull.Repo, pull.Number, itemBefore); err != nil {
 			return err
 		}
-		attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, headRepo)
-		if err != nil {
-			return err
-		}
-		attributed.messages = facts.CommitMessages
-		head := headRow(spelling, "", payload, attributed, &now)
-		head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: headRepo}
-		written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head)
+		written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head, heldOwners...)
 		if err != nil {
 			return err
 		}

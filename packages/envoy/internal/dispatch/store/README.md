@@ -23,6 +23,7 @@ A failure on the schemas says nothing about the rows, because that test compares
 A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
 The replay of a pair can show a clock difference in a column that a later migration drops or rewrites, because the test reads each column of a table that the finished databases hold as it reads it there.
 Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
+`baseline prove` compares graph facts by the same rule, `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
 
 **A migration that makes a table, a partition or a view gives it a class.**
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.

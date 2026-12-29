@@ -97,6 +97,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
+  Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
+  A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
+  Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
   The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` costs the same at any length.
@@ -282,6 +285,8 @@ The three share one module, which pins their dependency versions, and one image;
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
   Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, the owners of the issues that it credits or notifies, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the locks on the issues and links that it names and nobody has stored, the CI rows (workflow runs, check runs, suites, statuses, jobs), and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`, `cievents/handlers.go`).
+  A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
 
 - A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
@@ -408,11 +413,15 @@ The three share one module, which pins their dependency versions, and one image;
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
-- Every write of a pull request's head, delivery row or item first takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+- Every write of a pull request's head, delivery row or item first takes the shared delivery-evidence lock, then the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
-  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
+  A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling before the item's commits.
+  Head writes, observed-word writes, stored-attribution passes and task-plan bindings predict finalized-event and eligibility-notice owners before locking their rows and values, then check that set again before appending events.
+  An enlarged set restarts a server write in a fresh transaction, for at most three attempts, then leaves the head unwritten (`ErrHeadNotStored`); a plan save rolls back with its stale-plan answer so its caller can save again.
+  A settled terminal head needs no prediction or owner lock when stored again.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.
@@ -478,6 +487,21 @@ The three share one module, which pins their dependency versions, and one image;
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
+
+- While its verify loop runs, a Dispatch process keeps one watch of the listener's verify requests and a separate one of its read requests, and every CI writer that the process binds shares both.
+  The verify watch owns the read watch's lifetime, not its copy or repair state.
+  Read listings bind their newest-acknowledged-revision barrier to the watch's captured storage incarnation and confirm live storage before waiting for that revision, so a replaced stream's repeated revisions cannot certify an old copy.
+  Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
+  Same-stream listings follow writes without walking the bucket again.
+  A restart rebuilds these copies from NATS; they own no request or lease.
+  Request cleanup preserves that identity too: verify requests carry their stream, claim, episode and revision through the storage delete and local removal; read requests carry their revision and server-created timestamp through the delete.
+  Local verify cleanup evicts only from a following copy, because an unfinished replacement refill can still mix entries from two stream incarnations.
+  Queue placement is refreshed from the leader under the current verify lease within one shared bound; process-local successful-refresh order preserves tail progress without treating elapsed cache age as proof that another holder wrote no hold.
+  Placement refresh and fenced read listing run together with independent bounds and errors, and both join before admission or lease release.
+  A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
+  No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
+  Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
@@ -617,6 +641,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
+- A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
+  The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
+  It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
+
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
@@ -627,7 +656,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The known-session bucket is the one the listener can serve without.
   The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
 
-- A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
+- A head's CI records are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
@@ -723,6 +752,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
+  No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.

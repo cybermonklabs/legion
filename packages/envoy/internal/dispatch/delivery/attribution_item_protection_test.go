@@ -39,9 +39,7 @@ func newItemProtectionRig(t *testing.T) *itemProtectionRig {
 	seedProjectRepositoryID(t, rig.ctx, rig.pool, "HIDE", gadgetsRepo, testRepositoryID(gadgetsRepo))
 	rig.outsider = rig.as(deliveryProject, "GDGT")
 	rig.both = rig.as(deliveryProject, "GDGT", "HIDE")
-	rig.everyone = store.WithViewer(rig.as(deliveryProject, "GDGT", "HIDE", "SEALED"), store.Viewer{
-		Person: "reader@example.com", Sees: []string{store.EveryProjectTarget, deliveryProject, "GDGT", "HIDE", "SEALED"}, Open: true,
-	})
+	rig.everyone = rig.as(deliveryProject, "GDGT", "HIDE", "SEALED")
 	for _, reader := range []context.Context{rig.outsider, rig.both, rig.everyone} {
 		var role string
 		if err := rig.requests.QueryRow(reader, `select current_user::text`).Scan(&role); err != nil {

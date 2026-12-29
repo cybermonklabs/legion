@@ -385,8 +385,8 @@ func TestARowFollowsTheItemThatItsSpellingNames(t *testing.T) {
 			changeRow(t, database, `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
 				values ($1, $2::text::uuid, 'merge_group', $2::text, 'refs/heads/queue', 'base', jsonb_build_array(jsonb_build_object('number', $3::int)), 'binding')`,
 				spelled.repository, fmt.Sprintf("97000000-0000-4000-8000-%012d", id), number)
-			changeRow(t, database, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits)
-				values ($1, gen_random_uuid(), gen_random_uuid(), 'base', jsonb_build_array(jsonb_build_object('number', $2::int)), '[]')`, spelled.repository, number)
+			changeRow(t, database, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, ended_at)
+				values ($1, gen_random_uuid(), gen_random_uuid(), 'base', jsonb_build_array(jsonb_build_object('number', $2::int)), '[]', now())`, spelled.repository, number)
 		}
 	}
 	storePullRequests := func(number int, commit string) {
@@ -456,8 +456,8 @@ func TestACommitThatNoItemHoldsYetLeavesEachSpellingUnread(t *testing.T) {
 	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('Acme/Widgets.git', 61, 'replaced')`)
 	for _, commit := range []string{"opened", "through", "replaced"} {
 		for _, spelled := range []struct{ repository, unread string }{{"acme/widgets", "true"}, {"acme/widgets.git", "true"}, {"acme/widgets.git.git", "false"}} {
-			changeRow(t, database, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha)
-				values ($1, gen_random_uuid(), gen_random_uuid(), 'base', '[]', '[]', $2)`, spelled.repository, commit)
+			changeRow(t, database, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
+				values ($1, gen_random_uuid(), gen_random_uuid(), 'base', '[]', '[]', $2, now())`, spelled.repository, commit)
 			var unread string
 			if err := database.Pool.QueryRow(t.Context(), `select coalesce(words_unread::text, 'no key') from merge_bot_stagings where repo = $1 and sha = $2`,
 				spelled.repository, commit).Scan(&unread); err != nil {
@@ -498,7 +498,7 @@ func TestAChangedItemSearchesForItsRowsUnderEachSpelling(t *testing.T) {
 					continue
 				}
 				planned++
-				statement := strings.ReplaceAll(strings.ReplaceAll(lookup.sql, left, ""), "any(started)", "any('{}'::text[])")
+				statement := strings.ReplaceAll(lookup.sql, left, "")
 				statement = propagationRow.ReplaceAllString(statement, "($$1).*")
 				if !lookup.update {
 					statement = "select" + strings.TrimPrefix(statement, "perform")

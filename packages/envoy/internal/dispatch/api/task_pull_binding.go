@@ -24,6 +24,8 @@ type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
 	callerProject string
+	finalizing    []delivery.PullRequestHead
+	heldOwners    []store.Owner
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -94,6 +96,11 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		}
 		headKnown := commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil
 		if headKnown && current.Identified() {
+			if current.State == "merged" || current.State == "closed" {
+				reads.finalizing = append(reads.finalizing, delivery.PullRequestHead{
+					Repo: ref.Repository, Number: ref.Number, State: current.State,
+				})
+			}
 			continue
 		}
 		pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.deps.GitHub, ref.Repository, ref.Number, s.clock().Now())
@@ -113,6 +120,9 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
 		reads.observed[ref] = &pull
+		if pull.State == "merged" || pull.State == "closed" {
+			reads.finalizing = append(reads.finalizing, pull)
+		}
 	}
 	return reads, normalizeErr
 }
@@ -220,7 +230,11 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return err
 	}
-	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	err = delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.heldOwners...)
+	if delivery.FinalizationOwnersChanged(err) {
+		return errReportStale
+	}
+	return err
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {
