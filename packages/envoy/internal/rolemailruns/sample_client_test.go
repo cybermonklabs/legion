@@ -287,6 +287,10 @@ func (c *sample) again(k *call) {
 		h.step()
 		return
 	}
+	if k.verb == native.RoleCallVerbClaim && k.r.look != nil && c.breaks(beside) {
+		k.timer = c.later(100*time.Millisecond, func() { c.again(k) })
+		return
+	}
 	c.send(k)
 }
 
@@ -490,10 +494,10 @@ func (h *held) sendClaim() {
 			return true
 		}})
 	if c.breaks("asks who holds the role beside any claim") {
-		h.lookBeside()
+		h.lookBeside("lost")
 	}
 	if h.hard && c.breaks("asks beside a claim by force that nothing has superseded") {
-		h.lookBeside()
+		h.lookBeside("lost")
 	}
 }
 
@@ -734,13 +738,13 @@ func (h *held) askWho() {
 	if k := h.asking; h.c.breaks("asks once more beside its own read") {
 		h.c.later(time.Second, func() {
 			if h.asking == k {
-				h.lookBeside()
+				h.lookBeside("lost")
 			}
 		})
 	}
 }
 
-func (h *held) lookBeside() {
+func (h *held) lookBeside(why string) {
 	h.endLook()
 	h.look = h.c.send(&call{r: h, verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead,
 		body: func() ([]byte, error) {
@@ -752,9 +756,12 @@ func (h *held) lookBeside() {
 				return false
 			}
 			h.look = nil
+			if a.Result == native.LeaseResultNotAllowed {
+				why = "lost"
+			}
 			own := a.Holder != nil && a.Holder.Session == h.c.env.Session && !a.Holder.HandedBack && a.Holder.ClientInstanceID == h.c.env.Process
 			if claims := h.asking != nil && h.asking.verb == native.RoleCallVerbClaim; !claims || !own {
-				h.learnWho("lost", a)
+				h.learnWho(why, a)
 			} else if !h.c.breaks("says lost although it holds the role") {
 				h.losses++
 			}
@@ -889,7 +896,7 @@ func (h *held) superseded(epoch uint64) {
 		k.end()
 		h.asking = nil
 	case k.verb == native.RoleCallVerbClaim && (!h.hard || h.c.breaks(beside)) && !h.c.breaks("waits for its claim before it asks who holds the role"):
-		h.lookBeside()
+		h.lookBeside("lost")
 	}
 	h.losses++
 	loss := h.losses
@@ -1089,6 +1096,9 @@ func (h *held) start(x item) {
 		return
 	}
 	reason := c.env.Refusal
+	if c.breaks(beside) {
+		reason = "host_refused"
+	}
 	if c.breaks("names another reason in a refusal") {
 		reason = "another reason"
 	}
@@ -1250,8 +1260,17 @@ func (c *sample) beat() {
 		}
 		for _, h := range c.order {
 			recent := time.Since(h.lastClaim) < 12*time.Minute && !c.breaks("asks only for the roles that it holds")
-			switch {
-			case h.asking != nil:
+			switch k := h.asking; {
+			case k != nil && k.verb == native.RoleCallVerbClaim && time.Since(k.since) >= 5*time.Second && (c.breaks(beside) || c.breaks("repeats its claim beside its own look")):
+				h.lookBeside("heartbeat")
+				if !c.breaks(beside) {
+					c.later(time.Second, func() {
+						if h.look != nil {
+							c.again(k)
+						}
+					})
+				}
+			case k != nil:
 			case h.held && time.Since(c.changed) < 12*time.Minute && !c.changed.IsZero() && !c.breaks("only reads the holder after new rights"):
 				h.claim = true
 			case h.held || recent:
@@ -1278,6 +1297,11 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 	h.want, h.asked, h.claim, h.claimAfter, h.lastBack = true, true, true, time.Time{}, false
 	if !c.breaks("repeats a claim by force after a softer word") {
 		h.dropWaitingClaim()
+	}
+	if h.leaving && h.release == h.epoch && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) && c.breaks(beside) {
+		h.release, h.leaving = 0, false
+		h.readStart()
+		h.tell(rolemailruns.ToldHeld)
 	}
 	h.step()
 	if c.breaks("sends a claim beside another call on the holder") && h.asking != nil && h.asking.verb != native.RoleCallVerbClaim {
@@ -1308,12 +1332,16 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 			reading.timer.Stop()
 			h.reading = reading
 		}
+		if reading != nil && c.breaks(beside) {
+			reading.end()
+			h.reading = nil
+		}
 		h.releaseEpoch(h.epoch, handBack)
 	} else if h.release != 0 {
 		h.handBack = handBack
 	}
 	if h.asking != nil && c.breaks("asks beside an open call when the host gives the role up") {
-		h.lookBeside()
+		h.lookBeside("lost")
 	}
 	if k := h.asking; k != nil && k.verb == native.RoleCallVerbClaim && h.release != 0 && c.breaks("releases beside its open claim") {
 		h.sendRelease()

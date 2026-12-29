@@ -1,7 +1,6 @@
 package rolemailruns_test
 
 import (
-	"cmp"
 	"flag"
 	"maps"
 	"os"
@@ -123,35 +122,60 @@ func TestARunThatDoesNotReachItsSituationFails(t *testing.T) {
 	}
 }
 
-func TestAReleaseWaitsBehindNoReadWithoutAnAnswer(t *testing.T) {
+func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 	runs := read(t)
-	run := rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "the host gives a role up behind a look", Steps: []rolemailruns.Step{
-		{Do: "start"}, {At: 100, Do: "host_release", Role: "b"},
-	}}}
-	for how, text := range map[string]string{
-		"": "", quick: "", slow: "", beside: "",
-		"lets its release wait behind a read": "the end: role * is still held * after the host gave it up, and no release has gone out",
+	lost := func(call, how string) rolemailruns.At {
+		return rolemailruns.At{Call: call, Fault: runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == how })]}
+	}
+	begins := rolemailruns.Step{Do: "start"}
+	for _, order := range []struct {
+		run    rolemailruns.Run
+		right  []string
+		goes   []string
+		broken string
+		text   string
+	}{
+		{
+			rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "a role is given up behind a look", Steps: []rolemailruns.Step{begins, {At: 100, Do: "host_release", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"release b"},
+			"lets its release wait behind a read", "the end: role * is still held * after the host gave it up, and no release has gone out",
+		},
+		{
+			rolemailruns.Run{Stuck: "claim b", Faults: []rolemailruns.At{lost("read b 1", "request_lost")}, Script: rolemailruns.Script{Name: "a claim has no answer", Steps: []rolemailruns.Step{begins}}},
+			[]string{beside},
+			[]string{"read b"},
+			"repeats its claim beside its own look", "one at a time: a claim of * goes out while a read has no answer",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 1", "answer_lost")}, Script: rolemailruns.Script{Name: "the program ends behind a claim", Steps: []rolemailruns.Step{begins, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop"}}}},
+			[]string{beside},
+			[]string{"read b", "release b"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup b 3", "request_lost")}, Script: rolemailruns.Script{Name: "a role comes back beside its open read", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"long"}}, {At: 10, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 11, Do: "host_release", Role: "b"}, {At: 12, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
 	} {
-		t.Run(cmp.Or(how, sound), func(t *testing.T) {
-			t.Parallel()
-			out := rolemailruns.Play(t, runs, run, sampleWaits, start(how))
-			if text == "" && len(out.Broken) > 0 || text != "" && !slices.ContainsFunc(out.Broken, func(b string) bool { return fits(b, text) }) {
-				t.Errorf("the run fails by %q, want %q\n%s", out.Broken, text, strings.Join(out.Log, "\n"))
+		t.Run(order.run.Script.Name, func(t *testing.T) {
+			for _, how := range order.right {
+				out := rolemailruns.Play(t, runs, order.run, sampleWaits, start(how))
+				log := strings.Join(out.Log, "\n")
+				if goes := slices.ContainsFunc(order.goes, func(call string) bool { return !strings.Contains(log, call) }); len(out.Broken) > 0 || goes {
+					t.Errorf("%q fails by %q, or a call of %q does not go out\n%s", how, out.Broken, order.goes, log)
+				}
+			}
+			if order.broken == "" {
+				return
+			}
+			out := rolemailruns.Play(t, runs, order.run, sampleWaits, start(order.broken))
+			if !slices.ContainsFunc(out.Broken, func(b string) bool { return fits(b, order.text) }) {
+				t.Errorf("%q fails by %q, want %q\n%s", order.broken, out.Broken, order.text, strings.Join(out.Log, "\n"))
 			}
 		})
-	}
-}
-
-func TestTheEndAsksAndReleasesBesideAnOpenClaim(t *testing.T) {
-	runs := read(t)
-	lost := runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == "answer_lost" })]
-	run := rolemailruns.Run{Faults: []rolemailruns.At{{Call: "claim b 1", Fault: lost}}, Script: rolemailruns.Script{Name: "the program ends behind a claim", Steps: []rolemailruns.Step{
-		{Do: "start"}, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop"},
-	}}}
-	out := rolemailruns.Play(t, runs, run, sampleWaits, start(beside))
-	log := strings.Join(out.Log, "\n")
-	if len(out.Broken) > 0 || strings.Count(log, "read b") == 0 || strings.Count(log, "release b") == 0 {
-		t.Errorf("the run fails by %q, and a read and a release of b should go out in it\n%s", out.Broken, log)
 	}
 }
 

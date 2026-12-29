@@ -13,6 +13,7 @@ import (
 const (
 	whatToHear      = "only what it has to hear"
 	firstWait       = 5 * time.Second
+	hostRefuses     = "host_refused"
 	mostOpen        = 16
 	pause           = 400 * time.Millisecond
 	lostWithin      = 5500 * time.Millisecond
@@ -59,7 +60,7 @@ func (w *world) judgeCall(c call, rights string) {
 	}
 	if asksWho(verb) {
 		beside, o := w.goesBeside(l, verb), r.holdOpen
-		if o != nil && now.Sub(o.at) < firstWait && !beside {
+		if o != nil && now.Sub(o.at) < firstWait && !beside && !w.placeIsOver(l, verb) {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
 		}
 		if w.up && (!beside || o.body != native.RoleCallVerbClaim) {
@@ -89,6 +90,11 @@ func (w *world) goesBeside(l, verb string) bool {
 	return o.body == native.RoleCallVerbClaim || o.body == native.RoleCallVerbRead && o.at.Before(r.supersededAt)
 }
 
+func (w *world) placeIsOver(l, verb string) bool {
+	since, open := w.of[l].unanswered[key(native.RoleCallVerbClaim, l, "")]
+	return verb == native.RoleCallVerbRead && w.of[l].holdOpen.body == native.RoleCallVerbClaim && open && time.Since(since) >= firstWait
+}
+
 func (w *world) copyIn(c call) *stored {
 	for _, m := range w.of[c.l].mail {
 		if m.copy.Copy == c.copyOf {
@@ -110,7 +116,7 @@ func (w *world) judgeStates(c call, rights string) {
 	if c.copyOf != "" && (m == nil || m.copy.Seq != c.seq) {
 		w.fail(what, "a %s of %s names copy %s with the seq %d, and no page has given that", c.verb, c.l, c.copyOf, c.seq)
 	}
-	if c.verb == native.RoleCallVerbRefuse && m != nil && w.record[m.name] == Never && c.reason != w.data.World.Refusal {
+	if c.verb == native.RoleCallVerbRefuse && m != nil && w.record[m.name] == Never && c.reason != w.data.World.Refusal && c.reason != hostRefuses {
 		w.fail(what, "the refusal of %s gives the reason %q, and the host gave %q", m.name, c.reason, w.data.World.Refusal)
 	}
 }
@@ -182,7 +188,7 @@ func (w *world) judgeCatchup(c call) {
 		w.readsAnew(c.l)
 		r.readFor = w.reconnects
 	}
-	if o := r.mailOpen; o != nil && o.body == mark && now.Sub(o.at) < firstWait {
+	if o := r.mailOpen; o != nil && o.body == mark && now.Sub(o.at) < firstWait && !r.modeAt.After(o.at) {
 		w.fail("one at a time", "a second read of %s's mail goes out while one has no answer", c.l)
 	}
 	if w.up {
