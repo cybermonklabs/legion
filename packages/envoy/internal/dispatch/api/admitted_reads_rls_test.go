@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -260,9 +261,11 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 		}
 	}
 	listed := decodeBody[page[projectV2]](t, wantStatus(t, "list the projects", peopleRequest(t, request, http.MethodGet, "/api/v2/projects", bySession, nil), http.StatusOK))
+	counts := map[string]int{}
 	for _, project := range listed.Items {
-		if want := map[string]int{"PRIV": 1}[project.Key]; project.OpenAsks != want {
-			t.Errorf("a read counts %d open questions of %s, want the %d that its caller sees", project.OpenAsks, project.Key, want)
-		}
+		counts[project.Key] = project.OpenAsks
+	}
+	if want := map[string]int{"PUB": 0, "PRIV": 1, "ELSE": 0}; len(listed.Items) != len(want) || !maps.Equal(counts, want) {
+		t.Errorf("a read lists the projects with %v open questions, want %v, those that its caller sees", counts, want)
 	}
 }
