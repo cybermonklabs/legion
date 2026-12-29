@@ -95,10 +95,14 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		status int
 		body   string
 		// raw, when status is 0, is the whole answer as written, and the connection closes after it.
-		raw string
+		raw  string
+		hold bool
 	}
 	refuse := func(status int, body string) answer { return answer{status: status, body: body} }
 	written := func(text string) answer { return answer{raw: text} }
+	partialBody := func(status string, hold bool) answer {
+		return answer{raw: "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{", hold: hold}
+	}
 	chunked := func(status, header, body string) answer {
 		return written(fmt.Sprintf("HTTP/1.1 %s\r\nContent-Type: application/json\r\n%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n%s\r\n\r\n", status, header, len(body), body, line))
 	}
@@ -124,7 +128,9 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		noConfig, stopped, timedOut, dispatchDown               bool
 		issued                                                  string
 		late, dialFails, interruptedDial                        int
+		stopOnRead                                              int
 		lateBy, clockElapsed                                    time.Duration
+		parentLimit                                             time.Duration
 		interruptedErr                                          error
 		exit                                                    int
 		stdout, stderr                                          string
@@ -136,6 +142,19 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
 				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
 			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "a passing report withholds a token found in the redaction marker", exit: 0,
+			issued:   "credential",
+			stdout:   "legion: probe output withheld\nlegion: probe output withheld\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "a refusal withholds a token found in the redaction marker", exit: 1,
+			issued:   "credential",
+			answers:  map[int]answer{2: refuse(403, `{"error":"forbidden","code":"ORIGIN_REFUSED"}`)},
+			stderr:   "legion: probe output withheld\n",
+			requests: []string{trade, whoami},
 		},
 		{
 			name: "whoami status survives the project read", exit: 0,
@@ -1110,6 +1129,68 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			requests: []string{trade, whoami, project, listener},
 		},
 		{
+			name: "listener body stalls until the parent deadline", exit: 1,
+			parentLimit: time.Second,
+			answers:     map[int]answer{4: partialBody("200 OK", true)},
+			stderr:      "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=timed-out status=200\n",
+			requests:    []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener body is stopped after complete headers", exit: 1,
+			stopOnRead: 3,
+			answers:    map[int]answer{4: partialBody("200 OK", false)},
+			stderr:     "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=stopped status=200\n",
+			requests:   []string{trade, whoami, project, listener},
+		},
+		{
+			name: "Dispatch is stopped during incomplete headers", exit: 1,
+			stopOnRead: 1,
+			answers:    map[int]answer{2: written("HTTP/1.1 200 OK\r\nContent-Type: ")},
+			stderr:     "legion probe-credentials: refused service=dispatch step=whoami kind=stopped\n",
+			requests:   []string{trade, whoami},
+		},
+		{
+			name: "the deadline keeps the third incomplete body status", exit: 1,
+			parentLimit: time.Second,
+			answers: map[int]answer{
+				4: partialBody("200 OK", false),
+				5: partialBody("200 OK", false),
+				6: partialBody("404 Not Found", true),
+			},
+			stderr: "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unread status=200\n" +
+				"legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unread status=200\n" +
+				"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=timed-out status=404 retries=2\n",
+			requests: []string{trade, whoami, project, listener, listener, listener},
+		},
+		{
+			name: "a stopped Dispatch 200 supersedes the prior 503", exit: 1,
+			stopOnRead: 2,
+			answers:    map[int]answer{2: refuse(503, `{}`), 3: partialBody("200 OK", false)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: refused service=dispatch step=whoami kind=stopped status=200 retries=1\n",
+			requests: []string{trade, whoami, whoami},
+		},
+		{
+			name: "a silent Dispatch retry preserves the prior 503", exit: 1,
+			stopOnRead: 2,
+			answers:    map[int]answer{2: refuse(503, `{}`), 3: noAnswer},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: refused service=dispatch step=whoami kind=outage status=503 retries=1\n",
+			requests: []string{trade, whoami, whoami},
+		},
+		{
+			name: "broker Retry-After outlasts the probe deadline", exit: 1,
+			answers:      map[int]answer{1: written("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nContent-Length: 2\r\n\r\n{}")},
+			clockElapsed: 30 * time.Second,
+			stderr: "legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
+				"legion probe-credentials: refused service=secrets-broker step=trade kind=outage status=503 retries=4\n",
+			requests: []string{trade},
+		},
+		{
 			name: "Dispatch stays down until the probe deadline", exit: 1,
 			dispatchDown: true,
 			clockElapsed: 30 * time.Second,
@@ -1136,6 +1217,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			priorClock := probeCredentialsClock
 			probeCredentialsClock = clock
 			t.Cleanup(func() { probeCredentialsClock = priorClock })
+			var stop context.CancelFunc
 			// presentedBy is the credential request r presents: the subject token of a trade, and the
 			// broker token otherwise.
 			presentedBy := func(r *http.Request) string {
@@ -1178,7 +1260,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if found && given.status == 0 {
-					rawAnswer(t, w, echoing(given.raw, credential))
+					rawAnswer(t, w, echoing(given.raw, credential), given.hold)
 					return
 				}
 				if found {
@@ -1211,11 +1293,15 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				dials++
 				failed := dials == tc.dialFails
 				interrupted := dials == tc.interruptedDial
+				stopped := dials == tc.stopOnRead
 				mu.Unlock()
 				if failed {
 					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New(serviceWords(probeBrokerToken))}
 				}
 				conn, err := (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+				if err == nil && stopped {
+					return interruptedProbeConn{Conn: conn, err: io.ErrUnexpectedEOF, onEOF: stop}, nil
+				}
 				if err == nil && interrupted {
 					readErr := cmp.Or(tc.interruptedErr, error(&net.OpError{Op: "read", Err: syscall.ECONNRESET}))
 					return interruptedProbeConn{Conn: conn, err: readErr}, nil
@@ -1284,6 +1370,15 @@ runtime:
 			}
 
 			ctx := t.Context()
+			if tc.stopOnRead != 0 {
+				ctx, stop = context.WithCancel(ctx)
+				defer stop()
+			}
+			if tc.parentLimit != 0 {
+				limited, cancel := context.WithTimeout(ctx, tc.parentLimit)
+				defer cancel()
+				ctx = limited
+			}
 			if tc.stopped {
 				stopped, cancel := context.WithCancel(ctx)
 				cancel()
@@ -1322,7 +1417,7 @@ runtime:
 				}
 			}
 			if tc.issued != "" && strings.Contains(stdout.String()+stderr.String(), tc.issued) {
-				t.Fatalf("the command printed the token the broker issued:\n%q", printed)
+				t.Errorf("the command printed the token the broker issued:\n%q", printed)
 			}
 			if logged.Len() != 0 || slogged.Len() != 0 {
 				t.Errorf("Go's process-wide loggers printed %q and %q while the probe ran, want nothing", logged.String(), slogged.String())
@@ -1391,8 +1486,7 @@ func (c *probeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// rawAnswer writes answer on the request's connection as it is, and closes the connection.
-func rawAnswer(t *testing.T, w http.ResponseWriter, answer string) {
+func rawAnswer(t *testing.T, w http.ResponseWriter, answer string, hold bool) {
 	t.Helper()
 	conn, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
@@ -1402,17 +1496,25 @@ func rawAnswer(t *testing.T, w http.ResponseWriter, answer string) {
 	defer conn.Close()
 	if _, err := io.WriteString(conn, answer); err != nil {
 		t.Errorf("write the answer: %v", err)
+		return
+	}
+	if hold {
+		_, _ = io.Copy(io.Discard, conn)
 	}
 }
 
 type interruptedProbeConn struct {
 	net.Conn
-	err error
+	err   error
+	onEOF func()
 }
 
 func (c interruptedProbeConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if errors.Is(err, io.EOF) {
+		if c.onEOF != nil {
+			c.onEOF()
+		}
 		err = c.err
 	}
 	return n, err

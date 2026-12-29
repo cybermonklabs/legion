@@ -10,6 +10,10 @@ import (
 var readinessRetry = bootprobe.Retry{Initial: time.Second, Max: time.Minute}
 
 func readinessAttempt(attempt func(context.Context) error, bound time.Duration, transient func(error) bool) func(context.Context) bootprobe.Outcome {
+	return readinessStepAttempt(StepUnknown, attempt, bound, transient)
+}
+
+func readinessStepAttempt(step ProbeStep, attempt func(context.Context) error, bound time.Duration, transient func(error) bool) func(context.Context) bootprobe.Outcome {
 	return func(ctx context.Context) bootprobe.Outcome {
 		run := probeRunIn(ctx)
 		limit := bound
@@ -19,12 +23,17 @@ func readinessAttempt(attempt func(context.Context) error, bound time.Duration, 
 				return bootprobe.Outcome{Refusal: context.DeadlineExceeded}
 			}
 		}
-		run.begin()
+		run.begin(step)
 		bounded, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		err := attempt(bounded)
-		if run != nil && ctx.Err() != nil {
-			return bootprobe.Outcome{Refusal: ctx.Err()}
+		err := stepped(step, attempt(bounded))
+		if run != nil {
+			if err := ctx.Err(); err != nil {
+				return bootprobe.Outcome{Refusal: run.stop(err)}
+			}
+			if run.clock != nil && !run.clock.Now().Before(run.deadline) {
+				return bootprobe.Outcome{Refusal: run.stop(context.DeadlineExceeded)}
+			}
 		}
 		if err == nil {
 			run.succeeded()

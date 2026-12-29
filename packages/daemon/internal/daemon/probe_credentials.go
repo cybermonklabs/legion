@@ -76,8 +76,11 @@ func (p CredentialProbe) Run(ctx context.Context, cfg config.Config, getenv func
 	if err != nil {
 		return CredentialProbeReport{}, run.final(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return CredentialProbeReport{}, run.final(run.stop(err))
+	}
 	if run.clock != nil && !run.clock.Now().Before(run.deadline) {
-		return CredentialProbeReport{}, run.final(stepped(StepRoleLookup, context.DeadlineExceeded))
+		return CredentialProbeReport{}, run.final(run.stop(context.DeadlineExceeded))
 	}
 	report.DispatchStatus = run.whoamiStatus
 	report.ListenerStatus = run.statusOf(ServiceEnvoyListener)
@@ -245,8 +248,7 @@ type ProbeFault struct {
 	Member TokenMember
 	// Setting is the setting of legion.yaml or the pod's environment the fault is in.
 	Setting ProbeSetting
-	// Retries is how many times the probe ran the step again before it stopped at its deadline:
-	// the fault is then the last of those runs.
+	// Retries counts how many times the probe ran the step again before its deadline or stop.
 	Retries int
 }
 
@@ -527,8 +529,7 @@ var settings = [...]string{
 
 func (s ProbeSetting) String() string { return settings[s] }
 
-// probeRun is one run of the probe, which the context of its checks carries: the credentials it
-// presented, its clock, where it writes the failures it retries, and the last of them.
+// probeRun keeps the facts a final refusal needs even if the shared retry loop returns only a context error.
 type probeRun struct {
 	sent         *presentedCredentials
 	clock        bootprobe.Clock
@@ -538,6 +539,9 @@ type probeRun struct {
 
 	mu       sync.Mutex
 	answered map[ProbeService]int
+	step     ProbeStep
+	service  ProbeService
+	stopped  *ProbeFault
 	last     *ProbeFault
 	retries  int
 }
@@ -549,13 +553,14 @@ func probeRunIn(ctx context.Context) *probeRun {
 	return run
 }
 
-func (r *probeRun) begin() {
+func (r *probeRun) begin(step ProbeStep) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	clear(r.answered)
+	r.step, r.service = step, ServiceUnknown
 	if r.last != nil {
 		r.retries++
 	}
@@ -572,7 +577,13 @@ func (r *probeRun) succeeded() {
 }
 
 func (r *probeRun) asked(service ProbeService) {
-	r.answer(service, 0)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.service = service
+	delete(r.answered, service)
 }
 
 func (r *probeRun) answer(service ProbeService, status int) {
@@ -598,6 +609,17 @@ func (r *probeRun) statusOf(service ProbeService) int {
 
 func (r *probeRun) fault(err error) ProbeFault {
 	f := faultOf(err)
+	if r != nil && f.Step == StepUnknown {
+		r.mu.Lock()
+		f.Step = r.step
+		if f.Service == ServiceUnknown {
+			f.Service = r.service
+			if f.Service == ServiceUnknown {
+				f.Service = f.Step.service()
+			}
+		}
+		r.mu.Unlock()
+	}
 	f.Status = r.statusOf(f.Service)
 	return f
 }
@@ -659,24 +681,45 @@ func reportedTransient(ctx context.Context, transient func(error) bool) func(err
 		}
 		f := run.fault(err)
 		run.mu.Lock()
-		run.last = &f
+		cachedOutage := run.service == ServiceUnknown && f.Kind == KindOutage &&
+			run.last != nil && run.last.Kind == KindOutage && run.last.Step == f.Step && run.last.Service == f.Service
+		if !cachedOutage {
+			run.last = &f
+		}
 		run.mu.Unlock()
 		_ = f.WriteTransient(run.warnings)
 		return true
 	}
 }
 
-// final is the fault the probe refuses with for err: err's own, or, where the probe stopped at its
-// deadline while it ran a step again, the last failure of that step.
-func (r *probeRun) final(err error) *ProbeFault {
+func (r *probeRun) stop(err error) error {
 	f := r.fault(err)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if (f.Kind == KindTimedOut || f.Kind == KindStopped) && r.last != nil && (f.Step == StepUnknown || f.Step == r.last.Step) {
-		last := *r.last
-		last.Retries = r.retries
-		return &last
+	r.stopped = &f
+	return err
+}
+
+// final uses the interruption captured by the attempt, or the last failure when the step was
+// interrupted without a response or while waiting to retry.
+func (r *probeRun) final(err error) *ProbeFault {
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		f := r.fault(err)
+		return &f
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last != nil && r.last.Step == r.step && (r.stopped == nil || r.stopped.Status == 0) {
+		f := *r.last
+		f.Retries = r.retries
+		return &f
+	}
+	if r.stopped != nil {
+		f := *r.stopped
+		f.Retries = r.retries
+		return &f
+	}
+	f := faultOf(err)
 	return &f
 }
 
@@ -691,8 +734,8 @@ func (e *stepError) Error() string { return e.err.Error() }
 func (e *stepError) Unwrap() error { return e.err }
 
 func stepped(step ProbeStep, err error) error {
-	if err == nil {
-		return nil
+	if err == nil || step == StepUnknown {
+		return err
 	}
 	return &stepError{step: step, err: err}
 }
@@ -958,13 +1001,14 @@ func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	t.sent.add(r.Header.Get("DPoP"))
 	var answered atomic.Bool
 	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { answered.Store(true) }}))
+	traced.Cancel = nil
 	traced.Close = true
 	response, err := t.base.RoundTrip(traced)
 	if response != nil {
 		run.answer(t.service, response.StatusCode)
 	}
 	if err != nil {
-		return nil, &requestFailure{service: t.service, kind: responseFailureKind(err, answered.Load()), err: err}
+		return nil, &requestFailure{service: t.service, kind: responseFailureKind(traced.Context(), err, answered.Load()), err: err}
 	}
 	switch response.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
@@ -980,13 +1024,17 @@ func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 			}
 		}
 	}
-	response.Body = answerBody{ReadCloser: response.Body, service: t.service}
+	response.Body = answerBody{ReadCloser: response.Body, service: t.service, ctx: traced.Context()}
 	return response, nil
 }
 
-func responseFailureKind(err error, answered bool) FaultKind {
+func responseFailureKind(ctx context.Context, err error, answered bool) FaultKind {
 	var network net.Error
 	switch {
+	case ctx.Err() == context.Canceled:
+		return KindStopped
+	case ctx.Err() == context.DeadlineExceeded:
+		return KindTimedOut
 	case errors.Is(err, context.Canceled):
 		return KindStopped
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
@@ -1006,16 +1054,24 @@ func sameOrigin(a, b *url.URL) bool {
 	return b != nil && strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
-// answerBody is an answer's body whose read failures are requestFailures of KindUnread.
+// answerBody classifies read failures at the request boundary, where the request's context is still available.
 type answerBody struct {
 	io.ReadCloser
 	service ProbeService
+	ctx     context.Context
 }
 
 func (b answerBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		err = &requestFailure{service: b.service, kind: KindUnread, err: err}
+		kind := KindUnread
+		switch b.ctx.Err() {
+		case context.Canceled:
+			kind = KindStopped
+		case context.DeadlineExceeded:
+			kind = KindTimedOut
+		}
+		err = &requestFailure{service: b.service, kind: kind, err: err}
 	}
 	return n, err
 }
@@ -1042,8 +1098,7 @@ func (s presentingSource) Token(ctx context.Context) (string, string, error) {
 // presentedWithheld stands for a credential the probe presented in the text it prints.
 const presentedWithheld = "(a credential the probe presented, not printed)"
 
-// withheld is text with each credential the probe presented replaced by presentedWithheld, in each
-// form a printer gives it: as it is, quoted by Go or by JSON, and escaped for a URL's query or path.
+// withheld replaces each form of a presented credential and checks the resulting text for overlaps.
 func (p *presentedCredentials) withheld(text string) string {
 	if p == nil {
 		return text
@@ -1057,7 +1112,29 @@ func (p *presentedCredentials) withheld(text string) string {
 		}
 	}
 	shown, _ := redact.Withheld(text, words)
-	return shown
+	containsCredential := func(text string) bool {
+		return slices.ContainsFunc(words, func(word redact.Word) bool {
+			return strings.Contains(text, word.Text)
+		})
+	}
+	if !containsCredential(shown) {
+		return shown
+	}
+	fallback := "legion: probe output withheld\n"
+	if containsCredential(fallback) {
+		fallback = ""
+	}
+	var safe strings.Builder
+	for line := range strings.SplitAfterSeq(shown, "\n") {
+		if containsCredential(line) {
+			line = fallback
+		}
+		safe.WriteString(line)
+	}
+	if result := safe.String(); !containsCredential(result) {
+		return result
+	}
+	return ""
 }
 
 // printedForms are the texts by which a printer may carry credential: as it is, escaped for a URL's

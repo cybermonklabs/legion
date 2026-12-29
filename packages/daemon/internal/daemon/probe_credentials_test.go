@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"reflect"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -32,60 +36,89 @@ func TestFaultOfReadsTypedFactsAndNoText(t *testing.T) {
 		name string
 		err  error
 		want ProbeFault
+		line string
 	}{
 		{"a broker refusal with a registered code", stepped(StepTrade, fmt.Errorf("trade: %w", &cipherclient.RefusedError{Status: 400, Code: "invalid_grant", Description: echoed})),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, Code: "invalid_grant"}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, Code: "invalid_grant"},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=refused code=invalid_grant\n"},
 		{"a broker refusal with a code of its own", stepped(StepTrade, &cipherclient.RefusedError{Status: 400, Code: echoed}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, CodeWithheld: true}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, CodeWithheld: true},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=refused code=(not-printed)\n"},
 		{"a broker refusal in a re-trade for Dispatch", stepped(StepWhoami, fmt.Errorf("whoami: %w", &cipherclient.RefusedError{Status: 403})),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepWhoami, Kind: KindRefused}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepWhoami, Kind: KindRefused},
+			"legion probe-credentials: refused service=secrets-broker step=whoami kind=refused\n"},
 		{"a broker outage", stepped(StepTrade, &cipherclient.UnavailableError{Status: 503, OAuthError: "temporarily_unavailable", Code: echoed}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindOutage, Code: "temporarily_unavailable"}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindOutage, Code: "temporarily_unavailable"},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=outage code=temporarily_unavailable\n"},
 		{"a broker answer of an unexpected status", stepped(StepTrade, &cipherclient.AnswerError{}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindUnexpectedStatus}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindUnexpectedStatus},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=unexpected-status\n"},
 		{"a broker token answer with a wrong member", stepped(StepTrade, &cipherclient.AnswerError{Member: "token_type"}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember, Member: MemberTokenType}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember, Member: MemberTokenType},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=wrong-member member=token_type\n"},
 		{"a broker token answer with a member the probe does not name", stepped(StepTrade, &cipherclient.AnswerError{Member: echoed}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember},
+			"legion probe-credentials: refused service=secrets-broker step=trade kind=wrong-member\n"},
 		{"a refused connection to Dispatch", stepped(StepWhoami, &requestFailure{service: ServiceDispatch, kind: KindUnanswered, err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindUnanswered, Network: NetworkConnectionRefused}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindUnanswered, Network: NetworkConnectionRefused},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=unanswered network=connection-refused\n"},
 		{"a reset after Dispatch's answer started", stepped(StepWhoami, &requestFailure{service: ServiceDispatch, kind: KindAnswerInterrupted, err: fmt.Errorf("%s: %w", echoed, &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)})}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindAnswerInterrupted, Network: NetworkReset}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindAnswerInterrupted, Network: NetworkReset},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=answer-interrupted network=reset\n"},
 		{"an unread listener answer", stepped(StepRoleLookup, &requestFailure{service: ServiceEnvoyListener, kind: KindUnread, err: errors.New(echoed)}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnread}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnread},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unread\n"},
 		{"a Dispatch refusal with a declared code", stepped(StepProjectRead, &dispatch.Error{Status: 404, Code: dispatch.ProjectNotFound, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindRefused, Code: "PROJECT_NOT_FOUND"}},
+			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindRefused, Code: "PROJECT_NOT_FOUND"},
+			"legion probe-credentials: refused service=dispatch step=project-read kind=refused code=PROJECT_NOT_FOUND\n"},
 		{"a Dispatch refusal with a code of its own", stepped(StepWhoami, &dispatch.Error{Status: 403, Code: echoed, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindRefused, CodeWithheld: true}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindRefused, CodeWithheld: true},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=refused code=(not-printed)\n"},
 		{"a Dispatch outage", stepped(StepWhoami, &dispatch.Error{Status: 503, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=outage\n"},
 		{"a stored file in place of Dispatch's answer", stepped(StepWhoami, fmt.Errorf("read %s: %w", echoed, dispatch.ErrStoredFile)),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindStoredFile}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindStoredFile},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=stored-file\n"},
 		{"a project read that names another project", stepped(StepProjectRead, dispatch.ErrSettingNamesAnotherProject),
-			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindProjectMismatch}},
+			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindProjectMismatch},
+			"legion probe-credentials: refused service=dispatch step=project-read kind=project-mismatch\n"},
 		{"a whoami of another session", stepped(StepWhoami, checkDaemonCaller(dispatch.Caller{Session: &session}, "EXAMPLE")),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindSessionMismatch}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindSessionMismatch},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=session-mismatch\n"},
 		{"a listener refusal", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 403, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindRefused}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindRefused},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=refused\n"},
 		{"a listener 200 that names no holder", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 200, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNoHolder}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNoHolder},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=no-holder\n"},
 		{"a listener 200 that is not JSON", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 200, Reason: echoed, Undecoded: &json.SyntaxError{Offset: 3}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNotJSON, Offset: 3}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNotJSON, Offset: 3},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=not-json offset=3\n"},
 		{"a listener 404 of another reason", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 404, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedReason}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedReason},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-reason\n"},
 		{"a listener 404 of another shape", stepped(StepRoleLookup, &notify.UnreadableRoleLookup{Status: 404, Err: &fault.Error{Err: errors.New(echoed)}, Undecoded: &json.UnmarshalTypeError{Value: echoed, Type: reflect.TypeFor[map[string]string]()}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindWrongShape, Wanted: reflect.TypeFor[map[string]string]()}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindWrongShape, Wanted: reflect.TypeFor[map[string]string]()},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=wrong-shape wanted=map[string]string\n"},
 		{"a listener 404 that names no error", stepped(StepRoleLookup, &notify.UnreadableRoleLookup{Status: 404, Err: &fault.Error{Err: errors.New(echoed)}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedAnswer}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedAnswer},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-answer\n"},
 		{"a listener outage", stepped(StepRoleLookup, &notify.RoleLookupOutage{Status: 503, Answer: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindOutage}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindOutage},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=outage\n"},
 		{"a holder in a state the listener does not send", stepped(StepRoleLookup, errUnsentHolderState),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedState}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedState},
+			"legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state\n"},
 		{"a setting", settingErr(ServiceDispatch, KindUnset, SettingDispatchURL, errors.New(echoed)),
-			ProbeFault{Service: ServiceDispatch, Step: StepConfig, Kind: KindUnset, Setting: SettingDispatchURL}},
-		{"a deadline", fmt.Errorf("%s: %w", echoed, context.DeadlineExceeded), ProbeFault{Kind: KindTimedOut}},
-		{"a stop", fmt.Errorf("%s: %w", echoed, context.Canceled), ProbeFault{Kind: KindStopped}},
-		{"an error the probe has no fact of", stepped(StepWhoami, errors.New(echoed)), ProbeFault{Service: ServiceDispatch, Step: StepWhoami}},
+			ProbeFault{Service: ServiceDispatch, Step: StepConfig, Kind: KindUnset, Setting: SettingDispatchURL},
+			"legion probe-credentials: refused service=dispatch step=config kind=unset setting=dispatch_url\n"},
+		{"a deadline", fmt.Errorf("%s: %w", echoed, context.DeadlineExceeded), ProbeFault{Kind: KindTimedOut},
+			"legion probe-credentials: refused service=unknown step=unknown kind=timed-out\n"},
+		{"a stop", fmt.Errorf("%s: %w", echoed, context.Canceled), ProbeFault{Kind: KindStopped},
+			"legion probe-credentials: refused service=unknown step=unknown kind=stopped\n"},
+		{"an error the probe has no fact of", stepped(StepWhoami, errors.New(echoed)), ProbeFault{Service: ServiceDispatch, Step: StepWhoami},
+			"legion probe-credentials: refused service=dispatch step=whoami kind=other\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,8 +130,8 @@ func TestFaultOfReadsTypedFactsAndNoText(t *testing.T) {
 			if err := got.WriteRefusal(&line); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(line.String(), "madeUp") {
-				t.Errorf("the refusal line %q holds a word of the answer", line.String())
+			if got := line.String(); got != tc.line {
+				t.Errorf("refusal line = %q, want %q", got, tc.line)
 			}
 		})
 	}
@@ -176,33 +209,116 @@ func TestTheProbeRefusesWithTheLastRetriedFaultAtItsDeadline(t *testing.T) {
 	transient := reportedTransient(ctx, func(error) bool { return true })
 	outage := stepped(StepWhoami, &dispatch.Error{Status: 503, Message: echoed})
 	for range 3 {
-		run.begin()
+		run.begin(StepWhoami)
 		run.answer(ServiceDispatch, 503)
 		if !transient(outage) {
 			t.Fatal("the probe's rule answered false where the boot's answered true")
 		}
 	}
-	if got := strings.Count(warnings.String(), "\n"); got != 3 || strings.Contains(warnings.String(), echoed) {
-		t.Errorf("the probe wrote %q, want three transient lines and no word of the answer", warnings.String())
+	const wantWarnings = "legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+		"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+		"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n"
+	if warnings.String() != wantWarnings {
+		t.Errorf("the probe wrote %q, want %q", warnings.String(), wantWarnings)
 	}
 	got := run.final(fmt.Errorf("the probe was abandoned: %w", context.DeadlineExceeded))
 	want := ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage, Status: 503, Retries: 2}
 	if *got != want {
 		t.Errorf("final = %+v, want %+v", *got, want)
 	}
+	assertProbeRefusal(t, got, "legion probe-credentials: refused service=dispatch step=whoami kind=outage status=503 retries=2\n")
+	run.begin(StepProjectRead)
 	permanent := run.final(stepped(StepProjectRead, &dispatch.Error{Status: 403}))
 	if permanent.Kind != KindRefused || permanent.Step != StepProjectRead || permanent.Retries != 0 {
 		t.Errorf("final of a refusal = %+v, want the refusal itself", *permanent)
 	}
+	assertProbeRefusal(t, permanent, "legion probe-credentials: refused service=dispatch step=project-read kind=refused\n")
 	if outside := reportedTransient(t.Context(), func(error) bool { return true }); !outside(outage) {
 		t.Error("the boot's rule changed outside the probe")
+	}
+}
+
+func assertProbeRefusal(t *testing.T, fault *ProbeFault, want string) {
+	t.Helper()
+	var line bytes.Buffer
+	if err := fault.WriteRefusal(&line); err != nil {
+		t.Fatal(err)
+	}
+	if got := line.String(); got != want {
+		t.Errorf("refusal line = %q, want %q", got, want)
+	}
+}
+
+type probeRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type probeBodyReadFunc func([]byte) (int, error)
+
+func (f probeBodyReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestProbeRequestFaultUsesTheRequestContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, line string
+		body       bool
+		end        func(context.Context) (context.Context, func())
+	}{
+		{"deadline during body", "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=timed-out status=200\n", true, func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			return ctx, func() {
+				<-ctx.Done()
+				cancel()
+			}
+		}},
+		{"stop during body", "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=stopped status=200\n", true, func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithCancel(ctx)
+			return ctx, func() { cancel() }
+		}},
+		{"stop during headers", "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=stopped\n", false, func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithCancel(ctx)
+			return ctx, func() { cancel() }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				run := &probeRun{sent: &presentedCredentials{}}
+				ctx, end := tc.end(context.WithValue(t.Context(), probeRunKey{}, run))
+				base := probeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					read := func([]byte) (int, error) {
+						end()
+						return 0, io.ErrUnexpectedEOF
+					}
+					if !tc.body {
+						if hook := httptrace.ContextClientTrace(req.Context()).GotFirstResponseByte; hook != nil {
+							hook()
+						}
+						_, err := read(nil)
+						return nil, err
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(probeBodyReadFunc(read))}, nil
+				})
+				request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://listener.example.test", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response, err := run.sent.transport(ServiceEnvoyListener, base).RoundTrip(request)
+				if err == nil {
+					defer response.Body.Close()
+					_, err = io.ReadAll(response.Body)
+				}
+				got := run.fault(stepped(StepRoleLookup, err))
+				assertProbeRefusal(t, &got, tc.line)
+			})
+		})
 	}
 }
 
 func TestProbeRunKeepsTheLastAnswerUntilAnotherRequestStarts(t *testing.T) {
 	t.Parallel()
 	run := &probeRun{}
-	run.begin()
+	run.begin(StepWhoami)
 	run.asked(ServiceDispatch)
 	run.answer(ServiceDispatch, 401)
 	run.asked(ServiceSecretsBroker)
@@ -224,7 +340,7 @@ func TestProbeRunKeepsTheLastAnswerUntilAnotherRequestStarts(t *testing.T) {
 		t.Errorf("after a new request started, got %q, want %q", got, want)
 	}
 	run.answer(ServiceDispatch, 200)
-	run.begin()
+	run.begin(StepWhoami)
 	if got, want := write(), "legion probe-credentials: refused service=dispatch step=whoami kind=other\n"; got != want {
 		t.Errorf("after a new attempt started, got %q, want %q", got, want)
 	}
@@ -250,6 +366,21 @@ func TestTheReportWithholdsASessionThatOverlapsACredential(t *testing.T) {
 		"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=unresponsive\n"
 	if out.String() != want {
 		t.Errorf("the report wrote %q, want %q", out.String(), want)
+	}
+}
+
+func TestCredentialProbePrintedDropsAnUnsafeReplacement(t *testing.T) {
+	t.Parallel()
+	probe := NewCredentialProbe(nil, 30*time.Second)
+	probe.sent.add("credential")
+	probe.sent.add("output")
+	var out bytes.Buffer
+	const line = "credential\nsafe line\n"
+	if n, err := io.WriteString(probe.Printed(&out), line); n != len(line) || err != nil {
+		t.Fatalf("Printed.Write = %d, %v, want %d, nil", n, err, len(line))
+	}
+	if got := out.String(); got != "safe line\n" {
+		t.Errorf("Printed wrote %q, want only the safe line", got)
 	}
 }
 

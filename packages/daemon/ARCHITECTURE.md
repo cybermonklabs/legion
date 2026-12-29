@@ -375,12 +375,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Startup can continue when the listener's role store returns a fault after its credential check.
   `legion probe-credentials` refuses it, because a proxy can return the same HTTP 500 without checking the credential.
-  The probe (`CredentialProbe`) prints only facts of its own: each line is a `ProbeFault` or a `CredentialProbeReport`, built from fixed sets, numbers, the Go types of its own decoding, and codes that Dispatch's API or an OAuth specification declares.
+  The probe (`CredentialProbe`) builds `ProbeFault` diagnostics and `CredentialProbeReport` results from fixed sets, numbers, the Go types of its own decoding, and codes that Dispatch's API or an OAuth specification declares.
   The probe records HTTP status at its own transport so a failure during decoding or validation still reports the answer that caused it.
+  When the probe stops during a request, its own attempt record supplies the step and service and any status it recorded for that service.
+  Without an answer, or when a retry wait ends, the probe can reuse the last failure of that step, including the status of a broker outage that suppresses requests until `Retry-After`.
+  The request context decides whether a failed header or body read timed out or was stopped.
   The command supplies one time limit for all checks, independent of daemon startup's program deadline.
   A service can echo the credential it refuses, so the candidate Job's log holds no text from an error, an answer or a library.
   The clients it runs log nothing, it installs no TLS-timeout recorder, and Go's process-wide loggers print nothing while it runs.
-  Both of the command's streams pass `CredentialProbe.Printed`, which withholds every credential the probe presented, for a word of the probe's own that equals one.
+  Both output streams pass through `CredentialProbe.Printed`, which withholds credentials the probe presented even when a replacement would reproduce one.
   Startup's own logs still print the whole error.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.

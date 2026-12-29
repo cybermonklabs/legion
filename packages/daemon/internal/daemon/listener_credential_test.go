@@ -348,9 +348,10 @@ func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
 		}
 	}
 	_, refused := NewCredentialProbe(nil, 30*time.Second).Run(t.Context(), cfg, getenv, "", io.Discard)
-	if want := (ProbeFault{Service: ServiceEnvoyListener, Step: StepConfig, Kind: KindSharedBearer, Setting: SettingEnvoyTokenFile}); refused == nil || *refused != want {
-		t.Errorf("probe refused with %+v, want %+v", refused, want)
+	if refused == nil {
+		t.Fatal("the probe accepted the shared listener bearer")
 	}
+	assertProbeRefusal(t, refused, "legion probe-credentials: refused service=envoy-listener step=config kind=shared-bearer setting=envoy_token_file\n")
 	if after := len(listener.received()); after != len(requests) {
 		t.Errorf("listener received %d additional requests from the refused probe", after-len(requests))
 	}

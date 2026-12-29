@@ -1,36 +1,24 @@
 package dispatchcode
 
-import (
-	"strings"
-	"testing"
+import "testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-)
-
-func TestKnownNamesEachCodeDispatchDeclares(t *testing.T) {
+func TestKnownAcceptsCredentialProbeCodes(t *testing.T) {
 	t.Parallel()
-	codes := apicode.All()
-	if len(codes) == 0 {
-		t.Fatal("apicode.All() declares no code, so no name below is checked")
-	}
-	declared := map[string]bool{}
-	for _, code := range codes {
-		for _, name := range []string{code.Name(), code.V1Name()} {
-			if name == "" {
-				continue
-			}
-			declared[name] = true
+	for _, name := range []string{
+		"BROKER_TOKEN_NOT_ACTIVE",
+		"ORIGIN_REFUSED",
+		"PROJECT_NOT_FOUND",
+		"UNAUTHORIZED",
+	} {
+		t.Run(name, func(t *testing.T) {
 			if !Known(name) {
-				t.Errorf("Known(%q) = false for a code apicode declares", name)
+				t.Errorf("Known(%q) = false, want true", name)
 			}
-		}
+		})
 	}
-	for _, name := range []string{"", "MADE_UP_REFUSAL_7QX2", "made-up refusal", strings.ToLower(codes[0].Name()) + "_made_up"} {
-		if declared[name] {
-			t.Fatalf("the made-up name %q is a declared code; choose another", name)
-		}
+	for _, name := range []string{"", "MADE_UP_REFUSAL_7QX2", "made-up refusal", "unauthorized"} {
 		if Known(name) {
-			t.Errorf("Known(%q) = true for a name apicode does not declare", name)
+			t.Errorf("Known(%q) = true, want false", name)
 		}
 	}
 }

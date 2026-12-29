@@ -86,7 +86,8 @@ probe-credentials: passed service=envoy-listener credential=broker status=200 ho
   `holder=none` says that the role is unclaimed.
   The probe does not print the holder's session: the listener chose that word, and it can hold a credential.
 
-Each line on stderr is a refusal, which ends the run with exit 1, or a failure that the probe retries:
+The probe prints refusals and failures it retries on stderr.
+A refusal ends the run with exit 1.
 
 ```text
 legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE
@@ -95,10 +96,11 @@ legion probe-credentials: refused service=secrets-broker step=whoami kind=refuse
 
 Each field comes from a fixed set or is a number:
 
-- `service`: `legion-config`, `local-identity`, `secrets-broker`, `dispatch` or `envoy-listener`.
+- `service`: `legion-config`, `local-identity`, `secrets-broker`, `dispatch`, `envoy-listener` or `unknown`.
   A trade that the token transport makes during a Dispatch or listener request names `secrets-broker`, at the step of that request.
 
-- `step`: `config`, `trade`, `whoami`, `project-read` or `role-lookup`.
+- `step`: `config`, `trade`, `whoami`, `project-read`, `role-lookup` or `unknown`.
+  A stop or deadline before any check starts can leave both `service` and `step` unknown.
 
 - `kind`:
 
@@ -110,11 +112,13 @@ Each field comes from a fixed set or is a number:
 
   - for the listener: `no-holder`, `unexpected-reason` (a 404 whose reason is not `unclaimed`), `unexpected-answer`, or `unexpected-state` (a holder in a state the listener does not send);
 
-  - Request failures include `redirected-elsewhere`, `location-unparsed`, `unread` for a body or trailer that could not be read, `header-unread` for a malformed or incomplete header, `answer-unread` for a response the HTTP client could not read, `answer-interrupted` for a network failure after a response started, and `unanswered` when no response arrived.
+  - Request failures include `redirected-elsewhere`, `location-unparsed`, `unread` for a body or trailer that could not be read while the request was active, `header-unread` for a malformed or incomplete header, `answer-unread` for a response the HTTP client could not read, `answer-interrupted` for a network failure after a response started, and `unanswered` when no response arrived.
     `unanswered` includes `network=` with the value `dns`, `tls-certificate`, `connection-refused`, `dial` or `other`.
     `answer-interrupted` includes `network=` with the value `reset` (the service reset the connection), `closed` (the connection was closed on the probe's side) or `other`.
 
-  - `timed-out` or `stopped`, and `other` for a failure of no kind above.
+  - When the request's deadline expires, a header or body failure is `timed-out`.
+    When the request is cancelled, it is `stopped`.
+    `other` is a failure of no kind above.
 
 - `status` is the HTTP status of the service's latest request in the failed attempt.
   A new request clears the service's previous status, including on a redirect.
@@ -124,7 +128,9 @@ Each field comes from a fixed set or is a number:
 
 - `code`: the broker's OAuth error where a specification registers it, or Dispatch's code where Dispatch's API declares it; `code=(not-printed)` says that the answer named another code.
 
-- `retries`: on a refusal at the probe's deadline, how many times the probe ran the failing step again; the other fields are those of its last failure.
+- `retries`: how many times the probe ran the failing step again before its deadline or a stop.
+  If a request in progress received headers, the refusal uses the service, step and status recorded for that attempt.
+  If it received no status, or the probe was waiting to retry, the refusal reports the last failure of the same step if one exists.
 
 The probe prints no other text: no word of an answer, an error or a library.
 A service can echo the credential that it refuses, and the pod's log keeps what the probe prints.
@@ -132,6 +138,8 @@ When `service=legion-config`, `legion config check --config <legion.yaml>` says 
 The probe's requests do not follow a redirect to another origin, and each closes its connection after the answer.
 The clients it runs log nothing, it installs no TLS-timeout recorder, and Go's process-wide loggers print nothing while it runs.
 Both streams also withhold each credential the probe presented, raw or encoded.
+A line whose replacement still contains a credential becomes `legion: probe output withheld`.
+If that sentence also contains a credential the probe presented, it omits the line.
 
 If the role lookup returns HTTP 500, the probe refuses with `service=envoy-listener kind=refused status=500` and prints no credential results.
 Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
