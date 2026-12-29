@@ -594,8 +594,7 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 	}
 	// both is how many of the texts near the chosen vector the words of the row find too. A search at a
 	// past time passes over a text that changed since, and takes the next one.
-	both := func() int {
-		total := 0
+	both := func() (vectors [][]float64) {
 		for kind, texts := range map[string]string{"issue": "issue", "ask": "ask_part", "message": "message_block"} {
 			if one.Kinds != "all" && !slices.Contains(strings.Split(one.Kinds, ","), kind) {
 				continue
@@ -604,37 +603,64 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 			if project != "" {
 				where, args = " and project_key = $6", append(args, project)
 			}
-			var held int
-			if err := conn.QueryRow(t.Context(), `select count(distinct nearest.text) from (select split_part(id, '#', 1) as text, embedding <=> $1::vector as distance from public.embeddings
+			rows, err := conn.Query(t.Context(), `select distinct on (nearest.text) nearest.embedding::text from (select split_part(id, '#', 1) as text, embedding, embedding <=> $1::vector as distance from public.embeddings
 				where kind = '`+texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+`
 					and not exists (select from public.search_text_versions later where later.kind = '`+kind+`' and later.id = split_part(embeddings.id, '#', 1) and later.started_at > $3)
 				order by (embedding <=> $1::vector) + 0 limit `+strconv.Itoa(limit[kind])+`) nearest
 				where nearest.distance <= $4 and exists (select from public.search_text_versions v where v.kind = '`+kind+`' and v.id = nearest.text
-					and v.search @@ websearch_to_tsquery('english', `+strings.ReplaceAll(searchWebsearchText, "$1", "$5")+`))`, args...).Scan(&held); err != nil {
+					and v.search @@ websearch_to_tsquery('english', `+strings.ReplaceAll(searchWebsearchText, "$1", "$5")+`)) order by nearest.text`, args...)
+			if err != nil {
 				t.Fatal(err)
 			}
-			total += held
+			literals, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, literal := range literals {
+				var vector []float64
+				if err := json.Unmarshal([]byte(literal), &vector); err != nil {
+					t.Fatal(err)
+				}
+				vectors = append(vectors, vector)
+			}
 		}
-		return total
+		return vectors
 	}
 	// A row that needs every text that its meaning may find has none to spare for one that its words
-	// find too, and a nearer vector finds it no more: another direction does.
+	// find too. Its vector is turned away from each such text until none is among those it finds.
 	need := one.Matching - one.FoundWords
 	one.FoundNear = near(chosen)
 	if one.FoundNear < most || need != most {
 		return
 	}
-	fitted, twice := chosen, both()
-	first := twice
-	draws := 0
-	for ; twice > 0 && draws < 500; draws++ {
-		// At a share of 1 the vector is the direction that all texts have in common, whatever the side.
-		chosen = []float64{0.98, 0.95, 0.9, 0.8}[draws%4]
-		asOfSyntheticUnit(random, side)
+	fitted, twice, turns := chosen, both(), 0
+	first, away := len(twice), [][]float64{}
+	for ; len(twice) > 0 && turns < 40; turns++ {
+		if turns%5 == 0 {
+			away = append(away, twice...)
+		}
+		clear(side)
+		for _, text := range away {
+			along := 0.0
+			for index := range text {
+				along += text[index] * zCommon[index]
+			}
+			for index := range text {
+				side[index] -= text[index] - along*zCommon[index]
+			}
+		}
+		length := 0.0
+		for _, component := range side {
+			length += component * component
+		}
+		for index := range side {
+			side[index] /= math.Sqrt(length)
+		}
+		chosen = []float64{0.995, 0.99, 0.98, 0.95, 0.9}[turns%5]
 		if one.FoundNear = near(chosen); one.FoundNear == most {
 			twice = both()
 		}
 	}
 	one.Vector = lean(chosen)
-	fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are, and %d are found by meaning | share %.2f, then %.2f\n", one.N, first, most, draws, twice, one.FoundNear, fitted, chosen)
+	fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d turns away from them %d are, and %d are found by meaning | share %.3f, then %.3f\n", one.N, first, most, turns, len(twice), one.FoundNear, fitted, chosen)
 }
