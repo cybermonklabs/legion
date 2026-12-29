@@ -13,8 +13,8 @@ import (
 type commitIDFormsAppliedRow struct{}
 
 func (commitIDFormsAppliedRow) Scan(dest ...any) error {
-	if len(dest) != 15 {
-		return fmt.Errorf("fake row: scan into %d destinations, want 15", len(dest))
+	if len(dest) != 16 {
+		return fmt.Errorf("fake row: scan into %d destinations, want 16", len(dest))
 	}
 	return nil
 }
@@ -59,7 +59,7 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 			write := &commitIDFormsWrite{}
 			head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: tc.head, HeadRef: "feature", BaseRef: "main",
 				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92}
-			applied, err := upsertHeadRow(t.Context(), write, head)
+			applied, _, err := upsertHeadRow(t.Context(), write, head)
 			if err != nil || !applied.found {
 				t.Fatalf("upsertHeadRow = %+v, %v; want the fake write applied", applied, err)
 			}

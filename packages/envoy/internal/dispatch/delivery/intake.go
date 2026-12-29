@@ -287,22 +287,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	return nil
 }
 
-func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
-	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if written > 0 {
-		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
-	}
-	if fencedOut(ctx) {
-		return
-	}
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
-		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
-	}
-}
-
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
@@ -724,10 +708,19 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 		return false, fmt.Errorf("complete merged PR %s#%d: its head write failed to read its commits: %w", repoFull, number, historyErr)
 	}
 
+	var readFrom time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
+		return false, fmt.Errorf("read the time before the read of merged PR %s#%d: %w", repoFull, number, err)
+	}
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		return false, err
+	}
 	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
+	fetched.payload.unreadMarks = marks
 	if fetched.MergedAt == nil {
 		return false, fmt.Errorf("merged-PR envelope for %s#%d, but GitHub reports it unmerged", repoFull, number)
 	}
@@ -738,7 +731,11 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, pool, repoFull, number)
+		left, err := DeletePullRequest(ctx, pool, settings, repoFull, number, readFrom)
+		if err == nil && left {
+			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
+		}
+		return false, err
 	}
 	if claimed {
 		return false, nil

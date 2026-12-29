@@ -592,6 +592,10 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 		r.leavePartialPullRequests(ctx, rows, failed)
 		return nil
 	}
+	marks, err := unreadMarksMade(ctx, r.pool)
+	if err != nil {
+		return r.partialCompletionFailed(ctx, rows, err)
+	}
 	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
@@ -610,6 +614,7 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
+	fetched.payload.unreadMarks = marks
 	if fetched.MergedAt == nil {
 		return nil
 	}
