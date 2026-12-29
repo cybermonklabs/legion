@@ -27,7 +27,7 @@ const origin = fixtureRoute.origin;
 assert.equal(process.env.DISPATCH_URL, origin);
 const commit = process.env.DISPATCH_CHECK_S2_COMMIT;
 const staging = process.env.DISPATCH_CHECK_KUBE_CONTEXT === "none";
-const flag = staging ? "on" : "project:SDCHECK";
+const flag = staging ? "on" : "project";
 const preference = 'return=representation; include="dispatch-recipients"';
 const recipients = { known: true, items: [], event_ids: [] };
 const actor = { kind: "session", id: "fixture-agent" };
