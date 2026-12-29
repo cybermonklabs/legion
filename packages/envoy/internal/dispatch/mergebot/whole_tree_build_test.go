@@ -39,7 +39,15 @@ func testWholeTreeBuildBase(t *testing.T) {
 	}{
 		{name: "base_same_failure_lands", via: viaPredecessor, baseOutcome: "failed", lands: true},
 		{name: "main_full_run_used", via: viaMain, baseOutcome: "failed", lands: true},
-		{name: "base_reordered_records_same", via: viaPredecessor, baseOutcome: "failed", lands: true, edit: func(_, base *mergebot.FailedTargetsFile) {
+		{name: "base_reordered_records_same", via: viaPredecessor, baseOutcome: "failed", change: "scripts/e2e/lib/start-settings.test.ts", lands: true, edit: func(group, base *mergebot.FailedTargetsFile) {
+			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
+				target := &f.Targets[0]
+				target.Label, target.NamedPaths = wholeTreeBiome, []string{"scripts/e2e/lib/start-settings.test.ts"}
+				target.Records = make([]string, 586)
+				for i := range target.Records {
+					target.Records[i] = fmt.Sprintf("scripts/e2e/lib/start-settings.test.ts:%d:2 lint/style", i+1)
+				}
+			}
 			slices.Reverse(base.Targets[0].Records)
 		}},
 		{name: "base_extra_record_named", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, _ *mergebot.FailedTargetsFile) {
