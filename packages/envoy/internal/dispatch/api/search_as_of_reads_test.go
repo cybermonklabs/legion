@@ -883,7 +883,8 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	fenced := explainCountsBuffers(options)
 	settings := append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {
-		settings = append(settings, explainOneBlockReads)
+		// The workers of one plan share its blocks another way each time.
+		settings = append(settings, explainOneBlockReads, "set local max_parallel_workers = 0")
 	}
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
