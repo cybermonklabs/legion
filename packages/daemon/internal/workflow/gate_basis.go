@@ -644,10 +644,6 @@ func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err != nil || shown != PhaseStatus(phase.Retro) {
 		return false, err
 	}
-	reasserted, err := record.ReassertedStatuses(ctx, e.store, tx, fact.Key)
-	if err != nil || reasserted[shown] {
-		return false, err
-	}
 	recorded, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
 		return false, err
@@ -738,17 +734,8 @@ func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.Pe
 		return intake.Result{}, nil
 	}
 	basis := *gate.Basis
-	reasserted, err := record.ReassertedStatuses(ctx, e.store, tx, basis.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	read := fact.Read
-	suppressed := reasserted[read.Ancestor.Status]
-	if suppressed {
-		read.Ancestor.Status = ""
-	}
-	verdict, err := judgeBasisRead(gate, read, func() (string, error) {
-		return record.SeedAcceptance(ctx, e.store, tx, basis.Issue, reasserted)
+	verdict, err := judgeBasisRead(gate, fact.Read, func() (string, error) {
+		return record.SeedAcceptance(ctx, e.store, tx, basis.Issue)
 	})
 	if err != nil {
 		return intake.Result{}, err
@@ -761,8 +748,8 @@ func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.Pe
 	default:
 		e.logOnCommit(ctx, "workflow: "+verdict.text, "issue", root.Key, "step", step, "basis", basis.ArtifactID, "basis_version", basis.Version,
 			"ask", basis.Pending.Ask, "state", fact.Read.Approval.State, "latest_version", fact.Read.Approval.LatestVersion,
-			"ancestor_status", fact.Read.Ancestor.Status, "set_back", suppressed)
-		return intake.Result{Unspent: suppressed}, nil
+			"ancestor_status", fact.Read.Ancestor.Status)
+		return intake.Result{}, nil
 	}
 	return intake.Result{}, err
 }

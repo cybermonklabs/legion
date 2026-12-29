@@ -375,11 +375,16 @@ func ServeHub() error {
 	}
 	log := &logCapture{}
 	srv.SetLoggerV2(log, opts.Debug, opts.Trace, false)
+	returned := make(chan struct{})
 	defer func() {
+		<-returned
 		srv.Shutdown()
 		srv.WaitForShutdown()
 	}()
-	go srv.Start()
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	for ready := false; !ready; {
 		ready = srv.ReadyForConnections(hubReadyProbe)
 		if log.fatalLogged() {
