@@ -582,6 +582,15 @@ func (f *fakeCampaignCluster) Resume(_ context.Context, name string) error {
 	return nil
 }
 
+func (f *fakeCampaignCluster) Warmup(context.Context, string) (campaignWarmupLook, error) {
+	return campaignWarmupLook{}, nil
+}
+
+func (f *fakeCampaignCluster) EndWarmup(_ context.Context, name string) error {
+	f.t.Errorf("the campaign ended the warm-up of the Job %s, which is in none", name)
+	return nil
+}
+
 func (f *fakeCampaignCluster) recordsBytes() float64 {
 	if f.records == nil || !f.records.made {
 		return 0
