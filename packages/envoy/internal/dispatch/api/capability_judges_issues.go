@@ -83,7 +83,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 			return issueWriter{}, err
 		}
 	}
-	return issueWriter{actor: actor.Recorded(), credential: caller.credential, caller: caller.actor, callerProject: caller.project}, nil
+	return caller.writing(actor.Recorded()), nil
 }
 
 func originalReferenceReadable(ctx context.Context, q queryer, caller ruleCaller, of projectPath, path pathValues) error {

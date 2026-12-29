@@ -45,6 +45,10 @@ func (caller ruleCaller) delegated() bool {
 	return caller.credential != nil && caller.credential.Delegated
 }
 
+func (caller ruleCaller) writing(actor model.Actor) issueWriter {
+	return issueWriter{actor: actor, credential: caller.credential, caller: caller.actor, callerProject: caller.project}
+}
+
 func (s *server) callerOf(r *http.Request) (ruleCaller, error) {
 	actor, human, ok := admittedCallerOf(r)
 	if !ok {

@@ -33,7 +33,8 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := issueWriterOf(caller, input.supplied); err != nil {
+	writer, err := issueWriterOf(caller, input.supplied)
+	if err != nil {
 		return nil, err
 	}
 	kind, _, err := uploadKind(input, target)
@@ -53,8 +54,8 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 			return nil, refusal
 		}
 	}
-	if err := judgeUploadReplacing(ctx, q, target, destination, input); err != nil {
-		return nil, err
+	if plan, err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || plan != nil {
+		return plan, err
 	}
 	switch {
 	case !sent:
@@ -83,13 +84,16 @@ func (s *server) judgeUploadDestination(ctx context.Context, q queryer, target a
 	return s.uploadDestinationOf(ctx, q, target, name, kind)
 }
 
-func judgeUploadReplacing(ctx context.Context, q queryer, target artifactTarget, destination uploadDestination, input artifactUploadInput) error {
+func judgeUploadReplacing(ctx context.Context, q queryer, writer issueWriter, target artifactTarget, destination uploadDestination, input artifactUploadInput, kind string) (*ruleAtCall, error) {
 	if target.IssueKey == nil && !destination.created {
 		if err := openOwnerRefusal(ctx, q, ownerForArtifact(destination.artifact), refusedWhenClosed); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return firstUploadTokenRefusal(destination, input.name, input.precondition)
+	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+		return nil, err
+	}
+	return judgePlanDocumentWrite(ctx, q, writer, destination.uploaded(target, kind))
 }
 
 // oneFileOfEachKind holds a file of each kind an upload stores (artifactKind).
@@ -104,7 +108,8 @@ var oneFileOfEachKind = []uploadFile{
 // the file.
 func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
 	body := step.decoded.body.(jsonArtifactUpload)
-	if _, err := issueWriterOf(caller, body.Actor); err != nil {
+	writer, err := issueWriterOf(caller, body.Actor)
+	if err != nil {
 		return nil, err
 	}
 	var refused error
@@ -112,7 +117,7 @@ func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCall
 	for index := range oneFileOfEachKind {
 		input, err := formUploadInput(body, &oneFileOfEachKind[index])
 		if err == nil {
-			err = s.fileUploadRefusal(ctx, q, target, input)
+			err = s.fileUploadRefusal(ctx, q, writer, target, input)
 		}
 		if err == nil {
 			continue
@@ -134,7 +139,7 @@ func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCall
 	return ruleAtCallOf(code, "the upload's kind, size and text are those of its file, which the check does not see"), nil
 }
 
-func (s *server) fileUploadRefusal(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput) error {
+func (s *server) fileUploadRefusal(ctx context.Context, q queryer, writer issueWriter, target artifactTarget, input artifactUploadInput) error {
 	kind, _, err := uploadKind(input, target)
 	if err != nil {
 		return err
@@ -148,7 +153,7 @@ func (s *server) fileUploadRefusal(ctx context.Context, q queryer, target artifa
 	if err != nil {
 		return err
 	}
-	if err := judgeUploadReplacing(ctx, q, target, destination, input); err != nil || kind == "doc" {
+	if _, err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
 	return fileBaseRefusal(kind, input.name, input.precondition, destination.standing())

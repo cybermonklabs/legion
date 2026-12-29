@@ -1016,6 +1016,18 @@ type uploadDestination struct {
 	role      *string
 }
 
+func (destination uploadDestination) uploaded(target artifactTarget, kind string) model.Artifact {
+	artifact := destination.artifact
+	if destination.created {
+		artifact = model.Artifact{IssueKey: target.IssueKey, Slug: destination.slug, Project: legionProjectOf(target.refPrefix())}
+	}
+	artifact.Kind = kind
+	if destination.role != nil {
+		artifact.Role = *destination.role
+	}
+	return artifact
+}
+
 func (destination uploadDestination) standing() model.Version {
 	if count := len(destination.artifact.Versions); count > 0 {
 		return destination.artifact.Versions[count-1]
