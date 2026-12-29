@@ -129,9 +129,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.s.deps.Decider == nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "no measured decision model is configured")
 	}
-	spent, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	spent, err := goingrun.ReserveCall(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
 	switch {
-	case errors.Is(err, goingrun.ErrDecisionCallBudget):
+	case errors.Is(err, goingrun.ErrCallBudget):
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
 	case err != nil:
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)

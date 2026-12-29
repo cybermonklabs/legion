@@ -24,10 +24,8 @@ const (
 
 	// WorkPeriod bounds one period of work on a run. A run has no bound on its total working
 	// time: it works period after period, and each period adds its time, calls and tokens to
-	// budget_used. What a level bounds is the run's model calls, in modelCallLimit.
+	// budget_used. What a level bounds is the run's model calls, in Levels.
 	WorkPeriod = 3 * time.Minute
-
-	modelCallLimit = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
 )
 
 var (
@@ -46,7 +44,8 @@ func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	return store.ExecLockWait(ctx, tx, instanceLock, instance)
 }
 
-var ErrDecisionCallBudget = errors.New("the run has spent its model calls")
+// ErrCallBudget refuses a model call of a run that has made the calls of its level.
+var ErrCallBudget = errors.New("the run has spent its model calls")
 
 // Claimed holds the run and the lease that permits its worker to write.
 type Claimed struct {
@@ -411,11 +410,11 @@ func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLe
 	return lease, err
 }
 
-// ReserveDecision charges one batch to a live run before Dispatch contacts the provider. It
-// answers the run's count of model calls after this one. The lease's row lock serializes
-// competing batches and Stop. A run's model calls are bounded by its level; its time is not,
-// since the period the caller works in bounds that.
-func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, error) {
+// ReserveCall charges one model call, a typed decision or a prose call, to a live run before
+// Dispatch contacts the provider. It answers the run's count of model calls after this one. The
+// lease's row lock serializes competing calls and Stop. A run's model calls are bounded by its
+// level; its time is not, since the period the caller works in bounds that.
+func ReserveCall(ctx context.Context, pool *store.Pool, id, token string) (int, error) {
 	var spent *int
 	err := pool.QueryRow(ctx, `
 		with held as materialized (
@@ -436,7 +435,7 @@ func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (i
 	case err != nil:
 		return 0, err
 	case spent == nil:
-		return 0, ErrDecisionCallBudget
+		return 0, ErrCallBudget
 	default:
 		return *spent, nil
 	}

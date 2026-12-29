@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -280,8 +281,14 @@ func (w *changeWork) Write(ctx context.Context, system, input string) (string, e
 	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
 		return "", refusal
 	}
+	if _, err := goingrun.ReserveCall(ctx, w.a.s.deps.Store.Pool, w.run.ID, w.run.LeaseToken); errors.Is(err, goingrun.ErrCallBudget) {
+		return "", goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
+	} else if refusal := goingWorkerError(agentwire.CallCall, w.run.ID, err); refusal != nil {
+		return "", refusal
+	}
+	level := goingrun.LevelOf(w.run.Level)
 	started := time.Now()
-	written, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
+	written, err := w.a.s.deps.ChangeWriter.Write(ctx, changeplan.Bound{OutputTokens: level.OutputTokens, Effort: level.Effort}, system, input)
 	// The wait for the model pacer is not time inside the call, so each is counted apart.
 	w.pace.Add(int64(written.Paced))
 	w.model.Add(max(int64(time.Since(started))-int64(written.Paced), 0))

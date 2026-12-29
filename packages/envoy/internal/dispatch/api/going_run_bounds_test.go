@@ -32,7 +32,7 @@ type heldProse struct {
 	titles  string
 }
 
-func (h *heldProse) Write(ctx context.Context, _, input string) (changeplan.Written, error) {
+func (h *heldProse) Write(ctx context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
 	h.entered <- input
 	written := changeplan.Written{Words: h.titles, Tokens: proseTokens}
 	if h.deaf != nil {
@@ -399,7 +399,7 @@ type panickingProse struct {
 	titles string
 }
 
-func (p panickingProse) Write(context.Context, string, string) (changeplan.Written, error) {
+func (p panickingProse) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
 	if p.fault.CompareAndSwap(true, false) {
 		panic("a planted fault in a prose call")
 	}
@@ -478,7 +478,7 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 func TestEachBoundOfABackgroundRun(t *testing.T) {
 	t.Parallel()
 	// R16's numbers. The test names them itself, so that a change of the code's constants fails it.
-	const specRunPlaces, specCallSlots = 4, 16
+	const specRunPlaces, specCallSlots, specPeriod, testPeriod = 4, 16, 3 * time.Minute, 2 * time.Second
 	started := func(t *testing.T, mux http.Handler, login string) {
 		t.Helper()
 		res := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "tidy the ferry work", Line: "do"}, login)
@@ -577,22 +577,34 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 
 	t.Run("a period of planning", func(t *testing.T) {
 		t.Parallel()
+		if changeRunTime != specPeriod {
+			t.Fatalf("a period of work lasts %s, want %s", changeRunTime, specPeriod)
+		}
 		for _, held := range []string{"a decision call", "a prose call"} {
 			t.Run(held, func(t *testing.T) {
 				t.Parallel()
 				w := newCommandWitness(t)
-				createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+				issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+				titles := `{"issues":[{"title":"Test the navigation beacon"}]}`
+				answers := &scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}}
+				prose := &heldProse{entered: make(chan string, 4), release: make(chan struct{}), titles: titles}
+				var script *atomic.Pointer[scriptedDecisions]
 				if held == "a decision call" {
-					holdDecisions(t, w.server)
+					script = scriptDecisions(t, w.server, &scriptedDecisions{held: make(chan struct{}, 4), left: make(chan struct{})})
+					w.server.deps.ChangeWriter = scriptedTitles(titles)
 				} else {
-					scriptDecisions(t, w.server, &scriptedDecisions{yes: []string{"op:create"}})
-					w.server.deps.ChangeWriter = &heldProse{entered: make(chan string, 4), release: make(chan struct{}), titles: `{"issues":[{"title":"x"}]}`}
+					script = scriptDecisions(t, w.server, answers)
+					w.server.deps.ChangeWriter = prose
 				}
-				runPlanner(t, w.server, func(a *AgentListener) { a.runTime, a.decisionTime = 2*time.Second, time.Hour })
-				path := w.ask(t, goingRunInput{Words: "file a beacon test for " + commandWitnessProject, Line: "do"})
-				w.reaches(t, path, "failed")
-				if lease := readRunLease(t, w, runIDOf(path)); lease.reason != "MODEL_CALL_TIME: the change was not planned in time" {
-					t.Fatalf("a run held in %s past its period failed with %q; want MODEL_CALL_TIME", held, lease.reason)
+				runPlanner(t, w.server, func(a *AgentListener) { a.runTime, a.decisionTime = testPeriod, time.Hour })
+				words := "file a beacon test like " + issue + " for " + commandWitnessProject
+				path := w.ask(t, goingRunInput{Words: words, Line: "do"})
+				requireStoppedAtBound(t, w, w.settled(t, path), "MODEL_CALL_TIME")
+				script.Store(answers)
+				close(prose.release)
+				next := w.ask(t, goingRunInput{Words: words, Line: "do", Continues: runIDOf(path)})
+				if plan := w.reaches(t, next, "waiting").Plan; plan == nil || len(plan.Rows) == 0 {
+					t.Fatalf("the run that continues one stopped at its period planned %+v; want the new issue", plan)
 				}
 			})
 		}

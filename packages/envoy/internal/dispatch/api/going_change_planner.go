@@ -21,7 +21,7 @@ import (
 
 const (
 	changeRunSlots     = 4
-	changeRunTime      = 3 * time.Minute
+	changeRunTime      = goingrun.WorkPeriod
 	changeDecisionTime = 10 * time.Second
 	changeTries        = 3
 	changeRetryPause   = 500 * time.Millisecond
@@ -35,10 +35,10 @@ const (
 	changeRefusedReply = "I could not turn that into a change. Say it in other words, with the issue's key."
 )
 
-// ChangeWriter writes the words of a plan that the person did not give, and says what the call
-// spent: its tokens and the time it waited for the model pacer.
+// ChangeWriter writes the words of a plan that the person did not give, within the bound of the
+// run's level, and says what the call spent: its tokens and the time it waited for the model pacer.
 type ChangeWriter interface {
-	Write(ctx context.Context, system, input string) (changeplan.Written, error)
+	Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error)
 }
 
 func (s *server) plansChanges() bool {
@@ -174,7 +174,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 			// A call that the period's end cut reports its own failure; the run ends for its time.
 			cause = context.DeadlineExceeded
 		}
-		end.State, end.Reason = changeEnding(cause)
+		end.State, end.Reason, end.Offers = changeEnding(cause, run.Level, a.runTime)
 		a.s.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
@@ -342,24 +342,30 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", goingReplyFrame, map[string]string{"text": words})
 }
 
-func changeEnding(err error) (state, reason string) {
+func changeEnding(err error, level string, period time.Duration) (state, reason string, offers []string) {
 	var refusal *agentwire.Error
 	var fault changeplan.ModelFault
+	bounds := goingrun.LevelOf(level)
+	stopped := func(format string, args ...any) (string, string, []string) {
+		return agentwire.StateStopped, fmt.Sprintf(format, args...) + "; Continue starts a new run with a new budget", []string{agentwire.OfferContinue}
+	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return agentwire.StateFailed, "MODEL_CALL_TIME: the change was not planned in time"
+		return stopped("MODEL_CALL_TIME: this run worked the %s that one period of work may", period)
+	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
+		return stopped("OUTPUT_TOKEN_BUDGET: a model call of this run wrote the %d tokens a call of a %s run may", bounds.OutputTokens, level)
 	case errors.As(err, &fault):
-		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault)
+		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault), nil
 	case !errors.As(err, &refusal):
-		return agentwire.StateFailed, agentwire.CodeCallFailed
+		return agentwire.StateFailed, agentwire.CodeCallFailed, nil
 	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
-		return agentwire.StateStopped, refusal.Reason
+		return agentwire.StateStopped, refusal.Reason, nil
 	case refusal.Code == agentwire.CodeCallBudget:
-		return agentwire.StateStopped, refusal.Code
+		return stopped("CALL_BUDGET: this run made the %d model calls a %s run may", bounds.Calls, level)
 	case refusal.Code == agentwire.CodeCallPanicked:
-		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"
+		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked", nil
 	}
-	return agentwire.StateFailed, refusal.Code
+	return agentwire.StateFailed, refusal.Code, nil
 }
 
 func changeFaultCode(fault agentloop.Fault) string {

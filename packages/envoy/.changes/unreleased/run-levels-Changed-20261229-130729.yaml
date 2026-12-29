@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A command-bar run's level now sets its bounds. Fast allows 6 model calls of at most 4,000
+  output tokens each at low effort, Standard 24 calls of 8,000 tokens at medium effort, and Deep
+  80 calls of 16,000 tokens at high effort. Each prose call counts as a model call. At every level
+  a period of work lasts at most 3 minutes. When a run reaches its calls, its output tokens or its
+  period, it stops instead of failing, keeps the steps it saved, names the bound in its reason
+  (`CALL_BUDGET`, `OUTPUT_TOKEN_BUDGET` or `MODEL_CALL_TIME`) and offers Continue.
+time: 2026-12-29T13:07:29.000000000Z

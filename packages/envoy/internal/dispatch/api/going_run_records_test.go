@@ -26,7 +26,7 @@ type pacedProse struct {
 	calls  atomic.Int64
 }
 
-func (p *pacedProse) Write(context.Context, string, string) (changeplan.Written, error) {
+func (p *pacedProse) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
 	if p.fault.CompareAndSwap(true, false) {
 		panic("a planted fault in a prose call")
 	}

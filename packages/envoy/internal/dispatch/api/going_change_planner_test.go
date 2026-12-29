@@ -44,7 +44,7 @@ type scriptedTitles string
 // proseTokens is what every prose stand-in in this package reports one call spent.
 const proseTokens = 7
 
-func (s scriptedTitles) Write(context.Context, string, string) (changeplan.Written, error) {
+func (s scriptedTitles) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
 	return changeplan.Written{Words: string(s), Tokens: proseTokens}, nil
 }
 
