@@ -67,7 +67,7 @@ type admittedGrant struct {
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
 	var admitted []admittedGrant
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		for _, phase := range operatorPhases {
 			for _, grant := range admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase}) {
 				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})
@@ -113,9 +113,9 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects, a session's own among them: an allow entry that meets them outside a
-// deny covering that meeting is refused. The clients are the service user of every kind that has a
-// grant at the hub, a session and ClickHouse's reader, each as this service answers it. Each grant
-// that this service admits with no step, wherever a step would place its client, is held to the same.
+// deny covering that meeting is refused. The clients are the service user of every kind config
+// declares, a session and ClickHouse's reader, each as this service answers it. Each grant that this
+// service admits with no step, wherever a step would place its client, is held to the same.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	requireNoCatchupSession := func(t *testing.T, grant natsgrant.Permissions, whose string) {
@@ -128,7 +128,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	for _, admitted := range everyAdmittedGrant(t) {
 		requireNoCatchupSession(t, admitted.grant, admitted.name)
 	}
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
 	for _, kind := range kinds {
 		occupants = append(occupants, serviceOccupant(kind))

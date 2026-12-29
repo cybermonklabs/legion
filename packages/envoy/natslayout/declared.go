@@ -100,6 +100,7 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
+	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
@@ -162,6 +163,8 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
+	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
+		"a record says which path serves its session, so no other identity writes one.",
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
@@ -231,7 +234,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
 	}
-	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
 		b.add(Account{Name: account, Why: why(step, account)})
 	}
 	if step == StepContainment {
@@ -241,7 +244,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	info := jsAPI + "INFO"
-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
@@ -271,6 +274,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+		}
+		for _, read := range natsgrant.TransferReads() {
+			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
 	}
 	for _, family := range clientsFamilies() {
@@ -354,6 +360,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 		default:
 			b.fail(fmt.Errorf("natslayout: the intake receiver's grant allows %s, which names neither of its stores", call))
 		}
+	}
+
+	for _, call := range natsgrant.SessionMove().Publish {
+		stream, _ := jsNames(call)
+		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
+			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		}
+		b.service(holder(stream), MoveToolAccount, call, Response{})
 	}
 
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
@@ -555,6 +569,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
+		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)

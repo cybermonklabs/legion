@@ -1,0 +1,24 @@
+# nats-move-record-written-by-listeners: the listeners hold the put of a record of a move, and it crosses into CLIENTS.
+# package: ./infra/core/
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/first-hold/listener-write-refused
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/listener-write-refused
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -125,6 +125,7 @@
+ 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+ 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+ 	grant.Publish = append(grant.Publish, TransferReads()...)
++	grant.Publish = append(grant.Publish, kvSubjects+native.TransfersBucket+".>")
+ 	return built(grant)
+ }
+ 
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -362,6 +362,7 @@
+ 		}
+ 	}
+ 
++	b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, kvKeys+native.TransfersBucket+".>", Response{})
+ 	for _, call := range natsgrant.SessionMove().Publish {
+ 		stream, _ := jsNames(call)
+ 		if keys, ok := strings.CutPrefix(call, kvKeys); ok {

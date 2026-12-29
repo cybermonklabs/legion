@@ -36,6 +36,8 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+	"$JS.API.STREAM.INFO.KV_envoy_transfers",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
 }
 
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
