@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +20,18 @@ const keptArgumentSlots = 64
 const argumentReleaseTimeout = time.Second
 
 const largeArgumentsKey = "dispatch.store.largeArguments"
+
+// ClearArguments is the text a tracer sees when a released connection gives back a large statement's
+// arguments. PostgreSQL never gets it: in QueryExecModeExec pgx writes a statement's arguments over the
+// last ones it kept before it sends anything, so nil arguments ahead of one that does not encode clear
+// them on this side. The pool's own mode would prepare the text first.
+const ClearArguments = "clear the connection's kept arguments"
+
+var errUnsent = errors.New("store: the argument that keeps ClearArguments from being sent")
+
+type unsentArgument struct{}
+
+func (unsentArgument) Value() (driver.Value, error) { return nil, errUnsent }
 
 type argumentReleaser struct{}
 
@@ -53,8 +65,7 @@ func (argumentReleaser) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatch
 func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
 	conn := data.Conn
 	custom := conn.PgConn().CustomData()
-	slots, marked := custom[largeArgumentsKey].(int)
-	if !marked {
+	if _, marked := custom[largeArgumentsKey]; !marked {
 		return
 	}
 	delete(custom, largeArgumentsKey)
@@ -63,29 +74,30 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), argumentReleaseTimeout)
 	defer cancel()
-	sql, args := overwriteArguments(slots)
-	if _, err := conn.Exec(ctx, sql, args...); err != nil {
+	args := make([]any, 0, keptArgumentSlots+2)
+	args = append(args, pgx.QueryExecModeExec)
+	args = append(args, make([]any, keptArgumentSlots)...)
+	args = append(args, unsentArgument{})
+	if _, err := conn.Exec(ctx, ClearArguments, args...); !errors.Is(err, errUnsent) {
 		slog.Warn("dispatch: a released connection could not give back a large statement's arguments, so it is closed",
-			"error", err, "arguments", slots)
+			"error", err)
 		_ = conn.Close(ctx)
 	}
 }
 
-func markLargeArguments(conn *pgx.Conn, args []any) {
+func largeArguments(args []any) bool {
 	size := 0
 	for _, arg := range args {
 		counted, _ := knownArgumentBytes(arg, 0)
 		size += counted
 	}
-	if size <= largeArgumentBytes {
-		return
+	return size > largeArgumentBytes
+}
+
+func markLargeArguments(conn *pgx.Conn, args []any) {
+	if largeArguments(args) {
+		conn.PgConn().CustomData()[largeArgumentsKey] = true
 	}
-	slots := min(len(args), keptArgumentSlots)
-	custom := conn.PgConn().CustomData()
-	if marked, _ := custom[largeArgumentsKey].(int); marked >= slots {
-		return
-	}
-	custom[largeArgumentsKey] = slots
 }
 
 func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
@@ -129,21 +141,4 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 		return size, true
 	}
 	return 0, false
-}
-
-func overwriteArguments(slots int) (string, []any) {
-	var sql strings.Builder
-	sql.WriteString("select cardinality(array[")
-	for slot := 1; slot <= slots; slot++ {
-		if slot > 1 {
-			sql.WriteByte(',')
-		}
-		sql.WriteByte('$')
-		sql.WriteString(strconv.Itoa(slot))
-		sql.WriteString("::int")
-	}
-	sql.WriteString("])")
-	args := make([]any, slots+1)
-	args[0] = pgx.QueryExecModeExec
-	return sql.String(), args
 }
