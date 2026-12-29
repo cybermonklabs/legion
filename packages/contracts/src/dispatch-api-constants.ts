@@ -100,7 +100,8 @@ export function isExplicitOnlyScope(
  *  among them, since it settles what only the person settles. The broker
  *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this list;
  *  `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers also retain
- *  `settings`, so they can deploy before a flow that grants it. */
+ *  `settings`, so they can deploy
+ *  before a flow that grants it. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",

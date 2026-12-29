@@ -1,7 +1,7 @@
 --- a/packages/contracts/src/dispatch-api-constants.ts
 +++ b/packages/contracts/src/dispatch-api-constants.ts
-@@ -102,7 +102,6 @@
-  *  `settings`, so they can deploy before a flow that grants it. */
+@@ -97,7 +97,6 @@
+  *  before a flow that grants it. */
 -export const DISPATCH_SIGN_IN_SCOPES = [
 -  "person",
 -  "p0",
