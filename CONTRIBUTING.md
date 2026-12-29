@@ -58,8 +58,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
   Put each fragment directly in that package's `.changes/unreleased/` directory as a regular file with a `.yaml` extension.
-  The `Check changelog fragment ownership` step in pull request and Main cache CI checks the files and modes tracked in the tested commit.
-  The changelog format test also checks that every listed package has a release planned in `.github/workflows/release-plan-reserve.yaml` and that every package planned there is listed.
+  The ownership check runs on drafts, ready pull requests and Main cache CI and checks the files and modes tracked in the tested commit.
+  The ownership and format checks both compare the listed packages with the packages in `.github/workflows/release-plan-reserve.yaml` that have planned releases.
   A change to a package the list leaves out, such as `packages/envoy-client`, adds its fragment to each listed package whose release ships the change: the `paths` of each release in `.github/release-version-args.json` show which releases a change reaches.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:

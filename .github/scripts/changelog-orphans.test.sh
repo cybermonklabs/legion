@@ -94,4 +94,22 @@ fold_orphans "${listed[@]}"
 check 'a fragment under a .changes/ outside packages/ and plugins/ is refused by name' \
   "$([ "$rc" = 1 ] && names "$outside" && echo true)"
 
+mkdir -p .github/workflows
+printf '%s\n' "${listed[@]}" packages/unlisted > .github/changelog-packages
+printf '          plan_family server server-v packages/daemon\n          plan_family plugin plugin-v plugins/pi-dispatch\n' \
+  > .github/workflows/release-plan-reserve.yaml
+at_head "$daemon" "$plugin" "$unlisted"
+fold_orphans
+check 'a listed package without a release is refused by package and planner path' \
+  "$([ "$rc" = 1 ] && names packages/unlisted .github/workflows/release-plan-reserve.yaml && echo true)"
+
+printf '          plan_family extra extra-v packages/unlisted\n' >> .github/workflows/release-plan-reserve.yaml
+fold_orphans
+check 'the same fragment passes once its package has a planned release' "$([ "$rc|$out" = '0|' ] && echo true)"
+
+printf '%s\n' "${listed[@]}" > .github/changelog-packages
+fold_orphans
+check 'a planned package omitted from the list is refused by package and list path' \
+  "$([ "$rc" = 1 ] && names packages/unlisted .github/changelog-packages && echo true)"
+
 exit "$failed"

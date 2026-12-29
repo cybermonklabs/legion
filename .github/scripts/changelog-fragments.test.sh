@@ -57,27 +57,16 @@ check() {
 }
 
 check_packages() (
-  local tree=$1 package packages=0 planned listed=$'\n'
+  local tree=$1 package packages
   failed=0
-  planned=$'\n'$(awk '$1 == "plan_family" && NF == 4 { print $4 }' "$tree/.github/workflows/release-plan-reserve.yaml")$'\n' ||
-    exit 1
-  while IFS= read -r package || [ -n "$package" ]; do
-    packages=$((packages + 1))
-    listed+=$package$'\n'
-    if [[ $planned != *$'\n'"$package"$'\n'* ]]; then
-      fail "$package is in .github/changelog-packages, but .github/workflows/release-plan-reserve.yaml plans no release of it, so no release renders its fragments"
-    fi
+  packages=$(bash "$root/.github/scripts/release-push.sh" changelog-packages "$tree") || exit 1
+  while IFS= read -r package; do
     if [ ! -f "$tree/$package/.changie.yaml" ]; then
       fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
     elif ! check "$tree/$package" >&2; then
       fail "$package has a changelog fragment that its release cannot render"
     fi
-  done < "$tree/.github/changelog-packages" || exit 1
-  [ "$packages" -gt 0 ] || fail '.github/changelog-packages names no package'
-  while IFS= read -r package; do
-    [ -z "$package" ] || [[ $listed == *$'\n'"$package"$'\n'* ]] ||
-      fail "$package has a release in .github/workflows/release-plan-reserve.yaml, but .github/changelog-packages leaves it out, so its fragments go unchecked here and Check changelog fragment ownership refuses each one"
-  done <<< "$planned"
+  done <<< "$packages"
   exit "$failed"
 )
 

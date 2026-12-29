@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|changelog-packages|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -563,6 +563,28 @@ check_package_dirs() {
   done
 }
 
+changelog_package_list() {
+  local root=$1 package planned listed
+  local list_path=.github/changelog-packages plan_path=.github/workflows/release-plan-reserve.yaml
+  local -a packages
+  planned=$(awk '$1 == "plan_family" && NF == 4 { print $4 }' "$root/$plan_path") ||
+    fail_error "reading $plan_path failed"
+  [ -n "$planned" ] || fail_error "$plan_path plans no changelog releases"
+  mapfile -t packages < "$root/$list_path" || fail_error "reading $list_path failed"
+  [ ${#packages[@]} -gt 0 ] || fail_error "$list_path names no package"
+  check_package_dirs "${packages[@]}"
+  listed=$(printf '%s\n' "${packages[@]}")
+  for package in "${packages[@]}"; do
+    [[ $'\n'$planned$'\n' == *$'\n'"$package"$'\n'* ]] ||
+      fail_error "$package is in $list_path, but $plan_path plans no release of it"
+  done
+  while IFS= read -r package; do
+    [[ $'\n'$listed$'\n' == *$'\n'"$package"$'\n'* ]] ||
+      fail_error "$plan_path plans a release of $package, but $list_path leaves it out"
+  done <<< "$planned"
+  printf '%s\n' "${packages[@]}"
+}
+
 # changie_config_at_head <package-dir>: true when HEAD's tree holds
 # <package-dir>/.changie.yaml, false when it does not. The tree is listed with
 # its status read, and only the entry decides: a listing git fails to make is
@@ -934,8 +956,17 @@ case "$command" in
     fi
     legion_targets
     ;;
+  changelog-packages)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh changelog-packages <checkout>"
+    changelog_package_list "$2"
+    ;;
   fold-orphans)
     shift
+    if [ $# -eq 0 ]; then
+      package_list=$(changelog_package_list .)
+      mapfile -t release_packages <<< "$package_list"
+      set -- "${release_packages[@]}"
+    fi
     check_package_dirs "$@"
     unlisted_files "$@"
     if [ ${#unlisted[@]} -gt 0 ]; then
