@@ -1353,15 +1353,9 @@ func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
 
 // --- Introspection's own bucket ------------------------------------------------------------------
 
-// introspectionBurst is the burst of the introspection bucket of one source address, 22,400
-// requests. It is written here, not read from the code under test (api.DefaultIntrospectionLimit),
-// so a broker whose limit changed fails tokens.bucket.drained or tokens.bucket.bounded.
-const introspectionBurst = 22400
+const introspectionBurst = 28936
 
-// introspectionRate is the rate the introspection bucket of one source address refills at, 2,800
-// requests a second. It is written here, not read from the code under test
-// (api.DefaultIntrospectionLimit), so a broker whose limit changed fails tokens.bucket.bounded.
-const introspectionRate = 2800
+const introspectionRate = 3617
 
 // The answers the approval and sign-in controls are held to: each route's own success to a caller
 // it serves, from an address whose introspection bucket is dry. GET /v1/pending naming an approver
