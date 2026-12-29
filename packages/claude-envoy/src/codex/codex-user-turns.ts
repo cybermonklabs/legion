@@ -113,8 +113,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           acceptedKind: "command",
           handoff: () => {
             void (async () => {
-              const outcome = await options.shellCommand?.(shellCmd, turn.body, delivery.id)
-              const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
+              const outcome = await options.shellCommand!(shellCmd, turn.body, delivery.id)
+              const commandOutcome = outcome.refusal !== undefined ? "refused" : outcome.started ? "ran" : "refused"
               await postThenRecordTake(
                 () =>
                   options.reply(
