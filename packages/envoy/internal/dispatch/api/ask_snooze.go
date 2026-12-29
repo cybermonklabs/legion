@@ -44,17 +44,18 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	var stored time.Time
+	var event *model.Event
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		stored, event, err = s.snoozeAskIn(ctx, tx, actor, askID, snoozedUntil)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	stored, event, err := s.snoozeAskIn(r.Context(), tx, actor, askID, snoozedUntil)
-	if err == nil {
-		err = s.commitAskSnooze(r.Context(), tx, event)
-	}
-	if err != nil {
+	if err := s.commitAskSnooze(r.Context(), tx, event); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -110,17 +111,17 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	var event *model.Event
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		event, err = s.unsnoozeAskIn(ctx, tx, actor, askID)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.unsnoozeAskIn(r.Context(), tx, actor, askID)
-	if err == nil {
-		err = s.commitAskSnooze(r.Context(), tx, event)
-	}
-	if err != nil {
+	if err := s.commitAskSnooze(r.Context(), tx, event); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
