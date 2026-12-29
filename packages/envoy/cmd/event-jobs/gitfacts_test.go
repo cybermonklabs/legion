@@ -35,7 +35,12 @@ type factsHistory struct {
 
 func buildFactsHistory(t *testing.T) *factsHistory {
 	t.Helper()
-	h := &factsHistory{factsFixture: newFactsFixture(t)}
+	return newFactsFixture(t).history()
+}
+
+func (x *factsFixture) history() *factsHistory {
+	x.t.Helper()
+	h := &factsHistory{factsFixture: x}
 	r := h.remote
 	h.c0 = r.commit(factsAt(-20), "base", map[string]string{"base.txt": lines("base", 1, 3), "shared.txt": sharedText("s3")})
 	h.b1 = r.commit(factsAt(1), "Add b1 (#10)", map[string]string{"b1.txt": "b1\n"})
@@ -51,6 +56,22 @@ func buildFactsHistory(t *testing.T) *factsHistory {
 		h.github.addPull(number, factsAt(0.4+float64(number)/10), "open")
 	}
 	return h
+}
+
+func (r *survivalRemote) empty(format string) {
+	r.t.Helper()
+	for _, dir := range []string{r.bare, r.work} {
+		if err := os.RemoveAll(dir); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	root := filepath.Dir(r.work)
+	r.git(root, nil, "init", "-q", "--bare", "--initial-branch=main", "--object-format="+format, r.bare)
+	r.git(root, nil, "init", "-q", "--initial-branch=main", "--object-format="+format, r.work)
+}
+
+func (x *factsFixture) keptClone() string {
+	return filepath.Join(x.workDir, "git-facts", filepath.FromSlash(survivalRepo)+".git")
 }
 
 func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
@@ -936,6 +957,113 @@ func TestGitFactsRecordsAFailedRepositoryAndReadsTheNext(t *testing.T) {
 	if len(h.store.runs) != 2 || h.store.runs[0].Repo != "example-org/a-missing-repo" || h.store.runs[0].OK != 0 ||
 		!strings.Contains(h.store.runs[0].Error, "404") || h.store.runs[1].Repo != survivalRepo || h.store.runs[1].OK != 1 {
 		t.Fatalf("git_runs = %+v, want the missing repository's failure, then an ok run of the next", h.store.runs)
+	}
+}
+
+func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, kept string
+		digits             int
+	}{
+		{"a SHA-1 repository", "sha1", "", 40},
+		{"a SHA-256 repository", "sha256", "", 64},
+		{"a SHA-1 repository whose kept clone is of SHA-256", "sha1", "sha256", 40},
+		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			x.remote.empty(tc.origin)
+			h := x.history()
+			if len(h.b2) != tc.digits {
+				t.Fatalf("control: the origin names its tip %s, want %d digits", h.b2, tc.digits)
+			}
+			if tc.kept != "" {
+				h.remote.git(h.workDir, nil, "init", "-q", "--bare", "--object-format="+tc.kept, h.keptClone())
+			}
+			if err := h.job(factsAt(3)).run(context.Background()); err != nil {
+				t.Fatalf("run = %v, with git_runs %+v", err, h.store.runs)
+			}
+			stamp := factsStamp(3)
+			if len(h.store.runs) != 1 || h.store.runs[0].OK != 1 || h.store.runs[0].Tip != h.b2 {
+				t.Errorf("git_runs = %+v, want one ok run at the tip %s", h.store.runs, h.b2)
+			}
+			heads := map[uint64]string{}
+			for number, row := range h.store.runsAt(stamp) {
+				heads[number] = row.HeadSHA
+			}
+			if want := map[uint64]string{1: h.m1, 2: h.p2, 3: h.m3}; !maps.Equal(heads, want) {
+				t.Errorf("the pull requests' heads = %v, want %v", heads, want)
+			}
+			var merges [][2]string
+			for _, row := range h.store.mergeRows {
+				merges = append(merges, [2]string{row.SHA, row.SecondParent})
+			}
+			if want := [][2]string{{h.m1, h.b1}, {h.m3, h.b2}}; !slices.Equal(merges, want) {
+				t.Errorf("the merges and their second parents = %v, want %v", merges, want)
+			}
+			if got := h.store.conflictsAt(stamp); len(got) != 3 || got[1].Conflicted != 0 || got[2].Conflicted != 1 || got[3].Conflicted != 0 {
+				t.Errorf("git_conflicts = %+v, want #2 alone conflicting with the base", got)
+			}
+
+			mark := filepath.Join(h.keptClone(), "of-the-first-run")
+			if err := os.WriteFile(mark, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.run(4)
+			if _, err := os.Stat(mark); err != nil {
+				t.Errorf("the next run did not keep the clone of the origin's format: %v", err)
+			}
+		})
+	}
+}
+
+func TestGitFactsRefusesAnOriginThatNamesNoRef(t *testing.T) {
+	t.Parallel()
+	refused := func(x *factsFixture, days float64) {
+		t.Helper()
+		err := x.job(factsAt(days)).run(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "git facts failed for "+survivalRepo) {
+			t.Fatalf("run = %v, want the repository failed", err)
+		}
+		if last := x.store.runs[len(x.store.runs)-1]; last.OK != 0 || last.RunAt != factsStamp(days) {
+			t.Fatalf("git_runs = %+v, want a failed run at %s last", x.store.runs, factsStamp(days))
+		}
+	}
+
+	x := newFactsFixture(t)
+	refused(x, 3)
+	if _, err := os.Stat(x.keptClone()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused run left a clone, whose format no id of the origin names: %v", err)
+	}
+
+	h := buildFactsHistory(t)
+	h.run(3)
+	h.remote.empty("sha1")
+	refused(h.factsFixture, 4)
+	if tip := h.remote.git(h.keptClone(), nil, "rev-parse", "refs/facts/base"); tip != h.b2 {
+		t.Errorf("the refused run left the kept clone's base at %s, want %s", tip, h.b2)
+	}
+}
+
+func TestGitFactsReadsTheOriginsFormatWithTheToken(t *testing.T) {
+	t.Parallel()
+	h := buildFactsHistory(t)
+	log := filepath.Join(t.TempDir(), "listings")
+	job := h.job(factsAt(3))
+	job.git = gitWrapper(t, `[ "$1" = ls-remote ] && printf '%s\n' "$GIT_CONFIG_VALUE_0" >> '`+log+`'`)
+	job.github = newTokenGitHubClient(h.github.server.URL, githubToken{value: "example-token"}, 0, h.github.server.Client().Transport)
+	job.home = t.TempDir()
+	if err := job.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the run listed no ref of the origin: %v", err)
+	}
+	if want := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:example-token")) + "\n"; string(text) != want {
+		t.Fatalf("the listing's header = %q, want the token's, once", text)
 	}
 }
 

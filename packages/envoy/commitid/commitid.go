@@ -16,5 +16,5 @@ func Valid(id string) bool {
 }
 
 func Zero(id string) bool {
-	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0") == ""
+	return strings.Trim(id, "0") == "" && Valid(id)
 }
