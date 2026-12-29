@@ -33,7 +33,12 @@ export function KeptWriteNotice({
         onRetry={onRetry}
         retrying={retrying}
       />
-      <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
+      <RefusableButton
+        className={oneLine ? "shrink-0 text-sm underline" : undefined}
+        look={oneLine ? "chip-remove" : "secondary-compact"}
+        onPress={onDiscard}
+        refusal={null}
+      >
         {DISCARD_LABEL}
       </RefusableButton>
     </div>

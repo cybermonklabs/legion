@@ -4,7 +4,15 @@ import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
-import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
+import { drawnBox, expectNoteOverTheHead } from "./head-note";
+import {
+  dragDividerTo,
+  headControls,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  selectRow,
+} from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   asSession,
@@ -222,6 +230,110 @@ test("an issue thread's Inbox drawer card can change its issue priority @phone",
   await expect(drawer).toHaveCount(0);
   await expect(page).toHaveURL(/\/agents$/);
 });
+
+const LONG_ROOT =
+  "Does the mirror fall behind the ledger when a lease is refused twice in one window, and how long does it keep the stale checkpoint before it reads the next one?";
+const LONG_REPLY_WORDS =
+  "It keeps the stale checkpoint for one full window, then reads the next one from the ledger and drops the refused lease before it retries.";
+
+function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: string[] }> {
+  return card.evaluate((root) => {
+    const note = root.querySelector("[data-ask-head-refusal]");
+    if (note === null) throw new Error("the card draws no refusal");
+    const box = note.getBoundingClientRect();
+    const read: string[] = [];
+    const under: string[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const words = node.textContent?.trim() ?? "";
+      const parent = node.parentElement;
+      if (words === "" || parent === null) continue;
+      if (parent.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rects = [...range.getClientRects()].filter((rect) => rect.width > 0);
+      if (rects.length === 0) continue;
+      read.push(words);
+      if (
+        rects.some(
+          (rect) =>
+            rect.left < box.right - 1 &&
+            rect.right > box.left + 1 &&
+            rect.top < box.bottom - 1 &&
+            rect.bottom > box.top + 1
+        )
+      )
+        under.push(words);
+    }
+    return { read, under };
+  });
+}
+
+for (const { host, lines, width } of [
+  { host: "split pane", lines: 1, width: 1440 },
+  { host: "split pane", lines: 2, width: 1024 },
+  { host: "drawer", lines: 2, width: 390 },
+] as const) {
+  // SLOW(>=2s): a real issue thread, its priority write refused once, its More opened over the refusal, then Retry.
+  test(`a thread's refused priority in the ${host} at ${width} px lies over the head band, moves no words and leaves More's Copy reference to the press`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ priority: 3, project: "CORE", title: "Mirror lag" });
+    const thread = await seedCommentThread(issue.key, LONG_ROOT, LONG_REPLY_WORDS);
+    const id = replyRowId(thread);
+    let refused = false;
+    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
+      if (route.request().method() !== "PATCH" || refused) return route.fallback();
+      refused = true;
+      await route.fulfill({ json: { error: "Priority unavailable" }, status: 422 });
+    });
+    await page.setViewportSize({ height: 844, width });
+    const at = `in the ${host} at ${width} px`;
+    let card: Locator;
+    if (host === "split pane") {
+      await page.goto("/");
+      await selectRow(page, id);
+      if (lines === 1) {
+        await page.getByRole("button", { name: "Hide sidebar" }).click();
+        await dragDividerTo(page, 0);
+      }
+      card = await headControls(page);
+      await expect(
+        card.locator("[data-pane-head-second]"),
+        `${at} the pane head stands on ${lines} line(s)`
+      ).toHaveCount(lines - 1);
+    } else {
+      await openAgents(page);
+      await pressOnceTheShellListens(page, "i");
+      card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${id}"]`);
+    }
+    const still = [];
+    for (const [what, part] of [
+      ["the thread's first words", card.getByText(LONG_ROOT).first()],
+      ["the reply", card.getByText(LONG_REPLY_WORDS)],
+    ] as const) {
+      still.push({ box: await drawnBox(part, `${at} ${what}`), part, what });
+    }
+
+    await pickFromList(listTrigger(card, `Priority of ${issue.key}`), "P1");
+    const retry = card
+      .locator("[data-ask-head-refusal]")
+      .getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeVisible();
+    expect(refused).toBe(true);
+
+    const words = await wordsUnderRefusal(card);
+    expect(words.read.join(" "), `${at} the words the check reads`).toContain("Does the mirror");
+    expect.soft(words.under, `${at} the words the refusal stands over`).toEqual([]);
+    await expectNoteOverTheHead(page, card, at, still);
+
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
+  });
+}
 
 for (const host of ["split pane", "drawer"] as const) {
   // SLOW(>=2s): a real issue and question, followed by opening and dismissing the card's More.

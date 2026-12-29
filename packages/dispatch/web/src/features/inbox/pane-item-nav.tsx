@@ -69,7 +69,7 @@ export function PaneItemHead({
   return (
     <div className="contents" data-ask-card-actions="" data-ask-card-head="" data-ask-copy={copy}>
       <div
-        // biome-ignore lint/plugin/layer: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus and notes
+        // biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
         className="sticky top-0 z-10 rounded-t-lg"
         data-pane-head-line=""
         ref={setLine}
@@ -82,7 +82,7 @@ export function PaneItemHead({
           {wide ? controls : null}
           {kind}
           {children}
-          {wide ? refusal : null}
+          {refusal}
         </div>
       </div>
       {wide ? null : (
@@ -91,7 +91,6 @@ export function PaneItemHead({
           data-pane-head-second=""
         >
           {controls}
-          {refusal}
         </div>
       )}
     </div>

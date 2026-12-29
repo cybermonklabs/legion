@@ -35,17 +35,37 @@ function documentOf(engine: MarkdownEngine, text: ChangeBaseline): ProseMirrorNo
   return text.tree === undefined ? engine.parse(text.markdown) : engine.draw(text.tree);
 }
 
+function addedBlock(text: TextDecoration[], blockIndex: number, gained: string): void {
+  text.push({ blockIndex, className: CHANGED_BLOCK_CLASS });
+  if (gained.length > 0) {
+    text.push({
+      blockIndex,
+      className: ADDED_WORDS_CLASS,
+      range: { from: 0, to: gained.length },
+    });
+  }
+}
+
 export function changeMarksAgainst(
   baseline: ChangeBaseline | undefined,
   doc: ProseMirrorNode
 ): ChangeMarks {
-  if (baseline === undefined || baseline.markdown === "") return noMarks();
+  if (baseline === undefined) return noMarks();
+  const rendered = blockTexts(doc);
+  if (baseline.markdown === "") {
+    const whole = noMarks();
+    if (rendered.some((block) => block !== "")) {
+      for (const [blockIndex, gained] of rendered.entries()) {
+        addedBlock(whole.text, blockIndex, gained);
+      }
+    }
+    return whole;
+  }
   const engine = loadedEngine();
   const baselineDoc = engine === undefined ? undefined : documentOf(engine, baseline);
   if (baselineDoc === undefined) return noMarks();
 
   const before = blockTexts(baselineDoc);
-  const rendered = blockTexts(doc);
   const pairs = pairBlocks(before, rendered);
   const text: TextDecoration[] = [];
   const widgets: BlockWidget[] = [];
@@ -64,15 +84,7 @@ export function changeMarksAgainst(
       continue;
     }
     if (pair.kind === "added" && pair.after !== undefined) {
-      const gained = rendered[pair.after] ?? "";
-      text.push({ blockIndex: pair.after, className: CHANGED_BLOCK_CLASS });
-      if (gained.length > 0) {
-        text.push({
-          blockIndex: pair.after,
-          className: ADDED_WORDS_CLASS,
-          range: { from: 0, to: gained.length },
-        });
-      }
+      addedBlock(text, pair.after, rendered[pair.after] ?? "");
       continue;
     }
     if (pair.kind !== "changed" || pair.before === undefined || pair.after === undefined) continue;
@@ -105,7 +117,10 @@ export function changeCount(
 ): number | undefined {
   const versionDoc = documentOf(engine, version);
   if (versionDoc === undefined) return undefined;
-  if (baseline.markdown === "") return version.markdown === "" ? 0 : versionDoc.childCount;
+  if (baseline.markdown === "") {
+    const rendered = blockTexts(versionDoc);
+    return rendered.some((block) => block !== "") ? rendered.length : 0;
+  }
   const baselineDoc = documentOf(engine, baseline);
   if (baselineDoc === undefined) return undefined;
   return pairBlocks(blockTexts(baselineDoc), blockTexts(versionDoc)).filter(
