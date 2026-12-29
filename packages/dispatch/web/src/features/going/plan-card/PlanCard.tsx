@@ -33,6 +33,7 @@ import {
 } from "../../../theme/shell-classes";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
+import { HISTORY_LABEL } from "../history/history-route";
 import { Sparkle } from "./DoRow";
 import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
 import {
@@ -1067,10 +1068,12 @@ export function TurnView({
 export function RunHead({
   issue,
   onClose,
+  onHistory,
   title,
 }: {
   readonly issue: string | undefined;
   readonly onClose: () => void;
+  readonly onHistory?: () => void;
   readonly title: string;
 }): ReactNode {
   return (
@@ -1086,6 +1089,11 @@ export function RunHead({
           </span>
         )}
       </h2>
+      {onHistory === undefined ? null : (
+        <Button data-plan-history="" onClick={onHistory} variant="secondary-compact">
+          {HISTORY_LABEL}
+        </Button>
+      )}
       <Button onClick={onClose} variant="secondary-compact">
         Close
       </Button>

@@ -165,6 +165,7 @@ test("History lists only the person's own conversations, each with its state, pa
           run: "run-2",
           state: "waiting",
           version: "v1",
+          waiting: 7,
         },
         state: "waiting",
         title: "Split INFRA-12 into parser and renderer",

@@ -53,6 +53,7 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { HISTORY_PATH } from "../going/history/history-route";
 import { StepWords } from "../going/plan-card/DoRow";
 import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
@@ -1168,7 +1169,15 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
+            <RunHead
+              issue={changeBar.head.issue}
+              onClose={onClose}
+              onHistory={() => {
+                onClose();
+                void navigate(HISTORY_PATH);
+              }}
+              title={changeBar.head.title}
+            />
           )}
           {runOpen ? null : boxBlock}
           {changeBar.view}
