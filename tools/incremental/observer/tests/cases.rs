@@ -819,6 +819,7 @@ fn watched() -> Vec<(String, i64)> {
 
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
+    ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
@@ -883,10 +884,6 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
-            if way == "trace" && name == "SYS_rt_sigaction" {
-                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
-                continue;
-            }
             // The cases that name this call come first, since one of them is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
@@ -907,18 +904,20 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 
-/// It is a race between the signal and the recorder, so one run says little. In half of these the look that was ended
-/// is the last call of the work.
+/// A program whose threads end while they ask loses those calls. The shell that waits for it and then looks has lost none.
 #[test]
-fn a_signal_that_ends_a_call_is_a_gap_each_time() {
-    if !observer::can_notify() {
-        return println!("not tried: no signal ends a call that a tracer watches");
+fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
+    let around = |line: &str| {
+        let line = line.replace("ODD", ODD);
+        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
+    };
+    let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
+    let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
+    for way in ways() {
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+        assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
     }
-    let one =
-        |then: &&str| odd("a signal that ended a call", &["ended", "0", "14", then], gap("signal: one ended a call"));
-    let all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
-    let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
-    assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
 }
 
 #[test]
