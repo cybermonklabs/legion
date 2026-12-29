@@ -137,6 +137,8 @@ const (
 	callerReportSession = CallerReportSession
 	//go:fix inline
 	callerReportDaemon = CallerReportDaemon
+	//go:fix inline
+	callerNamedSession = CallerNamedSession
 
 	//go:fix inline
 	scopeProject = ScopeProject
