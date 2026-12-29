@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -120,8 +119,6 @@ var (
 type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
-
-func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
 
 type resumedPastTheDeadline struct{ unfenced }
 
