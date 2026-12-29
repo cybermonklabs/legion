@@ -59,6 +59,22 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 		} else if err := wire.Validate(jobspec.Kind(args[1])); err != nil {
 			t.Errorf("builder refused the dry-run request for %s: %v", args[1], err)
 		}
+		if args[1] == string(jobspec.List) {
+			if wire.Sources.Revision <= 0 || len(wire.Sources.Sources) != 1 ||
+				wire.Sources.Sources[0].Repo != "github.com/example/admission-probe" ||
+				wire.Sources.Sources[0].RepositoryID <= 0 || wire.Sources.Sources[0].DefaultBranch != "main" {
+				t.Errorf("list dry run did not carry a populated revisioned feed: %+v", wire.Sources)
+			}
+			var fields map[string]json.RawMessage
+			if len(args) < 4 || json.Unmarshal([]byte(args[3]), &fields) != nil {
+				t.Error("list dry run could not be inspected")
+			}
+			for _, name := range []string{"repo", "repositoryId", "engine"} {
+				if _, present := fields[name]; present {
+					t.Errorf("tenant list dry run carried %s", name)
+				}
+			}
+		}
 		mu.Lock()
 		commands = append(commands, pod.Containers[0].Args[1])
 		mu.Unlock()
@@ -108,5 +124,22 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 	want := []string{"bucket-gc", "fetch-probe", "full", "list", "retire", "update", "withdraw"}
 	if !slices.Equal(commands, want) {
 		t.Fatalf("dry run reached builder commands %v, want %v", commands, want)
+	}
+}
+
+func TestCodegraphSchedulerConfigurationRequiresProbeTransport(t *testing.T) {
+	valid := bundleFixtureSettings()
+	_, problems := bundleFixtureConfig(t, valid)
+	if err := problems.first(); err != nil {
+		t.Fatalf("complete scheduler configuration was refused: %v", err)
+	}
+	delete(valid, "PRIVATE_SOURCES")
+	delete(valid, "SOURCE_BUNDLE_BUCKET")
+	delete(valid, "SOURCE_BUNDLE_FALLBACK")
+	delete(valid, "BROKER_URL")
+	delete(valid, "BROKER_PROFILE")
+	_, problems = bundleFixtureConfig(t, valid)
+	if err := problems.first(); err == nil || !strings.Contains(err.Error(), "DISPATCH_CODEGRAPH_BROKER_URL") {
+		t.Fatalf("scheduler without probe transport: %v; want broker URL refusal at boot", err)
 	}
 }

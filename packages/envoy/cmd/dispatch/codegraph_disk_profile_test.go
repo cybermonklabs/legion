@@ -54,6 +54,27 @@ func TestCodegraphDiskProfileUsesPinnedFetchProbeClass(t *testing.T) {
 	if err := verifyCodegraphJobDiskProfile(job, opts.DiskProfile); err != nil {
 		t.Fatalf("qualified manifest was refused: %v", err)
 	}
+	for _, tc := range []struct {
+		name string
+		tail []string
+	}{
+		{"repeated equals flag", []string{"--required-disk-bytes=0"}},
+		{"repeated single dash flag", []string{"-required-disk-bytes", "0"}},
+		{"repeated request flag", []string{"--request={}"}},
+		{"flag hidden after option delimiter", []string{"--", "--required-disk-bytes=13"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modified := job.DeepCopy()
+			container := &modified.Spec.Template.Spec.Containers[0]
+			if tc.name == "flag hidden after option delimiter" {
+				container.Args = container.Args[:len(container.Args)-1]
+			}
+			container.Args = append(container.Args, tc.tail...)
+			if err := verifyCodegraphJobDiskProfile(modified, opts.DiskProfile); !errors.Is(err, codegraphsched.ErrJobRefused) {
+				t.Fatalf("invalid sealed builder arguments accepted: %v", err)
+			}
+		})
+	}
 	resources.Requests[corev1.ResourceEphemeralStorage] = resource.MustParse("16500m")
 	if err := verifyCodegraphJobDiskProfile(job, opts.DiskProfile); !errors.Is(err, codegraphsched.ErrJobRefused) {
 		t.Fatalf("undersized sealed request: expected profile refusal, got %v", err)

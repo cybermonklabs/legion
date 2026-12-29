@@ -84,6 +84,30 @@ func TestCodegraphEnrollmentRequiresMeasuredBuildPair(t *testing.T) {
 	post("/api/v2/codegraph-engine-retries", selection, http.StatusBadRequest)
 }
 
+func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing.T) {
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: codegraphFixtureGitHub(t),
+	})
+	createTestProject(t, handler, "CGB")
+	source := codegraphSourceInput{Repo: codegraphAdminFixtureRepo, Test: true}
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", "/api/v2/codegraph-sources", source, "alice"), http.StatusNoContent)
+	engine := codegraphTestEngine(true)
+	served.deps.CodegraphBuildProfile = func(repositoryID int64, hash string) error {
+		if repositoryID != codegraphAdminFixtureID || hash != engine.Hash {
+			return fmt.Errorf("%w: wrong repository or engine for the measured disk pair", codegraphsched.ErrInvalid)
+		}
+		return nil
+	}
+	const path = "/api/v2/codegraph-engines"
+	engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] = "20000"
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusBadRequest)
+	if count := countRows(t, database, `select count(*) from codegraph_engines where test`); count != 0 {
+		t.Fatalf("mismatched settings enrolled %d engine rows", count)
+	}
+	engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] = "10000"
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusNoContent)
+}
+
 func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{
@@ -424,7 +448,7 @@ func TestCodegraphAuthorizationOnlyEnrollmentRequiresGuardAndApprovedIdentity(t 
 }
 
 func codegraphTestEngine(test bool) codegraphEngineInput {
-	engine := json.RawMessage(`{"cli":"1.2.3-fork.1","extraction":3,"schema":4,"search":1,"resolutionInputs":2,"overlay":1,"ambiguousNameCeiling":500,"settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":20000,"CODEGRAPH_VALUE_REFS":true}}`)
+	engine := json.RawMessage(`{"cli":"1.2.3-fork.1","extraction":3,"schema":4,"search":1,"resolutionInputs":3,"overlay":2,"ambiguousNameCeiling":500,"parseTimeoutMs":10000,"valueReferences":true}`)
 	return codegraphEngineInput{
 		Hash: fmt.Sprintf("%x", sha256.Sum256(engine)), Release: "v1.2.3-fork.1",
 		ArchiveSHA256: strings.Repeat("b", 64), Engine: engine, Settings: map[string]string{}, Test: test,

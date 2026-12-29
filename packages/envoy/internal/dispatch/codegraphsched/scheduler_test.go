@@ -410,6 +410,12 @@ func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
 	if creates != 1 || deletes != 2 || finished == nil || outcome != "job-spec-mismatch" {
 		t.Fatalf("mismatched attempt after restart: creates=%d deletes=%d finished=%v outcome=%q", creates, deletes, finished, outcome)
 	}
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	retry := f.latest()
+	if retry.RunID != job.RunID || retry.Name == job.Name || retry.Attempt != job.Attempt+1 {
+		t.Fatalf("mismatched build did not retry the same run under a fresh name: previous=%s/%s retry=%s/%s", job.RunID, job.Name, retry.RunID, retry.Name)
+	}
 }
 
 func (f *fakePorts) RunResult(_ context.Context, job JobRequest) (*Result, error) {
