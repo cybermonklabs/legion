@@ -1247,6 +1247,32 @@ func TestADamagedAnswerIsToldAlsoWhereTheSliceLeavesAtOnce(t *testing.T) {
 	})
 }
 
+// The slice has read the end of a mark and could not remove its answer. The servers then bring an older answer back, while the store
+// of marks is silent. There is nothing to put in place again.
+func TestAnOlderAnswerUnderAnEndThatIsKnownIsNotRepaired(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		r.slice.fail("write mail", errNoLeader)
+		r.ends()
+		r.passes(3 * time.Second)
+		r.silent()
+		older := r.encoded(r.none(first, 7))
+		r.loses(mailOf(session), older)
+		r.slice.heals()
+		_ = r.takesFailures()
+		r.passes(2 * marks.CompareEvery)
+		require.Empty(r, r.takesFailures())
+		require.Equal(r, r.none(first, 7), r.answer())
+		r.speaks()
+		r.passes(2 * marks.CompareEvery)
+		_ = r.takesFailures()
+		require.Nil(r, r.answer())
+	})
+}
+
 // The slice goes to another process right after it has written over a value that nobody can decode.
 func TestADamagedAnswerIsToldBeforeItIsReplaced(t *testing.T) {
 	t.Parallel()
@@ -2243,6 +2269,41 @@ func TestOnlyAWakeIsTriedAgainBeforeTheOthers(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A second copy comes for a session whose wake is written, and nobody can read that answer. The owner has heard already.
+func TestAWakeThatIsWrittenIsNotTriedBeforeTheOthers(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		for n := range 5000 {
+			r.has(fmt.Sprintf("ses_%d", n), 7)
+			r.sets(fmt.Sprintf("ses_%d", n), first)
+		}
+		r.arrives()
+		r.works()
+		require.Equal(r, native.AnswerStateWaits, r.answer().State)
+		r.slice.fail("read mail", errNoLeader)
+		r.arrives()
+		synctest.Wait()
+		r.marks.Started()
+		r.passes(100 * time.Millisecond)
+		require.NotEmpty(r, r.takesFailures())
+		r.slice.heals()
+		r.slice.then(func(call string) {
+			if call == "read mail" {
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+		r.slice.mu.Lock()
+		r.slice.looked = nil
+		r.slice.mu.Unlock()
+		r.passes(1200 * time.Millisecond)
+		r.slice.mu.Lock()
+		defer r.slice.mu.Unlock()
+		require.NotEmpty(r, r.slice.looked)
+		require.NotContains(r, r.slice.looked, session)
+	})
 }
 
 func TestAWaitIsMeasuredOnceItIsWrittenAndAlsoWhileItCannotBeRead(t *testing.T) {

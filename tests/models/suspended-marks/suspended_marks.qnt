@@ -283,11 +283,13 @@ module suspended_marks {
   pure def knows(r: Record, id: int): bool = names(r, id) or r.mail.id == id or r.roles.id == id
   pure def owesKnown(r: Record, id: int): Record =
     { ...bare(r), st: "running", id: id, open: if (r.id == id) r.open else r.id, mail: r.mail, roles: r.roles, drains: true }
-  pure def owesFor(x: World, s: str, id: int): World = {
-    val r = x.records.get(s)
+  pure def owesFor(from: World, s: str, id: int): World = {
+    val r = from.records.get(s)
+    val isKnown = knows(r, id) or (from.marks.get(s).st == "ended" and from.marks.get(s).id == id)
+    val x = if (id > 0 and not(isKnown)) { ...from, strange: from.strange.union(Set(s)) } else from
     if (id == 0) setRecord(x, s, { ...r, st: "running", drains: true })
-    else if (knows(r, id) or (x.marks.get(s).st == "ended" and x.marks.get(s).id == id)) setRecord(x, s, owesKnown(r, id))
-    else setRecord({ ...asksAnew(x, s), strange: x.strange.union(Set(s)) }, s, { ...adopts(bare(r), id), st: "running" })
+    else if (isKnown) setRecord(x, s, owesKnown(r, id))
+    else setRecord(asksAnew(x, s), s, { ...adopts(bare(r), id), st: "running" })
   }
   pure def answerStep(from: World, p: str, op: Op): World = if (isUnsure(from, op.s)) drop(from, p) else {
     val x = if (Set("running", "suspending").contains(from.records.get(op.s).st)) found(from, op.s) else from
@@ -421,7 +423,7 @@ module suspended_marks {
     } else if (op.verdict == "mark")
       drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
     else
-      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, over(r, op.id)), op.s) else x, p)
+      drop(if (isOwed(r) and not(r.mustReport) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, over(r, op.id)), op.s) else x, p)
   }
   // The record of an agent that is away, once the store has refused its mark although its key looks empty.
   pure def withoutMark(x: World, op: Op, store: int): World = {

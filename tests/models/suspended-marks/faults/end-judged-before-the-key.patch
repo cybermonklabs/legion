@@ -10,7 +10,7 @@
    pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
      begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
-@@ -372,6 +373,7 @@
+@@ -374,6 +375,7 @@
      val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
      if (op.at == 1) {
        if (isUnsure(x, op.s)) drop(x, p)

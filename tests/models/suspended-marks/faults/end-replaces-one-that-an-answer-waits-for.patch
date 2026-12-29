@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -385,7 +385,7 @@
+@@ -387,7 +387,7 @@
          if (r.mustReport or (op.mark.id != endId(answers) and isAwaited(x, op.s, op.mark.id))) drop(setRecord(y, op.s, answers), p)
          else go(endsAfterAReport(setRecord(y, op.s, answers), op.s), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }

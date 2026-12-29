@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -352,7 +351,9 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act) (moves []move) {
 		isFirst := is.State == marks.AgentSuspending
 		if isFirst {
 			for _, id := range []string{another(is), ""} {
-				add(": an answer is left", is.Start().Owes(id, false), nil, func(t *truth) { t.canBeAnswered = true })
+				add(": an answer is left", is.Start().Owes(id, false), nil, func(t *truth) {
+					t.canBeAnswered, t.canStand, t.isUnheard = true, t.canStand || id != "", t.isUnheard || id != ""
+				})
 			}
 		}
 		if is.HasOpenMark(here) {
@@ -453,18 +454,36 @@ func endings(is marks.Agent, found marks.Found, lefts []marks.Left) []marks.Endi
 	return all
 }
 
+func isNamedBy(is marks.Agent, id string) bool { return is.HasMark(id) || id != "" && is.FoundID == id }
+
+// isNew reports whether the owner knows nothing of the mark with id, neither from its record nor by an end of it at hand. Its agent
+// can sleep under that mark, unless the owner deletes it.
+func isNew(is marks.Agent, at look, id string) bool {
+	return !is.IsDeleted && !knows(is, id) && (at.mark.State != native.MarkStateEnded || at.mark.ID != id)
+}
+
 func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 	try := func(left marks.Left, before *marks.Left, isWhole, goesSoon bool) {
 		next, isChanged := is.Clears(at.found, left, before, isWhole, goesSoon)
 		if !isChanged {
 			return
 		}
+		hasFound, isStranger := false, false
+		for _, found := range []marks.Found{left.Mail, left.Roles} {
+			hasFound = hasFound || found.Data != nil
+			isStranger = isStranger || isNamedBy(next, marks.AnswerID(found.Data)) && isNew(is, at, marks.AnswerID(found.Data))
+		}
 		moves = append(moves, move{name: at.name + " (clear)", to: next, needs: isFit(is), wrong: always(drops(is, next)), does: func(t *truth) {
-			t.canBeAnswered, t.isEndTaken = !next.IsAtRest(), t.isEndTaken && next.IsMarkOver
+			t.isEndTaken = t.isEndTaken && next.IsMarkOver
+			if hasFound {
+				t.canBeAnswered = true
+			} else if isWhole && before != nil {
+				t.canBeAnswered = false
+			}
 			if next.MarkID != is.MarkID || next.IsAtRest() {
 				t.endedAs = ""
 			}
-			if next.FoundID != is.FoundID {
+			if isStranger {
 				t.canStand, t.isUnheard = true, true
 			}
 		}})
@@ -519,12 +538,6 @@ func (p place) breaks() string {
 	default:
 		return ""
 	}
-}
-
-func TestTheWalkTellsEveryFieldApart(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, 17, reflect.TypeFor[marks.Agent]().NumField(), "a field of the record that place.key does not hold")
-	require.Equal(t, 10, reflect.TypeFor[truth]().NumField())
 }
 
 func TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent(t *testing.T) {

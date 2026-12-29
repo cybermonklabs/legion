@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -378,7 +378,7 @@
+@@ -380,7 +380,7 @@
          drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true }), p)
        else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
        else if (r.st == "running" and stands)

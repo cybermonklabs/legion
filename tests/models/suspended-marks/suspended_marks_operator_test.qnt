@@ -9,6 +9,11 @@ module suspended_marks_operator_test {
     .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
     .then(resumes("Q"))
     .expect(not(kept(w, "a")) and w.marks.get("a").word == 0)
+  // An operator ends the mark after the first answer to it, and the second one freezes the agent before its owner sees that. The
+  // servers lose that end. The mark stands again with both its answers, and the agent sleeps on until mail comes.
+  run endLostRightAfterTheFreezeTest = from(ready).then(do(suspend(w, "P"))).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mail"))
+    .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "roles")).expect(w.records.get("a").st == "suspended").then(do(loseQuietly(w, "a")))
+    .then(rests).expect(w.broken == Set() and settle(w).records.get("a").st == "suspended")
   run operatorEndsALostMarkTest = from(alone).then(do(loseTwice(w))).then(do({ ...w, marks: w.marks.set("a", NO_MARK) })).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "starting" and not(kept(w, "a")))
   // The servers lose the owner's own end and the mark of the next suspend. The operator's end shows again, and is answered.

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -299,7 +299,7 @@
+@@ -301,7 +301,7 @@
      val isFull = kept.mail.st == "none" and kept.roles.st == "none"
      if (isAtRest(r) and op.answer.st != "missing") drop(owesFor(x, op.s, op.answer.id), p)
      else if (r.st == "suspended") drop(if (kept == r) y else wake(y, op.s), p)

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -372,7 +372,8 @@
+@@ -374,7 +374,8 @@
      val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
      if (op.at == 1) {
        if (isUnsure(x, op.s)) drop(x, p)

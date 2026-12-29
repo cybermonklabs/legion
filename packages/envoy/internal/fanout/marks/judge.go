@@ -63,12 +63,17 @@ func (m *Marks) settle(ctx context.Context, of Name, as class, tells func(error)
 }
 
 // owesWake reports whether the owner may still have to hear that mail waits: that was not written, or, for work that a
-// copy has asked for, not judged. Once it is written, whatever else has failed comes after each wake that is owed.
+// copy has asked for, not judged. Once it is written, whatever else has failed comes after each wake that is owed. Where nobody
+// could read the answer just now, the one that the slice knows says whether it is written.
 func (w *work) owesWake(as class) bool {
 	if w.isDone {
 		return false
 	}
-	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake && w.answer.State != native.AnswerStateWaits
+	stored := w.answer
+	if w.noAnswer != nil {
+		stored = w.known.answer.Answer
+	}
+	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake && stored.State != native.AnswerStateWaits
 }
 
 func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, err error) {
@@ -121,7 +126,7 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 // that end since, and then the mark stands again under its answer.
 func (w *work) leavesEnded() {
 	if w.isOver = w.next.answer.hasEnded(); w.isOver {
-		w.answer = native.Answer{}
+		w.answer, w.isLost = native.Answer{}, false
 	}
 }
 

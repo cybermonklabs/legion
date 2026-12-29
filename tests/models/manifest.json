@@ -2693,7 +2693,7 @@
           "name": "unknown-answer-needs-no-report",
           "patch": "tests/models/suspended-marks/faults/unknown-answer-needs-no-report.patch",
           "violates": "holdsInEachRun",
-          "tests": ["noSuspendBesideAnAnswerTest"]
+          "tests": ["markOfAnUnknownAnswerWaitsForTheReportTest"]
         },
         {
           "name": "another-start-forgets-the-answers",

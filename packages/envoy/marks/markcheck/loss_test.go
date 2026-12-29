@@ -700,6 +700,7 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	for _, session := range []string{"a2", "a6"} {
 		c.owner.book.becomes(session, func(now *entry) { now.since = time.Now().Add(time.Hour) })
 	}
+	c.owner.book.becomes("a3", func(now *entry) { now.since = time.Now().Add(-time.Hour) })
 	text, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: ended, At: time.Now(), Host: "host", Reason: native.MarkEndOperator})
 	require.NoError(t, err)
 	c.puts(markKey(ownerA, "a4"), string(text))

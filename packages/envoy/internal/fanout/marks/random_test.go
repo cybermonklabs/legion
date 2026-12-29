@@ -133,6 +133,9 @@ type turn struct {
 	ends    func()
 	// ended are the marks that the slice has read as ended, and not as standing since.
 	ended map[string]bool
+	// leaves holds the marks whose answers may go since the slice has read the end of their session's list, and then that the log is
+	// still the one of that end. It counts for the work alone that has read it, which begins with the stored answer.
+	leaves map[string]listEnd
 	// readings holds what the slice has read last of each mark.
 	readings map[string]markstore.Reading
 	// left are the marks that a session had when the slice read the end of its list in the present log.
@@ -466,9 +469,18 @@ func (t *turn) listOf(session string) marks.List {
 
 func (t *turn) LogEnd(ctx context.Context) (marks.Position, error) {
 	t.asks("end of the log")
-	return reads(ctx, t.world, func() marks.Position {
+	end, err := reads(ctx, t.world, func() marks.Position {
 		return marks.Position{Log: t.world.stores.Log, Number: uint64(len(t.log))}
 	})
+	if err == nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		for session, last := range t.leaves {
+			last.isPresent = last.isPresent || last.log == end.Log
+			t.leaves[session] = last
+		}
+	}
+	return end, err
 }
 
 func (t *turn) FirstHeld(ctx context.Context) (rules.Copy, error) {
@@ -490,6 +502,10 @@ func (t *turn) LastOfList(ctx context.Context, session string) (marks.List, erro
 	if err == nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		delete(t.leaves, session)
+		if len(under) > 0 {
+			t.leaves[session] = listEnd{ids: under, log: last.Log}
+		}
 		for _, id := range under {
 			t.left[id] = true
 		}
@@ -500,6 +516,11 @@ func (t *turn) LastOfList(ctx context.Context, session string) (marks.List, erro
 func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error) {
 	t.asks("stored value")
 	at, _ := native.ParseMarkKey(text)
+	if at.Kind == native.MarkKindMail {
+		t.mu.Lock()
+		delete(t.leaves, at.Session)
+		t.mu.Unlock()
+	}
 	if err := t.isDown("read " + at.Kind); err != nil {
 		return markstore.Value{}, err
 	}
@@ -511,6 +532,14 @@ func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error)
 	}
 	return value, err
 }
+
+type listEnd struct {
+	ids       []string
+	log       string
+	isPresent bool
+}
+
+func (e listEnd) allows(id string) bool { return e.isPresent && slices.Contains(e.ids, id) }
 
 // replacesTooSoon reports whether a write that is sent now takes the answer to one mark away, for none or for one to another
 // mark, and the slice has read no end that allows it. The write can land later, when the slice has read something else. Where the
@@ -526,7 +555,7 @@ func (t *turn) replacesTooSoon(at native.MarkKeyName, data []byte, revision uint
 		return false
 	}
 	return at.Kind == native.MarkKindMail && stored.Revision == revision && last.ID != "" && next.ID != last.ID &&
-		!t.ended[last.ID] && !t.left[last.ID] && !t.readings[at.Session].Ends(last.ID)
+		!t.ended[last.ID] && !t.leaves[at.Session].allows(last.ID) && !t.readings[at.Session].Ends(last.ID)
 }
 
 func (t *turn) Write(ctx context.Context, text string, data []byte, revision uint64) error {
@@ -670,7 +699,7 @@ func (t *turn) relearns(passed int) {
 }
 
 func (w *world) begins(t *testing.T, on *marks.Watch) {
-	next := &turn{world: w, ended: map[string]bool{}, readings: map[string]markstore.Reading{}, left: map[string]bool{}}
+	next := &turn{world: w, ended: map[string]bool{}, readings: map[string]markstore.Reading{}, left: map[string]bool{}, leaves: map[string]listEnd{}}
 	next.marks = marks.New(next, w, next, rules.Owners{owner: {}}, time.Now)
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -995,25 +1024,30 @@ func (w *world) isLeft(session string) bool {
 // checkMeasure checks how long mail has waited, which an alert reads, against the stored answers. An earlier time than those
 // say is what the slice remembers of an answer that the servers have lost.
 func (w *world) checkMeasure(within time.Duration) {
+	if w.isSilent || w.isAnswerDown() {
+		return
+	}
 	var want time.Time
+	mayAdd := false
 	for _, session := range w.names {
 		s := w.sleepers[session]
 		isUnread := w.fails == "read mail" && s.by != w.turn
-		if w.isSilent || w.isAnswerDown() || (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable {
-			return
-		}
 		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
 		known := s.known[w.turn]
 		hasEnded := answer.ID == known.endedID
-		if err == nil && w.turn.ended[answer.ID] && (!hasEnded || known.wasEmpty) {
-			return
+		isUnsure := (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable
+		if isUnsure || err == nil && w.turn.ended[answer.ID] && (!hasEnded || known.wasEmpty) {
+			mayAdd = true
+			continue
 		}
 		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && !hasEnded && (want.IsZero() || answer.Since.Before(want)) {
 			want = answer.Since
 		}
 	}
 	isRemembered := want.IsZero() && (w.fails == "record" || w.fails == "moves")
-	if measured := w.turn.marks.Measure().WaitsSince; !isRemembered && (measured.IsZero() != want.IsZero() || measured.After(want)) {
+	measured := w.turn.marks.Measure().WaitsSince
+	isMissed := !want.IsZero() && (measured.IsZero() || measured.After(want))
+	if isMissed || !mayAdd && !isRemembered && want.IsZero() && !measured.IsZero() {
 		w.breaks("%s calm: mail waits since %s by its answers, and since %s by what is measured", within, want, measured)
 	}
 }

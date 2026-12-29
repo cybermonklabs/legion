@@ -10,7 +10,7 @@
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
    pure def ownerLook(x: World, p: str, key: str): World =
      if (key == "mark") lookAtMark(x, p, x.marks.get(sessionOf(p)))
-@@ -299,7 +300,7 @@
+@@ -301,7 +302,7 @@
      val isFull = kept.mail.st == "none" and kept.roles.st == "none"
      if (isAtRest(r) and op.answer.st != "missing") drop(owesFor(x, op.s, op.answer.id), p)
      else if (r.st == "suspended") drop(if (kept == r) y else wake(y, op.s), p)

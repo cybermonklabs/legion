@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -379,7 +379,7 @@
+@@ -381,7 +381,7 @@
        else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
        else if (r.st == "running" and stands)
          go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
