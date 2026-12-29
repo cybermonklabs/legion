@@ -1,4 +1,4 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
@@ -244,10 +244,11 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const heading = useRef<HTMLHeadingElement>(null);
   const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
     shown.map((item) => `${item.kind}-${item.id}`),
     ownStopOf,
-    lastRowOf
+    (rows) => lastRowOf(rows) ?? heading.current
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
@@ -262,7 +263,12 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2
+          className={`text-base font-semibold ${pageInkText}`}
+          ref={heading}
+          tabIndex={-1}
+          {...pageChrome}
+        >
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>

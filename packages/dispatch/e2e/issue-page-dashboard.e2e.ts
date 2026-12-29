@@ -1171,6 +1171,34 @@ test("Show the next 20 of a tile and of Threads gives the focus to the first new
   });
 });
 
+// SLOW(>=2s): 21 children and 21 threads seeded, one load of Dashboard, then a live change of a child.
+test("when the last entry of a long tile goes away, the tile's own button has the focus and is in the window", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    await page.setViewportSize({ height: 500, width: 1280 });
+    const view = issuePage(page);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const toggle = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
+    await toggle.click();
+    const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+    await more.focus();
+    await expect(toggle, "the tile's button stands above the window").not.toBeInViewport();
+    const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
+    await expect(entries).toHaveCount(20);
+    const drawn = await entries.allTextContents();
+    const undrawn = (await getIssue(key)).children.filter(
+      (child) => !drawn.some((entry) => entry.startsWith(`${child.key} `))
+    );
+    expect(undrawn, "one child is not drawn in the tile").toHaveLength(1);
+    for (const child of undrawn) await patchIssue(child.key, { status: "todo" });
+    await expect(more, "no entry is left").toHaveCount(0);
+    await afterPress(page);
+    await expect(toggle, "the tile's button has the focus").toBeFocused();
+    await expect(toggle, "the tile's button is whole in the window").toBeInViewport({ ratio: 1 });
+  });
+});
+
 async function pressedArea(control: Locator) {
   await control.scrollIntoViewIfNeeded();
   return control.evaluate((element) => {

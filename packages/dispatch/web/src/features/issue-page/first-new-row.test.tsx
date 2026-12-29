@@ -106,6 +106,22 @@ test("when the rows left go away and none comes, the control that stays has the 
   expect(screen.getByRole("button", { name: "Stays" })).toHaveFocus();
 });
 
+test("the control that stays comes into the window when it stands above it", async () => {
+  const scrollBy = spyOn(window, "scrollBy");
+  try {
+    const { rerender } = render(<Pages pages={PAGES} />);
+    const stays = screen.getByRole("button", { name: "Stays" });
+    spyOn(stays, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -200, 100, 28));
+    act(() => moreButton().focus());
+    rerender(<Pages pages={PAGES.slice(0, 1)} />);
+    await afterFrameAndTasks();
+    expect(stays).toHaveFocus();
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+  } finally {
+    scrollBy.mockRestore();
+  }
+});
+
 test.each([
   ["an old row left as they came", ["Two", "Three", "Four"]],
   ["they were put before the old rows", ["Three", "Four", "One", "Two"]],
@@ -117,6 +133,29 @@ test.each([
   expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
 });
 
+test.each([
+  ["", false],
+  [", and the busy button was pressed again", true],
+])("the first row never drawn has the focus when a new row came first and pushed an old one out while the last rows were read%s", async (_, again) => {
+  const answer = Promise.withResolvers<void>();
+  const drawn = (pages: readonly (readonly string[])[]) => (
+    <Pages pages={pages} read={answer.promise} />
+  );
+  const { rerender } = render(drawn([["One", "Two"], ["Three"]]));
+  await pressMore();
+  rerender(
+    drawn([
+      ["New", "One"],
+      ["Two", "Three"],
+    ])
+  );
+  expect(screen.queryByTestId("Two")).toBeNull();
+  if (again) await pressMore();
+  await act(async () => answer.resolve());
+  await afterFrameAndTasks();
+  expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
+});
+
 test("a control that takes the focus as the last rows come keeps it", async () => {
   render(<Pages pages={PAGES.slice(0, 2)} takesFocus="Four" />);
   await pressMore();
@@ -124,10 +163,11 @@ test("a control that takes the focus as the last rows come keeps it", async () =
 });
 
 test.each([
-  ["turned the wheel and moved the page", true, 300, "body"],
-  ["turned the wheel and moved nothing", true, 0, "Three"],
-  ["did nothing while the page moved by itself", false, 300, "Three"],
-] as const)("a reader who %s while the last rows were read", async (_, wheel, top, lands) => {
+  ["turned the wheel and moved the page", true, [300], "body"],
+  ["turned the wheel, moved the page and came back", true, [300, 0], "body"],
+  ["turned the wheel and moved nothing", true, [], "Three"],
+  ["did nothing while the page moved by itself", false, [300], "Three"],
+] as const)("a reader who %s while the last rows were read", async (_, wheel, tops, lands) => {
   const answer = Promise.withResolvers<void>();
   const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrollBy = spyOn(window, "scrollBy");
@@ -135,7 +175,10 @@ test.each([
     render(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
     const more = await pressMore();
     if (wheel) window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
-    Object.defineProperty(window, "scrollY", { configurable: true, value: top });
+    for (const top of tops) {
+      Object.defineProperty(window, "scrollY", { configurable: true, value: top });
+      window.dispatchEvent(new Event("scroll"));
+    }
     await act(async () => answer.resolve());
     await afterFrameAndTasks();
     expect(more.isConnected).toBe(false);

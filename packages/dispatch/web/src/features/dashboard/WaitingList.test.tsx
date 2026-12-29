@@ -380,3 +380,16 @@ test("Show the next five gives its focus to the last item itself when the items 
     view.unmount();
   }
 });
+
+test("Show the next five gives its focus to the heading when no item is left at all", () => {
+  const view = drawList(questions(WAITING_STEP + 1), "new");
+  try {
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    act(() => more.focus());
+    view.redraw([]);
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByRole("heading", { name: DASHBOARD_WORDS.parts.waiting })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

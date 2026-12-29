@@ -1,7 +1,7 @@
 import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import { focusLost, ownStopOf } from "../../components/focus-place";
-import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { bringOnScreen } from "./identity-block";
 
@@ -17,7 +17,18 @@ export function lastRowOf(list: HTMLElement | null): HTMLElement | null {
 function watchScroll(): () => boolean {
   const top = window.scrollY;
   const acted = abortOnReaderAct();
-  return () => !claimUnacted(acted) && window.scrollY !== top;
+  const watching = new AbortController();
+  let scrolled = false;
+  const read = () => {
+    scrolled ||= acted.signal.aborted && window.scrollY !== top;
+  };
+  window.addEventListener("scroll", read, { passive: true, signal: watching.signal });
+  return () => {
+    read();
+    watching.abort();
+    acted.abort();
+    return scrolled;
+  };
 }
 
 export function useFirstNewRow<List extends HTMLElement>(
@@ -26,18 +37,22 @@ export function useFirstNewRow<List extends HTMLElement>(
   stays: (list: List | null) => HTMLElement | null
 ): { readonly list: RefObject<List | null>; readonly moreLeft: RefCallback<HTMLElement> } {
   const list = useRef<List>(null);
-  const before = useRef<ReadonlySet<string>>(new Set(rows));
-  const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
+  const drawn = useRef(rows);
+  const drawnSincePress = useRef(new Set(rows));
+  const endScrollWatch = useRef<(() => boolean) | undefined>(undefined);
+  const scrolledSincePress = useRef(false);
   const handOff = useFocusHandOff(() => {
-    if (!focusLost() || scrolledSincePress.current?.() === true) return null;
-    const firstNew = rows.findIndex((row) => !before.current.has(row));
+    if (!focusLost() || scrolledSincePress.current) return null;
+    const firstNew = rows.findIndex((row) => !drawnSincePress.current.has(row));
     const row = list.current?.children[firstNew];
-    if (!(row instanceof HTMLElement)) return stays(list.current);
-    bringOnScreen(row);
-    return stopOf(row);
+    const landing = row instanceof HTMLElement ? row : stays(list.current);
+    if (landing === null) return null;
+    bringOnScreen(landing);
+    return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
-    before.current = new Set(rows);
+    drawn.current = rows;
+    for (const row of rows) drawnSincePress.current.add(row);
   });
   const moreLeft = useCallback(
     (button: HTMLElement | null) => {
@@ -47,13 +62,17 @@ export function useFirstNewRow<List extends HTMLElement>(
       button.addEventListener(
         "click",
         () => {
-          scrolledSincePress.current?.();
-          scrolledSincePress.current = watchScroll();
+          if (button.getAttribute("aria-disabled") === "true") return;
+          endScrollWatch.current?.();
+          endScrollWatch.current = watchScroll();
+          drawnSincePress.current = new Set(drawn.current);
         },
         { signal: listening.signal }
       );
       return () => {
         listening.abort();
+        scrolledSincePress.current = endScrollWatch.current?.() === true;
+        endScrollWatch.current = undefined;
         left();
       };
     },
