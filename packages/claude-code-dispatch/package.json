@@ -23,7 +23,7 @@
     "prepack": "bash scripts/dispatch-pack-skills.sh",
     "postpack": "bash scripts/dispatch-pack-skills.sh --restore",
     "typecheck": "bun x --no-install tsgo --noEmit",
-    "test": "bun test --timeout=60000",
+    "test": "bun test",
     "lint": "bunx biome check src/ hooks/"
   },
   "devDependencies": {
