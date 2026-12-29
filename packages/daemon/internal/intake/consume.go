@@ -303,7 +303,6 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		}
 	}
 	stream, err := readNotificationStream(ctx, js)
-	eventline.APIError("openConsumerNaming", "STREAM.INFO", err)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -326,7 +325,21 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 }
 
 func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
-	return js.Stream(ctx, notificationStream)
+	stream, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("readNotificationStream", "STREAM.INFO", err)
+	return stream, err
+}
+
+func holdsNone(ctx context.Context, stream jetstream.Stream, filter string) error {
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+	eventline.APIError("holdsNone", "STREAM.INFO", err)
+	if err != nil {
+		return fmt.Errorf("count the messages on %s: %w", filter, err)
+	}
+	if held := len(info.State.Subjects); held > 0 {
+		return fmt.Errorf("NATS found no message on %s and counts messages on %d of its subjects", filter, held)
+	}
+	return nil
 }
 
 func (c *Consumers) Close() {
@@ -480,7 +493,6 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 		return err
 	}
 	fresh, err := readNotificationStream(ctx, js)
-	eventline.APIError("recoverExistingGitHubGap", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -524,7 +536,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	fresh, err := readNotificationStream(ctx, js)
-	eventline.APIError("createConsumer", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -565,19 +576,18 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 	return nil
 }
 
-// DispatchTarget is the reconcile target. A scoped daemon's Dispatch lanes each read one filter,
-// and a filtered consumer never acknowledges a message on another filter, so its target is the
-// last message stored on those filters: a later message of another project or family must not
-// hold the reconcile. It reads each lane's last message through the lane's probe, as the scoped
-// grant allows no stored-message read.
+// DispatchTarget is the reconcile target: the last message stored on the filters of the daemon's own
+// Dispatch consumers. A filtered consumer never acknowledges a message on another filter, so with a
+// later message of another project or family as the target, an event that keeps failing would hold the
+// reconcile although everything before it is handled. A scoped daemon reads each lane's last message
+// through the lane's probe, as its grant allows no stored-message read. Another daemon takes the
+// stream's last message, which can hold the reconcile longer and never shorter, where a read gets no
+// answer or cannot be right. NATS answers "no message" to a read that failed too, so the daemon has it
+// count the messages on a filter that reads as empty. And while the consumer still has a message to
+// deliver or to acknowledge, a target at or before its position would pass that message over.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	if !c.spec.Scoped {
-		stream, err := readNotificationStream(ctx, c.js)
-		eventline.APIError("Consumers.DispatchTarget", "STREAM.INFO", err)
-		if err != nil {
-			return 0, fmt.Errorf("read notification stream info: %w", err)
-		}
-		return int64(stream.CachedInfo().State.LastSeq), nil
+		return c.sharedDispatchTarget(ctx)
 	}
 	var group errgroup.Group
 	lasts := make([]uint64, len(c.lanes))
@@ -607,6 +617,67 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 		target = max(target, last)
 	}
 	return int64(target), nil
+}
+
+func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
+	name := dispatchConsumerName(c.spec.Project)
+	last, err := c.lastStoredFor(ctx, name)
+	if err == nil {
+		return int64(last), nil
+	}
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
+	}
+	detail := ""
+	if errors.Is(err, context.DeadlineExceeded) {
+		detail = c.positionReadDetail()
+	}
+	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
+		"consumer", name, "error", err)
+	stream, err := readNotificationStream(ctx, c.js)
+	if err != nil {
+		return 0, fmt.Errorf("read notification stream info: %w", err)
+	}
+	return int64(stream.CachedInfo().State.LastSeq), nil
+}
+
+func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
+	info, err := c.consumerInfo(ctx, name)
+	if err != nil {
+		return 0, fmt.Errorf("read consumer info: %w", err)
+	}
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
+	defer cancel()
+	filters := consumerFilters(info)
+	lasts := make([]uint64, len(filters))
+	group, reading := errgroup.WithContext(read)
+	group.SetLimit(consumerOldestReads)
+	for i, filter := range filters {
+		group.Go(func() error {
+			message, err := c.stream.GetLastMsgForSubject(reading, filter)
+			eventline.APIError("Consumers.lastStoredFor", "STREAM.MSG.GET", err)
+			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+				return holdsNone(reading, c.stream, filter)
+			}
+			if err != nil {
+				return fmt.Errorf("read the last message on %s: %w", filter, err)
+			}
+			lasts[i] = message.Sequence
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	var last uint64
+	for _, seq := range lasts {
+		last = max(last, seq)
+	}
+	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
+		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
+			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
+	}
+	return last, nil
 }
 
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
@@ -771,6 +842,8 @@ const (
 	consumerOldestBound = time.Second
 
 	consumerOldestReads = 8
+
+	dispatchTargetBound = 5 * time.Second
 
 	consumerStallAfter = 60 * time.Second
 )
