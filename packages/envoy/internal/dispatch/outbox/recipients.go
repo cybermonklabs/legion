@@ -81,10 +81,10 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
 }
 
-// lookupPathRecipients is the rows of event_recipients that the record of an event an older build
-// wrote with no rows (an unmarked event) adds, one for each destination of its list with a reason
-// that the event reached: one an earlier batch reached (pendingEvent.destinations, its
-// published_destinations) or this batch did (outcome.reached, which settleEvent set). A row
+// lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
+// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// batch reached (pendingEvent.destinations, its published_destinations) or this batch did
+// (outcome.reached, which settleEvent set). A row
 // records a copy that reached its addressee, so a session's full read lists the event from the
 // row's write: a send that failed, was held back or waits on a mention writes no row of its
 // addressee until a later batch reaches it, and a destination NATS refused for good never does.

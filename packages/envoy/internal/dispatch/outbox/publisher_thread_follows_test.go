@@ -189,16 +189,17 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	}
 }
 
-func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker) int64, want map[string]bool) {
+func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker), want map[string]bool) {
 	t.Helper()
 	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			event := arrange(t, database, events.NewBroker())
-			if !marked {
-				unmark(t, database, event)
+			broker := events.NewBroker()
+			if marked {
+				broker.RecordRecipients()
 			}
+			arrange(t, database, broker)
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
@@ -227,7 +228,7 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 	for _, eventType := range []string{"comment.created", "comment.edited"} {
 		t.Run(eventType, func(t *testing.T) {
 			t.Parallel()
-			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
 				seedIssue(t, database, "T-1", nil)
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				seedThreadComment(t, database, "T-1", "", leaver, &root)
@@ -239,7 +240,6 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 				if eventType == "comment.created" {
 					seedIntents(t, database, event, reply)
 				}
-				return event.ID
 			}, map[string]bool{leaver.ID: false, stayer.ID: true})
 		})
 	}
@@ -254,7 +254,7 @@ func TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt(t *testing.T) {
 	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
 		t.Run(eventType, func(t *testing.T) {
 			t.Parallel()
-			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
 				seedIssue(t, database, "T-1", new("session:"+routed.ID))
 				claimIssue(t, database, "T-1", claimant)
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -262,7 +262,7 @@ func TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt(t *testing.T) {
 					seedThreadComment(t, database, "T-1", "", writer, &root)
 				}
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
-				return appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}).ID
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
 			}, map[string]bool{routed.ID: false, claimant.ID: false, follower.ID: true})
 		})
 	}
@@ -276,13 +276,13 @@ func TestAFollowersCopySaysSoWhereTheSpecCreditsTheSessionToo(t *testing.T) {
 	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
 		t.Run(eventType, func(t *testing.T) {
 			t.Parallel()
-			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
 				seedIssue(t, database, "T-1", nil)
 				seedSpec(t, database, "T-1", credited, []model.Actor{creditedFollower})
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				seedThreadComment(t, database, "T-1", "", creditedFollower, &root)
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
-				return appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}).ID
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
 			}, map[string]bool{creditedFollower.ID: true, credited.ID: false})
 		})
 	}
