@@ -28,7 +28,8 @@ To see what made that wait long, read the `dispatch: event horizon lag behind th
 
 - `persist_max_ms` is the longest write of the horizon to `event_horizon`, which only the request that started the observation waits for.
 
-- A long `lag_ms` with a `safe_horizon` that does not move means that an event write that is still open holds the horizon back.
+- A long `lag_ms` with a `safe_horizon` that does not move shows that the newer events were not proven safe in that time.
+  It does not show why, and names no write that held them back.
 
 Each maximum covers the calls that ended since that horizon's previous line, the failed ones too, and is `0` where none ended or each took less than a millisecond.
 A line comes before the write that its own observation starts, so the next line carries that write.

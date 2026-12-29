@@ -582,10 +582,6 @@ type Horizon struct {
 // write, so the line after it carries that one.
 type longestStages struct{ acquire, observe, persist time.Duration }
 
-func (l longestStages) attrs() []any {
-	return []any{"acquire_max_ms", l.acquire.Milliseconds(), "observe_max_ms", l.observe.Milliseconds(), "persist_max_ms", l.persist.Milliseconds()}
-}
-
 // takeLongest reads h.longest for a lag line and clears it, under h.mu.
 func (h *Horizon) takeLongest() longestStages {
 	longest := h.longest
@@ -1287,7 +1283,8 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
 	}
 	if logLag {
-		h.log().Info(LagMeasurement, append([]any{"lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name}, longest.attrs()...)...)
+		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name,
+			"acquire_max_ms", longest.acquire.Milliseconds(), "observe_max_ms", longest.observe.Milliseconds(), "persist_max_ms", longest.persist.Milliseconds())
 	}
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
