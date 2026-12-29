@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "artifact": {
+      "$ref": "#/components/schemas/Artifact"
+    },
+    "depth": {
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "artifact",
+        "lens"
+      ],
+      "type": "string"
+    },
+    "via": {
+      "$ref": "#/components/schemas/ReferenceVia"
+    }
+  },
+  "required": [
+    "artifact",
+    "depth",
+    "via"
+  ],
+  "type": "object"
+}

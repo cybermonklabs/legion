@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -4049,7 +4049,10 @@
+     // still counts them.
+     const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
+       INBOX_FILTER_FIELDS.every(
+-        (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
++        (other) =>
++          other === field ||
++          (field === "type" && other === "priority") ||
++          inFieldFilter(row, other, filters[other], viewer)
+       ) &&
+       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
+       (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));

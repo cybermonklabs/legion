@@ -1,0 +1,15 @@
+# nats-verify-fanout-wildcard-exempt: fanout-crossing never counts a wildcard stream token as a crossing.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fanout-wildcard-into-role
+# must fail: TestTheVerifierRefuses/fanout-wildcard-into-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1018,7 +1018,7 @@
+ 		case p >= len(tokens):
+ 		case tokens[p] == fanoutStream:
+ 			return true
+-		case fromHolder && (tokens[p] == "*" || tokens[p] == ">"):
++		case fromHolder && tokens[p] == ">":
+ 			return true
+ 		}
+ 	}

@@ -1,0 +1,16 @@
+# nats-step-read-skips-render-release-compare: the step's read skips the comparison of the render release's tag with the floor.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesARenderReleaseBeforeTheFloor/behind
+# must fail: TestTheStepReadRefusesARenderReleaseBeforeTheFloor/diverged
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -254,9 +254,6 @@
+ 		return Result{}, &Refusal{Rule: RuleRenderTagNotFullCommit, Object: tag, Commits: []string{commit},
+ 			message: fmt.Sprintf("--render-release %s: the release tag %s names %q, which is no full commit", in.RenderRelease, tag, commit)}
+ 	}
+-	if err := atOrAfterFloor(ctx, rel, in.AuthFloor, commit, RuleRenderReleaseBeforeFloor, tag, "the render release "+tag+" at "+commit); err != nil {
+-		return Result{}, err
+-	}
+ 	return Result{Authority: PrerequisitesOnly}, nil
+ }
+ 

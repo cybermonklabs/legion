@@ -1,0 +1,99 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestEditNoticeRestart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	options := dispatchOptions{SigningKey: "edit-notice-restart-key", Env: map[string]string{"DISPATCH_TEST_EDIT_NOTICE_QUIET": "1h"}}
+	first := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	first.waitHealthy(t)
+	key, artifactID := first.createIssue(t)
+	editor := first.openEditor(t, artifactID, "before\n")
+	replaceText(t, editor, "before", "after")
+	waitForDocumentText(t, first, artifactID, "after\n")
+	editor.Close()
+	waitForNotice(t, database, artifactID)
+	if err := first.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the first process: %v", err)
+	}
+	first.WaitExit(t, "SIGKILL")
+	var sentBeforeKill int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from events where issue_key = $1 and type = 'artifact.human_edited'`, key).Scan(&sentBeforeKill); err != nil {
+		t.Fatalf("count the notices sent before the kill: %v", err)
+	}
+	if sentBeforeKill != 0 {
+		t.Fatalf("the first process sent %d notices before it was killed, want none: the quiet window had not ended", sentBeforeKill)
+	}
+
+	tag, err := database.Pool.Exec(context.Background(),
+		`update document_edit_notices set due_at = now() - interval '1 second' where artifact_id = $1`, artifactID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the document's notice due: %v (rows %d, want 1)", err, tag.RowsAffected())
+	}
+
+	second := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	second.waitHealthy(t)
+	testwait.Until(t, "an artifact.human_edited event after the second process's start", func() (withOutput[int], bool) {
+		count := humanEditedEvents(t, second, key)
+		return readWith(count, second.Output), count > 0
+	})
+	if count := humanEditedEvents(t, second, key); count != 1 {
+		t.Fatalf("artifact.human_edited events = %d, want 1", count)
+	}
+}
+
+func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, want string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the room to hold %q", want), func() (withOutput[string], bool) {
+		answer := process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+		var document struct {
+			Markdown string `json:"markdown"`
+		}
+		if err := json.Unmarshal(answer, &document); err != nil {
+			t.Fatalf("decode the document's text: %v: %s", err, answer)
+		}
+		return readWith(document.Markdown, process.Output), document.Markdown == want
+	})
+}
+
+func waitForNotice(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "the person's settled edit to write an edit notice", func() (int, bool) {
+		var pending int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from document_edit_notices where artifact_id = $1`, artifactID).Scan(&pending); err != nil {
+			t.Fatalf("read the document's edit notice: %v", err)
+		}
+		return pending, pending == 1
+	})
+}
+
+func humanEditedEvents(t *testing.T, process *dispatchProcess, key string) int {
+	t.Helper()
+	body := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", "", http.StatusOK)
+	var events []struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &events); err != nil {
+		t.Fatalf("decode the issue's events: %v: %s", err, body)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Type == "artifact.human_edited" {
+			count++
+		}
+	}
+	return count
+}

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The API's code list adds the refusals of Dispatch's read of a CI-results run, each recorded with
+  words that name what GitHub showed: `RUN_NOT_THE_PAIRS`, `CALL_NOT_MAINS`,
+  `CALLER_SHAPE_REFUSED`, `ARTIFACT_MISSING`, `ARTIFACT_NOT_THE_RUNS`, `ARTIFACT_EXPIRED`,
+  `ARTIFACT_NOT_ITS_DIGEST` and `ARTIFACT_SHAPE_REFUSED`. The report the read takes of each job is
+  the attempt's own, the artifact `spec-report--<job id>--<attempt>`: a report of another attempt
+  is `ARTIFACT_MISSING`. The read also refuses with the results route's
+  `REPOSITORY_NOT_THE_PROJECTS`, `CHECK_RUN_NOT_THE_RUNS`, `SPEC_FILES_REFUSED`,
+  `CHECK_NOT_IN_FILES` and `CHECK_NOT_THIS_JOBS`, in the route's own words.
+time: 2026-12-01T16:53:39Z
+custom:
+    Issue: pr6717

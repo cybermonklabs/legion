@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -327,7 +327,7 @@
+       commitEnabled(t),
+       fanout' = if (fanout.owner.rev == p.orev) {
+         ...setProc(t, { ...p, cur: p.cur + 1, step: "copy" }),
+-        cp: { seq: p.cur, applied: p.applied, term: t, rev: checkpointRev },
++        cp: { seq: p.cur, applied: if (src(p.cur).kind == "msg") p.applied else fanout.cp.applied, term: t, rev: checkpointRev },
+         acked: max2(fanout.acked, p.cur),
+         cpRevs: if (fanoutRestoreAhead) fanout.cpRevs.put(p.cur, checkpointRev) else fanout.cpRevs,
+       } else setProc(t, { ...p, role: "stopped" }),
