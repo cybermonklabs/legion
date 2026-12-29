@@ -20,6 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},
 		Scope: scopeProject, ProjectOf: projectPathProject,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, architectureSourceMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, ownerBusyRefusal, projectMissingRefusal, sourceInputRefusal, architectureSourceMissingRefusal},
 	}
 })

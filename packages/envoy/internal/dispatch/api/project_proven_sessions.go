@@ -11,7 +11,8 @@ import (
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	lock := store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
+	if err := store.LockAdvisory(ctx, tx, lock); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil
@@ -70,14 +71,16 @@ func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockProvenSessions(ctx, tx, key); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockProvenSessions(ctx, tx, key); err != nil {
-		return err
-	}
 	project := model.Project{Key: key}
 	event, err := s.writeProjectProvenSessions(ctx, tx, actor, &project, on)
 	if err != nil || event == nil {
@@ -91,9 +94,6 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 }
 
 func (s *server) writeProjectProvenSessions(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, on bool) (*model.Event, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
-		return nil, err
-	}
 	read, err := s.loadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err
