@@ -36,8 +36,9 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
   The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
-  A daemon's message is never kept: where nobody holds the role live, the answer is `refused` and nothing is stored.
-  One that the listener keeps already, from a try by its own route, is answered `stored` with that copy's event id.
+  This route stores no new copy of a daemon's message.
+  Where nobody holds the role live, it answers `refused` unless the listener already keeps that message from a try by its own route.
+  That repeat is answered `stored` with the kept copy's event id.
   The listener knows it by its key and its words, where the copy names the daemon's own session or none.
   While the listener cannot read the role's kept messages, the answer is `unavailable`, and the daemon tries again.
   It also gets no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
@@ -102,6 +103,7 @@ Go back in the other order:
    Take `role-service/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
    A release from before the role service refuses to start on that entry, and while the auth service is down, no program that signs in through it can connect to NATS.
    Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, never take the auth service below the release that knows this setting ([The login's own database](../../infra/docs/nats-hub.md#the-logins-own-database)): an older one reads its own database, and so knows neither the newest hold nor a session's stored path.
+   Once a stack has offered `native`, never go below the release that stores the sessions' paths ([A session's mail path](../../infra/docs/nats-hub.md#a-sessions-mail-path)): an older one ignores a stored `native` path and gives the session rights on the wrong side.
 
 ## Connection
 

@@ -27,6 +27,8 @@ The four share one module, which pins their dependency versions, and one image; 
   It carries the caller's envelope unchanged and the caller that the service verified, and the listener answers it with the status and body of its own publish route, except where a caller of the service would act wrongly on them.
   A refusal is `503`, `maybe_stored`, where a try of the send may be stored, because a caller that hears a refusal sends the message elsewhere or under a new id.
   A message that is not kept for want of a source session has the code `role_not_kept`.
+  A daemon's hand-over stores no new copy, but returns a matching kept copy from the listener's own route before refusing a role with no live holder.
+  A failed read of that kept lane is unfinished, not evidence that the message was not stored.
   The service checks the authority against the subject, the source against the caller, and that the publication id names the envelope's one message, before any `server.Sender` sees the send.
   A Dispatch states the source `dispatch` and every other caller `agent`, so no agent writes to a role as a person or as another publisher.
   The service and the listener both read the envelope's members under their exact names (`listenerwire.DecodeEnvelope`): Go's decoder takes a member in another case too and TypeScript's does not, so one envelope could else name two senders.
@@ -812,6 +814,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The answers to a sign-in and to an introspection name the token's rights in one object, `authority`: its scope, its projects, its owner, its binding and who stands behind it.
   A session's subject for a role send holds a digest of it, and only the auth service knows all of it, so a client that guessed a part would publish on a subject that the hub does not grant.
+  A program that is too old for its session's stored path gets no send at all.
   One function writes both answers (`oauthwire.Authority`) from the claims that the token was minted with, and the hub's grant is computed from the introspection, so the two cannot differ for one token.
   A reader refuses a member that it does not know, because a digest over a part of the object is another digest; so a member added later leaves every session of an older client without a send to a role.
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.

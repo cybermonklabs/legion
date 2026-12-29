@@ -477,14 +477,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	switch {
 	case session.Instance != "":
 		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
 	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
-	}
-	switch {
-	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
-	case session.Registrar != "":
-		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
 	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder

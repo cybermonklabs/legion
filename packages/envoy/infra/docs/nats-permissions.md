@@ -1146,6 +1146,7 @@ The four grants:
 
 - `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets neither, and neither does a session about which the broker's answer names no authority.
+  A program that is too old for its session's stored path gets neither as well, since it may publish nothing, and nothing is logged for it.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
 
 - `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
@@ -1169,6 +1170,8 @@ To go back to a release from before the role service, go in this order:
    An earlier release does not know the kind `role-service`, and refuses to start on it.
    Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, stop at the release that knows this setting
    ([The login's own database](nats-hub.md#the-logins-own-database)).
+   Once a stack has offered `native`, never go below the release that stores the sessions' paths
+   ([A session's mail path](nats-hub.md#a-sessions-mail-path)).
 
 ## Release and stream compatibility
 
