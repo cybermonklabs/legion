@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -23,7 +23,7 @@
  
- const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+ const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
  
 -const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
 +const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = coalesce(nullif(p.link, ''), excluded.link), set_at = excluded.set_at,

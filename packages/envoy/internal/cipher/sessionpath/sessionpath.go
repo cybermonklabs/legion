@@ -130,6 +130,13 @@ func (l Login) programs() []Path {
 	return []Path{Legacy}
 }
 
+func (l Login) firstPath() Path {
+	if l.Told.Path == "" {
+		return Legacy
+	}
+	return l.Told.Path
+}
+
 func canRun(actor bool, programs []Path) []Path {
 	if actor {
 		return []Path{Legacy, Native}
@@ -169,6 +176,11 @@ func (r Rules) judge(l Login, stored Path) judgement {
 		return judgement{refused: RefusedGetNewToken}
 	}
 	return judgement{problem: problem}
+}
+
+func (r Rules) standing(l Login, stored Path, place *int64) Standing {
+	judged := r.judge(l, stored)
+	return Standing{Path: word(stored), Place: place, Problem: judged.problem, Refused: judged.refused != ""}
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
