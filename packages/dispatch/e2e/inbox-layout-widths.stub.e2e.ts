@@ -539,35 +539,50 @@ async function expectCompactHeadings(
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
     .toBeLessThanOrEqual(HEADING_AT_MOST);
-  const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) =>
-    all.map((triangle) => {
-      const rgb = (value: string) =>
-        value
-          .replace(/^[a-z]+\(|\)$/g, "")
-          .split(/[\s,/]+/)
-          .map(Number)
-          .slice(0, 3);
-      const behind = (node: Element | null): number[] => {
-        if (node === null) return [255, 255, 255];
-        const paper = getComputedStyle(node).backgroundColor;
-        return paper === "rgba(0, 0, 0, 0)" || paper === "transparent"
-          ? behind(node.parentElement)
-          : rgb(paper);
-      };
-      const light = (colour: readonly number[]) => {
-        const parts = colour.map((value) => {
-          const part = value / 255;
-          return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * (parts[0] ?? 0) + 0.7152 * (parts[1] ?? 0) + 0.0722 * (parts[2] ?? 0);
-      };
+  const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const pen = canvas.getContext("2d");
+    if (pen === null) throw new Error("this browser gives no 2d canvas to read a colour with");
+    const painted = (value: string): number[] => {
+      pen.fillStyle = "#010203";
+      pen.fillStyle = value;
+      if (pen.fillStyle === "#010203" && value.trim().toLowerCase() !== "#010203") {
+        throw new Error(`this browser cannot read the colour "${value}"`);
+      }
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillRect(0, 0, 1, 1);
+      const [red = 0, green = 0, blue = 0, alpha = 0] = pen.getImageData(0, 0, 1, 1).data;
+      return [red, green, blue, alpha / 255];
+    };
+    const laidOver = (colour: number[], under: number[]): number[] =>
+      [0, 1, 2].map((part) =>
+        Math.round(
+          (colour[part] ?? 0) * (colour[3] ?? 1) + (under[part] ?? 255) * (1 - (colour[3] ?? 1))
+        )
+      );
+    const behind = (node: Element | null): number[] => {
+      if (node === null) return [255, 255, 255];
+      const paper = painted(getComputedStyle(node).backgroundColor);
+      return paper[3] === 1 ? paper.slice(0, 3) : laidOver(paper, behind(node.parentElement));
+    };
+    const light = (colour: readonly number[]) => {
+      const parts = colour.map((value) => {
+        const part = value / 255;
+        return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * (parts[0] ?? 0) + 0.7152 * (parts[1] ?? 0) + 0.0722 * (parts[2] ?? 0);
+    };
+    return all.map((triangle) => {
+      const paper = behind(triangle.parentElement);
       const [bright = 0, dim = 0] = [
-        light(rgb(getComputedStyle(triangle).color)),
-        light(behind(triangle)),
+        light(laidOver(painted(getComputedStyle(triangle).color), paper)),
+        light(paper),
       ].sort((a, b) => b - a);
       return Math.round(((bright + 0.05) / (dim + 0.05)) * 10) / 10;
-    })
-  );
+    });
+  });
   const faintest = Math.min(...contrasts);
   expect(contrasts.length, `${named}: every measured ${kind} has a fold triangle`).toBe(
     heights.length

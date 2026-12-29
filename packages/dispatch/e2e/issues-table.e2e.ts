@@ -2127,8 +2127,10 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 const LONG_AUTHOR =
   "Dispatch list migration agent for headings, tables and the controls a reader presses on the project List";
 
-/** The contrast of two drawn colours, by the WCAG ratio, taken from `rgb()` values the browser
- *  computes. */
+/** The least contrast a drawn shape needs on the colour behind it, by the WCAG ratio. */
+const LEAST_CONTRAST = 3;
+
+/** The contrast of two drawn colours, by the WCAG ratio. */
 function contrastOf(one: readonly number[], two: readonly number[]): number {
   const light = (colour: readonly number[]) => {
     const parts = colour.slice(0, 3).map((value) => {
@@ -2141,6 +2143,51 @@ function contrastOf(one: readonly number[], two: readonly number[]): number {
   return Math.round(((bright + 0.05) / (dim + 0.05)) * 10) / 10;
 }
 
+/** The colours a group heading draws, each read through a one-pixel canvas, so that a colour in
+ *  any form the browser prints - `oklch()` among them - is read as the eye sees it, and one it
+ *  cannot read stops the row. Runs in the page. */
+function headingPaint(control: Element): {
+  background: number[];
+  triangle: number[] | null;
+  words: number[];
+} {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  if (pen === null) throw new Error("this browser gives no 2d canvas to read a colour with");
+  const painted = (value: string): number[] => {
+    pen.fillStyle = "#010203";
+    pen.fillStyle = value;
+    if (pen.fillStyle === "#010203" && value.trim().toLowerCase() !== "#010203") {
+      throw new Error(`this browser cannot read the colour "${value}"`);
+    }
+    pen.clearRect(0, 0, 1, 1);
+    pen.fillRect(0, 0, 1, 1);
+    const [red = 0, green = 0, blue = 0, alpha = 0] = pen.getImageData(0, 0, 1, 1).data;
+    return [red, green, blue, alpha / 255];
+  };
+  const laidOver = (colour: number[], under: number[]): number[] =>
+    [0, 1, 2].map((part) =>
+      Math.round(
+        (colour[part] ?? 0) * (colour[3] ?? 1) + (under[part] ?? 255) * (1 - (colour[3] ?? 1))
+      )
+    );
+  const behind = (node: Element | null): number[] => {
+    if (node === null) return [255, 255, 255];
+    const paper = painted(getComputedStyle(node).backgroundColor);
+    return paper[3] === 1 ? paper.slice(0, 3) : laidOver(paper, behind(node.parentElement));
+  };
+  const ink = (node: Element): number[] =>
+    laidOver(painted(getComputedStyle(node).color), behind(node.parentElement));
+  const triangle = control.querySelector("svg");
+  return {
+    background: behind(control),
+    triangle: triangle === null ? null : ink(triangle),
+    words: ink(control),
+  };
+}
+
 // SLOW(>=2s): three issues seeded under one long author name, the project List read at two widths
 // and in both colour schemes.
 test("a grouped heading with a long name keeps its count beside it on one line, and its fold triangle reads as well as its words", async ({
@@ -2148,7 +2195,11 @@ test("a grouped heading with a long name keeps its count beside it on one line, 
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   for (const title of ["Parser rollout", "Ship the parser", "Retire the old parser"]) {
-    await createIssue({ project: "CORE", title }, writer("e2e-long-author", LONG_AUTHOR));
+    const made = await createIssue(
+      { project: "CORE", title },
+      writer("e2e-long-author", LONG_AUTHOR)
+    );
+    await patchIssue(made.key, { labels: ["legion"], status: "todo" });
   }
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
@@ -2160,23 +2211,55 @@ test("a grouped heading with a long name keeps its count beside it on one line, 
     for (const size of [
       { height: 900, width: 1440 },
       { height: 844, width: 390 },
+      { height: 740, width: 360 },
     ]) {
       await page.setViewportSize(size);
       const at = `${size.width}x${size.height}`;
-      const read = await toggle.evaluate((control) => ({
-        count: [...control.querySelectorAll("span")]
-          .filter((span) => (span.textContent ?? "").includes("issues"))
-          .map((span) => ({
-            lines: span.getClientRects().length,
-            text: (span.textContent ?? "").trim(),
-          })),
-        toggle: Math.round(control.getBoundingClientRect().height),
-      }));
-      expect(read.count.length, `${at}: the heading draws no count beside its name`).toBe(1);
+      const read = await toggle.evaluate((control) => {
+        const drawn = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          const line = Number.parseFloat(getComputedStyle(node).lineHeight);
+          return {
+            height: Math.round(box.height),
+            oneLine: Number.isNaN(line) ? 0 : Math.round(line),
+            text: (node.textContent ?? "").trim(),
+            width: Math.round(box.width),
+          };
+        };
+        const count = [...control.querySelectorAll("span")].find((span) =>
+          (span.textContent ?? "").includes("issue")
+        );
+        const name = control.querySelector("[title]");
+        const line = control.closest("tr");
+        return {
+          count: count === undefined ? null : drawn(count),
+          name: name === null ? null : drawn(name),
+          past:
+            line === null
+              ? 0
+              : Math.round(
+                  control.getBoundingClientRect().right - line.getBoundingClientRect().right
+                ),
+          toggle: Math.round(control.getBoundingClientRect().height),
+        };
+      });
+      expect(read.count, `${at}: the heading draws no count beside its name`).not.toBeNull();
       expect(
-        read.count[0]?.lines,
-        `${at}: the count "${read.count[0]?.text}" takes ${read.count[0]?.lines} lines`
-      ).toBe(1);
+        read.count?.height,
+        `${at}: the count "${read.count?.text}" is ${read.count?.height} px high in ${read.count?.width} px, where one line is ${read.count?.oneLine} px`
+      ).toBeLessThanOrEqual(read.count?.oneLine ?? 0);
+      expect(
+        read.name?.width,
+        `${at}: the name is ${read.name?.width} px wide beside a count of ${read.count?.width} px`
+      ).toBeGreaterThanOrEqual(64);
+      expect(
+        read.name?.height,
+        `${at}: the name is ${read.name?.height} px high, where one line is ${read.name?.oneLine} px`
+      ).toBeLessThanOrEqual(read.name?.oneLine ?? 0);
+      expect(
+        read.past,
+        `${at}: the heading runs ${read.past} px past its line`
+      ).toBeLessThanOrEqual(0);
       expect(
         read.toggle,
         `${at}: the heading's toggle is ${read.toggle} px high`
@@ -2185,32 +2268,23 @@ test("a grouped heading with a long name keeps its count beside it on one line, 
     await page.setViewportSize({ height: 900, width: 1440 });
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
-      const paint = await toggle.evaluate((control) => {
-        const numbers = (value: string) =>
-          value
-            .replace(/^[a-z]+\(|\)$/g, "")
-            .split(/[\s,/]+/)
-            .map(Number);
-        const behind = (node: Element | null): number[] => {
-          if (node === null) return [255, 255, 255];
-          const paper = getComputedStyle(node).backgroundColor;
-          return paper === "rgba(0, 0, 0, 0)" || paper === "transparent"
-            ? behind(node.parentElement)
-            : numbers(paper);
-        };
-        const triangle = control.querySelector("svg");
+      const ratios = async () => {
+        const paint = await toggle.evaluate(headingPaint);
         return {
-          background: behind(control),
-          triangle: triangle === null ? null : numbers(getComputedStyle(triangle).color),
-          words: numbers(getComputedStyle(control).color),
+          triangle: paint.triangle === null ? 0 : contrastOf(paint.triangle, paint.background),
+          words: contrastOf(paint.words, paint.background),
         };
-      });
-      expect(paint.triangle, `${scheme}: the heading draws no triangle`).not.toBeNull();
-      const onLine = contrastOf(paint.triangle ?? [], paint.background);
+      };
+      await expect
+        .poll(async () => (await ratios()).triangle, {
+          message: `${scheme}: the triangle's contrast on the heading's grey, once the page has taken the scheme`,
+        })
+        .toBeGreaterThanOrEqual(LEAST_CONTRAST);
+      const read = await ratios();
       expect(
-        onLine,
-        `${scheme}: the triangle has ${onLine} to 1 on the heading's grey, where its words have ${contrastOf(paint.words, paint.background)} to 1`
-      ).toBeGreaterThanOrEqual(3);
+        read.triangle,
+        `${scheme}: the triangle has ${read.triangle} to 1 on the heading's grey, where its words have ${read.words} to 1`
+      ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
     }
   } finally {
     await context.close();

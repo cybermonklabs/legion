@@ -220,18 +220,18 @@ function TableGroupLine({
               open={expanded}
               tone="inherit"
             >
-              {title === null ? null : <TruncatedText title={title}>{title}</TruncatedText>}
+              {title === null ? null : (
+                <TruncatedText className="min-w-16" title={title}>
+                  {title}
+                </TruncatedText>
+              )}
               {continued ? (
-                <span
-                  className={`shrink-0 font-normal whitespace-nowrap ${textMutedOnSurfaceMuted}`}
-                >
+                <span className={`min-w-0 truncate font-normal ${textMutedOnSurfaceMuted}`}>
                   (continued)
                 </span>
               ) : null}
               {count === undefined ? null : (
-                <span
-                  className={`shrink-0 font-normal whitespace-nowrap ${textMutedOnSurfaceMuted}`}
-                >
+                <span className={`min-w-0 truncate font-normal ${textMutedOnSurfaceMuted}`}>
                   {count}
                 </span>
               )}
