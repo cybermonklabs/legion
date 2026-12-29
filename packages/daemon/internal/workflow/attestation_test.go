@@ -800,11 +800,11 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				t.Fatalf("A, whose own pull request merged, after a failure naming it = %+v, want it passed and not returned", a)
 			}
 			if len(tc.failed) == 1 {
-				if c := tasks["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
-					t.Fatalf("C after a failure naming only merged A = %+v, want it passed past its tester step", c)
+				if tested := tasks["c"]; tested.State != record.TaskDone || tested.Counts.Pass != 0 || tested.Place != stepPlace(1) {
+					t.Fatalf("C after a failure naming only merged A = %+v, want it done at its tester step with no retry", tested)
 				}
-				if b := tasks["b"]; b.State != record.TaskPassed || b.Counts.Pass != 0 {
-					t.Fatalf("B after a failure that did not name it = %+v, want it passed and not returned", b)
+				if other := tasks["b"]; other.State != record.TaskDone || other.Counts.Pass != 0 || other.Place != stepPlace(1) {
+					t.Fatalf("B after a failure that did not name it = %+v, want it done and not returned", other)
 				}
 				return
 			}
