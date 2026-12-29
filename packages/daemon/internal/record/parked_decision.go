@@ -170,6 +170,7 @@ func forgottenApproval(key, root string, run uint64, approval KeptApproval) stri
 // MarkKeptForgotten records what the daemon forgot for the catch-up of root under key, which was sent in
 // run of its tree. Each record names the whole of what it stands for, and nothing deletes it.
 func MarkKeptForgotten(ctx context.Context, tx pgx.Tx, store Store, root, key string, run uint64, forgotten KeptDecisions) error {
+	forgotten = KeptDecisions{}
 	for _, mark := range forgotten.Decisions {
 		if _, err := store.MarkProcessed(ctx, tx, KeptForgottenSource, forgottenDecision(key, mark)); err != nil {
 			return err
