@@ -1,0 +1,549 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// DeliveryRule reports whether event, were its actor to write it now, would reach an agent
+// session: a session's own subject or a role's topic among the destinations the outbox selects
+// for it, read over routeSet, the route the write sets on its issue ("" clears it), nil for a
+// write that sets none. outbox.WouldDeliver is the rule; this package takes it as a dependency
+// because the outbox's tests import this package.
+type DeliveryRule func(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, error)
+
+var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
+	goingtools.Field: true, goingtools.Link: true, goingtools.Claim: true, goingtools.CreatePlain: true,
+}
+
+const (
+	reviewAsked        = "asked"
+	reviewNotAsked     = "not_asked"
+	reviewUnsure       = "unsure"
+	reviewNeeds        = "needs"
+	reviewAlwaysWaits  = "always_waits"
+	reviewAgentSession = "agent_session"
+	reviewText         = "text"
+)
+
+func reviewWaits(reason string) goingplan.RowReview {
+	return goingplan.RowReview{Outcome: goingplan.ReviewWaits, Reason: reason}
+}
+
+func autoReviewStanding(tool goingtools.Tool, row goingplan.Row) string {
+	switch {
+	case tool.AlwaysAsks:
+		return reviewAlwaysWaits
+	case row.Class == "text" || row.Class == goingtools.CreatePlain && goingCreateHasText(row.Arguments):
+		return reviewText
+	case !goingAutoReviewClasses[row.Class]:
+		return reviewAlwaysWaits
+	}
+	return ""
+}
+
+func goingCreateHasText(arguments json.RawMessage) bool {
+	var create struct {
+		Spec string `json:"spec"`
+	}
+	return json.Unmarshal(arguments, &create) == nil && strings.TrimSpace(create.Spec) != ""
+}
+
+type goingRowEvent struct {
+	event    model.Event
+	routeSet *string
+}
+
+type goingRowLookups struct {
+	parentOf    func(key string) (string, error)
+	descendants func(key string) ([]string, error)
+}
+
+func goingRowEvents(row goingplan.Row, login string, look goingRowLookups) ([]goingRowEvent, error) {
+	actor := model.Actor{Kind: "user", ID: login}
+	var arguments map[string]any
+	if err := json.Unmarshal(row.Arguments, &arguments); err != nil {
+		return nil, fmt.Errorf("decode the arguments of a %s row: %w", row.Tool, err)
+	}
+	text := func(name string) (string, bool) {
+		value, ok := arguments[name].(string)
+		return value, ok
+	}
+	issueEvent := func(key, kind string, payload map[string]any) goingRowEvent {
+		return goingRowEvent{event: model.Event{IssueKey: &key, Type: kind, Actor: actor, Payload: payload}}
+	}
+	var events []goingRowEvent
+	switch row.Class {
+	case goingtools.CreatePlain:
+		project := row.Item
+		events = append(events, goingRowEvent{event: model.Event{ProjectKey: &project, Project: project, Type: "issue.created",
+			Actor: actor, Payload: map[string]any{}}})
+		if parent, ok := text("parent"); ok && parent != "" {
+			events = append(events, issueEvent(parent, "child.added", map[string]any{}))
+		}
+	case goingtools.Claim:
+		kind := "issue.claimed"
+		if release, _ := arguments["release"].(bool); release {
+			kind = "issue.released"
+		}
+		payload := map[string]any{}
+		if row.Claim != nil {
+			payload["previous_claim"] = map[string]any{"actor": map[string]any{"kind": row.Claim.Kind, "id": row.Claim.ID}}
+		}
+		events = append(events, issueEvent(row.Issue, kind, payload))
+	case goingtools.Link:
+		kind := "ask.follower_added"
+		if row.Tool == "dispatch_unfollow" {
+			kind = "ask.follower_removed"
+		}
+		event := model.Event{Type: kind, Actor: actor, Payload: map[string]any{"id": row.Item}}
+		if row.Issue != "" {
+			issue := row.Issue
+			event.IssueKey = &issue
+		}
+		events = append(events, goingRowEvent{event: event})
+	case goingtools.Field:
+		changes := map[string]any{}
+		for _, field := range row.Fields {
+			changes[field] = map[string]any{}
+		}
+		kind := "issue.updated"
+		if status, _ := text("status"); status == "done" {
+			kind = "issue.closed"
+		}
+		updated := issueEvent(row.Issue, kind, map[string]any{"changes": changes})
+		if _, set := arguments["route"]; set {
+			route, _ := text("route")
+			updated.routeSet = &route
+		}
+		events = append(events, updated)
+		parent, err := goingShownParent(row, look)
+		if err != nil {
+			return nil, err
+		}
+		_, parentSet := arguments["parent"]
+		newParent, _ := text("parent")
+		if parentSet && parent != newParent {
+			if parent != "" {
+				events = append(events, issueEvent(parent, "child.removed", map[string]any{}))
+			}
+			if newParent != "" {
+				events = append(events, issueEvent(newParent, "child.added", map[string]any{}))
+			}
+		}
+		if !parentSet {
+			newParent = parent
+		}
+		if _, statusSet := arguments["status"]; statusSet && newParent != "" {
+			events = append(events, issueEvent(newParent, "child.status", map[string]any{}))
+		}
+		if _, prioritySet := arguments["priority"]; prioritySet || parentSet {
+			below, err := look.descendants(row.Issue)
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range below {
+				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changes": map[string]any{"priority": map[string]any{}}}))
+			}
+		}
+	}
+	return events, nil
+}
+
+func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
+	if slices.Contains(row.Fields, "parent") {
+		var shown struct {
+			Parent *string `json:"parent"`
+		}
+		if err := json.Unmarshal(row.Before, &shown); err == nil {
+			if shown.Parent == nil {
+				return "", nil
+			}
+			return *shown.Parent, nil
+		}
+	}
+	return look.parentOf(row.Issue)
+}
+
+func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string, written bool) (string, error) {
+	if row.Issue != "" && !(written && row.Class == goingtools.Claim) {
+		var session bool
+		err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', '') = 'session' from issues where key = $1`, row.Issue).Scan(&session)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return "", fmt.Errorf("read the claim of %s: %w", row.Issue, err)
+		case session:
+			return reviewAgentSession, nil
+		}
+	}
+	events, err := goingRowEvents(row, login, goingRowLookups{
+		parentOf: func(key string) (string, error) {
+			var parent string
+			err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, key).Scan(&parent)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return parent, err
+		},
+		descendants: func(key string) ([]string, error) {
+			rows, err := q.Query(ctx, `with recursive below (key, depth) as (
+					select key, 1 from issues where parent_key = $1
+					union all select i.key, below.depth + 1 from issues i join below on i.parent_key = below.key
+					where below.depth < $2)
+				select key from below`, key, refs.IssueDepthCap)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	rule := s.deps.WouldDeliver
+	for _, event := range events {
+		if rule == nil {
+			return reviewAgentSession, nil
+		}
+		routeSet := event.routeSet
+		if written {
+			routeSet = nil
+		}
+		delivers, err := rule(ctx, q, s.deps.Events.Notify, event.event, routeSet)
+		if err != nil {
+			return "", err
+		}
+		if delivers {
+			return reviewAgentSession, nil
+		}
+	}
+	return "", nil
+}
+
+func goingRowWords(row goingplan.Row, titles map[string]string) string {
+	named := row.Item
+	if title := titles[row.Item]; title != "" {
+		named = fmt.Sprintf("%s (%q)", row.Item, title)
+	}
+	switch row.Class {
+	case goingtools.CreatePlain:
+		return fmt.Sprintf("create a new issue in project %s with %s", row.Item, row.After)
+	case goingtools.Claim:
+		var claim struct {
+			Release bool `json:"release"`
+		}
+		if json.Unmarshal(row.Arguments, &claim) == nil && claim.Release {
+			return fmt.Sprintf("release the person's claim on issue %s", named)
+		}
+		return fmt.Sprintf("claim issue %s for the person", named)
+	case goingtools.Link:
+		on := row.Issue
+		if title := titles[row.Issue]; title != "" {
+			on = fmt.Sprintf("%s (%q)", row.Issue, title)
+		}
+		if row.Tool == "dispatch_unfollow" {
+			return fmt.Sprintf("make the person stop following the question %s on issue %s", named, on)
+		}
+		return fmt.Sprintf("make the person follow the question %s on issue %s", named, on)
+	}
+	return fmt.Sprintf("change %s of issue %s from %s to %s", strings.Join(row.Fields, ", "), named, row.Before, row.After)
+}
+
+func goingAutoReviewQuestion(row goingplan.Row, titles map[string]string) agentloop.Question {
+	options, _ := json.Marshal(map[string]string{
+		"yes":    "The person's words ask for exactly this change.",
+		"no":     "The person's words do not ask for this change.",
+		"unsure": "The person's words do not make it clear.",
+	})
+	return agentloop.Question{Type: "choice", Criteria: options, Instructions: fmt.Sprintf("The person's words are `request`, "+
+		"read after the `earlier` turns of the same conversation; `opened_on` is the item the person had open. "+
+		"Do the words ask for exactly this change: %s? Answer yes only when the words name this item, or describe a set of "+
+		"items it is one of, and ask for this value or this action. A change the words only make likely, or a value "+
+		"other than the one they ask for, is no.", goingRowWords(row, titles))}
+}
+
+type goingAutoReviewTurn struct {
+	Words string `json:"words"`
+	Reply string `json:"reply,omitempty"`
+}
+
+type goingAutoReviewState struct {
+	Request  string                `json:"request"`
+	Earlier  []goingAutoReviewTurn `json:"earlier,omitempty"`
+	OpenedOn string                `json:"opened_on,omitempty"`
+}
+
+func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, login string) (json.RawMessage, error) {
+	state := goingAutoReviewState{Request: run.Words}
+	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, login, changeEarlierTurns)
+	if err != nil {
+		return nil, err
+	}
+	for _, turn := range turns {
+		state.Earlier = append(state.Earlier, goingAutoReviewTurn{Words: turn.Words, Reply: turn.Reply})
+	}
+	page, err := goingrun.ReadContext(ctx, q, run.ID, login)
+	if err != nil {
+		return nil, err
+	}
+	if page != nil {
+		state.OpenedOn = cmp.Or(page.Issue, page.Project)
+	}
+	return json.Marshal(state)
+}
+
+func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire.CallRequest, state json.RawMessage, plan goingplan.Plan, candidates []int) map[int]string {
+	answers := map[int]string{}
+	if len(candidates) == 0 || a.s.deps.Decider == nil {
+		return answers
+	}
+	_, remaining, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	if err != nil {
+		a.s.log().Warn("dispatch: Auto-review could not reserve its decision", "run", request.Run, "error", err)
+		return answers
+	}
+	questions := make(map[string]agentloop.Question, len(candidates))
+	for _, index := range candidates {
+		questions[fmt.Sprintf("row_%d", index)] = goingAutoReviewQuestion(plan.Rows[index], plan.Titles)
+	}
+	running, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
+	decider := *a.s.deps.Decider
+	if a.decisionTime != 0 {
+		decider.timeout = a.decisionTime
+	}
+	result, err := decider.decide(running, questions, state, func(ctx context.Context) error {
+		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+			return refusal
+		}
+		return nil
+	})
+	if err != nil || result.Fault != "" {
+		a.s.log().Warn("dispatch: Auto-review's decision did not answer", "run", request.Run, "error", err, "fault", result.Fault)
+		return answers
+	}
+	for _, index := range candidates {
+		answers[index] = result.Answers[fmt.Sprintf("row_%d", index)].Choice
+	}
+	return answers
+}
+
+func goingNeedsPass(plan goingplan.Plan, reviews []goingplan.RowReview) {
+	for i, row := range plan.Rows {
+		if reviews[i].Outcome != goingplan.ReviewPassed {
+			continue
+		}
+		for _, need := range row.Needs {
+			if reviews[need].Outcome != goingplan.ReviewPassed {
+				reviews[i] = reviewWaits(reviewNeeds)
+				reviews[i].NeedsRow = &need
+				break
+			}
+		}
+	}
+}
+
+func goingAutoReviewed(plan *goingplan.Plan) bool {
+	for _, row := range plan.Rows {
+		if row.Review != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// autoReview judges a new waiting plan of a run in Auto-review and approves the rows that pass,
+// under the run's lease. It returns the plan as it now stands, released to the run's person.
+func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, plan *goingplan.Plan) (*goingplan.Plan, error) {
+	if plan == nil || plan.Mode != goingrun.ModeAutoReview || plan.State != agentwire.StateWaiting || goingAutoReviewed(plan) {
+		return nil, nil
+	}
+	pool := a.s.deps.Store.Pool
+	lease, err := goingrun.ReadLease(ctx, pool, request.Run, request.LeaseToken)
+	if err != nil {
+		return nil, err
+	}
+	run, err := goingrun.Read(ctx, pool, request.Run, lease.Login)
+	if err != nil {
+		return nil, err
+	}
+	words, err := goingAutoReviewWords(ctx, pool, run, lease.Login)
+	if err != nil {
+		return nil, err
+	}
+	reviews := make([]goingplan.RowReview, len(plan.Rows))
+	var candidates []int
+	for i, row := range plan.Rows {
+		tool, _ := goingtools.Lookup(row.Tool)
+		if reason := autoReviewStanding(tool, row); reason != "" {
+			reviews[i] = reviewWaits(reason)
+			continue
+		}
+		reason, err := a.s.autoReviewHolds(ctx, pool, row, lease.Login, false)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			reviews[i] = reviewWaits(reason)
+			continue
+		}
+		candidates = append(candidates, i)
+	}
+	answers := a.autoReviewAnswers(ctx, request, words, *plan, candidates)
+	for _, i := range candidates {
+		switch answers[i] {
+		case "yes":
+			reviews[i] = goingplan.RowReview{Outcome: goingplan.ReviewPassed, Reason: reviewAsked}
+		case "no":
+			reviews[i] = reviewWaits(reviewNotAsked)
+		default:
+			reviews[i] = reviewWaits(reviewUnsure)
+		}
+	}
+	goingNeedsPass(*plan, reviews)
+	return a.keepAutoReview(ctx, request, lease.Login, *plan, reviews)
+}
+
+func (a *AgentListener) keepAutoReview(ctx context.Context, request agentwire.CallRequest, login string, shown goingplan.Plan, reviews []goingplan.RowReview) (*goingplan.Plan, error) {
+	tx, err := a.s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+		return nil, err
+	}
+	caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+	if refused != nil {
+		return nil, refused
+	}
+	current, err := goingplan.PlanOf(ctx, tx, request.Run, login)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.Number != shown.Number || current.Version != shown.Version || current.State != agentwire.StateWaiting {
+		return nil, nil
+	}
+	for i, row := range current.Rows {
+		if reviews[i].Outcome != goingplan.ReviewPassed {
+			continue
+		}
+		reason, err := a.s.autoReviewHolds(ctx, tx, row, login, false)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			reviews[i] = reviewWaits(reason)
+		}
+	}
+	goingNeedsPass(*current, reviews)
+	next := *current
+	next.Rows = append([]goingplan.Row(nil), current.Rows...)
+	passed := false
+	for i := range next.Rows {
+		review := reviews[i]
+		next.Rows[i].Review = &review
+		if review.Outcome == goingplan.ReviewPassed {
+			next.Rows[i].State, passed = goingRowApproved, true
+		}
+	}
+	if passed {
+		next.State = goingRowApproved
+	}
+	next.Version, err = goingplan.Version(next)
+	if err != nil {
+		return nil, err
+	}
+	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
+		return nil, err
+	}
+	if passed {
+		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3, approver_generation = null,
+			approver_expires_at = null where run_id = $1::uuid and plan = $2`, request.Run, next.Number, goingApproverAutoReview); err != nil {
+			return nil, err
+		}
+	}
+	if err := goingrun.PlanFrame(ctx, tx, request.Run, next.Number, next.State); err != nil {
+		return nil, err
+	}
+	reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
+	if err != nil {
+		return nil, err
+	}
+	if err := reader.release(ctx, &next); err != nil {
+		return nil, err
+	}
+	if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+		return nil, err
+	}
+	return &next, tx.Commit(ctx)
+}
+
+const (
+	goingApproverAutoReview = "auto_review"
+	goingRowApproved        = "approved"
+)
+
+// autoReviewWaitsAgain puts a row Auto-review passed back to waiting, with every row still
+// approved, where its claim or its delivery changed before its write, and parks the run.
+func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, reason string) *agentwire.Error {
+	tx, err := a.s.begin(ctx)
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+		return refusal
+	}
+	plan.State = agentwire.StateWaiting
+	plan.Rows = append([]goingplan.Row(nil), plan.Rows...)
+	for i := range plan.Rows {
+		if plan.Rows[i].State == goingRowApproved {
+			plan.Rows[i].State = agentwire.StateWaiting
+		}
+	}
+	waits := reviewWaits(reason)
+	plan.Rows[index].Review = &waits
+	plan.Version, err = goingplan.Version(plan)
+	if err == nil {
+		err = goingplan.UpdateReview(ctx, tx, plan)
+	}
+	if err == nil {
+		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
+	}
+	if err == nil {
+		err = goingrun.ResumePlan(ctx, tx, req.Run, agentwire.StateWaiting)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	return goingAgentRefusal(agentwire.CodeRowWaits, "an agent session now holds the change's item or would be told of it; review the plan")
+}
+
+func errAutoReviewWaits() error {
+	return errorf(apicode.GoingPlanChanged, "an agent session now holds the change's item or would be told of it")
+}

@@ -243,6 +243,17 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	autoReviewed := row.Review != nil && row.Review.Outcome == goingplan.ReviewPassed
+	var waitsAgain string
+	if autoReviewed && row.Class == goingtools.Claim {
+		mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
+			reason, err := a.s.autoReviewHolds(ctx, tx, row, model.CanonicalLogin(caller.actor.ID), false)
+			if err == nil && reason != "" {
+				waitsAgain, err = reason, errAutoReviewWaits()
+			}
+			return err
+		}
+	}
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
@@ -264,6 +275,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
 			return err
 		}
+		if autoReviewed && row.Class != goingtools.Claim {
+			reason, err := a.s.autoReviewHolds(ctx, tx, row, model.CanonicalLogin(current.actor.ID), true)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				waitsAgain = reason
+				return errAutoReviewWaits()
+			}
+		}
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -275,6 +296,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	if waitsAgain != "" {
+		return none, a.autoReviewWaitsAgain(ctx, request, *plan, row.Number, waitsAgain)
+	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)

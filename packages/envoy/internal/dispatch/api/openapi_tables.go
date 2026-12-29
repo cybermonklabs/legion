@@ -94,9 +94,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
 	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
 
-	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
-	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
-	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
+	reflect.TypeOf(goingplan.Plan{}):      "GoingPlan",
+	reflect.TypeOf(goingplan.Row{}):       "GoingPlanRow",
+	reflect.TypeOf(goingplan.Holder{}):    "GoingPlanHolder",
+	reflect.TypeOf(goingplan.RowReview{}): "GoingPlanRowReview",
 
 	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
 	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",

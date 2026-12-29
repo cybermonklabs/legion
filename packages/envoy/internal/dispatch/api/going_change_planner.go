@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -243,6 +244,18 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 			return "", refusal
 		}
 	}
+	pool := w.a.s.deps.Store.Pool
+	lease, err := goingrun.ReadLease(ctx, pool, w.run.ID, w.run.LeaseToken)
+	if err != nil {
+		return "", err
+	}
+	plan, err := goingplan.PlanOf(ctx, pool, w.run.ID, lease.Login)
+	if err != nil {
+		return "", err
+	}
+	if plan != nil && plan.State == agentwire.StateWaiting {
+		return agentwire.StateWaiting, nil
+	}
 	return agentwire.StateDone, nil
 }
 
@@ -303,10 +316,18 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	}
 	request := w.request(agentwire.KindPlan)
 	request.Proposal = outcome.Proposal
-	_, refusal := w.retried(ctx, request)
+	answer, refusal := w.retried(ctx, request)
 	switch {
 	case refusal == nil:
-		return agentwire.StateWaiting, nil
+		var plan agentwire.PlanAnswer
+		if err := json.Unmarshal(answer.Body, &plan); err != nil {
+			return "", err
+		}
+		if len(plan.Run) == 0 {
+			return agentwire.StateWaiting, nil
+		}
+		w.step, w.run.Rows = request.Step, plan.Run
+		return w.carryOut(ctx)
 	case refusal.Code == agentwire.CodeCallRefused:
 		w.a.s.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
 		return agentwire.StateDone, w.reply(ctx, changeRefusedReply)

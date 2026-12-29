@@ -80,15 +80,36 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
+	reviewed, err := a.autoReview(ctx, request, plan)
+	if err != nil {
+		var refused *agentwire.Error
+		if errors.As(err, &refused) {
+			return agentwire.CallAnswer{}, refused
+		}
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	if reviewed != nil {
+		if body, err = json.Marshal(goingPlanCallAnswer(reviewed)); err != nil {
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 	answer := agentwire.PlanAnswer{Plan: plan.Number, Rows: make([]agentwire.PlanRowRead, 0, len(plan.Rows))}
 	for _, row := range plan.Rows {
-		answer.Rows = append(answer.Rows, agentwire.PlanRowRead{
+		read := agentwire.PlanRowRead{
 			Row: row.Number, Tool: row.Tool, Arguments: row.Arguments, Item: row.Item, Fields: row.Fields, Now: row.Before,
-		})
+		}
+		if row.Review != nil && row.Review.Outcome == goingplan.ReviewWaits {
+			read.Waits = []string{row.Review.Reason}
+		}
+		answer.Rows = append(answer.Rows, read)
+		if row.State == "approved" {
+			answer.Run = append(answer.Run, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number},
+				Tool: row.Tool, Arguments: row.Arguments})
+		}
 	}
 	return answer
 }
