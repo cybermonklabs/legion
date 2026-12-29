@@ -26,7 +26,8 @@ import (
 
 // The role service's storage identity does its work across the accounts, as the auth service admits
 // it at each step: it sits in the role account; its watch on the leases, a push consumer in the
-// leases' account, gives it more values than fit without flow control and then a new one; it puts a
+// leases' account, gives it more values than fit without flow control and then a new one; it deletes one
+// value of a lease by its number, which its grant refuses for a group's record; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
 // and reads it; it reads the suspend marks through their package, one and all of them; and the server
 // tells it when its login ends. Its publish of that stream's barrier, a push to a session, a write and
@@ -91,6 +92,15 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				storeOn(t, leaseSide, leaseKeys+"ACME.reviewer", "new")
 				require.Equal(t, "new", string(testwait.Receive(t, "the new lease on the watch", watch.Updates()).Value()))
 				require.NoError(t, watch.Stop())
+			})
+			t.Run("a value of a lease", func(t *testing.T) {
+				sequence := storeOn(t, leaseSide, leaseKeys+"ACME.deleted", "old")
+				body := []byte(`{"seq":` + strconv.FormatUint(sequence, 10) + `,"no_erase":true}`)
+				deleted := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.MSG.DELETE."+leases, body)
+				require.True(t, succeeded(t, deleted), "%s", deleted.Data)
+				for _, bucket := range groupBuckets {
+					requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.DELETE."+kvStream(bucket), "", body)
+				}
 			})
 			t.Run("mail", func(t *testing.T) {
 				subject := mailbox.Prefix() + "ACME.reviewer.m1"

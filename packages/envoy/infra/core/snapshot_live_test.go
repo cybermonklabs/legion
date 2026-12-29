@@ -85,7 +85,7 @@ type apiRequest struct {
 
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
-	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
+	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
 	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
@@ -122,6 +122,8 @@ func (r apiRequest) body() []byte {
 	switch r.verb {
 	case "STREAM.MSG.GET.":
 		return []byte(`{"seq":1}`)
+	case "STREAM.MSG.DELETE.":
+		return []byte(`{"seq":1,"no_erase":true}`)
 	case "CONSUMER.MSG.NEXT.":
 		return []byte(`{"batch":1,"no_wait":true}`)
 	case "DIRECT.GET.":
