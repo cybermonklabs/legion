@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -38,23 +39,30 @@ func (s *slimBodySink) PublishEachWithin(_ context.Context, e contracts.Envelope
 	return nil
 }
 
-func (*slimBodySink) MaxPayload(context.Context) (int64, bool)                   { return 0, false }
-func (*slimBodySink) Record(context.Context, contracts.CIObservation) error      { return nil }
-func (*slimBodySink) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
-func (*slimBodySink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
-	return nil
+func (*slimBodySink) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
+func (*slimBodySink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
 }
 
-func (*slimBodySink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (*slimBodySink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+
+func (*slimBodySink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+
+func (*slimBodySink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (*slimBodySink) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (*slimBodySink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (*slimBodySink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (*slimBodySink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 // slimBodyRecorded is a recorded GitHub delivery's body, compacted as GitHub sends it.
