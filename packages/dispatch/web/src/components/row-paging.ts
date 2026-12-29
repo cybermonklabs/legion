@@ -1,4 +1,11 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import {
+  type DefaultError,
+  type InfiniteData,
+  InfiniteQueryObserver,
+  type InfiniteQueryObserverOptions,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 export type PagingQuery = "idle" | "fetching" | "paused";
 
@@ -208,47 +215,39 @@ export interface QueryContinuation {
   readonly load: (cursor: string, of: string | undefined) => Promise<PagingOutcome>;
 }
 
-export function queryContinuation<Page, Param>(
+export function queryContinuation<Page, Param, Key extends QueryKey>(
   queryClient: QueryClient,
-  options: {
-    readonly queryKey: QueryKey;
-    readonly getNextPageParam: (
-      last: Page,
-      pages: Page[],
-      lastParam: Param,
-      params: Param[]
-    ) => Param | null | undefined;
-  },
+  options: InfiniteQueryObserverOptions<Page, DefaultError, InfiniteData<Page>, Key, Param>,
   cursorOf: (param: NonNullable<Param>) => string,
   rendered: {
     readonly data: InfinitePages<Page, unknown> | undefined;
     readonly fetchStatus: PagingQuery;
-    readonly fetchNextPage: () => Promise<{ readonly isFetchNextPageError: boolean }>;
   },
   population: OnePopulation | ((page: Page | undefined) => string)
 ): QueryContinuation {
   const cache = queryClient.getQueryCache();
-  const key = JSON.stringify(options.queryKey);
+  const key = queryClient.defaultQueryOptions(options).queryHash;
   const identity = (first: Page | undefined) =>
     population === ONE_POPULATION ? key : `${key}|${population(first)}`;
   const read = () => {
-    const held = queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey);
+    const state = cache.get<Page, DefaultError, InfiniteData<Page, Param>, Key>(key)?.state;
+    const held = state?.data;
     return {
       cursor: nextCursorOf(held, options.getNextPageParam, cursorOf),
       loaded: held?.pages.length ?? 0,
-      of: identity(held?.pages[0] as Page | undefined),
-      query: queryClient.getQueryState(options.queryKey)?.fetchStatus ?? "idle",
+      of: identity(held?.pages[0]),
+      query: state?.fetchStatus ?? "idle",
     };
   };
   return {
     cursor: nextCursorOf(rendered.data, options.getNextPageParam, cursorOf),
-    population: identity(rendered.data?.pages[0] as Page | undefined),
+    population: identity(rendered.data?.pages[0]),
     live: {
       key,
       read,
       subscribe: (listener) =>
         cache.subscribe((event) => {
-          if (event.query !== cache.find({ exact: true, queryKey: options.queryKey })) return;
+          if (event.query.queryHash !== key) return;
           if (event.type === "updated" && event.action.type === "success") {
             const landed = event.action.data as InfinitePages<Page, unknown>;
             listener(landed.pages.length);
@@ -260,13 +259,39 @@ export function queryContinuation<Page, Param>(
     load: async (cursor, of) => {
       const live = read();
       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
-      const result = await rendered.fetchNextPage();
-      if (result.isFetchNextPageError) return "failed";
-      const held = queryClient.getQueryData<InfinitePages<Page, Param>>(options.queryKey);
-      const param = held?.pageParams[live.loaded];
-      return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
-        ? "landed"
-        : "skipped";
+      // The hook's observer can still point at the previous key during a child effect.
+      const observer = new InfiniteQueryObserver(queryClient, options);
+      const query = observer.getCurrentQuery();
+      let replaced = false;
+      const unsubscribe = cache.subscribe((event) => {
+        if (
+          event.query !== query ||
+          event.type !== "updated" ||
+          event.action.type !== "success" ||
+          !event.action.manual ||
+          replaced
+        ) {
+          return;
+        }
+        const next = event.action.data as InfiniteData<Page, Param>;
+        if (next.pages.length >= live.loaded && identity(next.pages[0]) === of) return;
+        replaced = true;
+        // TanStack reverts cancellation to the state saved by the manual write.
+        void query.cancel({ revert: true });
+      });
+      try {
+        const result = await observer.fetchNextPage({ cancelRefetch: false });
+        if (replaced) return "skipped";
+        if (result.isFetchNextPageError) return "failed";
+        const held = query.state.data;
+        const param = held?.pageParams[live.loaded];
+        return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
+          ? "landed"
+          : "skipped";
+      } finally {
+        unsubscribe();
+        observer.destroy();
+      }
     },
     query: rendered.fetchStatus,
   };

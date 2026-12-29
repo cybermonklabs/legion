@@ -350,7 +350,6 @@ test("a list that holds another population under one query key reads as another 
       String,
       {
         data: client.getQueryData(query.queryKey),
-        fetchNextPage: async () => ({ isFetchNextPageError: false }),
         fetchStatus: "idle",
       },
       () => population
@@ -426,6 +425,128 @@ test("the review's case: a press from the committed list cannot page a populatio
   } finally {
     notifyManager.setScheduler((work) => work());
     hook.unmount();
+    client.clear();
+  }
+});
+
+test("a child window that draws a new query pages only the new query", async () => {
+  layOutRows(ROW_PX);
+  const requested: string[] = [];
+  const options = (id: string) =>
+    infiniteQueryOptions({
+      getNextPageParam: (page: { next?: string }) => page.next,
+      initialPageParam: "0",
+      queryFn: async ({ pageParam }) => {
+        requested.push(`${id}/${pageParam}`);
+        return {};
+      },
+      queryKey: ["rows", id] as const,
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+  const client = new QueryClient();
+  for (const id of ["A", "B"]) {
+    client.setQueryData(options(id).queryKey, { pageParams: ["0"], pages: [{ next: "50" }] });
+  }
+  function QueryWindow({ id, count }: { id: string; count: number }): ReactNode {
+    const query = options(id);
+    const data = useInfiniteQuery(query);
+    const after = queryContinuation(client, query, String, data, ONE_POPULATION);
+    return <List after={after} rows={rowsOf(0, count).map((row) => `${id}/${row}`)} />;
+  }
+  const tree = (id: string, count: number) => (
+    <QueryClientProvider client={client}>
+      <QueryWindow count={count} id={id} />
+    </QueryClientProvider>
+  );
+  const view = render(tree("A", 200));
+  try {
+    await afterFrameAndTasks();
+    expect(requested).toEqual([]);
+    view.rerender(tree("B", 10));
+    await afterFrameAndTasks();
+    expect(requested).toEqual(["B/50"]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("a page in flight cannot replace a newer population in the same cache entry", async () => {
+  const pending = Promise.withResolvers<{ population: string; next?: string }>();
+  const requested: string[] = [];
+  const query = infiniteQueryOptions({
+    getNextPageParam: (page: { next?: string }) => page.next,
+    initialPageParam: "0",
+    queryFn: ({ pageParam }) => {
+      requested.push(pageParam);
+      return pending.promise;
+    },
+    queryKey: ["rows", "changing population"] as const,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  client.setQueryData(query.queryKey, {
+    pageParams: ["0"],
+    pages: [{ next: "50", population: "A" }],
+  });
+  const view = renderHook(
+    () =>
+      queryContinuation(
+        client,
+        query,
+        String,
+        useInfiniteQuery(query),
+        (page) => page?.population ?? ""
+      ),
+    { wrapper }
+  );
+  try {
+    await act(async () => {
+      const after = view.result.current;
+      const load = after.load("50", after.population);
+      expect(requested).toEqual(["50"]);
+      const replacement = { pageParams: ["0"], pages: [{ next: "50", population: "B" }] };
+      client.setQueryData(query.queryKey, replacement);
+      pending.resolve({ population: "A" });
+      expect(await load).toBe("skipped");
+      const cached = client.getQueryData(query.queryKey);
+      expect(cached?.pages.map((page) => page.population) ?? []).toEqual(["B"]);
+      expect(cached?.pageParams ?? []).toEqual(["0"]);
+      expect(client.getQueryState(query.queryKey)?.fetchStatus).toBe("idle");
+    });
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("keys that share a TanStack cache entry use one paging identity", () => {
+  const client = new QueryClient();
+  const options = (queryKey: readonly ["rows", { first: number; second: number }]) =>
+    infiniteQueryOptions({
+      getNextPageParam: (page: { next?: string }) => page.next,
+      initialPageParam: "0",
+      queryFn: async () => ({}),
+      queryKey,
+    });
+  const a = options(["rows", { first: 1, second: 2 }]);
+  const b = options(["rows", { second: 2, first: 1 }]);
+  const data = { pageParams: ["0"], pages: [{ next: "50" }] };
+  const rendered = {
+    data,
+    fetchStatus: "idle" as const,
+  };
+  try {
+    client.setQueryData(a.queryKey, data);
+    expect(client.getQueryData(b.queryKey) === data).toBe(true);
+    const first = queryContinuation(client, a, String, rendered, ONE_POPULATION);
+    const second = queryContinuation(client, b, String, rendered, ONE_POPULATION);
+    expect(second.population).toBe(first.population);
+    expect(second.live.read()).toEqual(first.live.read());
+  } finally {
     client.clear();
   }
 });
