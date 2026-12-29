@@ -45,6 +45,8 @@ const (
 	pickScope        = "scope"
 )
 
+const pickOther = "other"
+
 var aspects = map[string]string{
 	aspectChildren:   "Does `request` ask about the sub-issues or children of an issue, such as what is left of an epic, how its parts are going, or which of them are done?",
 	aspectDiscussion: "Does `request` ask what people or agents said, wrote, suggested or decided in comments, messages or a thread, or for a summary of an issue?",
@@ -82,12 +84,19 @@ func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop
 	if len(subjects) > 1 {
 		questions[pickSubject] = choice(subjects, "Which one issue is `request` about? Choose none when it names no single issue or asks about many issues.")
 	}
-	if len(a.projects) > 0 {
-		scopes := map[string]string{"all": "every project the person can see, or more than one project"}
-		for _, project := range a.projects {
-			scopes[project.Key] = fmt.Sprintf("only the project %s (%s)", project.Key, project.Name)
+	page := a.pageProject()
+	if len(a.projects) > 0 || page != "" {
+		scopes := map[string]string{"all": "every project the person can see, or more than one project",
+			pickOther: "a project the request names by its key or as a project, and that is none of these choices"}
+		if page != "" {
+			scopes[page] = "only the project " + page
 		}
-		questions[pickScope] = choice(scopes, "Which project does `request` limit the issues or asks it is about to? Choose `this_project`, the page's project, when the request says here or this project, or names no project and the page is a project's. Choose all when it asks per project, across projects, or for both.")
+		for at, project := range a.projects {
+			if at < projectsPage || project.Key == page || a.namesProject(project) {
+				scopes[project.Key] = fmt.Sprintf("only the project %s (%s)", project.Key, project.Name)
+			}
+		}
+		questions[pickScope] = choice(scopes, "Which project does `request` limit the issues or asks it is about to? Choose all when it asks per project, across projects, or for both. When it names a project, by key or name, choose that project, or other when that project is none of the choices, whatever page it is asked on. A word for what the issues are about, such as a product, a tool, a team or a kind of issue, names no project. When it names no project, choose `this_project`, the page's project, if there is one, and all if not.")
 	}
 	return questions
 }

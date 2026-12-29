@@ -34,6 +34,7 @@ const (
 	everSince     = "1970-01-01T00:00:00Z"
 	countColumn   = "issues"
 	asksColumn    = "asks"
+	openAsks      = "open asks"
 	monthsBack    = 12
 )
 
@@ -147,9 +148,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	if asks {
 		questions[pickStatus] = choice(map[string]string{"any": "every ask, answered or not", "open": "only open asks", "answered": "only answered or closed asks"},
 			"Which asks does `request` ask about?")
-		if waiters := a.askWaiters(rows); len(waiters) > 1 {
-			questions[pickWaitingOn] = choice(waiters, "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person.")
-		}
+		questions[pickWaitingOn] = choice(a.askWaiters(rows), "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person. Choose other only when it names a person who is none of the choices.")
 		return questions
 	}
 	states := map[string]string{"any": "every issue, the closed ones included", "open": "only open issues, of any status but done", "done": "only closed or done issues"}
@@ -162,8 +161,12 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
-	people := map[string]string{"any": "no limit by assignee", "nobody": "only issues with no assignee"}
-	labels := map[string]string{"any": "no limit by label"}
+	people := map[string]string{"any": "no limit by assignee", "nobody": "only issues with no assignee",
+		pickOther: "only issues assigned to a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		people[address] = "only issues assigned to " + address
+	}
+	labels := map[string]string{"any": "no limit by label", pickOther: "only issues with a label the request names that is none of these choices"}
 	for _, row := range rows {
 		if person, isText := row["assignee"].(string); isText && person != "" {
 			people[person] = "only issues assigned to " + person
@@ -179,11 +182,9 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	if a.me != "" {
 		people[a.me] = "only issues assigned to " + a.person() + ", the person who asks"
 	}
-	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person.")
-	if agents := a.agentFilters(rows); len(agents) > 1 {
-		questions[pickAgent] = choice(agents, "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session.")
-	}
-	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label.")
+	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person. Choose other only when it names a person who is none of the choices.")
+	questions[pickAgent] = choice(a.agentFilters(rows), "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session. Choose other only when it names an agent session that is none of the choices.")
+	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label. Choose other only when it names a label that is none of the choices.")
 	questions[pickWhen] = choice(map[string]string{"closed": "when they were closed", "created": "when they were made"},
 		"Which time does `request` count or limit the issues by, when they were closed or when they were made? Choose closed when it says closed, done or finished.")
 	return questions
@@ -200,6 +201,7 @@ type listing struct {
 	scope        string
 	parent       string
 	described    []string
+	unmatched    []string
 	query        url.Values
 	countable    bool
 	source       listed
@@ -208,12 +210,16 @@ type listing struct {
 func (a *answer) list(ctx context.Context, targets []string) error {
 	a.listed = true
 	asks := a.look.listsAsks()
+	byParent := a.look.children && len(targets) == 1 && !asks
+	if !byParent && !a.sayScope() {
+		return nil
+	}
 	scope := a.scope()
 	var source listed
 	var err error
 	parent := ""
 	switch {
-	case a.look.children && len(targets) == 1 && !asks:
+	case byParent:
 		parent = targets[0]
 		source, err = a.listChildren(ctx, parent)
 	case asks:
@@ -237,12 +243,42 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
 	l := a.shapeListing(decisions(found), asks, scope, parent)
+	if len(l.unmatched) > 0 {
+		a.sayUnmatched(l, source)
+		return nil
+	}
+	if asks && decisions(found).pick(pickStatus) == "open" {
+		if source, err = a.listAll(ctx, openAsks, scope); err != nil || len(source.steps) == 0 {
+			return err
+		}
+	}
+	if parent == "" {
+		a.sayPart(source)
+	}
 	l.steps, l.rows, l.source = source.steps, source.rows, source
 	return a.show(ctx, l)
 }
 
+func (a *answer) sayUnmatched(l listing, source listed) {
+	noun := l.noun()
+	limit := strings.Join(l.unmatched, " and ")
+	part := ""
+	if !source.whole {
+		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+	}
+	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
+		noun, limit, len(source.rows), source.of, part, noun))
+}
+
+func (l listing) noun() string {
+	if l.asks {
+		return asksColumn
+	}
+	return countColumn
+}
+
 func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
-	var out listed
+	out := listed{of: "sub-issues of " + parent}
 	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
 	if err != nil || !found {
 		return out, err
@@ -254,7 +290,8 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 	if err := decode(read.Body, &body); err != nil {
 		return out, err
 	}
-	return listed{rows: body.Items, steps: []int{read.Step}, total: body.Total, whole: len(body.Items) >= body.Total}, nil
+	out.rows, out.steps, out.total, out.whole = body.Items, []int{read.Step}, body.Total, len(body.Items) >= body.Total
+	return out, nil
 }
 
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
@@ -279,6 +316,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 	noun := "issues"
 	if asks {
 		noun = "asks"
+		l.query.Set("state", "all")
 		switch state := found.pick(pickStatus); state {
 		case "open":
 			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("open"))}, "open")
@@ -290,6 +328,8 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		}
 		switch person := found.pick(pickWaitingOn); person {
 		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the person the asks wait on")
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "waiting_on_person", Is: new(going.Operand(person))}, "")
 			l.countable = false
@@ -322,7 +362,11 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 				l.query.Add("priority", string(priority))
 			}
 		}
-		if label := found.pick(pickLabel); label != "" && label != "any" {
+		switch label := found.pick(pickLabel); label {
+		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the label")
+		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "labels", Has: new(going.Operand(label))}, "")
 			l.query.Set("label", label)
 			noun = label + " issues"
@@ -333,10 +377,15 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Present: new(false)}, "")
 			l.countable = false
 			noun += " with no assignee"
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the assignee")
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Is: new(going.Operand(person))}, "")
 			l.countable = false
 			noun += " assigned to " + person
+		}
+		if found.pick(pickAgent) == pickOther {
+			l.unmatched = append(l.unmatched, "the agent session")
 		}
 		if by, session, held := strings.Cut(found.pick(pickAgent), ":"); held {
 			switch by {
@@ -468,10 +517,7 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		grouped, l.chain = false, l.filters()
 		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
 	}
-	noun := "issues"
-	if l.asks {
-		noun = "asks"
-	}
+	noun := l.noun()
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
 		return err
 	}
@@ -488,6 +534,9 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
+		if !l.source.whole {
+			return nil
+		}
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
 	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
@@ -522,13 +571,22 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 			return nil
 		}
 	}
+	if matched == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which are not all of them, and found no %s among them. The others were not read: say so, and never say that there are none.",
+			len(l.rows), l.noun(), l.described[0]))
+		return nil
+	}
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
 }
 
 func (a *answer) askWaiters(rows []map[string]any) map[string]string {
-	waiters := map[string]string{"any": "no limit by the person an ask waits on"}
+	waiters := map[string]string{"any": "no limit by the person an ask waits on",
+		pickOther: "only asks that wait on a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		waiters[address] = "only asks that wait on " + address
+	}
 	for _, row := range rows {
 		if person, isText := row["waiting_on_person"].(string); isText && person != "" {
 			waiters[person] = "only asks that wait on " + person
@@ -540,10 +598,17 @@ func (a *answer) askWaiters(rows []map[string]any) map[string]string {
 	return waiters
 }
 
+var mailAddress = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`)
+
+func (a *answer) namedAddresses() []string {
+	return mailAddress.FindAllString(strings.ToLower(a.request.Words), -1)
+}
+
 const sessionRoute = "session:"
 
 func (a *answer) agentFilters(rows []map[string]any) map[string]string {
-	filters := map[string]string{"any": "no limit by agent session"}
+	filters := map[string]string{"any": "no limit by agent session",
+		pickOther: "only issues of an agent session the request names that is none of these choices"}
 	for _, row := range rows {
 		var issue issueRead
 		if remarshal(row, &issue) != nil {

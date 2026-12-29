@@ -25,6 +25,8 @@ const (
 	subjectsOffered = 8
 	listPage        = 200
 	listPages       = 4
+	projectsPage    = 200
+	projectPages    = 5
 	commentsRead    = 100
 	messagesRead    = 50
 	asksRead        = 50
@@ -121,6 +123,7 @@ type answer struct {
 	request     Request
 	page        *issueRead
 	projects    []projectRead
+	projectsAll int
 	hits        []hit
 	look        firstLook
 	issues      map[string]issueRead
@@ -221,11 +224,9 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	a.hits = found.Items
-	var projects list[projectRead]
-	if _, _, err := a.get(ctx, "Read the projects", "/api/v2/projects?limit=200", &projects); err != nil {
+	if err := a.readProjects(ctx); err != nil {
 		return err
 	}
-	a.projects = projects.Items
 	if err := a.readMe(ctx); err != nil {
 		return err
 	}
@@ -259,6 +260,27 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	a.citeSessions()
+	return nil
+}
+
+func (a *answer) readProjects(ctx context.Context) error {
+	for page := range projectPages {
+		label, path := "Read the projects", "/api/v2/projects?limit="+strconv.Itoa(projectsPage)
+		if page > 0 {
+			label += fmt.Sprintf(", from row %d", page*projectsPage+1)
+			path += "&offset=" + strconv.Itoa(page*projectsPage)
+		}
+		var read list[projectRead]
+		_, found, err := a.get(ctx, label, path, &read)
+		if err != nil {
+			return err
+		}
+		a.projects = append(a.projects, read.Items...)
+		a.projectsAll = max(a.projectsAll, read.Total)
+		if !found || len(read.Items) == 0 || len(a.projects) >= read.Total {
+			break
+		}
+	}
 	return nil
 }
 
@@ -362,18 +384,24 @@ type judgeState struct {
 }
 
 func (a *answer) state() judgeState {
-	state := judgeState{Request: a.request.Words, ThisProject: a.request.Project, Page: a.request.Path, Earlier: a.request.Earlier}
+	state := judgeState{Request: a.request.Words, ThisProject: a.pageProject(), Page: a.request.Path, Earlier: a.request.Earlier}
 	if a.me != "" {
 		state.You = a.person()
 	}
 	if a.page != nil {
 		state.ThisIssue = a.page.Key + ": " + a.page.Title
-		state.ThisProject = projectOf(a.page.Key)
 	}
 	for _, found := range a.hits[:min(len(a.hits), hitsKept)] {
 		state.Found = append(state.Found, found.line())
 	}
 	return state
+}
+
+func (a *answer) pageProject() string {
+	if a.page != nil {
+		return projectOf(a.page.Key)
+	}
+	return a.request.Project
 }
 
 func projectOf(key string) string {
@@ -745,6 +773,7 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 	if err != nil || len(read.steps) == 0 {
 		return err
 	}
+	a.sayPart(read)
 	chain := going.Chain{{Op: going.TransformFilter, Field: "blocked_by", Has: new(going.Operand(issue.Key))}}
 	blocked, err := chain.Run(read.rows)
 	if err != nil {
@@ -781,11 +810,11 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 			break
 		}
 		owner := found.issue()
-		if owner != "" && slices.Contains(targets, owner) {
+		snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(found.Snippet)
+		if owner != "" && slices.Contains(targets, owner) && (found.Kind == "issue" || a.holds(snippet)) {
 			continue
 		}
 		kept++
-		snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(found.Snippet)
 		switch {
 		case found.Kind == "issue":
 			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
@@ -803,6 +832,13 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 	return nil
 }
 
+func (a *answer) holds(words string) bool {
+	words = strings.Join(strings.Fields(words), " ")
+	return slices.ContainsFunc(a.cites, func(cited citation) bool {
+		return strings.Contains(strings.Join(strings.Fields(cited.text), " "), words)
+	})
+}
+
 func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string, rank int) error {
 	artifact := artifactRead{ID: found.ID, Kind: "doc", Version: 1}
 	switch {
@@ -818,7 +854,9 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 		return nil
 	}
 	if a.look.document || rank <= 2 {
-		return a.readArtifact(ctx, artifact)
+		if err := a.readArtifact(ctx, artifact); err != nil || a.holds(snippet) {
+			return err
+		}
 	}
 	a.cite(Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()},
 		fmt.Sprintf("document %q of %s, in part: %s", artifact.Name, artifact.owner(), cut(snippet, itemChars)))
@@ -826,11 +864,15 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 }
 
 func (a *answer) readWork(ctx context.Context) error {
+	if !a.sayScope() {
+		return nil
+	}
 	scope := a.scope()
 	read, err := a.listAll(ctx, "issues", scope)
 	if err != nil || len(read.steps) == 0 {
 		return err
 	}
+	a.sayPart(read)
 	work := map[string]bool{}
 	for _, row := range read.rows {
 		var issue issueRead
@@ -863,6 +905,7 @@ func (a *answer) readWork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	a.sayPart(asks)
 	for _, row := range asks.rows {
 		var ask askRead
 		if remarshal(row, &ask) != nil || ask.IssueKey == nil || ask.State != "open" || !work[*ask.IssueKey] {
@@ -883,23 +926,45 @@ func scopeWords(scope string) string {
 
 func (a *answer) scope() string {
 	scope := a.look.scope
-	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
-	if scope == "all" || at < 0 {
-		return ""
-	}
-	if scope == a.request.Project || a.page != nil && projectOf(a.page.Key) == scope {
+	if scope == a.pageProject() || scope == a.request.Project {
 		return scope
 	}
-	said := []string{a.request.Words}
-	for _, turn := range a.request.Earlier {
-		said = append(said, turn.Words)
+	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
+	if at < 0 || !a.namesProject(a.projects[at]) {
+		return ""
 	}
-	for _, words := range said {
-		if namesProject(words, a.projects[at]) {
-			return scope
+	return scope
+}
+
+func (a *answer) namesProject(project projectRead) bool {
+	return namesProject(a.request.Words, project) ||
+		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return namesProject(turn.Words, project) })
+}
+
+var projectNamed = regexp.MustCompile(`\b[A-Z]{2}[A-Z0-9]*\b|(?i:\bproject\s+[\p{L}\p{N}]|[\p{L}\p{N}]\s+project\b)`)
+
+// sayScope tells the writer which project the items are of, where the words do not say it. It
+// answers false when the words name a project that Dispatch did not find: nothing else answers
+// such a question. The decision model also takes a word such as Terraform in "Terraform issues"
+// for a project, so without a key or the word project the items are those of every project.
+func (a *answer) sayScope() bool {
+	page := a.pageProject()
+	if a.look.scope != pickOther {
+		if page != "" && a.scope() == page && !a.namesProject(projectRead{Key: page}) {
+			a.facts = append(a.facts, fmt.Sprintf("The items are those of %s, the project of the page the question was asked on: name %s in the answer.", page, page))
 		}
+		return true
 	}
-	return ""
+	said := "Dispatch found no project by a name in the question among those the person can see"
+	if a.projectsAll > len(a.projects) {
+		said += fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
+	}
+	if projectNamed.MatchString(a.request.Words) {
+		a.facts = append(a.facts, said+". Say so in a few words, and never answer for other projects instead.")
+		return false
+	}
+	a.facts = append(a.facts, said+", so the items and the numbers are those of every project: say so.")
+	return true
 }
 
 func namesProject(words string, project projectRead) bool {
@@ -928,18 +993,18 @@ func namesProject(words string, project projectRead) bool {
 }
 
 type listed struct {
+	of    string
 	rows  []map[string]any
 	steps []int
 	total int
 	whole bool
 }
 
-func (a *answer) listIssues(ctx context.Context, project string) ([]map[string]any, int, error) {
-	read, err := a.listAll(ctx, "issues", project)
-	if err != nil || len(read.steps) == 0 {
-		return nil, 0, err
+func (a *answer) sayPart(read listed) {
+	said := fmt.Sprintf("Dispatch read the first %d of the %d %s: the rows below are these, and no count of them all.", len(read.rows), read.total, read.of)
+	if !read.whole && len(read.steps) > 0 && !slices.Contains(a.facts, said) {
+		a.facts = append(a.facts, said)
 	}
-	return read.rows, read.steps[0], nil
 }
 
 func (a *answer) listAll(ctx context.Context, what, project string) (listed, error) {
@@ -959,11 +1024,15 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 	if project != "" {
 		values.Set("project", project)
 	}
-	if what == "asks" {
+	switch what {
+	case "asks":
 		base, label = "/api/v2/asks", "Read the asks "+scopeWords(project)
 		values.Set("state", "all")
+	case openAsks:
+		base, label = "/api/v2/asks", "Read the open asks "+scopeWords(project)
+		values.Set("state", "open")
 	}
-	var out listed
+	out := listed{of: what + " " + scopeWords(project)}
 	for page := range listPages {
 		values.Set("limit", strconv.Itoa(listPage))
 		values.Set("offset", strconv.Itoa(page*listPage))
@@ -989,10 +1058,6 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 			out.whole = true
 			break
 		}
-	}
-	if !out.whole {
-		a.facts = append(a.facts, fmt.Sprintf("Dispatch read the first %d of the %d %s %s: the rows below are these, and no count of them all.",
-			len(out.rows), out.total, what, scopeWords(project)))
 	}
 	return out, nil
 }

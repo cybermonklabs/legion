@@ -578,8 +578,8 @@ func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
 			t.Errorf("the agent session option %s reads %q, want it to hold %q (%v)", option, offered[option], words, offered)
 		}
 	}
-	if len(offered) != 4 {
-		t.Errorf("offered %v, want any and the three sessions the rows route to or that hold a claim", offered)
+	if len(offered) != 5 {
+		t.Errorf("offered %v, want any, other and the three sessions the rows route to or that hold a claim", offered)
 	}
 	for agent, want := range map[string][]string{"route:session-oncall-01": {"OPS-2", "OPS-6"}, "claim:session-impl-02": {"OPS-4"}} {
 		run := &fakeRun{}
