@@ -32,17 +32,20 @@ set -eu
 shift
 [ "$1" = base ]
 if [ "$2" = engine-id ]; then
-  [ "$#" = 2 ] && [ -z "${CODEGRAPH_SHARED_CONFIG+x}${CODEGRAPH_TRACE_PARSE+x}" ]
+  [ "$#" = 2 ] && [ -z "${CODEGRAPH_SHARED_CONFIG+x}${CODEGRAPH_TRACE_PARSE+x}${CODEGRAPH_TRACE_PARSE_COMPLETE+x}" ]
   printf '%s\n' '{"engine":{"cli":"fixture"},"hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}'
   exit
 fi
 [ "$#" = 8 ] && [ "$3" = --repo ] && [ "$4" = github.com/example/repo ] && [ "$7" = --generation ]
 [ "$PWD" = "$(dirname "$CODEGRAPH_SHARED_CONFIG")" ]
 case "$2 $5 $6" in
-  'build --commit 1234567890abcdef1234567890abcdef12345678') parent=null ;;
+  'build --commit 1234567890abcdef1234567890abcdef12345678')
+    [ -z "${CODEGRAPH_TRACE_PARSE_COMPLETE+x}" ]
+    parent=null ;;
   'update --parent 5b847aab-870b-4af7-b0ab-f19267dffcc8')
     parent='"5b847aab-870b-4af7-b0ab-f19267dffcc8"'
-    printf 'changed.ts\n' >> "$CODEGRAPH_TRACE_PARSE"
+    [ "$CODEGRAPH_TRACE_PARSE_COMPLETE" = 1 ]
+    printf 'changed.ts\n\000codegraph-parse-complete 11 237a5825e67caec38cb35c8357fcb63a0dea80ccb464e40be6e8fc93d106abee\n' >> "$CODEGRAPH_TRACE_PARSE"
     printf '%s\n' '{"write_bytes":24332}' >&2 ;;
   *) exit 1 ;;
 esac
@@ -74,6 +77,7 @@ func TestPrepareEngineChecksBothArchiveDigestsAndEngineIdentity(t *testing.T) {
 	t.Setenv("CODEGRAPH_SHARED_CONFIG", "/wrong/config.json")
 	t.Setenv("CODEGRAPH_SHARED_DIR", "/wrong/store")
 	t.Setenv("CODEGRAPH_TRACE_PARSE", "/wrong/trace")
+	t.Setenv("CODEGRAPH_TRACE_PARSE_COMPLETE", "wrong")
 	t.Setenv("CODEGRAPH_INHERITED_TEST", "1")
 	t.Setenv("NODE_OPTIONS", "--wrong-option")
 	archive := writeReleaseFixture(t, "")
@@ -162,7 +166,8 @@ func TestCodegraphBuildUsesFreshGenerationAndPrivateSettings(t *testing.T) {
 				t.Fatalf("configuration = %s, %v; want %s", gotConfig, err, wantConfig)
 			}
 			if update {
-				if got, err := os.ReadFile(in.TracePath); err != nil || string(got) != "changed.ts\n" {
+				const expectedTrace = "changed.ts\n\x00codegraph-parse-complete 11 237a5825e67caec38cb35c8357fcb63a0dea80ccb464e40be6e8fc93d106abee\n"
+				if got, err := os.ReadFile(in.TracePath); err != nil || string(got) != expectedTrace {
 					t.Fatalf("trace = %q, %v", got, err)
 				}
 				if out.WriteBytes == nil || *out.WriteBytes != 24332 {
