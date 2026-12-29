@@ -284,7 +284,7 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		rows = append(rows, session.row)
 		t.Logf("%s the old path of %s has ended, by row %d", clockOf(time.Now()), session.name, session.row)
 	}
-	silent := map[string]float64{`reason="server_silent"`: float64(len(rows)), `reason="server_unnamed"`: 0, `reason="connection_stays"`: 0, `reason="kind_unknown"`: 0}
+	silent := map[string]float64{`reason="server_silent"`: float64(len(rows)), `reason="server_unnamed"`: 0, `reason="connection_stays"`: 0, `reason="list_unread"`: 0, `reason="kind_unknown"`: 0}
 	countedOnce := func() bool {
 		return !slices.ContainsFunc(s.overdue(t), func(counts map[string]float64) bool { return !maps.Equal(counts, silent) })
 	}
