@@ -5,7 +5,7 @@
  
  func (a Agent) finds(id string, number uint64) Agent {
 -	a.FoundID, a.FoundNumber = id, number
-+	a = Agent{FoundID: id, FoundNumber: number, OperatorEndedAt: a.OperatorEndedAt}
++	a.MarkID, a.OpenID, a.FoundID, a.FoundNumber = "", "", id, number
  	return a.Hears().asks()
  }
  

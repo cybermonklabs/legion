@@ -455,10 +455,10 @@ func (a Agent) reasonOf(id string) string {
 	}
 }
 
-// Over is the agent once the store has taken the owner's own end of the mark with id, with this reason (ActEnd). No mark of the agent stands
-// from then on, and no write that is under way lands any more. Where that was an end by somebody else beside one that the owner
-// owes for its own mark, that one is still owed. The record goes on naming the other mark of the suspend, since an answer to
-// that one can still wait for its end.
+// Over is the agent once the store has taken the owner's own end of the mark with id, with this reason (ActEnd). No mark of
+// the agent stands from then on, and no write that is under way lands any more. Where that was an end by somebody else beside
+// one that the owner owes for its own mark, that one is still owed. The record goes on naming the other mark of the suspend,
+// since an answer to that one can still wait for its end.
 func (a Agent) Over(id, reason string) Agent {
 	if own := cmp.Or(a.MarkID, a.OpenID); id != native.UndecodableMarkID && (own == "" || own == id) {
 		if id == a.OpenID {
@@ -650,9 +650,9 @@ const (
 	ActStart
 	// ActEnded is that end kept (Agent.Ended), in the change that starts the agent (ActStart).
 	ActEnded
-	// ActClear is a look at both answers of a session whose agent runs and is owed no end but an answer can be left. An answer that is left names a
-	// mark whose end its service has not found. The owner owes that end (Agent.Owes), and once none is left the agent is
-	// at rest (Agent.Rest).
+	// ActClear is a look at both answers of an agent that runs and is owed no end while an answer can be left
+	// (Agent.Clears). One that is left names a mark whose end its service has not found. The owner owes that end
+	// (Agent.Owes), and once none is left the agent is at rest (Agent.Rest).
 	ActClear
 	// ActAnswer is an end by somebody else kept in the record of an agent that runs (Agent.Ended). The owner owes its own
 	// end from then on, and writes it over that one.

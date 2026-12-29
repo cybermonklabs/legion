@@ -58,9 +58,10 @@ module suspended_marks_record_test {
     .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.marks.get("a").id == 9 and w.records.get("a").isOver and w.records.get("a").found == 0)
     .then(rests).expect(w.broken == Set())
-  // The record comes back from before the suspend, and the agent runs again. The owner hears of an answer to the mark that stands before
-  // it sees that mark. The end of it waits for the report all the same.
-  run markOfAnUnknownAnswerWaitsForTheReportTest = from(asleep).then(do(forgotten(w))).then(asks("P", "mail")).then(asks("P", "mark")).expect(w.broken == Set())
+  // The record comes back from before the suspend, and the agent runs again. A look at a server that is behind finds no mark, and the
+  // answer to the one that stands. The end of that mark waits for the report all the same.
+  run markOfAnUnknownAnswerWaitsForTheReportTest = from(asleep).then(do(forgotten(w))).then(asks("P", "mail"))
+    .then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(asks("P", "mark")).expect(w.broken == Set())
     .then(reportsTo("P")).then(asks("P", "mark")).then(rests).expect(w.broken == Set() and settle(w).mail.get("a").st == "missing")
   // The key shows an earlier end, and an answer waits for it. The owner writes the end that it owes only after that answer has gone.
   run endThatAnAnswerWaitsForStaysTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running", id: 9, drains: true }),

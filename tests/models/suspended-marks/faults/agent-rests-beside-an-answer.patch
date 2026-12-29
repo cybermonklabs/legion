@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -425,7 +425,7 @@
+@@ -428,7 +428,7 @@
          drop(setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
        else if (isOwed(r)) go(y, p, { ...op, was: endId(r), id: own, verdict: "over" })
        else if (r.st == "running" and not(r.drains)) drop(x, p)

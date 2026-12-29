@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -597,7 +597,7 @@
+@@ -600,7 +600,7 @@
    pure def putMail(x: World, op: Op, st: str): World = {
      val rev = x.seqs.get("fanout") + 1
      tell({ ...keepsNote(x, op, st), seqs: x.seqs.set("fanout", rev), oldMail: x.oldMail.setBy(op.s, old => old.union(Set(x.mail.get(op.s)))), mail: x.mail.set(op.s,

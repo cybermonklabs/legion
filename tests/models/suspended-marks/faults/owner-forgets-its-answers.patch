@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -311,7 +311,7 @@
+@@ -312,7 +312,7 @@
      val kept = if (op.kind == "mail") { ...r, mail: op.answer } else { ...r, roles: op.answer }
      val isFull = kept.mail.st == "none" and kept.roles.st == "none"
      if (op.answer.st != "missing" and (not(r.drains) or r.asks)) drop(setRecord(x, op.s, hears(r)), p)

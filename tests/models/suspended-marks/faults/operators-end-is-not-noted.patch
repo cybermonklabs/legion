@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -417,7 +417,7 @@
+@@ -420,7 +420,7 @@
          go(y, p, { ...op, was: endId(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
          val z = named(x, op.s, op.mark)
@@ -9,7 +9,7 @@
          if (r.mustReport or (op.mark.id != endId(answers) and isAwaited(x, op.s, op.mark.id))) drop(setRecord(z, op.s, answers), p)
          else go(setRecord(z, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
-@@ -461,7 +461,7 @@
+@@ -464,7 +464,7 @@
      } else if (op.verdict == "mark")
        drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
      else

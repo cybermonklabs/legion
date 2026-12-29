@@ -5,7 +5,7 @@
  func (a Agent) Delete() Agent {
  	a = a.leavesSuspending()
 -	a.State, a.IsDeleted, a.ReportID = AgentRunning, true, ""
-+	a = Agent{IsDeleted: true, MayHaveAnswers: a.MayHaveAnswers, OperatorEndedAt: a.OperatorEndedAt}
++	a.State, a.IsDeleted, a.ReportID, a.MarkID, a.OpenID = AgentRunning, true, "", "", ""
  	return a
  }
  

@@ -663,8 +663,9 @@ const bothAnswers = "both answers"
 
 // findsLeft looks at both answers of a session, after a look that has found at under the key of its mark. before is what an
 // earlier look at least SecondLookAfter ago has found, nil for none: one beside the same mark and under the same question of the
-// record (marks.Agent.AsksRest), and not one from before the last pass. An older look than this process has seen is noted for no second one. Where err is set, left holds what the other look
-// found. Whoever acts on what left does not show asks isCurrent once more.
+// record (marks.Agent.AsksRest), and not one from before the last pass. An older look than this process has seen is noted for no
+// second one. Where err is set, left holds what the other look found. Whoever acts on what left does not show asks isCurrent once
+// more.
 func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, at markstore.Look) (left marks.Left, before *marks.Left, err error) {
 	session, began := at.Key.Session, time.Now()
 	mail, noMail := l.finds(ctx, native.MarkKindMail, session)

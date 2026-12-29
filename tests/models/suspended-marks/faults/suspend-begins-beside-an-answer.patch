@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -440,7 +440,7 @@
+@@ -443,7 +443,7 @@
          drop(if (op.mark.id == r.open and store > 0) setRecord(x, op.s, inForce(r)) else x, p)
        else if (r.st == "suspending" and endId(r) > 0) drop(wake(x, op.s), p)
        else if (store == 0 or store != x.ids.get("marks")) drop(x, p)

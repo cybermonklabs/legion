@@ -1,16 +1,14 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -517,8 +517,11 @@
+@@ -517,7 +517,10 @@
  	if a.OpenStore == "" {
  		a.OpenID = ""
  	}
 -	a.State = AgentStarting
--	return a.Hears().asks()
 +	isAgain := a.State == AgentStarting
 +	if a.State = AgentStarting; isAgain {
 +		return a.Hears()
 +	}
-+	return a.asks()
+ 	return a.Hears().asks()
  }
  
- // leavesSuspending is the first part of each change out of AgentSuspending: nobody writes its open mark after that.

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -682,7 +682,7 @@
+@@ -685,7 +685,7 @@
      else if (op.at == 2) go(x, "judge", { ...op, verdict:
        if (about(op) == 0 or (op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"
        else if (op.answer.st == "waits" or waits) "waits" else "none" })

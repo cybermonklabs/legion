@@ -13,7 +13,7 @@
      else x
    }
    // What a reading of the record brings. An error, where the runtime does not say that the agent runs, stops the act.
-@@ -514,7 +514,7 @@
+@@ -517,7 +517,7 @@
      val s = sessionOf(p)
      val r = x.records.get(s)
      if (not(isIdle(x, p)) or not(awaits(r)) or not(x.reported.contains(s)) or x.isBlind or frozen(x, s)) x

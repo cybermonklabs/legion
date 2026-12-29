@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -941,6 +941,8 @@
+@@ -942,6 +942,8 @@
  
  // ends writes the owner's own end over what a look found, where marks.Agent.OwnEnd lets one go out, and under the id that it
  // says. No other step of the loop writes an end.
@@ -9,7 +9,7 @@
  func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
  	session := look.Key.Session
  	ending := agent.OwnEnd(look.Found, nil, nil)
-@@ -963,6 +965,9 @@
+@@ -964,6 +966,9 @@
  	default:
  		return nil
  	}

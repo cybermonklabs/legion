@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -637,7 +637,6 @@
+@@ -640,7 +640,6 @@
      else if (op.serial >= 0 and entry.st == "end" and entry.log == x.ids.get("log")) "ended"
      else if (not(isNone) and op.answer.st != "missing") op.answer.st
      else if (not(isListed(x, op.s))) "waits"

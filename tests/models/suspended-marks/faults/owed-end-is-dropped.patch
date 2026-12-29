@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -983,7 +983,7 @@
+@@ -986,7 +986,7 @@
    // A pass: which store of marks there is, the reader from the first mark on, a look at each key of an agent that is
    // not at rest, `complete`, and the agents to start.
    pure def keysOf(r: Record): List[str] =

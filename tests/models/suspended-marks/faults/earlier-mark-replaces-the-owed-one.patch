@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -361,7 +361,7 @@
+@@ -362,7 +362,7 @@
    // Right before it writes a mark, the process asks for the store's identity again, and finds a loss from before its look.
    // One from after the look can also come behind that question. Then the mark arrives in the next store, which takes it only
    // where the look has found nothing and the key is empty.

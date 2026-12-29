@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -553,13 +553,13 @@
+@@ -556,13 +556,13 @@
      val heard = SESSIONS.filter(s => if (isAll) x.marks.get(s) != x.follows.get(f).get(s) else x.marks.get(s).rev > last.n)
      val y = { ...x, asked: x.asked.set(f, { store: x.ids.get("marks"), n: x.seqs.get("marks") }),
        follows: x.follows.setBy(f, old => SESSIONS.mapBy(s => if (heard.contains(s)) x.marks.get(s) else old.get(s))) }

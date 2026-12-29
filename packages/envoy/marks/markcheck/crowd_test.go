@@ -112,7 +112,7 @@ func (w *world) putsAll(messages iter.Seq2[*nats.Msg, error]) {
 	require.NoError(w.t, err)
 	for message, err := range messages {
 		require.NoError(w.t, err)
-		_, err = js.PublishMsgAsync(message)
+		_, err = js.PublishMsgAsync(message, jetstream.WithStallWait(time.Minute))
 		require.NoError(w.t, err)
 	}
 	select {

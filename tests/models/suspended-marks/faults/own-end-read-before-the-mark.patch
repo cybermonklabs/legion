@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -621,7 +621,8 @@
+@@ -624,7 +624,8 @@
    pure def look(x: World, f: str, s: str): World =
      if (not(isIdle(x, f)) or not(leads(x, f)) or not(x.todo.get(f).contains(s))) x
      else begin({ ...x, todo: x.todo.setBy(f, old => old.exclude(Set(s))) }, f,
@@ -10,7 +10,7 @@
    // What the slice's owner answers to the mark that op is about. "Nothing waits" names the newest
    // copy that it was judged by, not the newest at the time of the write, and the stores that it holds
    // under. After a loss of one of them it becomes "waits since". A place of a lost mailbox
-@@ -650,9 +651,9 @@
+@@ -653,9 +654,9 @@
      else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s), complete: x.complete.get(op.s), isTold: x.freed.get(op.s) })
      else if (op.at == 2) go(x, f, { ...op, serial: if (op.mark.st == "stands" and op.answer.st == "missing") x.seqs.get("log") else 0 })
      else if (op.at == 3) {

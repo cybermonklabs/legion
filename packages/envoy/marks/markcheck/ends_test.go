@@ -380,9 +380,10 @@ func TestEnds9AStartedAgentWhosePresenceIsNotStoredYet(t *testing.T) {
 	reached()
 	require.False(t, c.agents["a1"].frozen())
 	for began := time.Now(); time.Since(began) < c.ages.silence+c.ages.hold; time.Sleep(c.ages.pass) {
+		claimed := c.softClaim(roleOf("a1"), claimer)
 		standing, _ := c.standing(ownerA, "a1")
 		require.Equal(t, marks.Stands, standing, "the mark stands until the agent's presence is stored")
-		c.keepsRoles(errMarked, "a1")
+		require.ErrorIs(t, claimed, errMarked, "the role of a1 is kept")
 	}
 	release()
 	require.Equal(t, native.MarkEndResumed, c.ended("a1").Reason)

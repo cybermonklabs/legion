@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -488,7 +488,7 @@
+@@ -491,7 +491,7 @@
      val store = x.knows.get(p)
      val y = found(x, op.s)
      if (op.at == 1) (if (saysGone(op, store) or (not(x.isBlind) and allowsComplete(y.records.get(op.s), store))) go(y, p, op) else drop(y, p))

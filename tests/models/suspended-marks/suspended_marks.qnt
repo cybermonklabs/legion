@@ -295,7 +295,8 @@ module suspended_marks {
   pure def knows(r: Record, id: int): bool = names(r, id) or r.mail.id == id or r.roles.id == id
   pure def isKnown(r: Record, seen: Mark, id: int): bool = knows(r, id) or (seen.st == "ended" and seen.id == id)
   pure def owesKnown(r: Record, id: int): Record =
-    { ...bare(r), st: "running", id: id, open: if (r.id == id) r.open else r.id, mail: r.mail, roles: r.roles, drains: true, asks: false }
+    if (r.id == id) { ...hears(r), st: "running", openStore: 0, isOver: false }
+    else { ...bare(r), st: "running", id: id, open: r.id, mail: r.mail, roles: r.roles, drains: true, asks: false }
   pure def owesFor(x: World, s: str, id: int, seen: Mark): World = {
     val r = x.records.get(s)
     if (id == 0) setRecord(x, s, { ...hears(r), st: "running" })
@@ -374,13 +375,15 @@ module suspended_marks {
     ((x.mail.get(s).st != "missing" and x.mail.get(s).id == id) or (x.roles.get(s).st != "missing" and x.roles.get(s).id == id))
   // An agent can sleep under a mark that its record did not name. So whatever a look finds, no end of its owner goes out
   // before the agent has reported. stranger is the mark that a look has shown so, by what it has found alone: the mark itself, or
-  // where none stands the one that an answer names.
+  // where none stands the one that an answer names. Beside an end by somebody else, which the owner answers first, nobody has
+  // looked at the answers yet.
   pure def stranger(x: World, op: Op): int = {
     val r = x.records.get(op.s)
     val left = leftOf(x, op.s)
     val shown = if (op.mark.st == "damaged") DAMAGED else op.mark.id
+    val isAnsweredFirst = op.mark.st == "ended" and op.mark.stays and (op.mark.word == 0 or isUnanswered(r, op.mark))
     if (r.st == "running" and isOn(op.mark)) (if (names(r, shown) or shown == r.found) 0 else shown)
-    else if (left > 0 and not(isKnown(r, op.mark, left)) and left != r.found and
+    else if (left > 0 and not(isAnsweredFirst) and not(isKnown(r, op.mark, left)) and left != r.found and
       ((r.st == "running" and not(isOwed(r)) and not(r.mustReport) and r.drains) or (r.st == "suspending" and endId(r) == 0 and op.mark.word == 0))) left
     else 0
   }
