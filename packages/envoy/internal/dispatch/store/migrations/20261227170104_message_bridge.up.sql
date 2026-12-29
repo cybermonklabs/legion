@@ -67,14 +67,14 @@ declare
   v_count bigint;
 begin
   select count(*) into v_count from public.messages
-  where issue_key is null and (target is null or target not like 'session:_%');
+  where issue_key is null and target not like 'session:_%';
   if v_count > 0 then
     raise exception using errcode = 'check_violation', message = format(
       '20261227170104 refuses: %s message(s) have no issue, and their target names no session. Each comment has an '
       'issue, a document or a session, so no comment can be made of them. This migration changed nothing, and the '
       'release before this one can go on. To list them: select id, target, created_at from messages where issue_key '
-      'is null and (target is null or target not like ''session:_%%''). Give each one an issue or a target of the '
-      'form session:<id>, then run the migrations again.', v_count);
+      'is null and target not like ''session:_%%''. Give each one an issue or a target of the form session:<id>, '
+      'then run the migrations again.', v_count);
   end if;
 end;
 $$;

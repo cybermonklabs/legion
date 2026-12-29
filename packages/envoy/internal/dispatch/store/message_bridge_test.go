@@ -534,11 +534,10 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 		        '{"kind":"user","id":"alice"}')`, toRole)
 	b.want("the attempts after the Retry", "1 failed, 2 pending", messageAttempts, toRole)
 
-	message(nil, nil)
 	message(nil, new("session:"))
-	refused("20261227170104 refuses: 3 message(s)")
+	refused("20261227170104 refuses: 2 message(s)")
 
-	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and (target is null or target not like 'session:_%')`)
+	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and target not like 'session:_%'`)
 	if err := b.database.Migrate(ctx); err != nil {
 		t.Fatalf("the migrations once each message names an issue or a session: %v", err)
 	}

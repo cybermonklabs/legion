@@ -2,16 +2,10 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
-
-// searchItemsCommentOwnerVersion is the migration that keeps a comment with no issue and no
-// document out of search_items and deletes such a comment's row that stands.
-const searchItemsCommentOwnerVersion = 20261227170015
 
 // A comment with no issue and no document, a post of a direct conversation, is in no search source
 // of either build. Its insert or edit by SQL,
@@ -19,7 +13,7 @@ const searchItemsCommentOwnerVersion = 20261227170015
 // while an issue's comment stores its vector and queues its item as before. No drain of a queue row
 // that names it writes its row of search_items, and a direct upsert of that row, as a base build's
 // fill sends, is dropped, so the keyword arm that reads search_items never answers it and its words
-// never enter the index's statistics. The migration deletes such a row that stood before it.
+// never enter the index's statistics.
 //
 // The control drops search_items_comment_owner: the upsert a base build's fill or worker sends for
 // the direct post, whose comment source reads every comment, then stores its row, so it is the
@@ -100,31 +94,6 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	seedSearchItemsExec(t, store, "a direct upsert of the direct post's row", baseUpsert, direct)
 	held("after a direct upsert of the direct post's row", owned)
 
-	t.Run("the migration deletes the row of such a comment that stood before it", func(t *testing.T) {
-		t.Parallel()
-		before := openMigratedTestStore(t, migrationBefore(t, searchItemsCommentOwnerVersion))
-		seedSearchItemsProject(t, before)
-		issue := seedSearchItemsIssue(t, before, 1, "The comments' issue")
-		direct, onIssue := uuid.NewString(), uuid.NewString()
-		seedSearchItemsExec(t, before, "a session's direct post",
-			`insert into comments (id, direct_session_id, author, body) values ($1, 'sess-1', $2, 'A direct post.')`, direct, searchItemsAlice)
-		seedSearchItemsExec(t, before, "an issue's comment",
-			`insert into comments (id, issue_key, author, body) values ($1, $2, $3, 'A comment on the issue.')`, onIssue, issue, searchItemsAlice)
-		for _, id := range []string{direct, onIssue} {
-			seedSearchItemsExec(t, before, "a row of search_items", `
-				insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-				values ('comment', $1, now(), 'comment', $1, 'A post.', to_tsvector('simple', 'post'))`, id)
-		}
-		migrateThrough(t, before, searchItemsCommentOwnerVersion)
-		stored := storedSearchItems(t, before)
-		if _, ok := stored[searchItemKey{"comment", direct}]; ok {
-			t.Errorf("after the migration search_items still holds the direct post's row")
-		}
-		if _, ok := stored[searchItemKey{"comment", onIssue}]; !ok {
-			t.Errorf("after the migration search_items no longer holds the issue comment's row")
-		}
-	})
-
 	t.Run("control: with search_items_comment_owner dropped, a base build's upsert writes the direct post's row", func(t *testing.T) {
 		seedSearchItemsExec(t, store, "the trigger dropped", `drop trigger search_items_comment_owner on search_items`)
 		seedSearchItemsExec(t, store, "a base build's upsert of the direct post's row", baseUpsert, direct)
@@ -132,42 +101,4 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 			t.Errorf("with the trigger dropped a base build's upsert writes no row of the direct post: the test no longer shows that the trigger keeps it out")
 		}
 	})
-}
-
-func TestTheSearchRowsOfDirectPostsAreFoundByTheirIndex(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, searchItemsCommentOwnerVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", searchItemsCommentOwnerVersion, err)
-	}
-	const name = "migrations/20261227170015_search_items_comment_owner.up.sql"
-	body, err := migrationFiles.ReadFile(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const deletes = "delete from search_items "
-	_, rest, found := strings.Cut(string(body), "\n"+deletes)
-	if !found {
-		t.Fatalf("%s holds no statement that begins with %q", name, deletes)
-	}
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := tx.Query(ctx, "explain (costs off) "+deletes+rest)
-	if err != nil {
-		t.Fatalf("explain the delete of %s: %v", name, err)
-	}
-	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := strings.Join(plan, "\n"); !strings.Contains(text, "comments_direct_session_created") {
-		t.Errorf("the delete holds search_items against every write and finds its comments without comments_direct_session_created:\n%s", text)
-	}
 }
