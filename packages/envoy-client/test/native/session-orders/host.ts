@@ -61,11 +61,24 @@ export function asks(
   return { host: { ...host, words, wish, changes: [...host.changes, change] }, change };
 }
 
+/** @internal A topic leaves the wish with the service's word on it, unless the host has asked for it anew since. What is
+ * gone without a reason leaves it only where the library may add nothing: while the host was not asked for its list, and
+ * not where the same log has a lower number. */
 export function saves(host: Host, news: SessionNews): Host {
   let { wish } = host;
-  for (const { topic } of news.refused) wish = without(wish, topic);
+  const isAskedAnew = (topic: string) =>
+    host.changes.some(
+      (word) => word.topic === topic && word.kind === "follow" && !news.answered.includes(word.id)
+    );
+  const isLower =
+    news.list !== undefined &&
+    host.at?.logId === news.list.at.logId &&
+    host.at.listSeq > news.list.at.listSeq;
+  const canBeGone = !host.isAsked && !isLower;
+  for (const { topic } of news.refused) if (!isAskedAnew(topic)) wish = without(wish, topic);
   for (const { topic, reason } of news.takenOff)
-    if (reason !== "changed_elsewhere") wish = without(wish, topic);
+    if (reason !== "changed_elsewhere" || (canBeGone && !isAskedAnew(topic)))
+      wish = without(wish, topic);
   for (const { topic, reason } of news.takenOn) if (reason === "move") wish = withOne(wish, topic);
   return {
     ...host,

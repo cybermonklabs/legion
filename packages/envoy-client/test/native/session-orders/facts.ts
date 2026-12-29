@@ -75,7 +75,7 @@ export interface Facts {
   readonly broughtGaps: ReadonlySet<string>;
   /** @internal The newest `list` that has its answer. The answer to an older one changes nothing. */
   readonly listAnswered: number;
-  readonly ownList: Pick<SessionList, "log_id" | "list_seq"> | null;
+  readonly ownList: Pick<SessionList, "log_id" | "list_seq" | "topics"> | null;
   readonly mayAsk: boolean;
   /** @internal The host could not name its whole list, so it is asked again whatever the service says meanwhile. */
   readonly hasToAsk: boolean;

@@ -27,6 +27,7 @@ const OTHER_EVENTS = [
   "an older mail is answered",
   "an older list is answered",
   "list is answered, and its topics have to wait",
+  "list is answered late, and its topics have to wait",
   "list is answered, and its first topic is refused",
   "the host handles the oldest",
   "the host handles the newest",
@@ -123,6 +124,13 @@ export function play(world: World, event: OrderEvent): boolean {
       if (at === -1) return false;
       judgesTopics(world, false);
       world.serves(at);
+      return true;
+    }
+    case "list is answered late, and its topics have to wait": {
+      const at = wayOf(world, "request", "list");
+      if (at === -1) return false;
+      judgesTopics(world, false);
+      world.arrives(at);
       return true;
     }
     case "list is answered, and its first topic is refused": {

@@ -13,14 +13,13 @@ import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
   lane,
-  newestHandled,
   type Queued,
   remove,
   type SessionAnswer,
   type Turn,
   update,
 } from "./session-state";
-import { blocked, named, type Pace } from "./session-waits";
+import { answered, blocked, named, type Pace } from "./session-waits";
 
 function paceOf(turn: Turn, attempt: Attempt): Pace {
   return attempt.kind === "refuse"
@@ -45,8 +44,9 @@ function settle(
   canClear = true
 ): void {
   remove(turn, kind, call);
-  if (canClear && !turn.state.attempts.some((attempt) => attempt.kind === kind))
-    lane(turn, kind, {});
+  if (!canClear) return;
+  const isRepeated = turn.state.attempts.some((attempt) => attempt.kind === kind);
+  lane(turn, kind, isRepeated ? answered(turn.state.lanes[kind], turn.now) : {});
 }
 
 export function malformed(turn: Turn, call: number): void {
@@ -282,11 +282,7 @@ function receiptAnswered(
       readOpen,
       attempt.request.mailbox_id
     ),
-    handledAnswered: newestHandled(
-      turn.state.handledAnswered,
-      attempt.request.handled,
-      result.log_id
-    ),
+    handledAnswered: attempt.request.handled ?? turn.state.handledAnswered,
     attempts: turn.state.attempts.map((open) =>
       open.kind === "mail" ? { ...open, read: confirmIn(open.read, attempt.request.gaps) } : open
     ),

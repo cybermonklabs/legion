@@ -8,8 +8,8 @@ import type {
   SessionListResult,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
+  SessionMailPageGap,
   SessionMailRequest,
   SessionPlaces,
   SessionReceiptRequest,
@@ -33,7 +33,7 @@ export type SessionItem =
         | { readonly kind: "newer_format"; readonly format?: number }
         | { readonly kind: "unreadable" };
     }
-  | { readonly kind: "gap"; readonly gap: SessionMailGap; readonly followsSlept?: true };
+  | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type SessionMailNotice =
   | SessionNotice
@@ -118,7 +118,7 @@ export type Queued =
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
     }
-  | { readonly store: string; readonly gap: SessionMailGap; readonly followsSlept?: true };
+  | { readonly store: string; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type Attempt = { readonly call: number } & (
   | { readonly kind: "list"; readonly list: ListCall }

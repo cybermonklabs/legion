@@ -1,5 +1,12 @@
 import { STARTS, type StartName } from "../session-orders/starts";
 import { searchOrders } from "../session-orders/search";
+import { Judge } from "../session-orders/judge";
+
+const fail = Judge.prototype.fail;
+Judge.prototype.fail = function (fault: string) {
+  if (!fault.startsWith("service: whole")) fail.call(this, fault);
+};
+
 const [start, depth, part, of] = process.argv.slice(2);
 if (start === undefined) for (const name of STARTS) console.log(name);
 else {

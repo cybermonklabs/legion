@@ -8,6 +8,7 @@ import type { World } from "./world";
 const BEAT_MS = 90_000;
 const WITHIN_MS = 10 * 60_000;
 const LONGEST_WAIT_MS = 5_000;
+const REST_MS = 2 * 60_000 + LONGEST_WAIT_MS;
 const MOST_BEATS_AT_ONCE = 8;
 
 const FIRST: readonly Verb[] = ["heartbeat", "list", "mail", "refuse", "receipt"];
@@ -75,7 +76,8 @@ function listMissing(world: World): readonly string[] {
 }
 
 /** @internal Heals every fault but one, and then that one too. The one that stays is a service that cannot judge a topic.
- * Late answers and late live copies never come here. */
+ * Late answers and late live copies never come here. What rests then rests for longer than the two minutes after which a
+ * library speaks of a standstill, so one that waits for such an answer says a word that nothing takes back. */
 function* heals(world: World): Generator<string, void> {
   world.own.forgetsTexts();
   isInTime(world);
@@ -92,7 +94,7 @@ function* heals(world: World): Generator<string, void> {
   if (listMissing(world).length > 0) {
     yield* rests(world, "healed", () => [...mail(), ...listMissing(world)]);
   }
-  for (const end = world.now + LONGEST_WAIT_MS; world.now < end; ) {
+  for (const end = world.now + REST_MS; world.now < end; ) {
     world.passes(Math.min(world.next() ?? end, end));
     yield* drains(world, `waits ${end - world.now}`);
   }

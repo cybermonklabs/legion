@@ -1,7 +1,9 @@
 import type { SessionNews, TopicChange } from "../../../src/native/session-news";
 import type { Host } from "./host";
 
-const newestOf = (changes: readonly TopicChange[]): ReadonlyMap<string, TopicChange["kind"]> =>
+export const newestOf = (
+  changes: readonly TopicChange[]
+): ReadonlyMap<string, TopicChange["kind"]> =>
   new Map(changes.map(({ topic, kind }) => [topic, kind]));
 
 /** @internal What one save tells the host of its topics has to fit the list that it saves with it and the changes that are
