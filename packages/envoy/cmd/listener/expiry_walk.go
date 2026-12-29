@@ -36,8 +36,7 @@ const (
 	expiryWalkBudget = expiryWalkCalls + 5*time.Second
 )
 
-// This does not compile once the walk and the two reads around it no longer fit in one presence cycle.
-const _ = uint(presenceInterval - expiryWalkBudget - 2*bus.StreamPresenceWait)
+const _ = uint(presenceInterval - expiryWalkBudget - 2*bus.StreamPresenceWait - 1)
 
 // expiryPositionReadsAtOnce is how many sessions' positions are read side by side. While a session has a consumer, the
 // consumer's leader answers from its queue of status requests, with the workers that also answer the reads by number and
