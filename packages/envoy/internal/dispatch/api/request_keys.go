@@ -1023,13 +1023,9 @@ func (s *server) answerHeldKey(
 	}
 	switch state {
 	case keyReused:
-		earlier := fmt.Sprintf("%s %s with different content", held.method, held.path)
-		if held.path != r.URL.Path && viewerHidesRows(r.Context()) {
-			earlier = "another request"
-		}
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
-			"%s %q was already used for %s; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, earlier), nil)
+			"%s %q was already used for a different request; this request was not run: a changed request needs a new key",
+			contracts.IdempotencyKeyHeader, key), nil)
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {

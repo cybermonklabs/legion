@@ -239,7 +239,7 @@ func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
 	}
 	const levels = 3
 	plan, text := analyzePlan(t, database, bound,
-		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "")
+		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "", cut.Time())
 	walks := 0
 	for _, node := range plan.everyNode() {
 		if node.SubplanName != "CTE advances_spread" {

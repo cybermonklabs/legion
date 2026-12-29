@@ -82,7 +82,7 @@ func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
 
 func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string, limited bool) listingTexts {
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
-	filters, filtersAtCut := in(issueListStoredFilters), in(issueListFilters)
+	filters, filtersAtCut := in(issueListStoredFilters), in(issueListFiltersAtCut)
 	if limited {
 		filters = replaceTerm(filters, issueListParentFilter, issueListParentFilterLimited)
 		filtersAtCut = replaceTerm(filtersAtCut, issueListParentFilter, issueListParentFilterLimited)
@@ -130,30 +130,32 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 }
 
 func listingQueryAtCut(filters, projectFilter, order string, paged, limited bool) string {
-	rowColumns, rows, seed, from := issueListRowColumns, "filtered", "filtered i", "filtered i"
-	pageTerms, total, progress := "", "", issueProgressGroupedJoin
+	param := nextParameters(issueListFiltersParameters)
+	rows := asof.IssueRowsAtCut(param() + `::timestamptz`)
+	listed, pageTerms, inPage, total := "matched", "", "", ""
 	if paged {
-		rowColumns, rows, seed = `i.key, i.status, i.rank, i.created_at`, "listed", "subjects s join issues i on i.key = s.key"
-		from, progress = "listed join issues i on i.key = listed.key", issueProgressLateralAtCut
-		total = "(select count(*) from filtered) as total, listed.in_page,\n\t       "
-		param := nextParameters(issueListFiltersParameters)
+		listed, inPage = "listed", `, listed.in_page`
+		total = "(select count(*) from matched) as total, i.in_page,\n\t       "
 		pageTerms = fmt.Sprintf(`, page as (
-		select i.key from filtered i
+		select i.key from matched i
 		order by %s
 		limit %s offset %s
 	), listed as (
 		select p.key, true as in_page from page p
 		union all
-		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
+		select (select m.key from matched m limit 1), false where not exists (select 1 from page)
 	)`, order, param(), param())
 	}
-	reads := listingReadsAtCut(seed, projectFilter, limited)
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTerms(projectFilter, limited) + `, filtered as (
-		select ` + rowColumns + `
-		from issues i
+	reads := listingReadsAtCut("filtered i", rows, projectFilter, limited)
+	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsOver(rows, projectFilter, issueListOpenFilterAtCut, limited) + `, matched as (
+		select i.key, i.status, i.rank, i.created_at
+		from ` + rows + ` i
 		` + filters + `
-	)` + pageTerms + `, ` + issueSummaryRead(rows, from, total+issueSummaryColumns(issueAdvancesColumns, reads.values), reads,
-		issueSummaryJoins(reads.values, progress, issueMovedJoin)) + `
+	)` + pageTerms + `, filtered as (
+		select ` + issueListRowColumns + inPage + `
+		from ` + listed + ` cross join lateral (select one.* from issues one where one.key = ` + listed + `.key offset 0) i
+	), ` + issueSummaryRead("filtered", "filtered i", total+issueSummaryColumns(issueAdvancesColumns, reads.values), reads,
+		issueSummaryJoins(reads.values, issueProgressLateralAtCut, issueMovedJoin)) + `
 	order by ` + order + `
 `
 }
@@ -245,12 +247,12 @@ func issueAdvancesValuesTerm(values string, byteOrder bool) string {
 	)`
 }
 
-func listingReadsAtCut(seed, projectFilter string, limited bool) listingReads {
+func listingReadsAtCut(seed, rows, projectFilter string, limited bool) listingReads {
 	const chain = "subjects_chain"
 	reads := listingReads{
-		filterTerms:   prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsWalking(advancesLiveAtCut, true, nil, projectFilter, limited),
+		filterTerms:   prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsWalking(advancesLiveAtCut, true, nil, rows, projectFilter, limited),
 		advancesTerms: issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut),
-		walk:          refs.IssueChainTerm(chain, seed) + `, `,
+		walk:          refs.IssueChainTermByKey(chain, seed, nil) + `, `,
 		values:        listingValuesWalked,
 	}
 	priorityTerms := refs.IssuePriorityTermsOn(chain)
@@ -270,6 +272,8 @@ const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority
 const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
 
 var issueListStoredFilters = strings.Replace(issueListFilters, issueListPriorityFilter, issueListPriorityFilterStored, 1)
+
+var issueListFiltersAtCut = strings.Replace(issueListFilters, issueListOpenFilter, issueListOpenFilterAtCut, 1)
 
 const issueListFiltersParameters = 17
 
@@ -308,6 +312,7 @@ const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
 	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
 	issueListOpenFilter      = `(not $6::boolean or i.closed_at is null)`
+	issueListOpenFilterAtCut = `(not $6::boolean or i.open)`
 )
 
 const (
@@ -334,13 +339,6 @@ const issueProgressLateral = `
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c where c.parent_key = i.key
 	) progress on true`
-
-const issueProgressGroupedJoin = `left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key`
 
 var issueProgressLateralAtCut = `
 	left join lateral (
@@ -401,7 +399,7 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
 
-func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, projectFilter string, limited bool) string {
+func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, rows, projectFilter string, limited bool) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
@@ -424,8 +422,8 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 	origins := advancesOriginTerms("advances_relations", "advances_origin_keys", seen)
 	if limited {
 		advancing = `advances_candidates as (
-		select i.key from issues i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
-			and not $15::boolean and ` + projectFilter + ` and ` + issueListOpenFilter + `
+		select i.key from ` + rows + ` i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+			and not $15::boolean and ` + projectFilter + ` and ` + issueListOpenFilterAtCut + `
 	), advancing as (
 		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
 		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + asof.CutArgument + `) c
@@ -513,15 +511,15 @@ func inheritedAdvancesOriginTerms(keys string) string {
 	)`
 }
 
-func issuePriorityFilterTerms(projectFilter string, limited bool) string {
+func issuePriorityFilterTermsOver(rows, projectFilter, openFilter string, limited bool) string {
 	resolved := refs.IssuePriorityTermsOfRows("priority_candidates", "priority_inherited")
 	if limited {
 		resolved = refs.IssuePriorityReadTermsOfRows("priority_candidates", "priority_inherited")
 	}
 	return `priority_candidates as (
-		select i.key, i.parent_key, i.priority from issues i
+		select i.key, i.parent_key, i.priority from ` + rows + ` i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
+		  and ` + projectFilter + ` and ` + openFilter + `
 	), ` + resolved + `, priority_none as (
 		select s.key from priority_candidates s
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
@@ -888,7 +886,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if pinned {
 		arguments = append(arguments, login)
 	}
-	_, atCut := asof.CutFrom(r.Context())
+	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.issueStreamBound())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
@@ -941,9 +939,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	case !atCut:
 		issues, total, err = s.readIssuePage(r.Context(), read, arguments, page, moved)
 	case page != nil:
-		issues, total, err = s.scanIssuePage(r.Context(), texts.pagedAtCut, append(arguments, page.limit, page.offset))
+		issues, total, err = s.scanIssuePage(r.Context(), texts.pagedAtCut, append(arguments, cut.Time(), page.limit, page.offset))
 	default:
-		issues, err = s.scanIssueSummaries(r.Context(), texts.atCut, arguments)
+		issues, err = s.scanIssueSummaries(r.Context(), texts.atCut, append(arguments, cut.Time()))
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -2053,9 +2053,9 @@ for (const [name, session, read, headline, retries] of [
       const target = card(await screen.findByRole("region", { name: "Agents" }), session);
       await expand(user, target, session);
       await within(target).findByText(wholeText(headline));
-      expect(within(target).queryAllByRole("button", { name: "Use BTW instead" })).toHaveLength(
-        retries
-      );
+      expect(
+        within(target).queryAllByRole("button", { name: /^(Send again as BTW|Use BTW instead)$/ })
+      ).toHaveLength(retries);
     } finally {
       page.view.unmount();
       page.restore();

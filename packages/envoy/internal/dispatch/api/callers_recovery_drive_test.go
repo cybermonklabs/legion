@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,7 +78,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	began := databaseNow(t, rig.database.Pool)
 	settled := make(chan [3]bool, 1)
 	go func() {
-		ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+		ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	testwait.Receive(t, "the hold to withhold the reply of the settle's MaxAge read", held.Withheld())

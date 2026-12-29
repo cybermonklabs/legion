@@ -6,7 +6,7 @@ const OwnerWalksIssueTree OwnerRule = "check the whole issue tree"
 // OwnerRecordsIssueWrites preserves complete event ancestry and changed edges without returning hidden identities.
 const OwnerRecordsIssueWrites OwnerRule = "record an issue write in full"
 
-// OwnerDerivesIssueEvents appends required bookkeeping on hidden parents and descendants of an authorized write.
+// OwnerDerivesIssueEvents appends the events that an authorized write owes on issues its caller may not see, such as hidden parents and descendants.
 const OwnerDerivesIssueEvents OwnerRule = "append the issue events a write derives"
 
 // OwnerRepairsIssueTree restores closed ancestors and their documents and asks when a visible child reopens.

@@ -296,12 +296,12 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
 	}
-	if spec.reader != nil {
-		read.viewer = spec.reader.Viewer
-	}
 	board, err := h.server.readLegionBoard(ctx, spec.project, spec.visible, now)
 	if err != nil {
 		return nil, err
+	}
+	if spec.reader != nil {
+		read.viewer = &board.reader
 	}
 	computing := time.Now()
 	read.issues = board.issueKeys()

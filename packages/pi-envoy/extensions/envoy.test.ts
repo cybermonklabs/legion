@@ -1306,19 +1306,19 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+  test("a Stop that comes while a Send's take is in flight aborts the turn at once, withdraws the Send once Dispatch accepts it, and names it in its answer", async () => {
     const host = createQueuedInputHost();
     const answer = Promise.withResolvers<AcceptAnswer>();
-    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-      "open-accept",
-      { ...host, accept: () => answer.promise, idle: () => false }
-    );
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("open-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
     await watch();
     await emit("agent_start");
     const turnId = running();
     agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
     await interrupt(turnId, "open-accept-stop");
     expect(host.calls).toEqual([
       { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
@@ -1326,13 +1326,115 @@ describe("the live view's stop", () => {
       { kind: "after-withdraw" },
     ]);
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(answers("open-accept-stop")).toEqual([stopped]);
-    expect(inputs).toEqual([]);
+    expect(answers("open-accept-stop")).toEqual([]);
     answer.resolve({ accepted: true });
-    await settled("the Send to reach the host after the stop", delivered(1));
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await until("the Stop's answer", () => answers("open-accept-stop").length === 1);
+    expect(answers("open-accept-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    await until("the withdrawn Send's claim to settle", () =>
+      relayAnswers("open-accept-claim").includes("done")
+    );
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("open-accept-claim")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+  });
+
+  test("a Stop that comes while a Send's take is in flight names nothing when Dispatch refuses the take, and the Send is not injected", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("refused-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "refused-accept"), "refused-accept-claim");
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "refused-accept-stop");
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("refused-accept-stop")).toEqual([]);
+    answer.resolve({ status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" });
+    await until("the Stop's answer", () => answers("refused-accept-stop").length === 1);
+    expect(answers("refused-accept-stop")).toEqual([stopped]);
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([]);
     expect(replies).toEqual([]);
+  });
+
+  test("a throwing abort leaves a Send whose take is in flight to reach the host", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, delivered, emit, fixture } = await bootStop("throws-during-take", {
+      ...host,
+      abort: () => {
+        throw new Error("abort failed during the take");
+      },
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "throws-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(running(), "throws-during-take-stop");
+    answer.resolve({ accepted: true });
+    await settled("the Send to reach the host", delivered(1));
+    expect(answers("throws-during-take-stop")).toEqual([
+      {
+        outcome: "cannot_stop",
+        reason: "Oh My Pi's abort failed: abort failed during the take",
+        v: protocol,
+      },
+    ]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a run that starts while a Stop waits for a Send's take is a turn of its own, which a later Stop aborts", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit } = await bootStop("run-during-take", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    const aborted = { messages: [{ role: "assistant", stopReason: "aborted" }] };
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    agent.push(directDispatchEnvelope("steer", "run-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(first, "first-run-stop");
+    await emit("agent_end", aborted);
+    expect(frames(session).at(-1)?.running).toBe(false);
+    await emit("agent_start");
+    const second = running();
+    expect(second).not.toBe(first);
+    await interrupt(second, "second-run-stop");
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(2);
+    await emit("agent_end", aborted);
+    expect(answers("second-run-stop")).toEqual([stopped]);
+    expect(answers("first-run-stop")).toEqual([]);
+    await emit("agent_start");
+    const third = running();
+    answer.resolve({ accepted: true });
+    await until("the first Stop's answer", () => answers("first-run-stop").length === 1);
+    expect(answers("first-run-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(running()).toBe(third);
   });
 
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
@@ -24585,6 +24687,7 @@ describe("envoy OMP extension", () => {
         Object.assign(host.parent.pi, {
           agents: {
             ensureLive: async (id: string) => {
+              if (scout.session !== null) return;
               revived.push(id);
               scout.status = "running";
               scout.session = liveSession("ses_child");

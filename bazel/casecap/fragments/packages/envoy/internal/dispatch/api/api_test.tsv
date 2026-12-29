@@ -1394,7 +1394,6 @@
 ["TestASubscriptionAfterAVerdictChangeIsSentThatVerdict"]	300
 ["TestASubscriptionKnowsWhichScopesItsCallerHolds"]	300
 ["TestASubscriptionPastTheCapIsRefused"]	300
-["TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval"]	300
 ["TestASubscriptionsContextEndsWhenItsSocketEnds"]	300
 ["TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt"]	300
 ["TestASuggestionCommittedAfterALaterStartedEventIsStillJudged"]	300
@@ -1926,7 +1925,6 @@
 ["TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate"]	300
 ["TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt"]	300
 ["TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn"]	300
-["TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest"]	300
 ["TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused"]	300
 ["TestAnUntouchedRetiredDocumentIsRemovedWhole"]	300
 ["TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow"]	300
@@ -4042,7 +4040,6 @@
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
-["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
@@ -4437,12 +4434,7 @@
 ["TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders"]	300
 ["TestUnlinkChildrenMakesEachARoot"]	300
 ["TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall"]	300
-["TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion"]	300
 ["TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts"]	300
-["TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently"]	300
-["TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed"]	300
 ["TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers"]	300
 ["TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce"]	300
 ["TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact"]	300
