@@ -223,6 +223,63 @@ func TestTheControllerFeedWriterStartsDisabled(t *testing.T) {
 	requireFeedChanges(t, rig.database, from, "", nil)
 }
 
+func TestDisabledControllerFeedWritesLeaveTheDependencyLockFree(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	feedPriority(t, rig, "first", "Already first")
+	feedPriority(t, rig, "moved", "Old title")
+	issue := rig.issue(t, brokerTestProject, "Existing member", map[string]any{"advances": []string{"moved"}})
+	from := lastEventID(t, rig.database)
+	for _, test := range []struct {
+		name   string
+		method string
+		path   string
+		body   any
+		status int
+	}{
+		{"title", http.MethodPatch, "/api/v1/priorities/moved", map[string]any{"title": "New title"}, http.StatusOK},
+		{"rank", http.MethodPatch, "/api/v1/priorities/moved", map[string]any{"rank": map[string]any{"before": "first"}}, http.StatusOK},
+		{"create with advances", http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "New member", "advances": []string{"moved"}, "force": true}, http.StatusCreated},
+		{"patch advances", http.MethodPatch, "/api/v1/issues/" + issue.Key, map[string]any{"advances": []string{"first", "moved"}}, http.StatusOK},
+		{"delete", http.MethodDelete, "/api/v1/priorities/moved", nil, http.StatusNoContent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := lockDeploymentIssueDependencies(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
+			request := withPerson(brokerRequest(t, test.method, test.path, test.body, "", ""), brokerTestPerson).WithContext(ctx)
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answer <- rig.serve(request) }()
+			testwait.Until(t, "the write to answer behind the held deployment dependency lock", func() (int, bool) {
+				select {
+				case response := <-answer:
+					requireTaken(t, test.name, response, test.status)
+					return 0, true
+				default:
+				}
+				waiters, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiters > 0 {
+					cancel()
+					awaitResponse(t, answer)
+					t.Fatalf("%s waited on the deployment dependency lock with feed writes off", test.name)
+				}
+				return waiters, false
+			})
+		})
+	}
+	requireFeedChanges(t, rig.database, from, "", nil)
+}
+
 func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
 	t.Parallel()
 	rig := newFeedRig(t)
@@ -432,7 +489,40 @@ func TestAPriorityTitleAndRankEditGivesOneCopyWithBothValues(t *testing.T) {
 	}
 	rank(&before)
 	from := lastEventID(t, rig.database)
-	feedPriorityPatch(t, rig, "moved", map[string]any{"title": "New title", "rank": map[string]any{"before": "first"}})
+	logs, logger := serverLog()
+	rig.served.deps.Logger = logger
+	ctx := t.Context()
+	competing, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer competing.Rollback(ctx)
+	project := store.ProjectOwner(brokerTestProject)
+	if err := store.LockOwner(ctx, competing, project); err != nil {
+		t.Fatal(err)
+	}
+	request := withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/priorities/moved", map[string]any{
+		"title": "New title", "rank": map[string]any{"before": "first"},
+	}, "", ""), brokerTestPerson).WithContext(ctx)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- rig.serve(request) }()
+	waitForFeedWriterOwner(t, competing, project, answer)
+	t.Logf("PostgreSQL reported the priority PATCH waiting on the competing %s lock", project.LockKey())
+	_, rankErr := competing.Exec(ctx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`)
+	if rankErr != nil {
+		if err := competing.Rollback(ctx); err != nil {
+			t.Fatalf("release the competing transaction after %v: %v", rankErr, err)
+		}
+		response := awaitResponse(t, answer)
+		t.Fatalf("competing priority-rank lock: %v. The PATCH answered %d: %s", rankErr, response.Code, response.Body)
+	}
+	if err := competing.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response := awaitResponse(t, answer)
+	if response.Code != http.StatusOK {
+		t.Fatalf("priority PATCH answered %d: %s\nDispatch log: %s", response.Code, response.Body, logs.String())
+	}
 	rank(&after)
 	if after >= before || after == "" {
 		t.Fatalf("priority did not move up: %q then %q", before, after)
