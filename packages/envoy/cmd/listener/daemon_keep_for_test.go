@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const daemonSession = "legion-daemon:EXAMPLE"
@@ -159,5 +161,174 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	}
 	if untold := rig.count(hourExpiredUnaccounted); untold != 0 {
 		t.Fatalf("%s is %d, want 0: the daemon's session is told of the copy's end", hourExpiredUnaccounted, untold)
+	}
+}
+
+func controllerRetentionPublishers(t *testing.T, listener *hourListener, sender string) (
+	agent func(role, text, key string) listenerwire.PublishResponse,
+	dispatch func(role string) listenerwire.PublishResponse,
+) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	const token = "access-token-of-role-sender"
+	broker.Says(token, sessionAnswer(sender, "ada@example.com", caller.JKT()))
+	issuer := newClusterIssuer(t)
+	useDispatchPrincipal(listener.route, rigDispatchPrincipal)
+	mux := messageRoutesMux(t, listener.route, issuer, listenerBrokerTokens(t, broker))
+	dispatchToken := issuer.token(t, rigDispatchPrincipal)
+	kept := func(role string, answer *httptest.ResponseRecorder) listenerwire.PublishResponse {
+		t.Helper()
+		var receipt listenerwire.PublishResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &receipt); err != nil || answer.Code != http.StatusAccepted || !receipt.Kept || receipt.EventID == "" {
+			t.Fatalf("publish to vacant role %s returned %d %s (%v), want 202 kept with an event ID", role, answer.Code, answer.Body.String(), err)
+		}
+		return receipt
+	}
+	agent = func(role, text, key string) listenerwire.PublishResponse {
+		t.Helper()
+		fields := roleMessage(role, sender, text)
+		fields["idempotency_key"] = key
+		answer := httptest.NewRecorder()
+		mux.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, string(mustJSON(t, fields))))
+		return kept(role, answer)
+	}
+	dispatch = func(role string) listenerwire.PublishResponse {
+		t.Helper()
+		return kept(role, postMessage(mux, "publish", dispatchToken, mustJSON(t, dispatchRolePublish(role))))
+	}
+	return agent, dispatch
+}
+
+func controllerRetentionCopy(rig *hourRig, role, eventID string) (laneCopy, string) {
+	rig.t.Helper()
+	for _, stored := range rig.stored("notifications.envoy.kept.for.180.role." + role) {
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			rig.t.Fatalf("decode copy at %d of role %s: %v", stored.Sequence, role, err)
+		}
+		if item.EventID == eventID {
+			return laneCopy{sequence: stored.Sequence, stored: stored.Time, item: item}, "notifications.envoy.kept.for.180.cursor." + role
+		}
+	}
+	return rig.copyOf(role, eventID), bus.KeptRoleCursorSubject(role)
+}
+
+func assertControllerRetentionPassed(rig *hourRig, role, cursorSubject string, held laneCopy) {
+	rig.t.Helper()
+	cursor, err := rig.client().ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject)
+	if err != nil || cursor.Cursor.Kept < held.sequence || cursor.Cursor.Claiming != 0 {
+		rig.t.Fatalf("cursor %s = %+v (%v), want it past copy %d with no claim outstanding", cursorSubject, cursor.Cursor, err, held.sequence)
+	}
+}
+
+func TestADirectMessageToAControllerSurvivesAnOrdinaryRolesExpiry(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const sender, controllerSession = "ses_role_sender", "ses_role_controller"
+	const controllerRole, ordinaryRole = "legion-tt-controller", "legion-tt-tt-1-implementer"
+	const controllerKey = "direct-to-controller"
+	const controllerText = "One message addressed directly to the controller"
+	publishAgent, publishDispatch := controllerRetentionPublishers(t, rig.listeners[0], sender)
+	senderFrames := rig.senderReceives(sender)
+	ordinary := rig.copyOf(ordinaryRole, publishAgent(ordinaryRole, "One message addressed to the unheld implementer", "direct-to-implementer").EventID)
+	receipt := publishAgent(controllerRole, controllerText, controllerKey)
+	controller, cursorSubject := controllerRetentionCopy(rig, controllerRole, receipt.EventID)
+	dispatch := rig.copyOf(controllerRole, publishDispatch(controllerRole).EventID)
+	if controller.sequence >= dispatch.sequence {
+		t.Fatalf("the direct copy at %d must precede the Dispatch post at %d", controller.sequence, dispatch.sequence)
+	}
+	rig.settle(controllerRole)
+	rig.settle(ordinaryRole)
+	at := dispatch.stored.Add(time.Hour + time.Minute)
+	rig.holdClock(at)
+	rig.sweep()
+	rig.waitDeadLetter(ordinary)
+	rig.waitPassed(ordinaryRole, ordinary.sequence)
+	if letters := rig.deadLetters(sender, controller.item.EventID); len(letters) != 0 {
+		t.Fatalf("the directly addressed controller copy %s expired with the ordinary copy %s: %+v",
+			controller.item.EventID, ordinary.item.EventID, letters)
+	}
+	notices := rig.expiryNotices(controllerRole)
+	assertDeliveryNoticeOf(t, notices, controllerRole, dispatch, false)
+	if notice := notices[0].notice; notice.KeepFor != "" || notice.DroppedAt != at.UnixMilli() {
+		t.Fatalf("the Dispatch post's expiry notice is %+v, want the default keep ending by the sweep at %v", notice, at)
+	}
+	rig.waitPassed(controllerRole, dispatch.sequence)
+	letters := rig.deadLetters(sender, ordinary.item.EventID)
+	if len(letters) != 1 || !strings.Contains(letters[0].Payload, hourExpiryExplained) {
+		t.Fatalf("ordinary role expiry left %+v for %s, want one dead letter with the hour explanation", letters, ordinary.item.EventID)
+	}
+	senderFrames.receivedDeadLetter(t, letters[0], ordinary)
+	rig.checkNoLateExpiryDelivery(ordinaryRole, "ses_role_late_implementer")
+
+	repeat := publishAgent(controllerRole, controllerText, controllerKey)
+	wantUntil := controller.stored.Add(3 * time.Hour).UnixMilli()
+	if !repeat.Duplicate || repeat.EventID != receipt.EventID || repeat.DedupeKey != receipt.DedupeKey ||
+		repeat.PayloadSummary != receipt.PayloadSummary || receipt.KeptUntil != wantUntil || repeat.KeptUntil != wantUntil {
+		t.Fatalf("the original and repeated receipts are %+v and %+v, want the original event and its kept_until %d in the duplicate receipt", receipt, repeat, wantUntil)
+	}
+	if cursorSubject != "notifications.envoy.kept.for.180.cursor."+controllerRole {
+		t.Fatalf("the direct controller copy used cursor %s, want its 180-minute cursor", cursorSubject)
+	}
+	rig.settle(controllerRole)
+	controllerFrames := startStandIn(t, rig.uri, controllerSession)
+	rig.claim(rig.listeners[1], controllerSession, controllerRole, liveRoleActEntry)
+	if got := expectFrames(t, controllerFrames, 1)[0]; got.EventID != controller.item.EventID || got.KeptAt == nil || *got.KeptAt != controller.stored.UnixMilli() {
+		t.Fatalf("the late controller received %+v, want original event %s kept at %v", got, controller.item.EventID, controller.stored)
+	}
+	rig.settle(controllerRole)
+	assertControllerRetentionPassed(rig, controllerRole, cursorSubject, controller)
+	rig.sweep()
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(controllerSession)); len(got) != 1 || got[0].EventID != controller.item.EventID {
+		t.Fatalf("the controller's subject holds %+v, want its direct message once", got)
+	}
+	assertDeliveryNoticeOf(t, rig.expiryNotices(controllerRole), controllerRole, dispatch, false)
+	noFurtherFrame(t, rig.client().Conn, controllerSession, controllerFrames)
+}
+
+func TestAProjectQualifiedDirectControllerMessageGetsTheLongerKeep(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const role = "legion-tt-controller"
+	publishAgent, _ := controllerRetentionPublishers(t, rig.listeners[0], "ses_role_sender")
+	receipt := publishAgent("TT."+role, "Direct message to the project's controller", "qualified-controller")
+	held, _ := controllerRetentionCopy(rig, role, receipt.EventID)
+	if want := held.stored.Add(3 * time.Hour).UnixMilli(); receipt.KeptUntil != want {
+		t.Fatalf("the project-qualified controller receipt keeps until %d, want %d", receipt.KeptUntil, want)
+	}
+}
+
+func TestAnUnclaimedDirectControllerCopyTellsItsSenderWhenThreeHoursEnd(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const sender, role = "ses_role_sender", "legion-rr-controller"
+	publishAgent, _ := controllerRetentionPublishers(t, rig.listeners[0], sender)
+	senderFrames := rig.senderReceives(sender)
+	receipt := publishAgent(role, "One message whose controller remains vacant", "unclaimed-controller")
+	held, cursorSubject := controllerRetentionCopy(rig, role, receipt.EventID)
+	rig.settle(role)
+	deadline := held.stored.Add(3 * time.Hour)
+	rig.holdClock(deadline.Add(-time.Nanosecond))
+	rig.sweep()
+	if letters := rig.deadLetters(sender, receipt.EventID); len(letters) != 0 {
+		t.Fatalf("the direct controller copy ended before its three-hour deadline: %+v", letters)
+	}
+	rig.holdClock(deadline.Add(time.Nanosecond))
+	rig.sweep()
+	assertControllerRetentionPassed(rig, role, cursorSubject, held)
+	rig.sweep()
+	letters := rig.deadLetters(sender, receipt.EventID)
+	if len(letters) != 1 {
+		t.Fatalf("the vacant controller's copy %s left %d dead letters after its deadline, want one", receipt.EventID, len(letters))
+	}
+	const wantSummary = "Envoy dropped your message to role legion-rr-controller: no session held the role in the three hours that Envoy kept it."
+	const wantExplanation = "No session held the role in the three hours that Envoy kept the message."
+	if letters[0].PayloadSummary != wantSummary || !strings.Contains(letters[0].Payload, wantExplanation) {
+		t.Fatalf("the controller's expiry reports the wrong retention period: %s\n%s", letters[0].PayloadSummary, letters[0].Payload)
+	}
+	senderFrames.receivedDeadLetter(t, letters[0], held)
+	if notices, expired := rig.expiryNotices(role), rig.count(hourExpired); len(notices) != 0 || expired != 1 {
+		t.Fatalf("the sender's copy left %+v Dispatch notices and %d listener-owned expiries, want no notices and one listener-owned expiry", notices, expired)
 	}
 }

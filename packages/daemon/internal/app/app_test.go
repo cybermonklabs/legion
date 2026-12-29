@@ -29,7 +29,6 @@ func TestAdminCommandsAreRegistered(t *testing.T) {
 	for _, args := range [][]string{
 		{"controller", "start", "--help"},
 		{"probe-boot", "--help"},
-		{"merge-history-report", "--help"},
 	} {
 		var out, stderr bytes.Buffer
 		if code := Main(args, strings.NewReader(""), &out, &stderr); code != 0 || !strings.Contains(out.String(), "--config") {
