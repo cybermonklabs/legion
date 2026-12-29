@@ -280,12 +280,13 @@ fn a_variable_of_the_session_that_starts_the_tests_is_in_no_store() {
     let with = |mut engine: Command| {
         let scratch = Scratch::new();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
-        let ran = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "all=shell:env > all"]).output().unwrap();
+        let ran = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "all=shell:env"]).output().unwrap();
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-        assert!(scratch.read("all").contains("PATH="), "the unit wrote its variables");
         let store = scratch.store_dir();
-        let has_name = |bytes: &[u8]| bytes.windows(name.len()).any(|part| part == name.as_bytes());
-        (files_that(&store, has_name).len(), files_with_value(&store).len())
+        let has =
+            |text: &str| files_that(&store, |bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes()));
+        assert!(!has("PATH=").is_empty(), "the store has the variables that the unit wrote");
+        (has(name).len(), files_with_value(&store).len())
     };
     assert_eq!(with(engine_program()), (0, 0));
     // The control: a program that gets the variable leaves both.
