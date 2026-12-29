@@ -410,9 +410,14 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 			steps := rig.objectNodeSteps("the notice", "messages", "insert into messages (")
 			if tc.issue != nil {
 				steps = append([]storeStep{ownerLockStep(store.IssueOwner(*tc.issue))}, steps...)
-			} else if err := rig.database.Pool.QueryRow(ctx, `
-				select id from events where issue_key = $1 order by id desc limit 1`, rig.issue).Scan(&cause); err != nil {
-				t.Fatalf("read a committed cause for the direct notices: %v", err)
+			} else {
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select id from events where issue_key = $1 order by id desc limit 1`, rig.issue).Scan(&cause); err != nil {
+					t.Fatalf("read a committed cause for the direct notices: %v", err)
+				}
+				node, row, event, tuples := steps[0], steps[1], steps[2], steps[3]
+				tuples.name, tuples.at, tuples.caused = "the tuples of the notice's node", row.at, false
+				steps = []storeStep{node, row, tuples, event}
 			}
 			writer := storeWriter{
 				name:  tc.name,
