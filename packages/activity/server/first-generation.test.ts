@@ -216,7 +216,7 @@ function service(data: () => Response = building, health: unknown = { state: "re
 const notPublished = () => ({ published: false, failure: null });
 
 test("while the first data set builds, health and data reads say warming with the last known stage", async () => {
-  // The service starts at 7 minutes and its writer at 10; elapsed time counts from the writer.
+  // The service starts before its writer. Elapsed time counts from the writer.
   let now = 7 * minute;
   const watch = firstGenerationWatch(() => now);
   now = 10 * minute;

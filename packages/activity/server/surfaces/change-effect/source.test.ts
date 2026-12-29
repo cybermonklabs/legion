@@ -897,8 +897,8 @@ test("a gap in the selected workflow's receipts, or a missing edge, leaves the w
     { baseline: { ...windowEdges(baselineFrom, changeMs), before: "0" }, expected: "no receipt" },
     { baseline: { ...windowEdges(baselineFrom, changeMs), after: "0" }, expected: "no receipt" },
     {
-      baseline: { ...windowEdges(baselineFrom, changeMs), before: String(baselineFrom - 7 * hour) },
-      expected: "is 8 hours",
+      baseline: { ...windowEdges(baselineFrom, changeMs), before: String(baselineFrom - 8 * hour) },
+      expected: "is 9 hours",
     },
   ];
   for (const { baseline, expected } of cases) {

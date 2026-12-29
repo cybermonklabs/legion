@@ -33,3 +33,24 @@ test("a possible qualified match is never reported as an unobserved offer", () =
     )
   ).toEqual([]);
 });
+
+test("a guide offered with its filename matches attempts under the guide name", () => {
+  expect(
+    unmatchedSkillOffers(
+      [
+        "maple-tools/zephyr/SKILL.md",
+        "linden-tools/aster/SKILL.md",
+        "linden-tools/resources/aster/SKILL.md",
+        "unrelated-example",
+      ],
+      [
+        { name: "maple-tools/zephyr", state: "unknown" },
+        { name: "aster", state: "failed" },
+        { name: "control", state: "loaded" },
+      ]
+    )
+  ).toEqual([
+    { name: "linden-tools/resources/aster/SKILL.md", state: "not_observed" },
+    { name: "unrelated-example", state: "not_observed" },
+  ]);
+});

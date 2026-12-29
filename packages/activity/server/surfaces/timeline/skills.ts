@@ -136,7 +136,6 @@ function skillEvidenceQuery(period: SkillPeriod) {
     : `${period === "window" ? `started_at >= ${lower} AND ` : ""}started_at < ${upper}`;
   const callScope = `${sessionScope} AND ${timeScope}`;
   const receiptScope = period === "window" ? `AND (m.ts IS NULL OR m.ts >= ${lower})` : "";
-  // Both periods resolve revisions and result lines with exactly the same rules.
   return `WITH
   loads AS (SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}),
   committed AS (SELECT batch FROM loads WHERE loaded_at < ${observed}),
@@ -185,13 +184,25 @@ function skillEvidenceQuery(period: SkillPeriod) {
           OR match(m.text, '(?mi)^[[:space:]]*(/bin/|/usr/bin/)?cat: [^\\r\\n]+: (no such file or directory|permission denied|is a directory)'),
           'file-error',
         match(m.text, '(?i)^[[:space:]]*backgrounded as job '), 'launch',
+        m.text_chars != lengthUTF8(m.text) OR m.text_source = 'preview'
+          OR match(m.text, '(?m)^\\[(?:Showing |More lines in file \\(|File not scanned to EOF|Line [0-9]+ is [^\\r\\n]*(?:exceeds |could not fit ))[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:…[0-9]+(?:B elided…|ln elided(?:…|; [^\\r\\n]+))|raw output: artifact://[0-9]+)\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:[^\\r\\n]*\\. )?(?:Some lines truncated to -?[0-9]+(?:\\.[0-9]+)?(?:e[+-][0-9]+)? (?:chars|bytes)|Full output was not saved completely \\(artifact |[0-9]+ (?:matches|results) limit reached)[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^Output incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped\\r?$')
+          OR match(m.text, '\\[(?:shaken ~[0-9]+ tokens(?: \\\\x{2014} recover: artifact://[0-9]+ \\(region [0-9]+\\))?|shaken tool result)\\]')
+          OR match(m.text, '(?mi)^\\[pruned\\\\b[^\\r\\n\\]]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:Output truncated(?: - [0-9]+ tokens)?|Superseded by a newer read of this file|Uneventful result elided|Stale result elided - [0-9]+ tokens)\\]\\r?$')
+          OR match(m.text, '(?i)\\[redacted(?:[: ][^\\r\\n\\]]*)?\\]')
+          OR match(m.text, '(?m)^[[:blank:]]*(?:[0-9]+:[[:blank:]]*)?(?:…|\\.{3})[[:blank:]]*(?:\\r?$|[0-9]+ (?:lines?|chars?)\\\\b)'),
+          'truncated',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),
           extractAll(m.text, '(?m)^\\[(Skill file: [^\\r\\n\\]]+|Could not read skill://[^\\r\\n\\]]+?|(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:: |(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$)'), []),
         if(startsWith(m.text, 'Note: interpreted as '),
           extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+%~ -]+?): '), []),
         if(startsWith(m.text, 'Note: interpreted as '),
-          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
+          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), ''),
+        nullIf(extract(m.text, '^\\[Skill file: ([^\\r\\n\\]]+)\\](?:\\r?\\n|$)'), '')
       ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
@@ -209,7 +220,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5, receipt.2.6)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -224,6 +235,10 @@ SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sess
   reads.candidates AS candidates, toUInt8(0) AS changed,
   CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
+${
+  beforeWindow
+    ? ""
+    : `
 
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
@@ -233,6 +248,8 @@ WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${up
   AND p.kind = 'system-prompt' AND p.block_index >= 0 AND position(p.payload, '<skills>') > 0
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
+`
+}
 
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
@@ -275,10 +292,11 @@ const callGroup = z.object({
       int.nullable(),
       z.boolean().nullable(),
       int.nullable(),
-      z.enum(["output", "file-error", "launch"]).nullable(),
+      z.enum(["output", "file-error", "launch", "truncated"]).nullable(),
       z.array(z.string()).optional(),
       z.array(z.string()).optional(),
       z.string().optional(),
+      text.optional(),
     ])
   ),
   changed: z.union([z.literal(0), z.literal(1)]),
@@ -311,7 +329,6 @@ export async function readSessionSkills(
     earlierReads: period === "all" ? [] : null,
     reads: [],
   };
-  let callEvidence: z.infer<typeof callGroup> | undefined;
   let offered: Set<string> | null = null;
   let changed = false;
   let appended = false;
@@ -325,7 +342,7 @@ export async function readSessionSkills(
     cut,
     callGroup.parse,
     signal,
-    period === "before" ? "earlier calls and offers" : "calls and offers"
+    period === "before" ? "earlier calls" : "calls and offers"
   )) {
     if (group.sessionId !== cut.session) throw new Error("Unexpected session in skill evidence");
     if (group.appended) appended = true;
@@ -341,10 +358,7 @@ export async function readSessionSkills(
       for (const name of names) offered.add(name);
       continue;
     }
-    callEvidence = group;
-  }
-  if (callEvidence && !changed) {
-    const reads = callEvidence.candidates
+    const reads = group.candidates
       .sort(([id, at], [otherId, otherAt]) => at - otherAt || id.localeCompare(otherId))
       .flatMap(
         ([
@@ -361,24 +375,23 @@ export async function readSessionSkills(
           loaded,
           failed,
           listHash,
+          resultHeader,
         ]) =>
-          parseSkillLoads(
-            {
-              tool,
-              command,
-              ended_at:
-                endedAt === null || endedAt >= cut.to || (resultAt !== null && resultAt >= cut.to)
-                  ? null
-                  : iso(endedAt),
-              is_error,
-              exit_code,
-              isAsync,
-              resultAt,
-              resultKind,
-              ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
-            },
-            offered ?? undefined
-          ).map((read, index) => ({
+          parseSkillLoads({
+            tool,
+            command,
+            ended_at:
+              endedAt === null || endedAt >= cut.to || (resultAt !== null && resultAt >= cut.to)
+                ? null
+                : iso(endedAt),
+            is_error,
+            exit_code,
+            isAsync,
+            resultAt,
+            resultKind,
+            resultHeader: resultHeader ?? null,
+            ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
+          }).map((read, index) => ({
             ...read,
             id: `${id}:${index}`,
             at: iso(at),
@@ -395,7 +408,7 @@ export async function readSessionSkills(
       }
     }
     calls = {
-      callsObserved: callEvidence.callsObserved,
+      callsObserved: group.callsObserved,
       reads: period === "before" ? [...earlier.values()] : within,
       earlierReads: period === "all" ? [...earlier.values()] : null,
     };
@@ -412,7 +425,7 @@ export async function readSessionSkills(
           ? { callsObserved: null, reads: [], earlierReads: null, offered: null }
           : {
               ...calls,
-              offered: period === "before" || !offered ? null : [...offered].sort(),
+              offered: offered ? [...offered].sort() : null,
               ...(appended ? { appended: true } : {}),
             }),
       },

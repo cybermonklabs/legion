@@ -13,6 +13,7 @@ import {
 } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import type { SurfaceModule } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
@@ -348,7 +349,7 @@ function serveStore(read: () => ReadSql) {
           assert(key.startsWith("param_") && typeof value === "string");
           return [key.slice(6), value];
         });
-        return new Response(await read()(sql.replaceAll("\r\n", "\n"), params));
+        return storeAnswer(await read()(sql.replaceAll("\r\n", "\n"), params));
       } catch (cause) {
         if (cause instanceof StoreRefusal)
           return new Response(cause.message, {

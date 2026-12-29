@@ -17,7 +17,10 @@ export const runKey = "wren-one";
 
 export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 export const sha = (digit: string) => digit.repeat(40);
-export const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
+const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
+export const gradesUnavailable = "the scoped grade read is not available to this fixture";
+export const callsNotRead = "the call archive has no window answer for fixture batch 61";
+export const callsPartial = "the call archive covers 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC";
 
 export function fixture({
   old = null,
@@ -30,7 +33,6 @@ export function fixture({
   perProof = null,
   toolsState = "costed",
   unreadHosts = [],
-  unregisteredGrade = null,
   commits = [],
 }: {
   old?: SourceName | null;
@@ -43,12 +45,18 @@ export function fixture({
   perProof?: Partial<Experiment["perProof"]> | null;
   toolsState?: Experiment["tools"]["state"];
   unreadHosts?: string[];
-  unregisteredGrade?: string | null;
   commits?: Experiment["delivered"]["commits"];
 } = {}) {
   const proofs = noProofs ? 0 : 9;
   const countsKnown = !kindsUnknown && !mergesUnknown;
   const costed = toolsState === "costed";
+  const callsReason = costed
+    ? null
+    : toolsState === "partial"
+      ? callsPartial
+      : unreadHosts.length > 0
+        ? `the calls archive is missing an import for ${unreadHosts.join(", ")}`
+        : callsNotRead;
   const kindsReason = "the store holds no changed files of these merges";
   const experiment: Experiment = {
     receipt: {
@@ -72,40 +80,11 @@ export function fixture({
       refreshError: null,
     },
     graded: {
-      repositories: [
-        {
-          repo,
-          before: null,
-          grades: [
-            {
-              commit: "a1b2c3d4e5",
-              pushedAt: "2026-12-22T10:00:00.000Z",
-              gradedAt: "2026-12-22T11:00:00.000Z",
-              ...(unregisteredGrade === null
-                ? { functions: 117, proofs: 120, links: 118, points: 9, reason: null }
-                : {
-                    functions: null,
-                    proofs: null,
-                    links: null,
-                    points: null,
-                    reason: unregisteredGrade,
-                  }),
-            },
-          ],
-          added: {
-            functions: unregisteredGrade === null ? 4 : null,
-            points: unregisteredGrade === null ? 1 : null,
-            from: "2026-12-20T00:00:00.000Z",
-            through: "2026-12-22T10:00:00.000Z",
-            coversWindow: true,
-          },
-        },
-      ],
-      functionsAdded: unregisteredGrade === null ? 4 : null,
-      pointsAdded: unregisteredGrade === null ? 1 : null,
-      coversWindow: true,
-      reason:
-        unregisteredGrade === null ? null : `the registry does not vouch: ${unregisteredGrade}`,
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+      reason: gradesUnavailable,
     },
     delivered: mergesUnknown
       ? {
@@ -145,7 +124,7 @@ export function fixture({
               sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
               kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              changedPaths: kindsUnknown ? null : ["Wren/Read/Proof.lean"],
+              changedPaths: kindsUnknown ? null : [{ path: "Wren/Read/Proof.lean", reason: null }],
             },
             {
               repo,
@@ -155,7 +134,7 @@ export function fixture({
               sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "proofChange",
-              changedPaths: kindsUnknown ? null : ["Wren/Write/Proof.lean"],
+              changedPaths: kindsUnknown ? null : [{ path: "Wren/Write/Proof.lean", reason: null }],
             },
             {
               repo,
@@ -165,7 +144,7 @@ export function fixture({
               sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "other",
-              changedPaths: kindsUnknown ? null : ["flake.lock"],
+              changedPaths: kindsUnknown ? null : [{ path: "flake.lock", reason: null }],
             },
           ],
           commits,
@@ -189,15 +168,19 @@ export function fixture({
             host: "box-1",
             sessionId: "s-1",
             role: "prover",
-            issueKey: "FIREFLY-3",
+            issueKey: "FIXTURE-1",
             title: "Prove wren_read",
             workMs: 3_600_000,
             parts: null,
             usd: 12.5,
+            usdReason: null,
+            workMsReason: null,
             tools: [{ class: "bash", ms: 600_000 }],
           },
         ],
         usd: 48,
+        usdReason: null,
+        workMsReason: null,
         unmeasured,
       },
     ],
@@ -213,6 +196,7 @@ export function fixture({
         unknown: 0,
       },
       unmeasured,
+      workMsReason: null,
     },
     perProof: {
       ...(countsKnown
@@ -228,11 +212,7 @@ export function fixture({
               workMs: 2.5 * hour,
               workMsReason: null,
               usd: costed ? 6 : null,
-              usdReason: costed
-                ? null
-                : toolsState === "partial"
-                  ? "tool time and model cost are read only in part, from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC"
-                  : "tool time and model cost are not read yet for this window",
+              usdReason: callsReason,
               proofs: 9,
             }
         : {
@@ -255,11 +235,18 @@ export function fixture({
               state: "partial",
               from: "2026-12-23T03:00:00.000Z",
               through: "2026-12-25T18:00:00.000Z",
+              reason: callsPartial,
             }
-          : { state: "notRead", hosts: unreadHosts },
-    cost: costed ? { usd: 54, unpriced: 0, uncosted: 0 } : null,
+          : { state: "notRead", hosts: unreadHosts, reason: callsReason ?? callsNotRead },
+    cost: costed ? { usd: 54, usdReason: null, unpriced: 0, uncosted: 0 } : null,
     others: costed
-      ? { hosts: ["box-1"], sessions: 2, usd: 6, tools: [{ class: "bash", ms: 60_000 }] }
+      ? {
+          hosts: ["box-1"],
+          sessions: 2,
+          usd: 6,
+          usdReason: null,
+          tools: [{ class: "bash", ms: 60_000 }],
+        }
       : null,
     sources: {
       sessions: { observedAt: ago(2), reason: reasons.sessions },

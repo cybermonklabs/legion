@@ -1,5 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { StoreResponseError, StoreUnavailableError, UnreadIssuesError } from "../sources/store";
+import {
+  StoreIncompleteError,
+  StoreResponseError,
+  StoreUnavailableError,
+  UnreadIssuesError,
+} from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
 import {
   openModel,
@@ -31,9 +36,9 @@ const refuseIssues = (
   for (const key of keys) onRefused?.(key, at);
   return new UnreadIssuesError(keys, memoryLimit());
 };
-const outOfMemory = readFailureCause(memoryLimit());
-const note = (project: string, since: number, unread?: { issues: number; of: number }) =>
-  stageMarksMissingDetail(project, since, outOfMemory, unread);
+const willowMemoryNote =
+  "Stage marks of WILLOW are missing since 1 Jan, 01:00 UTC: " +
+  "the store refused the read because it ran out of memory (ClickHouse 241).";
 
 const stageMark = (project: string, id = `stage-${project}`): MarkerRecord => ({
   issueKey: `${project}-1`,
@@ -125,9 +130,9 @@ test("a project whose stage marks read fails publishes without them, says since 
     const first = await model.refresh(source(new Set(["WILLOW"])), firstCut, signal());
     expect(model.current()?.id).toBe(first.id);
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
-    expect(notes(model)).toEqual([note("WILLOW", hour)]);
+    expect(notes(model)).toEqual([willowMemoryNote]);
     await model.refresh(source(new Set(["WILLOW"])), secondCut, signal());
-    expect(notes(model)).toEqual([note("WILLOW", hour)]);
+    expect(notes(model)).toEqual([willowMemoryNote]);
     // The read works again: the next generation has the marks and no note.
     await model.refresh(source(new Set()), thirdCut, signal());
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-WILLOW"]);
@@ -209,7 +214,7 @@ test("a read that fails after some rows publishes none of them, says nothing of 
       now: () => firstCut.observedAt ?? 0,
     });
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
-    expect(notes(model)).toEqual([note("WILLOW", hour)]);
+    expect(notes(model)).toEqual([willowMemoryNote]);
     expect(notes(model)[0]).not.toContain("in this refresh");
     expect(errors.mock.calls.flat().join(" ")).toContain(
       "Activity could not read the stage marks of WILLOW."
@@ -221,12 +226,17 @@ test("a read that fails after some rows publishes none of them, says nothing of 
     await model.refresh(midway(true), thirdCut, signal(), undefined, {
       now: () => thirdCut.observedAt ?? 0,
     });
-    expect(notes(model)).toEqual([note("WILLOW", 3 * hour)]);
+    expect(notes(model)).toEqual([
+      "Stage marks of WILLOW are missing since 1 Jan, 03:00 UTC: " +
+        "the store refused the read because it ran out of memory (ClickHouse 241).",
+    ]);
   } finally {
     errors.mockRestore();
     model.close();
   }
 });
+
+const labIssue = "LAB-1";
 
 test("the writer reads the projects of issues known only through memberships", async () => {
   const model = openModel(":memory:");
@@ -239,7 +249,7 @@ test("the writer reads the projects of issues known only through memberships", a
           yield {
             host: "h",
             sessionId: "s",
-            issueKey: "LAB-1",
+            issueKey: labIssue,
             title: null,
             role: null,
             startedAt: 10,
@@ -256,7 +266,7 @@ test("the writer reads the projects of issues known only through memberships", a
       signal()
     );
     expect(read).toEqual(["DEMO", "LAB", "WILLOW"]);
-    expect(markIssues(model)).toContainEqual(["stage-LAB", "LAB-1"]);
+    expect(markIssues(model)).toContainEqual(["stage-LAB", labIssue]);
   } finally {
     model.close();
   }
@@ -273,7 +283,7 @@ test("each project read gets that project's issues, so the store takes them in p
           yield {
             host: "h",
             sessionId: "s",
-            issueKey: "LAB-1",
+            issueKey: labIssue,
             title: null,
             role: null,
             startedAt: 10,
@@ -291,10 +301,10 @@ test("each project read gets that project's issues, so the store takes them in p
     );
     expect([...read]).toEqual([
       ["DEMO", ["DEMO-1"]],
-      ["LAB", ["LAB-1"]],
+      ["LAB", [labIssue]],
       ["WILLOW", ["WILLOW-1"]],
     ]);
-    expect(markIssues(model)).toContainEqual(["stage-LAB", "LAB-1"]);
+    expect(markIssues(model)).toContainEqual(["stage-LAB", labIssue]);
   } finally {
     model.close();
   }
@@ -318,7 +328,9 @@ test("a project read that names the issues it has no marks for publishes the mar
     );
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-WILLOW"]);
     expect(issuesWithoutSnapshot(model)).toEqual([]);
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 1, of: 2 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 1 of 2 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
   } finally {
     errors.mockRestore();
     model.close();
@@ -414,7 +426,9 @@ test("the count falls when an issue the store refused fits again, and its marks 
     await model.refresh(refused(["WILLOW-2"]), firstCut, signal(), undefined, {
       now: () => firstCut.observedAt ?? 0,
     });
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 1, of: 2 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 1 of 2 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
     expect(marks(model)).not.toContain("stage-WILLOW-2");
     await model.refresh(refused([]), secondCut, signal(), undefined, {
       now: () => secondCut.observedAt ?? 0,
@@ -500,7 +514,9 @@ test("an issue the store refused for memory is not asked for again at once, and 
       now: () => beforeTheWait.observedAt ?? 0,
     });
     expect(asked.at(-1)).toEqual(["WILLOW-1", "WILLOW-2"]);
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 1, of: 3 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 1 of 3 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
     const stillWaiting = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 + 1 };
     await model.refresh(refusing(["WILLOW-3"]), stillWaiting, signal(), undefined, {
       now: () => stillWaiting.observedAt ?? 0,
@@ -535,12 +551,16 @@ test("the note counts a skipped issue beside the issues the read named", async (
     await model.refresh(refusing(["WILLOW-3"]), firstCut, signal(), undefined, {
       now: () => firstCut.observedAt ?? 0,
     });
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 1, of: 3 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 1 of 3 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
     const soonAfter = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
     await model.refresh(refusing(["WILLOW-2"]), soonAfter, signal(), undefined, {
       now: () => soonAfter.observedAt ?? 0,
     });
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 2, of: 3 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 2 of 3 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
   } finally {
     warn.mockRestore();
     errors.mockRestore();
@@ -573,7 +593,9 @@ test("an issue that only timed out is asked for again at once, unlike one the st
     await model.refresh(mixed, firstCut, signal(), undefined, {
       now: () => firstCut.observedAt ?? 0,
     });
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 2, of: 3 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 2 of 3 issues of WILLOW had no answer in this refresh; the other issues' marks are from it.`,
+    ]);
     const insideTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
     await model.refresh(mixed, insideTheWait, signal(), undefined, {
       now: () => insideTheWait.observedAt ?? 0,
@@ -749,7 +771,9 @@ test("a project whose every issue waits is not read at all, and keeps its whole 
     });
     // The store is asked nothing for WILLOW: an empty list would read the whole project.
     expect(asked).toHaveLength(1);
-    expect(notes(model)).toEqual([note("WILLOW", hour, { issues: 2, of: 2 })]);
+    expect(notes(model)).toEqual([
+      `${willowMemoryNote} 2 of 2 issues of WILLOW had no answer in this refresh.`,
+    ]);
   } finally {
     warn.mockRestore();
     errors.mockRestore();
@@ -844,8 +868,17 @@ test("an abort during the stage marks read fails the refresh, not the project", 
 });
 
 test("the note says since when and why the stage marks of a project are missing", () => {
-  expect(note("WILLOW", Date.parse("2026-12-25T07:22:00Z"))).toBe(
+  expect(
+    stageMarksMissingDetail(
+      "WILLOW",
+      Date.parse("2026-12-25T07:22:00Z"),
+      "the store refused the read because it ran out of memory (ClickHouse 241)"
+    )
+  ).toBe(
     "Stage marks of WILLOW are missing since 25 Dec, 07:22 UTC: the store refused the read because it ran out of memory (ClickHouse 241)."
+  );
+  expect(readFailureCause(memoryLimit())).toBe(
+    "the store refused the read because it ran out of memory (ClickHouse 241)"
   );
   expect(readFailureCause(new StoreUnavailableError(new Error("reset")))).toBe(
     "the store did not answer"
@@ -862,6 +895,21 @@ test("the note says since when and why the stage marks of a project are missing"
   expect(readFailureCause(new Error("The activity store identity request failed."))).toBe(
     "the read failed"
   );
+});
+
+test("the stage read uses the reason for each refused row count", () => {
+  const cases = [
+    [null, 0, "missing"],
+    [2, 1, "short"],
+    [0, 2, "surplus"],
+  ] as const;
+  const reasons = cases.map(([expected, received, cause]) => {
+    const error = new StoreIncompleteError(expected, received);
+    expect(error.rowCountFailure).toBe(cause);
+    return readFailureCause(error);
+  });
+  expect(new Set(reasons).size).toBe(cases.length);
+  expect(reasons).not.toContain(readFailureCause(new Error("synthetic failure")));
 });
 
 test("after the store stops answering, the other projects are marked missing without a read", async () => {
@@ -882,9 +930,10 @@ test("after the store stops answering, the other projects are marked missing wit
       signal()
     );
     expect(read).toEqual(["DEMO"]);
-    const unanswered = (project: string) =>
-      stageMarksMissingDetail(project, hour, "the store did not answer");
-    expect(notes(model).sort()).toEqual([unanswered("DEMO"), unanswered("WILLOW")]);
+    expect(notes(model).sort()).toEqual([
+      "Stage marks of DEMO are missing since 1 Jan, 01:00 UTC: the store did not answer.",
+      "Stage marks of WILLOW are missing since 1 Jan, 01:00 UTC: the store did not answer.",
+    ]);
   } finally {
     errors.mockRestore();
     model.close();

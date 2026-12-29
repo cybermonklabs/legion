@@ -20,7 +20,7 @@ export const longCut = {
   to: at("2026-12-27T06:40:00Z"),
   previous: null,
 };
-export const project = "FIREFLY";
+export const project = "FIXTURE";
 export const experiment = "exp-one";
 export const runKey = "one-launch-1";
 export const repo = "acme/linux-exp-one";
@@ -103,17 +103,21 @@ export function model(
 export async function refreshed(
   db: Database,
   store: StoreReader,
-  { scope = [experiment], over = cut }: { scope?: readonly string[]; over?: typeof cut } = {}
+  {
+    scope = [experiment],
+    over = cut,
+    requestedProject = project,
+  }: { scope?: readonly string[]; over?: typeof cut; requestedProject?: string } = {}
 ) {
   const prepared = await prepareSurfaces(
     db,
-    [mergeFactsRefresh(store, project)],
+    [mergeFactsRefresh(store, requestedProject)],
     over,
     new AbortController().signal,
     surfaceStepBudgetMs
   );
   writeSurfaces(db, prepared, "g1", over.to, surfaceStepBudgetMs);
-  return readMerges(db, scope, from, to, "g1", project).delivered;
+  return readMerges(db, scope, from, to, "g1", requestedProject).delivered;
 }
 
 export function answering(answers: Record<string, Raw[]> | ((params: Params) => Raw[])) {

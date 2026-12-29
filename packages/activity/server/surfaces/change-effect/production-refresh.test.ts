@@ -498,7 +498,7 @@ test(
     // minutes after that push are not placed by their base.
     const reset = { branch: "main", before: mainTip, after: repo.merged, at_ms: at(100 * minute) };
     expect(
-      (await measure(110 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
+      (await measure(111 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
     ).toEqual({ contains: 0, lacks: 0, unknown: 20 });
     model.close();
   },

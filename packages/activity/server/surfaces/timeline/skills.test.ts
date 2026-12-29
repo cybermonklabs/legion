@@ -61,6 +61,10 @@ const store: StoreReader = async function* (sql, params, decode) {
         false,
         start + 2,
         "output",
+        [],
+        [],
+        "",
+        "/guides/example/SKILL.md",
       ],
     ],
   });
@@ -121,7 +125,85 @@ test("keeps in-window results and earlier results separate for the selected sess
   });
 });
 
-test("keeps an exact offered qualified read unknown when another guide loaded", async () => {
+test("proof-backed reads with a success flag and no matched result stay unknown", async () => {
+  const rows: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 1,
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "missing-result",
+          start + 1,
+          "read",
+          '{"path":"skill://example"}',
+          start + 2,
+          false,
+          null,
+          false,
+          null,
+          null,
+        ],
+      ],
+    });
+  };
+  const { sessions } = await readSessionSkills(rows, target, new AbortController().signal);
+  expect(sessions[0]?.reads).toEqual([
+    {
+      id: "missing-result:0",
+      at: "2025-01-01T00:00:00.001Z",
+      name: "example",
+      file: null,
+      method: "skill-uri",
+      state: "unknown",
+      reason: "result-missing",
+    },
+  ]);
+});
+
+test("proof-backed standalone reads use the resolved first header without a list receipt", async () => {
+  const rows: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 1,
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "standalone",
+          start + 1,
+          "read",
+          '{"path":"skill://garden-tools/example/SKILL.md"}',
+          start + 2,
+          false,
+          null,
+          false,
+          start + 2,
+          "output",
+          [],
+          [],
+          "",
+          "/guides/garden-tools/skills/example/SKILL.md",
+        ],
+      ],
+    });
+  };
+  const { sessions } = await readSessionSkills(rows, target, new AbortController().signal);
+  expect(sessions[0]?.reads).toEqual([
+    {
+      id: "standalone:0",
+      at: "2025-01-01T00:00:00.001Z",
+      name: "garden-tools/example",
+      file: null,
+      method: "skill-uri",
+      state: "loaded",
+      reason: null,
+    },
+  ]);
+});
+
+test("keeps unproven qualified reads and excludes a deeper offered path", async () => {
   const rows: StoreReader = async function* (_sql, _params, decode) {
     yield decode({
       sessionId: "worker",
@@ -140,6 +222,10 @@ test("keeps an exact offered qualified read unknown when another guide loaded", 
           false,
           start + 2,
           "output",
+          [],
+          [],
+          "",
+          "/guides/watering/SKILL.md",
         ],
         [
           "unfinished",
@@ -164,6 +250,10 @@ test("keeps an exact offered qualified read unknown when another guide loaded", 
           false,
           start + 5,
           "output",
+          [],
+          [],
+          "",
+          "/guides/garden-tools/skills/prune/SKILL.md",
         ],
         [
           "earlier",
@@ -202,16 +292,18 @@ test("keeps an exact offered qualified read unknown when another guide loaded", 
   expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
     ["loaded:0", "watering", "loaded", null],
     ["unfinished:0", "garden-tools/sample", "unknown", "completion-missing"],
+    ["wrong-namespace:0", "tool-shed/prune", "unknown", "reader-not-supported"],
   ]);
-  expect(session.earlierReads?.map(({ name, state, reason }) => [name, state, reason])).toEqual([
-    ["garden-tools/plans/layout", "unknown", "guide-path-unresolved"],
-  ]);
+  expect(session.earlierReads).toEqual([]);
   expect(
     unmatchedSkillOffers(session.offered ?? [], [...session.reads, ...(session.earlierReads ?? [])])
-  ).toEqual([{ name: "garden-tools/prune", state: "not_observed" }]);
+  ).toEqual([
+    { name: "garden-tools/plans/layout", state: "not_observed" },
+    { name: "garden-tools/prune", state: "not_observed" },
+  ]);
 });
 
-test("a verified list keeps the exact attempt and leaves a shared basename unknown", async () => {
+test("a verified list loads two namespaces with the same guide basename in order", async () => {
   const verifiedPaths = [
     "skill://garden-tools/soil/SKILL.md",
     "skill://pi-envoy/soil",
@@ -242,9 +334,9 @@ test("a verified list keeps the exact attempt and leaves a shared basename unkno
           start + 2,
           "output",
           [
-            "Skill file: /guides/garden-tools/soil/SKILL.md",
-            "Skill file: /guides/pi-envoy/soil/SKILL.md",
-            "Skill file: /guides/tool-shed/prune/SKILL.md",
+            "Skill file: /guides/garden-tools/skills/soil/SKILL.md",
+            "Skill file: /guides/pi-envoy/dist/skills/soil/SKILL.md",
+            "Skill file: /guides/tool-shed/skills/prune/SKILL.md",
             "Skill file: /guides/watering/SKILL.md",
           ],
           [],
@@ -278,10 +370,12 @@ test("a verified list keeps the exact attempt and leaves a shared basename unkno
     sessions: [session],
   } = await readSessionSkills(rows, target, new AbortController().signal);
   expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
-    ["verified:0", "pi-envoy/soil", "unknown", "bundle-result-unattributed"],
-    ["verified:1", "watering", "loaded", null],
-    ["verified:2", "garden-tools/soil", "unknown", "guide-path-unresolved"],
-    ["suspected:0", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+    ["verified:0", "garden-tools/soil", "loaded", null],
+    ["verified:1", "pi-envoy/soil", "loaded", null],
+    ["verified:2", "tool-shed/prune", "loaded", null],
+    ["verified:3", "watering", "loaded", null],
+    ["suspected:0", "garden-tools/seeds", "unknown", "bundle-result-unattributed"],
+    ["suspected:1", "tool-shed/seeds", "unknown", "bundle-result-unattributed"],
   ]);
   expect(unmatchedSkillOffers(session.offered ?? [], session.reads)).toEqual([
     { name: "garden-tools/hidden", state: "not_observed" },
@@ -289,7 +383,7 @@ test("a verified list keeps the exact attempt and leaves a shared basename unkno
   ]);
 });
 
-test("keeps an exact offered attempt across disagreeing native path splits", async () => {
+test("keeps inferred list operands in order without evidence for any member", async () => {
   const rows: StoreReader = async function* (_sql, _params, decode) {
     yield decode({
       sessionId: "worker",
@@ -308,6 +402,10 @@ test("keeps an exact offered attempt across disagreeing native path splits", asy
           false,
           start + 2,
           "output",
+          [],
+          [],
+          "",
+          "/guides/watering/SKILL.md",
         ],
         [
           "mixed",
@@ -349,22 +447,24 @@ test("keeps an exact offered attempt across disagreeing native path splits", asy
     sessions: [session],
   } = await readSessionSkills(rows, target, new AbortController().signal);
   expect(session.reads).toContainEqual({
-    id: "mixed:2",
+    id: "mixed:0",
     at: "2025-01-01T00:00:00.003Z",
     name: "garden-tools/seeds",
     method: "skill-uri",
     file: null,
     state: "unknown",
-    reason: "guide-path-unresolved",
+    reason: "bundle-result-unattributed",
   });
   expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
     ["loaded:0", "watering", "loaded", null],
-    ["mixed:0", "a", "unknown", "bundle-result-unattributed"],
-    ["mixed:1", "b", "unknown", "bundle-result-unattributed"],
-    ["mixed:2", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
-    ["repeated:0", "a", "unknown", "bundle-result-unattributed"],
-    ["repeated:1", "b", "unknown", "bundle-result-unattributed"],
-    ["repeated:2", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+    ["mixed:0", "garden-tools/seeds", "unknown", "bundle-result-unattributed"],
+    ["mixed:1", "a", "unknown", "bundle-result-unattributed"],
+    ["mixed:2", "b", "unknown", "bundle-result-unattributed"],
+    ["repeated:0", "garden-tools/seeds", "unknown", "bundle-result-unattributed"],
+    ["repeated:1", "tool-shed/roses", "unknown", "bundle-result-unattributed"],
+    ["repeated:2", "a", "unknown", "bundle-result-unattributed"],
+    ["repeated:3", "b", "unknown", "bundle-result-unattributed"],
+    ["repeated:4", "garden-tools/seeds", "unknown", "bundle-result-unattributed"],
   ]);
   expect(unmatchedSkillOffers(session.offered ?? [], session.reads)).toEqual([
     { name: "garden-tools/roses", state: "not_observed" },
@@ -455,12 +555,16 @@ test("a tool result after the window end cannot prove a load inside it", async (
           start + 1,
           "read",
           '{"path":"skill://late"}',
-          target.to + 1,
+          start + 2,
           false,
           null,
           false,
           target.to + 1,
           "output",
+          [],
+          [],
+          "",
+          "/guides/late/SKILL.md",
         ],
       ],
       changed: 0,

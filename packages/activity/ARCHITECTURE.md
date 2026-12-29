@@ -76,9 +76,9 @@ History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
 The store's view reaches its rows through the project and issue.
-It builds every visit of each issue with its checks before applying the window filter, so memory use grows with the number of issues in the part.
-On a large project, a part of 32 issues stayed within the store's per-query memory limit where a part of 64 did not.
-A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
+It builds every visit of each issue with its checks before applying the window filter, so bounding the number of issues limits the work per query.
+A part the store stops at its time or memory limit is halved, down to one issue, to reduce the work of each new attempt.
+The halves cover the same issues without overlap and yield the same marks as a successful read of the original part.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
@@ -181,14 +181,17 @@ The writer stores those sessions with their cause at publish, stamped with the g
 The receipt is complete only with no missing work or failed recovery read, no held load, and no import or invalidation above the classifier cut.
 Rows and totals mark a session incomplete when a recovery read fails, when it has no certified time, or when the window extends beyond its saved measurement.
 They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
+A host with no confirmed transcript cutoff marks each selected session's work incomplete.
 Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
-The import's lag marks no session: the page states it once, as the time activity is measured through.
-A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
+The Timeline shows the transcript cutoff once as the time activity is measured through.
+A host whose newest record and import time are both more than half a day before the window's end leaves "measured through".
+The store records imports that load data, so it infers that this host's newer imports found no records.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
 When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.
+The Experiment page shows that cutoff beside each known work figure it limits.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
 The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
@@ -218,7 +221,8 @@ A session's inspector starts reading the first transcript page when it opens, an
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
    The shell owns the scope and window in the URL.
-   A rolling window stays `hours=24` or `hours=168` in the URL; the server resolves its bounds.
+   The server resolves a rolling window sent as `hours=24` or `hours=168`.
+   Opening a row from the Experiment chooser uses the fixed window displayed by the list.
    Pass the first response's `receipt.window` to `onWindowRead` so the shell can show the bounds the server read.
    Declare page-specific fields on the surface's `queryParameters`.
    Use `setQueryParameters` to replace those fields without modifying the shared selection.

@@ -1,23 +1,20 @@
 import type { Migration } from "../../model";
 
 /**
- * The CI grades of the repository experiments, one row per graded commit with the counts its
- * grader checked and whether the grade registry admits its run (`registered`: 1 when it does, 0
- * when its run is not registered or not signed, null while that is not known). The grades come
- * only from the scoped grade read
+ * The surface name of the scoped grade read
  * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)`, which is reserved
- * and not deployed or granted yet, never from the store's raw grade table. No refresh step reads
- * it yet, so they read unknown with "no scoped grade read yet". The
- * surface `experiment-grade-reads` is named for the scoped grade read, not `experiment-grades`: a
- * read model kept across deploys can still hold a preparation under that name.
+ * and not deployed or granted yet. No refresh step prepares it, and `readGraded` reads no
+ * preparation, so the grades read unknown with "no scoped grade read yet". It is not
+ * `experiment-grades`, under which a read model kept across deploys can still hold a preparation.
  */
 export const gradesSurface = "experiment-grade-reads";
 
 /**
- * The grades table. `experiment.004` keeps its first text, which gave `registered` the default 0.
- * `experiment.006` makes `registered` nullable and sets it to null in each row it keeps, since a 0
- * there cannot be told from that default; a model whose `experiment.004` already made it nullable
- * is left as it is.
+ * The grades table, which no read uses; its migrations stay so that a read model kept across
+ * deploys keeps one history. `experiment.004` keeps its first text, which gave `registered` the
+ * default 0. `experiment.006` makes `registered` nullable and sets it to null in each row it
+ * keeps, since a 0 there cannot be told from that default; a model whose `experiment.004` already
+ * made it nullable is left as it is.
  */
 export const gradeMigrations: readonly Migration[] = [
   {
