@@ -47,7 +47,7 @@ After approval the daemon starts ready tasks in the selected plan.
 In the standard workflow, the planner runs first, then the implementer.
 The tester and reviewer can start together on the reported revision.
 
-![The issue at Retro, with the daemon's status update, the architect's acceptance and the spec approval in its activity.](/legion/media/legion/status-events.png)
+![The issue still In progress after its acceptance, with the architect's acceptance, the implementer's update and the spec approval in its activity.](/legion/media/legion/status-events.png)
 
 ## 5. The pull request
 
