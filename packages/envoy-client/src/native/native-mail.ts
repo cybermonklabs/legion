@@ -39,6 +39,7 @@ export class NativeMail {
   #closing: Promise<void> | undefined;
   #forever = false;
   #presenceWanted = false;
+  #isLast = false;
   #ended = false;
 
   constructor(options: NativeMailOptions) {
@@ -214,9 +215,12 @@ export class NativeMail {
     return this.#closing;
   }
 
+  /** Ends the list too, also while a `close` is under way. After a finished `close` it stays. */
   async end(withinMs = END_MS): Promise<Ended> {
     this.#forever = true;
-    await this.close(withinMs);
+    const closed = this.close(withinMs);
+    this.#endList();
+    await closed;
     const state = this.#session?.session;
     return {
       handled:
@@ -243,8 +247,8 @@ export class NativeMail {
         rolesBy
       );
       this.#roles.end();
-      if (this.#forever && this.#session !== undefined)
-        this.#session.on({ kind: "end", withinMs: Math.max(0, last() - this.#clock.now()) });
+      this.#isLast = true;
+      this.#endList();
       this.#heartbeat.on({ kind: "end" });
       await this.#waiters.until(
         () =>
@@ -254,6 +258,12 @@ export class NativeMail {
       );
     }
     this.crash();
+  }
+
+  #endList(): void {
+    if (!this.#isLast || !this.#forever || this.#ended) return;
+    const last = this.#end?.last ?? 0;
+    this.#session?.on({ kind: "end", withinMs: Math.max(0, last - this.#clock.now()) });
   }
 
   crash(): void {

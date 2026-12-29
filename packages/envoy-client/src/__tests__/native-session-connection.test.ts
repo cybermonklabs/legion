@@ -141,6 +141,22 @@ test("S3 object: end transfers handled ids above unanswered receipts, not open c
   expect((ends[0]?.at ?? Infinity) - b.startedAt).toBeLessThanOrEqual(3300);
 });
 
+for (const wait of [0, 200]) {
+  test(`S3 object: an end ${wait} ms after a close that still waits ends the list as well`, async () => {
+    const b = new Bench();
+    b.start();
+    await b.run(100);
+    for (let n = 0; n < 3; n++) b.service.plan("heartbeat", { answer: "lost" });
+    void b.mail.close(5000);
+    await b.run(wait);
+    expect(b.service.list(SESSION)).toBeDefined();
+    const ended = b.mail.end(5000);
+    await b.run(5000);
+    await ended;
+    expect(b.service.list(SESSION)).toBeUndefined();
+  });
+}
+
 test("S3 object: stopping inside give starts no later buffered message", async () => {
   const b = new Bench();
   let done: Promise<unknown> | undefined;

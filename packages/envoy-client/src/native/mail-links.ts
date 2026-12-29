@@ -163,7 +163,7 @@ export class MailLinks implements MailWire {
   }
 
   async #connect(isLost = false): Promise<void> {
-    this.#changed = true;
+    if (!isLost || !this.#connecting) this.#changed = true;
     if (this.#connecting) return;
     this.#connecting = true;
     const { since = Number.NEGATIVE_INFINITY } = this.#current ?? {};

@@ -243,6 +243,35 @@ test("A11: an old connection keeps heartbeats while the new sign-in hangs", asyn
   program.crash();
 });
 
+test("A11: an old connection that closes during the dial for new rights brings no second dial", async () => {
+  const bench = new Bench();
+  const pending = Promise.withResolvers<SignedIn>();
+  let changed = () => {};
+  let calls = 0;
+  const old = bench.hub.connect();
+  const signed = (connection: SignedIn["connection"], ...projects: string[]): SignedIn => ({
+    connection,
+    rights: rightsTo(...projects),
+    current: () => true,
+    follow: (tell) => {
+      changed = tell;
+      return () => {};
+    },
+  });
+  const program = bench.start({
+    signIn: async () => (++calls === 2 ? pending.promise : signed(old, "ACME")),
+  });
+  await bench.run(1);
+  changed();
+  await bench.run(1);
+  await old.close();
+  await bench.run(1);
+  pending.resolve(signed(bench.hub.connect(), "ACME", "OPS"));
+  await bench.run(60);
+  expect(calls).toBe(2);
+  program.crash();
+});
+
 test("A5: missing rights send no heartbeat or role call and tell the host once", async () => {
   const bench = new Bench();
   const program = bench.start({ rights: "none" });

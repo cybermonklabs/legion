@@ -38,7 +38,7 @@ export class MailDial {
     const signingIn = (async () => open(life.signal))();
     signingIn.then(
       (signed) => {
-        if (life.signal.aborted) void signed.connection.close();
+        if (life.signal.aborted) signed.connection.close().catch(() => {});
       },
       () => {}
     );
