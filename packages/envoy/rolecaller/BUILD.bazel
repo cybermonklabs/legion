@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "rolecaller",
-    srcs = [
-        "question_generated.go",
-        "rolecaller.go",
-    ],
+    srcs = ["rolecaller.go"],
     importpath = "github.com/sjawhar/envoy/rolecaller",
     visibility = ["//visibility:public"],
     deps = [
@@ -24,11 +21,4 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "@com_github_stretchr_testify//require",
     ],
-)
-
-# keep
-filegroup(
-    name = "reads_contracts",
-    srcs = ["question_generated.go"],
-    visibility = ["//packages/contracts:__pkg__"],
 )

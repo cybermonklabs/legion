@@ -10,7 +10,6 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/rolecaller",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",

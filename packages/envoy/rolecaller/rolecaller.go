@@ -1,5 +1,5 @@
-// Package rolecaller is what a service that calls the role service needs: the subject and the header of its question who
-// holds a role, and the summary that the listener gives a message.
+// Package rolecaller is what a service that calls the role service needs: the subject of its question who holds a role,
+// and the summary that the listener gives a message.
 // It is not in listenerwire, which about half of Envoy's packages import, so that a change here reaches the callers alone.
 package rolecaller
 

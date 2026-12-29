@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -33,6 +34,7 @@ import (
 const (
 	signInProject     = "CAPTURE"
 	signInToken       = "capture"
+	signInServed      = "legion-capture-capture-1-architect"
 	signInMachine     = "example-hub"
 	signInWideAccount = "system:serviceaccount:legion-example:legion-daemon-of-every-project"
 	signInRoleService = "system:serviceaccount:legion-example:envoy-role-service"
@@ -51,20 +53,22 @@ type signInRig struct {
 
 func newSignInRig(t *testing.T) *signInRig {
 	t.Helper()
-	return newSignInRigFor(t, signInProject, nil)
+	return newSignInRigFor(t, signInProject, nil, signInServed)
 }
 
-func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig) *signInRig {
+func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig, served ...string) *signInRig {
 	t.Helper()
 	hub := testnatscallout.Start(t, strings.Join([]string{
 		"daemon/-/-=" + tokenAccount, "daemon/-/*=" + signInWideAccount,
-		"role-service/-/*=" + signInRoleService, "listener/" + signInMachine + "/*=" + signInListener,
+		"role-service/-/*=" + signInRoleService, "role-storage/-/*=" + signInRoleService,
+		"listener/" + signInMachine + "/*=" + signInListener,
 	}, " "), readServiceToken, testnatscallout.DaemonProjects(tokenAccount, project))
 	r := &signInRig{project: project, hub: hub, admin: hub.Admin(t)}
 	err := envoybustest.Provision(r.admin, 1)
 	if err != nil {
 		t.Fatalf("give the hub the buckets that a listener copies: %v", err)
 	}
+	hub.ProvisionRoleStores(t, r.admin, project, served...)
 	if r.stream, err = jetstream.New(r.admin); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +166,58 @@ func (r *signInRig) holds(t *testing.T, role string) string {
 	return session
 }
 
+func (r *signInRig) claims(t *testing.T, role string) (session string, epoch uint64) {
+	t.Helper()
+	r.holders++
+	session = "ses_claims_" + strconv.Itoa(r.holders)
+	const process = "process-1"
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{r.project}, Owner: "owner-1", OnBehalfOf: "person:ada@example.com"}
+	contextID, err := scope.ContextID(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := native.RoleCallSubject(native.RoleCallVerbClaim, session, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerSession, session, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: role, Project: r.project, ClientInstanceID: process, Mode: native.RoleClaimModeSoft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := presence.Write(t.Context(), r.admin, session, native.Presence{SessionID: session, ClientInstanceID: process,
+		Plugin: "example", PluginVersion: "1", MachineID: signInMachine, Host: "example", Dir: "/", Title: "example"}); err != nil {
+		t.Fatalf("say that %s is live: %v", session, err)
+	}
+	answers, err := r.admin.SubscribeSync(replies + ".claim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the role service to give "+role+" to "+session, func() bool {
+		if err := r.admin.PublishMsg(&nats.Msg{Subject: subject, Reply: answers.Subject, Header: nats.Header{native.RoleAuthorityHeader: {string(authority)}}, Data: request}); err != nil {
+			t.Fatal(err)
+		}
+		message, err := answers.NextMsg(2 * time.Second)
+		if err != nil {
+			return false
+		}
+		answer, err := native.DecodeRoleClaimAnswer(message.Data)
+		if err != nil || answer.Result == native.RoleClaimResultRefused {
+			t.Fatalf("%s claims %s and hears %q: %+v, %v", session, role, message.Data, answer, err)
+		}
+		epoch = answer.HolderEpoch
+		return answer.Result == native.RoleClaimResultHeld
+	})
+	return session, epoch
+}
+
 func (r *signInRig) silences(t *testing.T, session string) {
 	t.Helper()
 	sessions, err := r.stream.KeyValue(t.Context(), "envoy_sessions")
@@ -210,32 +266,6 @@ func (r *signInRig) stored(t *testing.T, text string) int {
 		}
 	}
 	return count
-}
-
-func (r *signInRig) answersQuestions(t *testing.T) {
-	t.Helper()
-	if _, err := r.admin.Subscribe(native.RoleServicePrefix+native.RoleCallVerbRead+".>", func(msg *nats.Msg) {
-		if msg.Reply == "" {
-			return
-		}
-		_, caller, ok := native.ParseRoleServiceSubject(msg.Subject)
-		if !ok || caller.Kind != native.RoleCallerDaemon || caller.Identity != signInToken || !native.ValidRoleServiceReply(msg.Reply, caller) {
-			t.Errorf("a question came on %s with the reply subject %s", msg.Subject, msg.Reply)
-			return
-		}
-		body, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7,
-			Holder: &native.RoleLeaseHolder{Session: "ses_asked", HolderState: native.HolderLive}})
-		if err != nil {
-			t.Errorf("encode the answer: %v", err)
-			return
-		}
-		_ = msg.Respond(body)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.admin.Flush(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
@@ -322,10 +352,32 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 			t.Fatalf("the stream holds a refused message %d times", n)
 		}
 	})
-	r.answersQuestions(t)
-	t.Run("the question who holds a role", func(t *testing.T) {
-		if holder, err := service.RoleHolder(t.Context(), role("implementer")); err != nil || holder.Session != "ses_asked" || holder.Epoch != 7 {
-			t.Fatalf("the holder = %+v, %v; want ses_asked with epoch 7", holder, err)
+	t.Run("the question who holds a role that the service serves", func(t *testing.T) {
+		asks := func() (holder notify.Holder) {
+			t.Helper()
+			testwait.Eventually(t, "the role service to say who holds "+signInServed, func() bool {
+				var err error
+				var undecided *notify.UndecidedError
+				if holder, err = service.RoleHolder(t.Context(), signInServed); err != nil && !errors.As(err, &undecided) {
+					t.Fatal(err)
+				}
+				return err == nil
+			})
+			return holder
+		}
+		if nobody := asks(); nobody.Session != "" || nobody.Epoch != 0 {
+			t.Fatalf("before any claim the holder = %+v, want nobody", nobody)
+		}
+		session, epoch := r.claims(t, signInServed)
+		if holder := asks(); holder.Session != session || holder.Epoch != epoch || epoch == 0 || holder.State != notify.StateLive {
+			t.Fatalf("the holder = %+v; want %s live with the epoch %d of its claim", holder, session, epoch)
+		}
+	})
+	t.Run("the question who holds a role that the listener serves", func(t *testing.T) {
+		var undecided *notify.UndecidedError
+		if holder, err := service.RoleHolder(t.Context(), role("implementer")); !errors.As(err, &undecided) ||
+			undecided.Answer != string(native.LeaseResultUnavailable) || undecided.After != 5*time.Second {
+			t.Fatalf("the holder = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", holder, err)
 		}
 		p := plan{project: signInProject, roleService: service}
 		if err := p.askRoleService(t.Context(), "", isolatedOutboxPool(t), quietLogger()); err != nil {
