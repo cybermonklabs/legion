@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -259,7 +259,7 @@
- 	if doesWait || noRecord != nil && isNew {
- 		return true, noRecord
+@@ -339,7 +339,7 @@
+ 		return true, nil
  	}
--	isServed, noMoves := w.records.IsServedByListener(ctx, w.of.Session)
-+	isServed, noMoves := false, error(nil)
- 	if errors.Is(noMoves, bus.ErrUnreadableSubject) {
- 		return true, noRecord
- 	}
+ 	isServed := func(ctx context.Context) (bool, error) {
+-		isServed, err := w.records.IsServedByListener(ctx, w.of.Session)
++		isServed, err := false, ctx.Err()
+ 		if errors.Is(err, bus.ErrUnreadableSubject) {
+ 			return true, nil
+ 		}

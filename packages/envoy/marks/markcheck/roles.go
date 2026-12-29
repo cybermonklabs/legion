@@ -216,14 +216,15 @@ func (r *roles) judge(ctx context.Context, owner, session string) error {
 	}
 	standing, mark := reading.Judge(nil)
 	isMissing := reading.Mark.Data == nil && !reading.Mark.IsUnreadable
-	id := cmp.Or(answer.ID, mark.ID)
+	answered := marks.AnswerID(stored.Data)
+	id := cmp.Or(answered, mark.ID)
 	switch {
-	case stored.Data != nil && reading.Ends(answer.ID):
+	case stored.Data != nil && (reading.Ends(answered) || answered == "" && standing != marks.Stands && standing != marks.Unknown):
 		return kvpublish.Delete(ctx, r.conn, at.subject(), stored.Seq)
-	case answer.State == native.AnswerStateWaits, answer.ID == "" && standing != marks.Stands:
+	case answer.State == native.AnswerStateWaits, answered == "" && standing != marks.Stands:
 		return nil
 	}
-	doesWait := standing == marks.Unknown && !isMissing
+	doesWait := standing == marks.Unknown && !isMissing || stored.Data != nil && answered == ""
 	if !doesWait {
 		if doesWait, err = r.mailWaits(ctx, session); err != nil {
 			return err
@@ -233,7 +234,7 @@ func (r *roles) judge(ctx context.Context, owner, session string) error {
 	switch {
 	case doesWait:
 		next.State, next.Since = native.AnswerStateWaits, time.Now()
-	case answer.State == native.AnswerStateNone:
+	case answered != "", reading.IsOwnerGone():
 		return nil
 	}
 	value, err := native.EncodeAnswer(next)

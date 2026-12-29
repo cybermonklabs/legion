@@ -618,8 +618,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
   The owner writes both.
   Fan-out ends a mark when its session has ended or has moved.
-  An operator ends one, or writes `complete`, for an owner that does not do it itself (`envoy-infra fanout marks`).
+  An operator ends one, or says in `complete` that the owner is gone, for an owner that does not do it itself (`envoy-infra fanout marks`).
   Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
+  An answer goes only with the end of the mark that it names (`marks.Ends`), and not where that mark is missing: the servers can have lost it, and then its two answers are all that tells of an agent that sleeps.
+  So an owner begins no new suspend while an answer to the last one is left, and ends the answered mark again until its service has read that.
 
 - `internal/fanout/marks` is fan-out's part: for each mark it answers whether mail waits for the session, and it writes that answer again when mail comes, which wakes the agent.
   It reaches the slice that copies for the session through the interface `Slice` alone, and works beside it, so a store of marks without a leader holds up no copy.
@@ -629,6 +631,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `marks/markcheck` runs it on three servers, with a stand-in for each other part.
 
 - The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
+  Each making of it also draws its first number at random (`topology.FirstMarkNumber`), so a write that was decided in the store before it, such as the late end of a former agent, fits no key there.
   Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
   A mark that a release cannot decode, or that the server cannot return, is unknown too.
   `ENVOY_MARK_OWNERS` names the owners for which this holds, so the sessions of every other owner wait for nothing.

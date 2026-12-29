@@ -123,6 +123,10 @@ type owner struct {
 
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
+
+	// isBehind says that each look at complete is answered by a server that is behind: it brings what complete was.
+	isBehind atomic.Bool
+	complete atomic.Pointer[markstore.Look]
 }
 
 func (w *world) startOwner(name, ownerName string, b *book, options ...func(*owner)) *owner {
@@ -335,7 +339,13 @@ func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration)
 
 func (k ownerKeys) Look(ctx context.Context, kind, session string) (markstore.Look, error) {
 	k.goesOn()
+	if kind == native.MarkKindComplete && k.isBehind.Load() {
+		return *k.complete.Load(), nil
+	}
 	look, err := k.side.Look(ctx, kind, session)
+	if err == nil && kind == native.MarkKindComplete {
+		k.complete.Store(&look)
+	}
 	if err == nil && look.Data == nil {
 		k.mu.Lock()
 		k.missed[look.Key]++

@@ -197,7 +197,7 @@ func (w *Watch) Ask(ctx context.Context) error {
 		}
 		w.completes(owner, err == nil, reading.IsComplete())
 		if err == nil && reading.IsComplete() {
-			w.gives(func(m *Marks, _ func(string) bool) { m.ownerCompleted(owner) })
+			w.gives(func(m *Marks, _ func(string) bool) { m.ownerCompleted(owner, reading.IsOwnerGone()) })
 		}
 	}
 	return errors.Join(failures...)

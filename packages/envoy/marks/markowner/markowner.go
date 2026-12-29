@@ -11,7 +11,8 @@
 //
 // The loop makes a pass when it starts and every 30 seconds:
 //
-//  1. It asks which store of marks there is.
+//  1. It asks which store of marks there is. Where an operator has said there that the owner is gone, it takes that away
+//     at once, whatever its records say: until then no agent of it freezes.
 //  2. It looks at the mark of each agent that is not at rest. A mark that the record has from another store is lost:
 //     the loop writes it again under a new id, and the agent is started. A suspend that is still in progress is given up.
 //  3. Where the complete key does not name the store, it reads every record, and writes the key once each one allows
@@ -19,7 +20,8 @@
 //     that cannot be written in another store than the one in its record. A mark that nobody can read holds it back for
 //     one pass, and then its agent is started without it. Until the key is there, a missing mark of any session counts
 //     as standing, so roles are held longer and never less.
-//  4. It looks at both answers of each agent that is not at rest.
+//  4. It looks at both answers of each agent that is not at rest. Once its agent runs and its mark is over, the record is
+//     at rest as soon as neither answer is left, and no new suspend begins before that.
 //  5. It has its reader bring every mark from the first one again, and ends those that no record expects.
 //
 // It judges what its readers bring between two passes in the same way. It finds a key first, then reads the
@@ -45,9 +47,18 @@
 //     out only over the connection of its look, which never comes back once it is closed (markstore.Connect), and the
 //     server closes each one within 15 minutes. So none arrives after the end has gone by its age.
 //
-// An answer about an agent at rest, or about a session that the owner does not know, leads to a look at its mark. One that
-// stands is ended. Where the key holds neither that nor the end of the answered mark, the owner writes that end: the
-// service keeps the answer until it finds one, since a missing mark can also be one that the servers have lost.
+// # What ends an answer, and what an operator's end is
+//
+// A service keeps its answer until it finds the end of the mark that the answer names, since a missing mark can also be
+// one that the servers have lost. That end can go by its age, or another mark take its place, before the service has
+// read it. So the owner looks at both answers once the agent runs, and owes the end of an answered mark again as long as
+// an answer to it is left. An answer about an agent at rest, or about a session that the owner does not know, leads to
+// the same look.
+//
+// An operator ends the suspend of a session, whatever mark his end names, also before the suspend has one. The record
+// keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's
+// end in the store without its time in the record is always one that nobody has answered, and one that servers bring
+// back later says nothing about a later suspend.
 //
 // # Side by side
 //

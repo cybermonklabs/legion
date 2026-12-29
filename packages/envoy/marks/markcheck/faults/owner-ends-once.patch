@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -650,6 +650,10 @@
+@@ -796,6 +796,10 @@
  		return l.closes(ctx, row, agent, look, store)
  	}
  	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())

@@ -26,4 +26,15 @@ module suspended_marks_acts {
   action claims = do(goSilent(w, "a")).then(whole(claim(w, "a"), "claim"))
   action loses(store: str): bool = do(lose(w, Set(store)))
   action rests = do(restsWell(w))
+  // The agent of p has room, starts, signs in and reports back. Then its owner ends the mark.
+  action resumes(p: str): bool = do(startAgent(w, p)).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, p))).then(asks(p, "mark"))
+  // Both processes of the owner stop, and nobody starts them again.
+  action goesDown = do(stop(stop(w, "P"), "Q"))
+  pure def loseTwice(x: World): World = loseQuietly(loseQuietly(x, "a"), "a")
+  // Fan-out and the role service have read the end of the last mark, and p has seen that their answers are gone.
+  action clears(p: str): bool = answers("F").then(asks(p, "mark"))
+  // A server that is behind shows p an answer from before.
+  pure def answerBehind(x: World, key: str): Answer =
+    (if (key == "mail") x.oldMail else x.oldRoles).get("a").filter(a => a.st == "none").fold(NO_ANSWER, (_, a) => a)
+  action hearsBehind(p: str, key: str): bool = whole(lookAtAnswer(w, p, key, answerBehind(w, key)), p)
 }

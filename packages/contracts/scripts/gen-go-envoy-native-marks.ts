@@ -82,7 +82,7 @@ ${goWordList("AnswerRefusal", "answerRefusalReasons", "reason", "ANSWER_REFUSAL_
 // MarkEndedTTLSeconds is how long the owner's own end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = ${MARK_ENDED_TTL_SECONDS}
 
-// UndecodableMarkID is the id of an operator's end over a mark that nobody can decode. Generated from
+// UndecodableMarkID is the id of an operator's end where no mark can be named. Generated from
 // UNDECODABLE_MARK_ID.
 const UndecodableMarkID = "${UNDECODABLE_MARK_ID}"
 

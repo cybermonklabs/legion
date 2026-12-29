@@ -100,11 +100,14 @@ Mail is kept for 72 hours after it was sent, and is lost then.
 
 3. If the owner runs, look in its log for the session: it tries to start the agent and fails, or no machine has room.
 
-4. If the owner is gone for good, end the mark.
-   That starts no agent: the mail then waits until somebody opens the session, and another session can take its roles.
+4. If the owner is gone for good, end the mark, and then say that the owner is gone.
+   The second command is for all sessions of the owner: step 3 of [the next alert](#envoy_marks_owner_incomplete) says what it does.
+   The end alone is not always enough, since an answer to an earlier mark of the session stays.
+   This starts no agent: the mail then waits until somebody opens the session, and another session can take its roles.
 
    ```sh
    envoy-infra fanout marks end --servers <urls> --token-file <path> <owner> <session>
+   envoy-infra fanout marks complete --owner-is-gone --servers <urls> --token-file <path> <owner>
    ```
 
 ### envoy_marks_owner_incomplete
@@ -126,7 +129,7 @@ The alert does not say how many roles that is.
    ```
 
    From then on, a session of this owner without a mark counts as not suspended.
-   So a suspended agent whose mark was lost can lose its role to another session.
+   So a suspended agent whose mark was lost can lose its role to another session, and nothing tells any more of mail that waits for it.
    The command prints each mark that still stands.
    `envoy-infra fanout marks end` ends those.
 

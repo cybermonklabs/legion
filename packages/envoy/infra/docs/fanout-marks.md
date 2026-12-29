@@ -19,11 +19,15 @@ Each session then loses the roles that its mark kept.
 If the owner still runs and still holds an agent as suspended, it starts the agent in its next pass.
 If it comes back later, it does so then, however long it was away: the end stays until the owner has written its own over it.
 
-For each session the command prints the mark that it read and writes the end on the condition that the mark is still that one.
-Then it reads the mark back and prints what the store holds.
-Where the store has no room for the end, or the mark has changed before the write, it writes nothing for that session.
-Where the owner has set the next mark before it is read back, that mark stands.
-As long as a mark stands, the command says that the session is still suspended, goes on with the next one and exits 1 at the end: run it again.
+For each session the command prints the mark that it read and writes the end on the condition that the key is still the same.
+Then it reads the key back and prints what the store holds.
+A session without a mark gets an end too, with a warning, since the servers can have lost the mark of a suspend.
+Where the store has no room for the end, or the key has changed before the write, the store does not take the end.
+Where the owner has set the next mark before the key is read back, that mark stands.
+In each of these cases the command says what the store holds, goes on with the next session and exits 1 at the end: run it again.
+
+An end takes the answers of fan-out and the role service along that name the mark.
+An answer to another mark of the session stays until the owner has ended that one too, or until an operator says that the owner is gone.
 
 ## Close the wait for an owner that is gone
 
@@ -34,9 +38,13 @@ envoy-infra fanout marks complete --owner-is-gone --servers <urls> --token-file 
 After a loss, the store of marks starts empty.
 Until an owner has written its marks again, nobody knows which of its sessions are suspended, so all of them keep their roles.
 An owner that is down for good would hold them back without end.
-This command writes the owner's `complete` key: from then on, a session of this owner without a mark is one that is not suspended.
+This command says in the owner's `complete` key that the owner is gone.
+From then on, a session of this owner without a mark is one that is not suspended, also where the servers have lost its mark.
+Fan-out and the role service then remove each answer whose mark does not stand, so nothing tells any more of mail that waits for such a session.
 
-An owner that comes back writes its own key once its marks are right, so do not use the command for one that is only restarting.
+Use the command only for an owner that never comes back, not for one that restarts.
+One that comes back all the same takes that word away in its first pass, and starts each agent that it has as suspended without its mark.
+Until then none of its agents can be suspended.
 After a loss the store holds no key of any owner, and a wrong name looks the same, so the command warns where it finds none of this owner.
 The name has to be one of `ENVOY_MARK_OWNERS`.
 The command prints each mark of the owner that still stands.

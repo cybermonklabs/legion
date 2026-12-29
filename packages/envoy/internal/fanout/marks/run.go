@@ -53,11 +53,8 @@ func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 		}
 		found := m.settle(ctx, of, as)
 		m.finish(of, as, found)
-		if found.isUnreadable {
-			found.err = errors.Join(errUnreadable, found.err)
-		}
-		if found.err != nil && ctx.Err() == nil {
-			failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, found.err))
+		if err := errors.Join(found.unreadable, found.err); err != nil && ctx.Err() == nil {
+			failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
 		}
 	}
 }
@@ -130,9 +127,9 @@ func (m *Marks) next(order []class) (of Name, as class, idle <-chan struct{}) {
 	return Name{}, background, m.idle
 }
 
-// finish keeps a wake that is owed before all others until it is written. Anything else that has failed is tried again after what
-// is due, and a mark that nobody could read is read as a change. What came for a mark while it was worked on is due already, and
-// goes before others for what is owed since.
+// finish keeps a wake that is owed before all others until it is written. Anything else that has failed is tried again
+// after what is due, and a mark that nobody could read is read as what asked for it, at most as a change. What came for
+// a mark while it was worked on is due already, and goes before others for what is owed since.
 func (m *Marks) finish(of Name, as class, found outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -67,8 +67,9 @@ type sleeper struct {
 	held, before held
 	setAt        int
 	setIn        string
-	// wait is since when mail has waited in this suspension by the last answer that said so.
-	wait time.Time
+	// waits is the first wait that each owner of the slice has read or written under a mark, until the end of that mark, and
+	// the last revision under which it did.
+	waits map[*turn]knownWait
 	// isLost says that something happened that only the comparison of each minute or a new reading of the mark finds. What
 	// is left of a mark that has gone, only the list of answers finds. isUnreadable says that no server can read the mark
 	// any more, of which no event tells.
@@ -78,6 +79,11 @@ type sleeper struct {
 	isGone, wasAnswered bool
 	// by is the owner of the slice that wrote the stored answer.
 	by *turn
+}
+
+type knownWait struct {
+	native.Answer
+	revision uint64
 }
 
 // world is everything outside the package: the servers, the agents and their owner. acts decides what happens, and
@@ -281,8 +287,9 @@ func (w *world) end(session, id, reason string, when time.Time) uint64 {
 	s := w.sleepers[session]
 	w.holds(s, native.Mark{State: native.MarkStateEnded, ID: id, Reason: reason, At: when})
 	if s.mark.ID == id {
-		s.mark, s.isGone, s.isUnreadable, s.wait = s.held.mark, false, false, time.Time{}
+		s.mark, s.isGone, s.isUnreadable = s.held.mark, false, false
 	}
+	maps.DeleteFunc(s.waits, func(_ *turn, known knownWait) bool { return known.ID == id })
 	return s.held.number
 }
 
@@ -415,7 +422,13 @@ func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error)
 	if err := t.isDown("read " + at.Kind); err != nil {
 		return markstore.Value{}, err
 	}
-	return reads(ctx, t.world, func() markstore.Value { return t.bucket[at] })
+	value, err := reads(ctx, t.world, func() markstore.Value { return t.bucket[at] })
+	if err == nil && at.Kind == native.MarkKindMail {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.learns(at.Session, value)
+	}
+	return value, err
 }
 
 func (t *turn) Write(ctx context.Context, text string, data []byte, revision uint64) error {
@@ -443,6 +456,9 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 			}
 			t.mayFreeze(at.Session, data)
 			t.tellsTheTime(at.Session, data)
+			if !isUnheard {
+				t.learns(at.Session, t.bucket[at])
+			}
 		}
 		return nil
 	})
@@ -462,18 +478,36 @@ func (w *world) mayFreeze(session string, data []byte) {
 	}
 }
 
-// tellsTheTime checks that mail never waits since a later time than an earlier answer in the same suspension has said.
-func (w *world) tellsTheTime(session string, data []byte) {
-	s := w.sleepers[session]
-	answer, err := native.DecodeAnswer(data)
-	if err != nil || answer.State != native.AnswerStateWaits {
-		s.wait = time.Time{}
+// learns has the owner of the slice know what the bucket holds. A wait stays one under its mark, with its first time, until
+// somebody removes it: that is a write too.
+func (t *turn) learns(session string, value markstore.Value) {
+	s := t.sleepers[session]
+	answer, err := native.DecodeAnswer(value.Data)
+	was, isKnown := s.waits[t]
+	if isKnown && value.Revision < was.revision {
 		return
 	}
-	if !s.wait.IsZero() && answer.Since.After(s.wait) {
-		w.breaks("mail for %s waits since %s, and waited since %s before", session, answer.Since, s.wait)
+	switch isSame := isKnown && err == nil && was.ID == answer.ID; {
+	case isSame && (answer.State == native.AnswerStateNone || answer.State == was.State && !answer.Since.Before(was.Since)):
+		s.waits[t] = knownWait{was.Answer, value.Revision}
+	case err == nil && answer.State == native.AnswerStateWaits:
+		s.waits[t] = knownWait{answer, value.Revision}
+	default:
+		delete(s.waits, t)
 	}
-	s.wait = answer.Since
+}
+
+// tellsTheTime checks an answer that the owner of the slice writes against what it knows. An alert reads that time.
+func (t *turn) tellsTheTime(session string, data []byte) {
+	s := t.sleepers[session]
+	answer, err := native.DecodeAnswer(data)
+	was, isKnown := s.waits[t]
+	switch {
+	case err != nil || answer.State == native.AnswerStateRefused:
+		delete(s.waits, t)
+	case isKnown && was.ID == answer.ID && (answer.State != was.State || answer.Since.After(was.Since)):
+		t.breaks("mail for %s waits since %s, and its answer says now: %s", session, was.Since, data)
+	}
 }
 
 // reads has the slice read the next entry of the log.
@@ -547,6 +581,7 @@ func (w *world) begins(t *testing.T, on *marks.Watch) {
 	former := w.turn
 	next.relearns(passed)
 	w.turn = next
+
 	w.says("another owner of the slice, from %d", passed)
 	w.mu.Unlock()
 	on.Attach(next.marks, func(string) bool {
@@ -597,7 +632,7 @@ func (w *world) happens(t *testing.T) {
 		if w.acts.IntN(5) > 0 {
 			w.handlesMail(session)
 		}
-		s.ids, s.wait = nil, time.Time{}
+		s.ids = nil
 		w.marks(session)
 	case dice < 40 && stands && (dice < 16 || !w.sleeps(session)):
 		w.handlesMail(session)
@@ -793,7 +828,8 @@ func (w *world) losesAnswer(session string) {
 	if value, isKnown := w.before[at]; isKnown {
 		w.bucket[at] = value
 		delete(w.before, at)
-		w.sleepers[session].isLost, w.sleepers[session].wasAnswered, w.sleepers[session].wait = true, false, time.Time{}
+		s := w.sleepers[session]
+		s.isLost, s.wasAnswered = true, false
 		w.says("the servers lose the last answer of %s and bring back %s", session, value.Data)
 	}
 }
@@ -812,7 +848,7 @@ func (w *world) checks(within time.Duration) {
 	defer w.mu.Unlock()
 	for _, session := range w.names {
 		s := w.sleepers[session]
-		if within == untilHeard && s.isLost || w.isUnheard(session) {
+		if within == untilHeard && (s.isLost || s.held.isReused) || w.isUnheard(session) {
 			continue
 		}
 		w.check(within, session, s)
@@ -825,6 +861,14 @@ func (w *world) checks(within time.Duration) {
 	}
 }
 
+// isLeft reports whether the owner of the slice may not know of the session's answer: no mark brings it there, and the
+// answers cannot be listed.
+func (w *world) isLeft(session string) bool {
+	s := w.sleepers[session]
+	stands := s.mark.State == native.MarkStateStands && !s.isGone
+	return (!stands || !w.isAnswered(session)) && w.isHanging && (s.isLost || s.by != w.turn)
+}
+
 // checkMeasure checks how long mail has waited, which an alert reads, against the stored answers. An earlier time than those
 // say is what the slice remembers of an answer that the servers have lost.
 func (w *world) checkMeasure(within time.Duration) {
@@ -832,7 +876,7 @@ func (w *world) checkMeasure(within time.Duration) {
 	for _, session := range w.names {
 		s := w.sleepers[session]
 		isUnread := w.fails == "read mail" && s.by != w.turn
-		if w.isSilent || w.isAnswerDown() || (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || isUnread || s.isUnreadable {
+		if w.isSilent || w.isAnswerDown() || (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable {
 			return
 		}
 		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
@@ -840,7 +884,8 @@ func (w *world) checkMeasure(within time.Duration) {
 			want = answer.Since
 		}
 	}
-	if measured := w.turn.marks.Measure().WaitsSince; measured.IsZero() != want.IsZero() || measured.After(want) {
+	isRemembered := want.IsZero() && (w.fails == "record" || w.fails == "moves")
+	if measured := w.turn.marks.Measure().WaitsSince; !isRemembered && (measured.IsZero() != want.IsZero() || measured.After(want)) {
 		w.breaks("%s calm: mail waits since %s by its answers, and since %s by what is measured", within, want, measured)
 	}
 }
@@ -864,7 +909,7 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	waits := s.isUnfinished || w.turn.newest[session] > s.place
 	stands := s.mark.State == native.MarkStateStands && !s.isGone
 	isAnswered := w.isAnswered(session)
-	isLeft := (!stands || !isAnswered) && w.isHanging && (s.isLost || s.by != w.turn)
+	isLeft := w.isLeft(session)
 	isRecordDown := w.fails == "record" || w.fails == "moves"
 
 	hasEnded := last.IsEnded && last.Log == w.stores.Log
@@ -876,6 +921,9 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	}
 	if w.isAnswerDown() {
 		return
+	}
+	if was, isKnown := s.waits[w.turn]; isKnown && answer != nil && answer.ID == was.ID && (answer.State == native.AnswerStateNone || answer.Since.After(was.Since)) {
+		fails("the owner of the slice knows of an earlier wait: " + was.Since.String())
 	}
 	if w.sleeps(session) && (waits && (!isRecordDown || w.turn.newest[session] > answer.UpTo.Copy) || !isOwn || answer.UpTo.Stores != w.stores.Digest() || s.isUnreadable && !w.isSilent && within == untilReadAnew) {
 		fails("its agent sleeps on")
@@ -904,7 +952,7 @@ func lives(t *testing.T, seed uint64) *world {
 		stores: marks.Stores{Mailbox: "mailbox-1", Log: "log-0", Records: "records-1"}, markStore: "marks-1", complete: "marks-1", sleepers: map[string]*sleeper{},
 		bucket: map[key]markstore.Value{}, before: map[key]markstore.Value{}}
 	for _, session := range w.names {
-		w.sleepers[session] = &sleeper{}
+		w.sleepers[session] = &sleeper{waits: map[*turn]knownWait{}}
 		w.states(session)
 	}
 	ctx, stop := context.WithCancel(t.Context())

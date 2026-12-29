@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/run.go
 +++ b/packages/envoy/internal/fanout/marks/run.go
-@@ -136,7 +136,7 @@
- 	delete(m.busy, of)
- 	switch {
+@@ -142,7 +142,7 @@
+ 	case found.isStale:
+ 		m.makeDue(of, max(again, min(as, change)))
  	case found.isUnread:
--		m.unread[of] = as
-+		m.makeDue(of, as)
- 	case found.err != nil && found.owesWake:
- 		m.failed[of] = wake
+-		m.unread[of] = max(again, min(as, change))
++		m.makeDue(of, max(again, min(as, change)))
  	case found.err != nil:
+ 		m.failed[of] = again
+ 	}

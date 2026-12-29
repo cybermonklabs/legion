@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  }
-@@ -256,7 +257,7 @@
+@@ -264,7 +265,7 @@
  func (l *Loop) pass(ctx context.Context) error {
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
@@ -17,22 +17,23 @@
  	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
  	l.mu.Unlock()
  	failures := []error{err}
-@@ -275,7 +276,14 @@
+@@ -307,8 +308,15 @@
  }
  
- func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
+ func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
 +	rests(ctx, l.options.PassEvery/3)
- 	looks := func(session string, unanswered *silence) error {
-+		l.mu.Lock()
-+		isBrought := l.brought[session]
-+		l.mu.Unlock()
-+		if _, agent, err := l.loads(ctx, session); err == nil && agent.State != marks.AgentSuspending && !isBrought {
-+			return nil
-+		}
- 		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
+ 	if isNamed {
+ 		return l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {
++			l.mu.Lock()
++			isBrought := l.brought[session]
++			l.mu.Unlock()
++			if _, agent, err := l.loads(ctx, session); err == nil && agent.State != marks.AgentSuspending && !isBrought {
++				return nil
++			}
+ 			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
+ 		})
  	}
- 	if store == "" {
-@@ -384,6 +392,11 @@
+@@ -422,6 +430,11 @@
  	err = l.follows(kind, still, looks, err)
  	newest := map[string]seen{}
  	for _, look := range looks {

@@ -21,9 +21,19 @@
 //
 // Work on one mark can end the mark, write its answer and note how long mail waits. A failure of one keeps back no
 // other, and all are told. So a store of marks that has no room for an end hides no wake: the mark is judged as one
-// without a list. "Mail waits" stays true until the mark ends. Where the servers have lost it, it is written again under
-// its mark and with its time, since an alert reads how long mail has waited, and nothing else has to be read for that. No
-// other mark takes that time over, and a later time that another owner of the slice has written does not change it.
+// without a list.
+//
+// # An answer goes with its own mark
+//
+// An answer stays until the end of the mark that it names (marks.Ends), whatever the store of marks shows until then: no
+// mark, an older one or its end, or a later one. The mark can be lost, and then the answer is all that is left of a
+// suspend whose agent sleeps. No other mark gets an answer meanwhile, and its owner knows that.
+//
+// The slice remembers the last answer that the bucket has confirmed. A removal of an answer is a write, so a key with a
+// lower number than that one is a key that the servers have lost: the slice writes the same answer again, also without
+// its mark. "Mail waits" is never taken back, and its first time stays, since an alert reads how long mail has waited.
+// Where a former owner of the slice has written another answer to that mark later, or a later time, the slice puts the
+// first one back.
 //
 // A copy above the one that "nothing waits" names makes that answer wrong. Where the session's record cannot be read,
 // mail waits then, though the agent may have handled that copy before it was frozen: a start for nothing costs less
@@ -46,13 +56,16 @@
 //
 // The slice's own answer then stands in for the mark. It is judged in the same way, but for what only a mark that was
 // read allows: nothing is ended or refused, and no mark gets its first "nothing waits". So an end, a move or another
-// owner says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. The mark
-// that was read last counts, whatever the stored answer names, since the servers can bring back the answer to an older
-// one. A mark that cannot be read counts the same, and mail waits under it at once.
+// owner says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. A mark
+// that cannot be read counts the same, and mail waits under it at once.
 //
 // A mark that is missing after a loss of the store is judged like that too, until the complete key of its owner names
 // the present store: the owner may only not have written it again yet. The Watch reads that key with each question, and
 // then the marks that are still missing are gone, with their answers.
+//
+// An operator can say in that key that the owner is gone. Then each answer goes whose mark does not stand, and none says
+// any more that nothing waits: an owner that is back can suspend an agent before it has taken that word away, and that
+// agent has to stay awake.
 //
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
 // asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not

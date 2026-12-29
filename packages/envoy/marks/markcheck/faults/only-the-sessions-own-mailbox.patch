@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -273,7 +273,7 @@
+@@ -333,7 +333,7 @@
  		return true, nil
- 	case err != nil:
- 		return false, err
--	case record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records:
-+	case record.IsMissing || record.Store != w.stores.Records:
+ 	case noRecord != nil && isNew:
+ 		return true, noRecord
+-	case noRecord == nil && (record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records):
++	case noRecord == nil && (record.IsMissing || record.Store != w.stores.Records):
  		return true, nil
- 	}
- 	if marks.Waits(marks.Copy{}, record.Place, marks.Copy{Mailbox: w.stores.Mailbox}) {
+ 	case noRecord == nil && marks.Waits(marks.Copy{}, record.Place, marks.Copy{Mailbox: w.stores.Mailbox}):
+ 		return true, nil

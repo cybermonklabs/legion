@@ -211,9 +211,9 @@ func (h *hub) clears(of native.MarkKeyName, id string) {
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
 		of.Kind = kind
 		if answer, err := native.DecodeAnswer(h.values[of].Data); err == nil && answer.ID == id {
-			delete(h.values, of)
 			h.revision++
-			h.brings(of, marks.Found{Revision: h.revision})
+			h.values[of] = marks.Found{Revision: h.revision}
+			h.brings(of, h.values[of])
 		}
 	}
 }

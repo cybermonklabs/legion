@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -171,15 +171,15 @@
+@@ -217,15 +217,15 @@
  }
  
  func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
--	if !w.hasSpoken || !w.list.IsEnded {
-+	if !w.hasSpoken || w.list.IsStated {
+-	if w.reading.Store == "" || w.isUnreadable || !w.list.IsEnded {
++	if w.reading.Store == "" || w.isUnreadable || w.list.IsStated {
  		return false, nil
  	}
  	last, err := w.slice.LastOfList(ctx, w.of.Session)
@@ -18,4 +18,4 @@
 +	if err != nil || last.IsEnded && end.Log != last.Log {
  		return false, err
  	}
- 	reason := native.MarkEndSession
+ 	if !w.next.stands {

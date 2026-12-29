@@ -603,6 +603,17 @@ func (r *rig) stores(at key, data []byte) {
 	r.slice.values[at] = markstore.Value{Data: data, Revision: r.slice.revision}
 }
 
+// loses has the servers lose what they hold at at, and bring back data, which was there before.
+func (r *rig) loses(at key, data []byte) {
+	r.slice.mu.Lock()
+	defer r.slice.mu.Unlock()
+	before := markstore.Value{Data: data}
+	if data != nil {
+		before.Revision = r.slice.values[at].Revision - 1
+	}
+	r.slice.values[at] = before
+}
+
 func (r *rig) encoded(answer *native.Answer) []byte {
 	r.Helper()
 	data, err := native.EncodeAnswer(*answer)

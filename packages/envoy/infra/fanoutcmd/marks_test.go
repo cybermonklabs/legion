@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func makeStore(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	require.NoError(t, err)
-	row, err := topology.SessionMarks("the-store")
+	row, err := topology.SessionMarks("the-store", 1)
 	require.NoError(t, err)
 	row.Stream.Replicas = 1
 	_, err = js.AddStream(row.Stream)
@@ -184,16 +185,25 @@ func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {
 	const id = "22222222222222222222222222222222"
 	for name, row := range map[string]struct {
 		changes func(t *testing.T, h hub)
-		code    int
 		stands  marks.Standing
 	}{
-		"the agent is suspended anew": {func(t *testing.T, h hub) { h.mark(t, "alpha", "ses_a", id) }, 1, marks.Stands},
+		"the agent is suspended anew": {func(t *testing.T, h hub) { h.mark(t, "alpha", "ses_a", id) }, marks.Stands},
 		"the owner has ended it": {func(t *testing.T, h hub) {
 			reading, err := h.store.Read(testwait.Context(t), "alpha", "ses_a")
 			require.NoError(t, err)
 			_, err = h.store.End(testwait.Context(t), reading, native.MarkEndResumed, time.Now())
 			require.NoError(t, err)
-		}, 0, marks.Ended},
+		}, marks.Ended},
+		"the mark has gone": {func(t *testing.T, h hub) {
+			js, err := h.conn.JetStream()
+			require.NoError(t, err)
+			_, err = js.PublishMsg(&nats.Msg{Subject: "$KV." + native.MarksBucket + ".mark.alpha.ses_a", Header: nats.Header{"KV-Operation": {"DEL"}}})
+			require.NoError(t, err)
+			reading, err := h.store.Read(testwait.Context(t), "alpha", "")
+			require.NoError(t, err)
+			_, err = h.store.SetOwnerGone(testwait.Context(t), reading)
+			require.NoError(t, err)
+		}, marks.Absent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := startHub(t)
@@ -206,17 +216,12 @@ func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {
 			command.url = relay.URL()
 
 			code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
-			require.Equal(t, row.code, code, stdout)
+			require.Equal(t, 1, code, stdout)
+			require.Contains(t, stderr, "The store has not taken this end. It holds ")
+			require.Equal(t, row.stands == marks.Stands, strings.Contains(stderr, "ses_a is still suspended"), stderr)
 			standing, mark := h.standing(t, "alpha", "ses_a")
 			require.Equal(t, row.stands, standing)
 			require.NotEqual(t, native.MarkEndOperator, mark.Reason)
-			if row.stands == marks.Stands {
-				require.Equal(t, id, mark.ID)
-				require.Contains(t, stderr, "ses_a is still suspended")
-			} else {
-				require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
-				require.NotContains(t, stderr, "suspended")
-			}
 		})
 	}
 }

@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -70,7 +70,7 @@
- 	if w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session); err != nil {
- 		return false, errors.Join(err, w.judges(ctx))
- 	}
--	standing, mark := w.reading.Judge(w.owners)
-+	standing, mark := w.reading.Judge(nil)
- 	w.next.isMissing = w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
+@@ -109,7 +109,7 @@
  	switch {
- 	case standing == marks.Stands:
+ 	case standing == marks.Unknown && !isMissing:
+ 		w.isUnreadable = true
+-	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || isOver):
++	case !w.next.stands && w.id != "" && (isMissing || w.reading.Ends(w.id)), w.id == "" && (standing != marks.Unknown || isOver):
+ 		if standing == marks.Ended && mark.ID == w.id {
+ 			w.next.endedID = w.id
+ 		}

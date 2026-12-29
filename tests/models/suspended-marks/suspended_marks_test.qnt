@@ -72,7 +72,7 @@ module suspended_marks_test {
     .expect(frozenHearsMail and wakesBeforeTheMinute and startsForCause)
 
   // The servers lose "waits since" before the owner has heard it.
-  run lostWakeNeverReadBackTest = from(asleep).then(mails).then(looks("F")).then(do(loseWake(w, "a"))).then(rests)
+  run lostWakeNeverReadBackTest = from(asleep).then(mails).then(looks("F")).then(do(loseAnswer(w, "a"))).then(rests)
     .expect(frozenHearsMail)
 
   // The mailbox is lost and counts from 1 again. The agent's place has ended by age.
@@ -94,7 +94,7 @@ module suspended_marks_test {
     .expect(frozenMissedNothing)
 
   // A role message is on its way while the owner marks and freezes.
-  run roleMessageAfterTheMarkWasReadTest = from(ready).then(do(send(w, "a"))).then(steps("send", 1)).then(freezes("P"))
+  run roleMessageAfterTheMarkWasReadTest = from(ready).then(do(send(w, "a"))).then(steps("send", 2)).then(freezes("P"))
     .then(steps("send", 4)).then(rests)
     .expect(frozenHearsMail)
 
@@ -102,6 +102,16 @@ module suspended_marks_test {
   run ownEndReadBeforeTheMarkTest = from(ready).then(whole(leave(w, "a"), "leave")).then(do(look(lookAt(w, "F", Set("a")), "F", "a")))
     .then(do(newAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(marks("P")).then(do(copy(w, "F"))).then(steps("F", 4))
     .expect(lateEndHarmless)
+
+  // Fan-out has decided to end the first agent's mark. The store is lost and made again, and the second agent is marked in it
+  // before that end arrives.
+  run endFromALostStoreTest = from(ready).then(marks("P")).then(whole(leave(w, "a"), "leave")).then(do(copy(w, "F")))
+    .then(do(forward(look(lookAt(w, "F", Set("a")), "F", "a"), "F", 3)))
+    .then(loses("marks")).then(learns("P")).then(gives("P")).then(closes("P")).then(asks("P", "mark")).then(asks("P", "mark"))
+    .then(do(newAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(marks("P"))
+    .expect(w.marks.get("a").st == "stands" and w.marks.get("a").gen == 2 and w.ops.get("F").verdict == "ended")
+    .then(steps("F", 1))
+    .expect(lateEndHarmless and w.marks.get("a").st == "stands")
 
   // The session ends its list while a message from before its mark lies in the log. Fan-out ends the mark without
   // waiting for that message, and copies it after that.

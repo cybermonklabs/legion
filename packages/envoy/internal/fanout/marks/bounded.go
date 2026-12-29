@@ -2,6 +2,7 @@ package marks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -50,7 +51,7 @@ func through[T any](ctx context.Context, l *line, call func(context.Context) (T,
 	}
 	return within(ctx, func(ctx context.Context) (T, error) {
 		answer, err := call(ctx)
-		l.leaves(err != nil && ctx.Err() != nil)
+		l.leaves(err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
 		return answer, err
 	})
 }

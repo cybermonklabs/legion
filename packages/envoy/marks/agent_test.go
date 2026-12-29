@@ -88,7 +88,7 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 		row{"an older mark that came back", otherStands, marks.ActMark},
 		row{"a mark that cannot be decoded", later, marks.ActMark},
 		row{"an older end", otherEnded, marks.ActMark},
-		row{"an operator's end of what stood there before", markOf(t, native.MarkStateEnded, native.UndecodableMarkID), marks.ActMark})
+		row{"an operator's end that nobody has answered", markOf(t, native.MarkStateEnded, native.UndecodableMarkID), marks.ActEnded})
 	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting} {
 		again, elsewhere := marks.ActMark, marks.ActMark
 		if state == marks.AgentSuspending {
@@ -166,9 +166,28 @@ func TestTheOwnersEndGoesUnderTheMarkThatSomebodyElseEnded(t *testing.T) {
 	t.Parallel()
 	agent := marks.Agent{State: marks.AgentStarting, MarkID: older, MarkStore: here, OpenID: own, OpenStore: here}
 	end := native.Mark{State: native.MarkStateEnded, ID: own, Reason: native.MarkEndSession}
-	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here, MarkEndedAs: native.MarkEndSession}, agent.Ended(end))
+	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here, MarkEndedAs: native.MarkEndSession}, agent.Ended(end, "another"))
 	end.ID = native.UndecodableMarkID
-	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: older, MarkStore: here, MarkEndedAs: native.MarkEndSession}, agent.Ended(end))
+	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: older, MarkStore: here, MarkEndedAs: native.MarkEndSession}, agent.Ended(end, "another"))
+}
+
+func TestAnOperatorsEndCountsBeforeTheAgentHasAMarkAndLeavesADebt(t *testing.T) {
+	t.Parallel()
+	found := markOf(t, native.MarkStateEnded, native.UndecodableMarkID)
+	end, err := native.DecodeMark(found.Data)
+	require.NoError(t, err)
+	unmarked := marks.Agent{}.Suspend()
+	require.Equal(t, marks.ActEnded, unmarked.JudgeMark(here, found, nil), "no first mark goes over it")
+	require.Equal(t, marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkEndedAs: native.MarkEndOperator, OperatorEndedAt: noon}, unmarked.Ended(end, own))
+	require.Equal(t, marks.ActMark, marks.Agent{State: marks.AgentSuspending, OperatorEndedAt: noon}.JudgeMark(here, found, nil), "one that is answered")
+	for name, running := range map[string]marks.Agent{
+		"at rest": {}, "owed": {MarkID: own, MarkStore: here}, "over": {MarkID: own, MarkStore: here, IsMarkOver: true},
+	} {
+		require.Equal(t, marks.ActAnswer, running.JudgeMark(here, found, nil), name)
+		answers := running.Answers(end, own)
+		require.Equal(t, marks.Agent{MarkID: own, MarkStore: running.MarkStore, OperatorEndedAt: noon}, answers, name)
+		require.Equal(t, marks.ActOver, answers.JudgeMark(here, found, nil), name)
+	}
 }
 
 func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {

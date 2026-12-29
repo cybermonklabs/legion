@@ -1,7 +1,9 @@
 package topology
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
 
 	"github.com/nats-io/nats.go"
 
@@ -21,14 +23,32 @@ const SessionMarksMaxKeys = 2 * 21_700
 
 const sessionMarksMaxBytes = 240 << 20
 
-// SessionMarks declares SessionMarksBucket under identity, a new random envoy_stream_id at each making of
-// the store, with the fixed reader of each owner in owners. The caller gives the identity and the owners,
-// so Declared does not hold it. It keeps one version of each key with no age limit, and refuses a write
+// FirstMarkNumberMax is the highest number at which a store of marks starts. All its numbers stay below 2^53, so that
+// TypeScript reads each one exactly.
+const FirstMarkNumberMax = 1 << 52
+
+// FirstMarkNumber draws the first number of a new store of marks from random, crypto/rand's Reader for a store in use: one
+// from 1 to FirstMarkNumberMax, each as likely as any other. A write that was decided in a store that is gone names one
+// number there, and fits a key of the next store only by that draw.
+func FirstMarkNumber(random io.Reader) (uint64, error) {
+	var drawn [8]byte
+	if _, err := io.ReadFull(random, drawn[:]); err != nil {
+		return 0, fmt.Errorf("topology: draw the first number of the store of marks: %w", err)
+	}
+	return binary.BigEndian.Uint64(drawn[:])%FirstMarkNumberMax + 1, nil
+}
+
+// SessionMarks declares SessionMarksBucket under identity, a new random envoy_stream_id, and from firstNumber on
+// (FirstMarkNumber), both drawn anew at each making of the store, with the fixed reader of each owner in owners. The
+// caller gives them, so Declared does not hold it. It keeps one version of each key with no age limit, and refuses a write
 // once it is full: a mark, whose agent then stays awake, or an end, which its writer tries again. Its
 // limit is twice what SessionMarksMaxKeys marks take, each at its largest. A write may name a time to
 // live, which an end does. Purges and roll-ups are refused, so a write to one key removes no other. It has
 // no backup: after a loss it starts empty under a new identity, and the owners write their marks again.
-func SessionMarks(identity string, owners ...string) (Store, error) {
+func SessionMarks(identity string, firstNumber uint64, owners ...string) (Store, error) {
+	if firstNumber == 0 || firstNumber > FirstMarkNumberMax {
+		return Store{}, fmt.Errorf("topology: the store of marks from number %d on: it starts at one from 1 to %d", firstNumber, uint64(FirstMarkNumberMax))
+	}
 	if _, err := native.EncodeComplete(native.Complete{Store: identity}); err != nil {
 		return Store{}, fmt.Errorf("topology: the store of marks under identity %q: %w", identity, err)
 	}
@@ -43,11 +63,12 @@ func SessionMarks(identity string, owners ...string) (Store, error) {
 	marks.DenyPurge = true
 	marks.AllowRollup = false
 	marks.AllowMsgTTL = true
+	marks.FirstSeq = firstNumber
 	marks.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: identity}
 	store := Store{
 		Stream: &marks,
 		Owner:  "dispatch://INFRA-9512",
-		Source: "dispatch://INFRA-9512/spec#b-m-stores: no age limit, no backup, Nats-TTL for an end, no purge and no roll-up; dispatch://INFRA-9512/comment/2709b98f-f122-4f00-8800-0502d860c4c2 for the size; a delete is allowed for the barrier of a hold",
+		Source: "dispatch://INFRA-9512/spec#b-m-stores: no age limit, no backup, Nats-TTL for an end, no purge and no roll-up; dispatch://INFRA-9512/comment/2709b98f-f122-4f00-8800-0502d860c4c2 for the size; a delete is allowed for the barrier of a hold; dispatch://INFRA-9512/comment/f71e8f9a-78b6-430b-a872-e1063c3f0044 for the first number",
 	}
 	for _, owner := range owners {
 		readers, err := OwnerReaders(identity, owner)

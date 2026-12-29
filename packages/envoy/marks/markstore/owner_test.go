@@ -77,7 +77,7 @@ func startOwners(t *testing.T, maxBytes int64) ownerRig {
 
 func makeStores(t *testing.T, js nats.JetStreamContext, identity string, replicas int, maxBytes int64) {
 	t.Helper()
-	row, err := topology.SessionMarks("any")
+	row, err := topology.SessionMarks("any", 1)
 	require.NoError(t, err)
 	readers, err := topology.OwnerReaders(identity, owner)
 	require.NoError(t, err)
@@ -584,7 +584,10 @@ func TestAnOwnerFindsNothingForADamagedValueAndTheStoreTakesNoWriteOverIt(t *tes
 	r := startOwners(t, 0)
 	set(t, r.open(t), "ses_a", first)
 	set(t, r.open(t), "ses_b", second)
-	block := filepath.Join(r.server.StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk")
+	blocks, err := filepath.Glob(filepath.Join(r.server.StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "*.blk"))
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	block := blocks[0]
 	r.server.Stop(t)
 	stored, err := os.ReadFile(block)
 	require.NoError(t, err)

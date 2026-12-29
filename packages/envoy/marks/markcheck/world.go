@@ -236,7 +236,11 @@ func (w *world) declared(store, identity string) (jetstream.StreamConfig, []jets
 	var config jetstream.StreamConfig
 	var readers []jetstream.ConsumerConfig
 	if store == marksStore {
-		row, err := topology.SessionMarks(identity)
+		number, err := topology.FirstMarkNumber(rand.Reader)
+		var row topology.Store
+		if err == nil {
+			row, err = topology.SessionMarks(identity, number)
+		}
 		if err == nil {
 			err = recode(row.Stream, &config)
 		}

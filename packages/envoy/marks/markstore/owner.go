@@ -30,18 +30,12 @@ const readerBatch = 256
 // behind it that the owner does not expect stays unseen, and keeps the roles of an agent that has crashed.
 //
 // It says nothing about any key. Delivered is the number in Stream of the last value that the reader has brought, 0 for
-// none since it was set back, and Brought counts what it has brought to all processes since it was made at Created. A
-// reader that has brought something meanwhile, or that was made again, does not stand still. infra/docs/fanout-marks.md
-// says how an operator gets from here to the cause.
+// none since it was set back. A reader that was made again has another Created. infra/docs/fanout-marks.md says how an
+// operator gets from here to the cause.
 type Behind struct {
-	Owner, Stream, Reader       string
-	Pending, Delivered, Brought uint64
-	Created                     time.Time
-}
-
-// IsAt reports whether both say that one reader has brought nothing in between.
-func (b *Behind) IsAt(last *Behind) bool {
-	return last != nil && b.Delivered == last.Delivered && b.Brought == last.Brought && b.Created.Equal(last.Created)
+	Owner, Stream, Reader string
+	Pending, Delivered    uint64
+	Created               time.Time
 }
 
 func (b *Behind) Error() string {
@@ -233,7 +227,7 @@ func (o *Owner) behind(ctx context.Context, op string, over *client, bucket stri
 		return nil
 	}
 	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Pending: now.NumPending,
-		Delivered: now.Delivered.Stream, Brought: now.Delivered.Consumer, Created: now.Created}
+		Delivered: now.Delivered.Stream, Created: now.Created}
 }
 
 // Restart sets the owner's reader in the store of marks back to the first number, so that Changes brings every

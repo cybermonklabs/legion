@@ -31,19 +31,19 @@ const marksConnectUsage = `  --servers is the hub's NATS URLs, comma-separated.
 const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...
   ends the suspend of each session named, whose owner does not end it: the session loses the roles
     that its mark kept, and its owner starts its agent if it still runs. For each it prints the mark
-    that it read, writes the end on the condition that the mark is still that one, reads it back and
+    that it read, writes the end on the condition that the key is still the same, reads it back and
     prints what the store holds. A session without a mark gets an end too, since the servers can have
-    lost the mark: its owner then takes the end for the suspend that its record holds. Where the store
-    refuses the end, or the mark stands again by then, it says that the session is still suspended: run
-    it again. It goes on after one that fails, and exits 1 then.
+    lost the mark. Where the store does not take the end, it says so and what the store holds: run it
+    again. It goes on after one that fails, and exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
-  writes complete.<owner> for an owner that never comes back, after a loss of the store of marks.
-    Until that key names the present store, every session of the owner keeps its roles, since nobody
-    knows which of them are suspended. Afterwards a session without a mark is one that is not, and
-    nothing tells of mail that waits for it. A mark that stands goes on counting: the command prints
-    each, for marks end. An owner that comes back all the same takes both back.
+  says in complete.<owner> that this owner never comes back. Only use it then: from then on a session
+    of the owner without a mark is one that is not suspended, also where the servers have lost its
+    mark. It can lose its roles, and nothing tells any more of mail that waits for it. A mark that
+    stands goes on counting: the command prints each, for marks end. An owner that comes back all the
+    same takes that word away in its first pass, and starts each agent that it has as suspended without
+    its mark. Until then none of its agents can be suspended.
   --owner-is-gone is required: an owner that still runs writes the key itself, once its marks are
     right.
 ` + marksConnectUsage
@@ -153,7 +153,7 @@ func endMark(ctx context.Context, call marksCall, owner, session string) int {
 		return 0
 	}
 	if reading.Mark.Data == nil && !reading.Mark.IsUnreadable {
-		fmt.Fprintf(call.stderr, "%s: warning: %s has no mark under this owner. Its suspend is ended all the same, if its owner's record holds one: check both names\n", call.program, session)
+		fmt.Fprintf(call.stderr, "%s: warning: %s has no mark under this owner. An end is written all the same, for a suspend that its owner's record can still hold: check both names\n", call.program, session)
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
 		return refusedEnd(ctx, call, owner, session, err)
@@ -166,11 +166,11 @@ func refusedEnd(ctx context.Context, call marksCall, owner, session string, refu
 	if err != nil {
 		return call.fail(fmt.Errorf("%w. Whether %s is still suspended is not known: %w", refusal, session, err))
 	}
+	state := describe(reading)
 	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing.Counts() {
-		return call.fail(fmt.Errorf("%w. %s is still suspended (%s): run the command again", refusal, session, describe(reading)))
+		state += ", and " + session + " is still suspended"
 	}
-	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
-	return 0
+	return call.fail(fmt.Errorf("%w. The store has not taken this end. It holds %s: run the command again", refusal, state))
 }
 
 func writeComplete(ctx context.Context, call marksCall) int {

@@ -70,10 +70,14 @@ type mark struct {
 	at        time.Time
 	stands    bool
 	isMissing bool
-	// waitsID is the mark that was answered "mail waits", and waitsSince the time of that. The time stays with the suspension,
-	// also under another id. endedID is a mark that has ended and whose answer could not be removed: its time goes to none.
-	waitsID     string
-	waitsSince  time.Time
+	// isHeldBack says that "nothing waits" was not written, since an operator says that the owner is gone.
+	isHeldBack bool
+	// answer is the last one that the bucket was known to hold, and revision a number that it had there at least. A
+	// lower one in the bucket says that the servers have lost it.
+	answer   native.Answer
+	revision uint64
+	// endedID is a mark that has ended by an end that names it, and whose answer could not be removed. That stays true
+	// however long the removal fails, and the end can go by its age meanwhile.
 	endedID     string
 	asks, asked uint64
 	waitsFor    Position
@@ -135,11 +139,11 @@ func (m *Marks) Answered(keys []native.MarkKeyName) {
 	}
 }
 
-func (m *Marks) ownerCompleted(owner string) {
+func (m *Marks) ownerCompleted(owner string, isGone bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for session, of := range m.sessions {
-		if known := of[owner]; known != nil && known.isMissing {
+		if known := of[owner]; known != nil && (known.isMissing || known.isHeldBack && !isGone) {
 			m.makeDue(Name{owner, session}, background)
 		}
 	}

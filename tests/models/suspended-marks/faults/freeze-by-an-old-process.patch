@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -169,7 +169,8 @@
+@@ -185,7 +185,8 @@
    pure def lookAtMark(x: World, p: str, seen: Mark): World =
      begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen })
    pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
@@ -10,10 +10,10 @@
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
    pure def ownerLook(x: World, p: str, key: str): World =
      if (key == "mark") lookAtMark(x, p, x.marks.get(sessionOf(p)))
-@@ -218,7 +219,7 @@
-     val kept = if (op.kind == "mail") { ...r, mail: op.answer } else { ...r, roles: op.answer }
+@@ -238,7 +239,7 @@
      val isFull = kept.mail.st == "none" and kept.roles.st == "none"
-     if (r.st == "suspended") drop(if (kept == r) y else wake(y, op.s), p)
+     if (isAtRest(r) and op.answer.st != "missing") drop(setRecord(x, op.s, owes(r, op.answer.id)), p)
+     else if (r.st == "suspended") drop(if (kept == r) y else wake(y, op.s), p)
 -    else if (r.st != "suspending" or op.answer.st == "missing" or op.answer.id != r.id) drop(y, p)
 +    else if (op.was == 0 or op.answer.st == "missing" or op.answer.id != op.was) drop(y, p)
      else if (op.answer.st == "waits") drop(wake(y, op.s), p)

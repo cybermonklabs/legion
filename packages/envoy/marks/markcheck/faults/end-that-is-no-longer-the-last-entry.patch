@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -174,7 +174,7 @@
- 	if !w.hasSpoken || !w.list.IsEnded {
+@@ -220,7 +220,7 @@
+ 	if w.reading.Store == "" || w.isUnreadable || !w.list.IsEnded {
  		return false, nil
  	}
 -	last, err := w.slice.LastOfList(ctx, w.of.Session)

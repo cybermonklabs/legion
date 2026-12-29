@@ -63,7 +63,7 @@ func completeKey(t *testing.T) string {
 
 func (r rig) make(t *testing.T, identity string, maxBytes int64) {
 	t.Helper()
-	row, err := topology.SessionMarks(identity)
+	row, err := topology.SessionMarks(identity, 1)
 	require.NoError(t, err)
 	settings := *row.Stream
 	if maxBytes > 0 {

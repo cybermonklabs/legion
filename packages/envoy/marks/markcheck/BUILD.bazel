@@ -172,6 +172,12 @@ _LIMITS = {
 
 _FAULTS = [
     (
+        "agent-rests-beside-an-answer",
+        "//packages/envoy/marks/markowner",
+        "TestEnds10AnAgentRestsOnceBothItsAnswersAreGone",
+        "fan-out has not seen the end",
+    ),
+    (
         "answer-without-its-revision",
         ":markcheck",
         "TestSuspend3AFormerOwnersAnswerIsRefusedAfterTheNewOwners",
@@ -188,6 +194,12 @@ _FAULTS = [
         "//packages/envoy/internal/fanout/marks",
         "TestWakeTime4TheNextOwnerOfTheSliceWakes",
         "the agent has its message",
+    ),
+    (
+        "blocked-reader-is-not-told",
+        "//packages/envoy/marks/markstore",
+        "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold",
+        "the owner tells of the reader that stands still",
     ),
     (
         "complete-before-the-marks",
@@ -212,12 +224,6 @@ _FAULTS = [
         ":markcheck",
         "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet",
         "the mark stands until the agent's presence is stored",
-    ),
-    (
-        "blocked-reader-is-not-told",
-        "//packages/envoy/marks/markstore",
-        "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold",
-        "the owner tells of the reader that stands still",
     ),
     (
         "end-by-somebody-else-goes-by-its-age",
@@ -376,10 +382,16 @@ _FAULTS = [
         "fan-out reports: envoy_marks_owner_incomplete",
     ),
     (
-        "own-answer-is-not-compared-in-silence",
+        "nothing-waits-under-an-owner-that-is-gone",
         "//packages/envoy/internal/fanout/marks",
-        "TestLoss10ASliceIsTakenOverRightAfterTheFreezeWithoutTheStoreOfMarks",
-        "a1 has its message",
+        "TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone",
+        "fan-out says nothing yet",
+    ),
+    (
+        "old-look-writes-over-a-new-connection",
+        "//packages/envoy/marks/markstore",
+        "TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone",
+        "no mark is stored that no record expects",
     ),
     (
         "one-slow-mark-holds-back-all",
@@ -418,16 +430,16 @@ _FAULTS = [
         "a1 is started",
     ),
     (
+        "own-answer-is-not-compared-in-silence",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss10ASliceIsTakenOverRightAfterTheFreezeWithoutTheStoreOfMarks",
+        "a1 has its message",
+    ),
+    (
         "owner-ends-once",
         "//packages/envoy/marks/markowner",
         "TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake",
         "the mark of a1 has ended",
-    ),
-    (
-        "old-look-writes-over-a-new-connection",
-        "//packages/envoy/marks/markstore",
-        "TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone",
-        "no mark is stored that no record expects",
     ),
     (
         "owner-reads-at-the-leader",
@@ -440,6 +452,18 @@ _FAULTS = [
         ":markcheck",
         "TestSuspend9AnOwnerReadsNothingOfAnotherOwner",
         "STREAM.INFO.KV_envoy_fanout",
+    ),
+    (
+        "owner-that-is-back-waits-for-its-records",
+        "//packages/envoy/marks/markowner",
+        "TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight",
+        "the owner takes away the word that it is gone",
+    ),
+    (
+        "place-of-the-slice-is-that-of-each-session",
+        ":markcheck",
+        "TestSuspend8NoAgentIsFrozenWhileASessionThatItReplacedIsBehind",
+        "the owner gives the suspend of a1 up",
     ),
     (
         "read-service-stops-at-an-absent-list",
@@ -484,16 +508,16 @@ _FAULTS = [
         "the soft claim of",
     ),
     (
-        "place-of-the-slice-is-that-of-each-session",
-        ":markcheck",
-        "TestSuspend8NoAgentIsFrozenWhileASessionThatItReplacedIsBehind",
-        "the owner gives the suspend of a1 up",
-    ),
-    (
         "sign-in-is-no-place",
         ":markcheck",
         "TestSuspend8AHeldSliceAndAReplacedSessionThatWakes",
         "the owner gives the suspend of a1 up",
+    ),
+    (
+        "store-starts-at-one",
+        "//packages/envoy/topology",
+        "TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne",
+        "an end that was decided in the lost store",
     ),
     (
         "undecodable-value-is-left-standing",

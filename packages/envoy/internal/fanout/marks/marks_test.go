@@ -617,6 +617,199 @@ func TestAnAnswerGoesWithItsOwnerUnlessAMarkStandsOrCannotBeRead(t *testing.T) {
 	}
 }
 
+func (s *fakeStore) saysOwnerGone(isGone bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isOwnerGone = isGone
+}
+
+func TestNothingIsSaidToWaitNotWhileAnOperatorSaysThatTheOwnerIsGone(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, storeNews{r.store}, r.slice)
+		r.store.saysOwnerGone(true)
+		r.store.put(session, r.mark(first))
+		watch.Attach(r.marks, ownsAll)
+		r.passes(marks.CompareEvery)
+		require.Nil(r, r.answer(), "the agent stays awake")
+		r.store.saysOwnerGone(false)
+		r.passes(marks.AskEvery)
+		require.Equal(r, r.none(first, 7), r.answer(), "its owner has taken that word away")
+		r.store.saysOwnerGone(true)
+		r.loses(mailOf(session), nil)
+		r.passes(marks.ReadAnewAfter * marks.CompareEvery)
+		require.Nil(r, r.answer(), "one that was lost is not written again")
+		r.arrives()
+		r.works()
+		require.Equal(r, r.waits(first), r.answer())
+	})
+}
+
+func TestAnAnswerThatCouldNotGoWithItsOwnerStaysOnceTheOwnerIsBack(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		stored := r.slice.values[mailOf(session)]
+		delete(r.store.values, name{Owner: owner, Session: session})
+		r.store.saysOwnerGone(true)
+		r.slice.fail("write mail", errNoLeader)
+		r.marks.MarkChanged(owner, session)
+		r.failsWith(errNoLeader)
+		r.store.saysOwnerGone(false)
+		r.store.loses()
+		r.store.put(session, r.mark(second))
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Equal(r, stored, r.slice.values[mailOf(session)], "the mark that it names has not ended in this store")
+	})
+}
+
+func TestAnEndThatWasReadCountsHoweverLongItsAnswerCannotGo(t *testing.T) {
+	t.Parallel()
+	fails := func(r *rig) {
+		r.frozen()
+		r.slice.fail("write mail", errNoLeader)
+		r.ends()
+		r.failsWith(errNoLeader)
+		r.slice.fail("read mail", errNoLeader)
+		r.passes(2 * time.Second)
+		r.failsWith(errNoLeader)
+		require.NotNil(r, r.answer())
+	}
+	bubble(t, func(r *rig) {
+		fails(r)
+		delete(r.store.values, name{Owner: owner, Session: session})
+		r.marks.MarkChanged(owner, session)
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Nil(r, r.answer(), "the end has gone by its age meanwhile")
+	})
+	bubble(t, func(r *rig) {
+		fails(r)
+		r.store.loses()
+		r.marks.MarkChanged(owner, session)
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Nil(r, r.answer(), "the store has gone meanwhile, and its owner has not said yet that its marks are right")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		r.goesOn(time.Hour)
+		r.slice.fail("write mail", errNoLeader)
+		r.ends()
+		r.failsWith(errNoLeader)
+		require.Zero(r, r.marks.Measure().WaitsSince)
+		r.set(first)
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Equal(r, waits, r.answer(), "the servers have lost the end, and the mark stands again under its answer")
+		require.Equal(r, waits.Since, r.marks.Measure().WaitsSince)
+	})
+}
+
+func TestAnAnswerThatNobodyCanDecode(t *testing.T) {
+	t.Parallel()
+	garbage, later := []byte(`{"state":"later"}`), []byte(`{"id":"`+first+`","state":"later","more":1}`)
+	gone := func(*rig) []byte { return nil }
+	waits := func(id string) func(*rig) []byte { return func(r *rig) []byte { return r.encoded(r.waits(id)) } }
+	as := func(stored []byte) func(*rig) []byte { return func(*rig) []byte { return stored } }
+	none := func(*rig) {}
+	ends := func(id string) func(*rig) { return func(r *rig) { r.store.put(session, r.ended(id)) } }
+	stands := func(id string) func(*rig) { return func(r *rig) { r.store.put(session, r.mark(id)) } }
+	for name, row := range map[string]struct {
+		stored []byte
+		holds  func(*rig)
+		want   func(*rig) []byte
+		isTold bool
+	}{
+		"no id, no mark":                       {garbage, none, gone, false},
+		"no id, a mark that ended":             {garbage, ends(first), gone, false},
+		"no id, a mark that stands":            {garbage, stands(first), waits(first), false},
+		"no id, a lost store":                  {garbage, func(r *rig) { r.store.loses() }, as(garbage), true},
+		"no id, a mark that is damaged":        {garbage, func(r *rig) { r.store.unreadable = true }, as(garbage), true},
+		"a later form, no mark":                {later, none, as(later), true},
+		"a later form, the end of its mark":    {later, ends(first), gone, false},
+		"a later form, the end of another":     {later, ends(second), as(later), true},
+		"a later form, its mark":               {later, stands(first), as(later), true},
+		"a later form, another mark":           {later, stands(second), as(later), true},
+		"a later form, its mark, and new mail": {later, func(r *rig) { stands(first)(r); r.has(session, 8) }, waits(first), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.has(session, 7)
+				r.slice.record.Place.Number = 7
+				r.stores(mailOf(session), row.stored)
+				row.holds(r)
+				r.hearsWhatIsAnswered()
+				synctest.Wait()
+				require.Equal(r, string(row.want(r)), string(r.slice.values[mailOf(session)].Data))
+				told := errors.Join(r.takesFailures()...)
+				require.Equal(r, row.isTold, errors.Is(told, bus.ErrUnreadableSubject), "%v", told)
+				if row.isTold {
+					asked := r.slice.count("read mail")
+					r.passes(10 * time.Second)
+					require.Equal(r, asked, r.slice.count("read mail"), "it is not tried again for that")
+				}
+			})
+		})
+	}
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		r.goesOn(time.Hour)
+		r.stores(mailOf(session), garbage)
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		require.Equal(r, waits, r.answer(), "the slice puts back the wait that it knows")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.stores(mailOf(session), garbage)
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer(), "another owner of the slice can have said meanwhile that mail waits")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.stores(mailOf(session), later)
+		r.marks.MarkChanged(owner, session)
+		r.failsWith(bus.ErrUnreadableSubject)
+		r.loses(mailOf(session), nil)
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer(), "nobody knows what a later release had said")
+	})
+}
+
+func TestAWaitStaysKnownWhereTheEndOfAListIsLostBeforeItsAnswerGoes(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		r.goesOn(time.Hour)
+		delete(r.store.values, name{Owner: owner, Session: session})
+		listed := r.slice.list
+		r.slice.fail("write mail", errNoLeader)
+		r.slice.list, r.slice.last = marks.List{IsEnded: true, Log: "log-1"}, marks.List{IsEnded: true, Log: "log-1"}
+		r.marks.ListChanged(session)
+		r.failsWith(errNoLeader)
+		r.loses(mailOf(session), r.encoded(r.none(first, 7)))
+		r.slice.list, r.slice.last = listed, listed
+		r.marks.ListChanged(session)
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Equal(r, waits, r.answer())
+	})
+}
+
 func TestARefusalIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
@@ -1027,10 +1220,10 @@ func TestAnEndThatTheStoreHasNoRoomForHidesNoWake(t *testing.T) {
 func TestAWakeThatIsWrittenAgainKeepsItsTime(t *testing.T) {
 	t.Parallel()
 	for name, changes := range map[string]func(*rig){
-		"under its mark":                func(r *rig) { r.stores(mailOf(session), r.encoded(r.none(first, 7))); r.set(first) },
-		"beside a mark written again":   func(r *rig) { r.stores(mailOf(session), r.encoded(r.none(first, 7))); r.set(second) },
-		"under a mark written again":    func(r *rig) { r.stores(mailOf(session), nil); r.set(second) },
-		"after a refusal that was over": func(r *rig) { r.stores(mailOf(session), r.encoded(refused)); r.marks.ListChanged(session) },
+		"under its mark":                func(r *rig) { r.loses(mailOf(session), r.encoded(r.none(first, 7))); r.set(first) },
+		"beside a mark written again":   func(r *rig) { r.loses(mailOf(session), r.encoded(r.none(first, 7))); r.set(second) },
+		"under a mark written again":    func(r *rig) { r.loses(mailOf(session), nil); r.set(second) },
+		"after a refusal that was over": func(r *rig) { r.loses(mailOf(session), r.encoded(refused)); r.marks.ListChanged(session) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1060,13 +1253,11 @@ func TestAWakeThatIsWrittenAgainKeepsItsTime(t *testing.T) {
 		r.slice.fail("write mail", errNoLeader)
 		r.ends()
 		synctest.Wait()
-		r.set(second)
-		synctest.Wait()
 		require.Zero(r, r.marks.Measure().WaitsSince, "the end was seen, though the answer could not be removed")
 		r.slice.heals()
 		r.passes(2 * time.Second)
 		_ = r.takesFailures()
-		require.Equal(r, r.waits(second).Since, r.answer().Since.Add(0))
+		require.Nil(r, r.answer())
 	})
 }
 
@@ -1093,7 +1284,7 @@ func TestAWakeIsWrittenAgainWhateverElseCannotBeRead(t *testing.T) {
 				for _, call := range []string{"record", "moves", "log end", "first held"} {
 					r.slice.fail(call, errNoLeader)
 				}
-				r.stores(mailOf(session), left(r))
+				r.loses(mailOf(session), left(r))
 				r.compares()
 				require.Equal(r, r.waits(first), r.answer())
 			})
@@ -1232,22 +1423,27 @@ func TestWhatNeedsNoNewestCopyWakesWhileItIsNotKnown(t *testing.T) {
 	})
 }
 
-func TestTheFirstTimeOfAWaitStaysWhateverTheServersBringBack(t *testing.T) {
+func TestAnAnswerStaysUntilTheEndOfItsMarkWhateverTheBucketShows(t *testing.T) {
 	t.Parallel()
-	brought := map[string]func(*rig) *native.Answer{
-		"nothing": func(*rig) *native.Answer { return nil },
-		"a wait of the mark before": func(r *rig) *native.Answer {
-			return &native.Answer{ID: first, State: native.AnswerStateWaits, Since: r.now}
+	shown := map[string]func(*rig){
+		"nothing": func(r *rig) { r.loses(mailOf(session), nil) },
+		"a wait of the mark before": func(r *rig) {
+			r.loses(mailOf(session), r.encoded(&native.Answer{ID: first, State: native.AnswerStateWaits, Since: r.now}))
 		},
-		"no mail of the mark before":    func(r *rig) *native.Answer { return r.none(first, 7) },
-		"a refusal of the mark before":  func(*rig) *native.Answer { return refused },
-		"a later wait of the same mark": func(r *rig) *native.Answer { return r.waits(second) },
+		"no mail of the mark before":   func(r *rig) { r.loses(mailOf(session), r.encoded(r.none(first, 7))) },
+		"a refusal of the mark before": func(r *rig) { r.loses(mailOf(session), r.encoded(refused)) },
+		"no mail of the same mark":     func(r *rig) { r.loses(mailOf(session), r.encoded(r.none(second, 7))) },
+		"no mail, by a former owner":   func(r *rig) { r.stores(mailOf(session), r.encoded(r.none(second, 7))) },
+		"a later wait, by a former owner": func(r *rig) {
+			r.stores(mailOf(session), r.encoded(&native.Answer{ID: second, State: native.AnswerStateWaits, Since: r.now}))
+		},
 	}
-	for name, unread := range map[string]func(*rig){
-		"the mark is read": func(*rig) {}, "the store is silent": unreadMarks["the store is silent"],
-		"the store was lost": unreadMarks["the store was lost"], "the mark is damaged": unreadMarks["the mark is damaged"],
-	} {
-		for what, answer := range brought {
+	unread := maps.Clone(unreadMarks)
+	unread["the mark is read"] = func(*rig) {}
+	unread["the mark is lost"] = func(r *rig) { delete(r.store.values, name{Owner: owner, Session: session}) }
+	unread["another mark stands"] = func(r *rig) { r.store.put(session, r.mark(first)) }
+	for name, unread := range unread {
+		for what, shows := range shown {
 			t.Run(name+"/"+what, func(t *testing.T) {
 				t.Parallel()
 				bubble(t, func(r *rig) {
@@ -1259,12 +1455,7 @@ func TestTheFirstTimeOfAWaitStaysWhateverTheServersBringBack(t *testing.T) {
 					require.Equal(r, r.waits(second), waits)
 					r.goesOn(59 * time.Minute)
 					unread(r)
-					later := answer(r)
-					if later == nil {
-						r.stores(mailOf(session), nil)
-					} else {
-						r.stores(mailOf(session), r.encoded(later))
-					}
+					shows(r)
 					r.slice.fail("write mail", errNoLeader)
 					r.marks.ListChanged(session)
 					synctest.Wait()
@@ -1272,19 +1463,97 @@ func TestTheFirstTimeOfAWaitStaysWhateverTheServersBringBack(t *testing.T) {
 					r.slice.heals()
 					r.passes(time.Second)
 					require.Equal(r, waits.Since, r.marks.Measure().WaitsSince)
-					switch {
-					case later != nil && later.State == native.AnswerStateWaits:
-						require.Equal(r, later, r.answer(), "a wait that stands is not written again")
-					case later != nil:
-						waits.ID = later.ID
-						fallthrough
-					default:
-						require.Equal(r, waits, r.answer())
-					}
+					require.Equal(r, waits, r.answer())
 				})
 			})
 		}
 	}
+}
+
+func TestEachReasonToWakeIsHeardThoughAnotherCallHangs(t *testing.T) {
+	t.Parallel()
+	for call, happens := range map[string]func(*rig){
+		"moves":      (*rig).arrives,
+		"first held": func(r *rig) { r.slice.served = true; r.arrives() },
+	} {
+		bubble(t, func(r *rig) {
+			r.frozen()
+			for range 5 {
+				r.slice.hang(call)
+				happens(r)
+				r.passes(100 * time.Millisecond)
+				require.Equal(r, native.AnswerStateWaits, r.answer().State, call)
+				require.Empty(r, r.takesFailures(), "nothing has failed")
+				r.slice.heals()
+				r.slice.mu.Lock()
+				r.slice.record.Place.Number, r.slice.served = r.slice.newest[session], false
+				r.slice.mu.Unlock()
+				r.next(first)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatNobodyCouldReadIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.next(second)
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		r.slice.fail("read mail", errNoLeader)
+		r.set(first)
+		r.failsWith(errNoLeader)
+		ended := r.mark(first)
+		ended.State, ended.Reason = native.MarkStateEnded, native.MarkEndResumed
+		r.store.put(session, ended)
+		r.marks.MarkChanged(owner, session)
+		r.passes(2 * time.Second)
+		r.failsWith(errNoLeader)
+		require.Equal(r, waits.Since, r.marks.Measure().WaitsSince, "the end of another mark")
+		r.loses(mailOf(session), nil)
+		r.slice.heals()
+		r.passes(2 * time.Second)
+		require.Equal(r, waits, r.answer())
+	})
+}
+
+func TestMailWakesAfterBothTheMarkAndItsAnswerWereLost(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		delete(r.store.values, name{Owner: owner, Session: session})
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		r.loses(mailOf(session), nil)
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		require.Equal(r, r.none(first, r.copies()), r.answer())
+		r.loses(mailOf(session), nil)
+		r.arrives()
+		r.works()
+		require.Equal(r, r.waits(first), r.answer())
+	})
+}
+
+func TestAnAnswerThatAFormerOwnerRemovedIsForgotten(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.stores(mailOf(session), nil)
+		r.set(second)
+		r.works()
+		require.Equal(r, r.none(second, r.copies()), r.answer(), "a removal has a higher number than the answer")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.silent()
+		r.stores(mailOf(session), nil)
+		r.arrives()
+		r.passes(5 * time.Second)
+		require.Nil(r, r.answer(), "nobody can read the mark, and its answer went with its end")
+	})
 }
 
 func TestCallsThatHangForOneClassHoldBackNoOther(t *testing.T) {
@@ -1337,6 +1606,23 @@ func TestCallsThatHangForOneClassHoldBackNoOther(t *testing.T) {
 	})
 	bubble(t, func(r *rig) {
 		r.frozen()
+		r.marks.StoreIsSilent()
+		for i := range 40 {
+			name := fmt.Sprintf("ses_handled_%d", i)
+			r.has(name, 7)
+			r.store.put(name, r.mark(first))
+			r.stores(mailOf(name), r.encoded(r.none(first, 7)))
+			r.marks.MarkChanged(owner, name)
+			r.marks.NewestRose(name)
+			r.store.hang("read " + name)
+		}
+		r.works()
+		r.marks.StoreAnswers()
+		r.passes(100 * time.Millisecond)
+		wakes(r, "beside copies that were compared while the store was silent")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
 		for _, name := range hang(r, 6) {
 			r.marks.MarkChanged(owner, name)
 			r.passes(time.Second)
@@ -1385,44 +1671,6 @@ func TestOnlyAWakeIsTriedAgainBeforeTheOthers(t *testing.T) {
 				r.passes(1200 * time.Millisecond)
 				require.Equal(r, native.AnswerStateWaits, r.answer().State)
 				require.Equal(r, r.standing().ID, r.answer().ID)
-			})
-		})
-	}
-}
-
-func TestAnAnswerThatIsLostWhileItsMarkCannotBeRead(t *testing.T) {
-	t.Parallel()
-	for name, unread := range unreadMarks {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			bubble(t, func(r *rig) {
-				r.frozen()
-				r.arrives()
-				r.works()
-				waits := r.answer()
-				unread(r)
-				r.goesOn(59 * time.Minute)
-				r.stores(mailOf(session), nil)
-				r.marks.ListChanged(session)
-				synctest.Wait()
-				require.Equal(r, waits, r.answer())
-				require.Equal(r, waits.Since, r.marks.Measure().WaitsSince)
-			})
-			bubble(t, func(r *rig) {
-				r.frozen()
-				r.arrives()
-				r.works()
-				r.slice.record.Place.Number = r.copies()
-				r.next(second)
-				require.Equal(r, r.none(second, r.copies()), r.answer())
-				unread(r)
-				r.goesOn(time.Hour)
-				r.stores(mailOf(session), nil)
-				r.marks.ListChanged(session)
-				synctest.Wait()
-				if r.answer() != nil {
-					require.Equal(r, r.waits(second), r.answer(), "the wait before was that of the mark before")
-				}
 			})
 		})
 	}

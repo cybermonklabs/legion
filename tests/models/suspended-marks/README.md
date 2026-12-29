@@ -14,12 +14,23 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 
 - **Stores:** the marks, fan-out's answers, the role service's answers, the mailbox, the log and the places, which say how far each session has handled its mail.
   Each has an identity and a sequence.
-  A loss empties the store, gives it a new identity and starts its sequence again.
+  A loss empties the store, gives it a new identity and starts its sequence again, but for the marks: see "Assumptions about the other parts".
   Each can be lost alone, all can be lost together, and so can fan-out's store with the mailbox.
   The log can also come back from an older backup.
   The servers can lose a mark or a "waits since" that was the last write of its store, under the same identity, and tell nobody.
   The key then has the value from before that write, and a server that is behind can still show the lost one.
   Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
+
+- **What an answer is good for:** it stays until its service finds the end of the mark that it names, or an operator's word that the owner is gone while no mark stands.
+  A missing mark, an older one or a later one says nothing about it, since the servers can have lost the mark, and then the answer is all that is left of the suspend.
+  No other mark gets an answer meanwhile.
+  Once the agent works and its mark is over, the owner looks at both answers, and owes the end of an answered mark again as long as an answer to it is left.
+  Until none is left, it begins no other suspend.
+
+- **An operator:** he can end the suspend of a session whatever mark stands, also where none does.
+  The owner notes the time of that end before it writes its own over it, so the same end counts once, also where the servers bring it back.
+  He can also say in `complete` that the owner is gone.
+  Then no service says any more that nothing waits, and an owner that is back takes that word away before it does anything else.
 
 - **Fan-out's answer:** its write names the answer's own revision and nothing else.
   So a former owner of the slice can still write an answer that it judged before the takeover, as long as the new owner has written none.
@@ -79,6 +90,9 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `startsAfterLoss` | Once every part runs, each agent that slept through a loss of the marks, the mailbox, the log or the places has been started. |
 | `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. |
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
+| `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody has let that suspend go. |
+| `answersGo` | Once every part runs, no answer is left of an agent that works, and its record is at rest. |
+| `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
 A store of marks that gives fan-out no answer stays so there, since mail has to wake its agent meanwhile.
@@ -94,8 +108,6 @@ The whole search looks at that state in every state that it visits, and a search
   Where the servers then lose the end of that mark too, an older process of the owner that was about to end it can take the next mark away.
   A soft claim can take the role then until the owner has started the agent again.
   The model names the sessions of both cases in `quiet`, until their next mark.
-  A loss of the whole store can do the same where a process stands still between its check of the connection and its write, until the store is made again, and the key has the same number there.
-  The model makes that check and the write in one step, so it does not hold this case.
 
 - **A claim that read the mark before it was written, on an agent that was silent already.**
   `since` holds when the session's mark began to count.
@@ -122,9 +134,14 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 ## Assumptions about the other parts
 
-- A store that is lost comes back only after each connection from before is closed, and a write goes out on the connection on which its revision was read.
-  So an act of a service that was under way at the loss is dropped, unless its process stood still between its check of the connection and its write (see `markedKeepsRole` above).
-  An owner's act goes on, since its record lies elsewhere, and its write to the store of marks is refused.
+- Each making of the store of marks draws its first number at random, one of 2^52.
+  A write that was decided in the store before it names one number there, and the server compares it once, when it arrives.
+  So of L such writes, L / 2^52 fit a key of the next store on average.
+  The model takes it that none does: the numbers of the marks go on over a loss.
+  An owner's act, an operator's end and fan-out's end of a mark can then arrive in the next store, and each is refused there.
+  The fault `store-starts-at-one` starts the numbers again.
+
+- Each other act of a service that was under way at a loss is dropped: a write goes out on the connection on which its revision was read, and the other stores come back only after each connection from before is closed.
 
 - Each change of the owner's record is one write on the condition of what it read.
   The freeze and the start of an agent are such changes.
@@ -168,9 +185,9 @@ The third case that the design accepts, a loss of the role service's leases toge
   In the model fan-out learns of a loss at once.
   The code asks the log for its identity again before it ends a mark.
 
-- A mark that was lost with its store.
-  Until `complete` names the present store, the code keeps fan-out's answer to it and judges it as while the store is silent.
-  The model removes the answer, and the owner then starts the agent for that.
+- What a slice remembers of an answer that the servers have lost.
+  The code writes the same answer again, also where the mark is lost too, and keeps the first time of a wait.
+  In the model such an answer is gone until its mark is judged again.
   The tests of `packages/envoy/internal/fanout/marks` show what the code does.
 
 - A call that gets no answer.
@@ -183,9 +200,6 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A look at `complete` that brings an older value.
   The store refuses the write that follows from it.
-
-- A look at a mark that an answer to it causes while the agent works.
-  The model has the owner's reader and its passes alone.
 
 - An agent that its owner deletes.
   The owner ends its mark as it does for one that works.
@@ -200,7 +214,7 @@ The third case that the design accepts, a loss of the role service's leases toge
   Mail also waits while that mailbox is not finished, which the read service judges.
 
 - Answers that cannot be decoded.
-  They count like missing ones.
+  The owner begins no suspend beside one, which the tests of `packages/envoy/marks/markowner` show.
 
 - A value that a server cannot read.
   For the owner it is a look that brings nothing and a write that is refused, which the model has.

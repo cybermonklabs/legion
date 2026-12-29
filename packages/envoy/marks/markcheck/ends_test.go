@@ -27,11 +27,17 @@ func (c *rigCase) sleepers(sessions ...string) {
 	c.keepsRoles(errMarked, sessions...)
 }
 
+// startedBy asks that the owner starts the agent of each of sessions, and knows that the end of its mark had this reason. The
+// owner's own end then takes the place of that one.
 func (c *rigCase) startedBy(reason string, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
-		require.Equal(c.t, reason, c.ended(session).Reason)
 		testwait.Eventually(c.t, "the owner starts "+session, func() bool { return !c.agents[session].frozen() })
+		if reason == native.MarkEndResumed {
+			require.Equal(c.t, reason, c.ended(session).Reason)
+		} else {
+			require.Contains(c.t, c.owner.book.see(session).whys, "mark: ended: "+reason)
+		}
 	}
 }
 
@@ -43,7 +49,7 @@ func TestEnds1EndsWhileFanOutRuns(t *testing.T) {
 	time.Sleep(c.ages.silence)
 	c.movesBack("a3")
 	require.Equal(t, native.MarkEndMoved, c.ended("a3").Reason)
-	c.keepsRoles(errHoldTime, "a3")
+	c.holdsRoles(c.endedAt, "a3")
 	c.owner.resumes("a1")
 	c.operatorEnds("a2")
 	c.startedBy(native.MarkEndResumed, "a1")
@@ -61,7 +67,7 @@ func TestEnds1EndsWhileFanOutIsStopped(t *testing.T) {
 	c.agents["a2"].set(func(a *agent) { a.isAway = true })
 	time.Sleep(c.ages.silence)
 	c.operatorEnds("a2")
-	c.keepsRoles(errHoldTime, "a2")
+	c.holdsRoles(c.endedAt, "a2")
 	c.movesBack("a3")
 	c.owner.resumes("a1")
 	c.startedBy(native.MarkEndResumed, "a1")
@@ -105,7 +111,9 @@ func TestEnds1AnEndStaysUntilItsOwnerIsBack(t *testing.T) {
 	c.startedBy(native.MarkEndMoved, "a2")
 	for session, end := range ends {
 		c.isOver(session, math.MaxInt64)
-		require.Equal(t, end, c.ended(session), "the owner has written the same end")
+		own := c.ended(session)
+		require.Equal(t, end.ID, own.ID, "the owner has written its own end")
+		require.NotEqual(t, native.MarkEndOperator, own.Reason, "no operator's end is left that no owner has answered")
 		require.NotEmpty(t, c.lifetime(session))
 	}
 }
@@ -329,4 +337,21 @@ func TestEnds9AStartedAgentWhosePresenceIsNotStoredYet(t *testing.T) {
 	release()
 	require.Equal(t, native.MarkEndResumed, c.ended("a1").Reason)
 	c.losesRoles("a1")
+}
+
+func TestEnds10AnAgentRestsOnceBothItsAnswersAreGone(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1")
+	c.fanout.ends()
+	c.owner.resumes("a1")
+	c.runs("a1")
+	c.isOver("a1", math.MaxInt64)
+	c.passes(3)
+	require.False(t, c.owner.book.see("a1").IsAtRest(), "fan-out has not seen the end")
+	require.NotNil(t, c.mail(ownerA, "a1"))
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	c.rests("a1")
+	require.Nil(t, c.mail(ownerA, "a1"))
+	c.freezes("a1")
 }

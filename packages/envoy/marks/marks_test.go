@@ -3,8 +3,12 @@ package marks_test
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 )
 
@@ -105,4 +109,35 @@ func TestParseOwnersReadsTheStacksSetting(t *testing.T) {
 			t.Errorf("ParseOwners(%q) = %v, want a refusal", value, owners)
 		}
 	}
+}
+
+func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	for stored, row := range map[string]struct {
+		id     string
+		isLeft bool
+	}{
+		`{"id":"` + id + `","state":"none"}`:                          {id, true},
+		`{"id":"` + id + `","state":{"later":1},"id_of_more":[true]}`: {id, true},
+		`{"id":"` + native.UndecodableMarkID + `","state":"none"}`:    {native.UndecodableMarkID, false},
+		`{"ID":"` + id + `","state":"none"}`:                          {"", true},
+		`{"id":"` + strings.ToUpper(id) + `"}`:                        {"", true},
+		`{"id":"` + id[1:] + `"}`:                                     {"", true},
+		`{"id":7}`:                                                    {"", true},
+		`{"state":"none"}`:                                            {"", true},
+		`["` + id + `"]`:                                              {"", true},
+		`null`:                                                        {"", true},
+		"":                                                            {"", true},
+	} {
+		require.Equal(t, row.id, marks.AnswerID([]byte(stored)), stored)
+		of, isLeft := marks.AnsweredMark([]byte(stored))
+		require.Equal(t, row.isLeft, isLeft, stored)
+		if isLeft {
+			require.Equal(t, row.id, of, stored)
+		} else {
+			require.Empty(t, of, stored)
+		}
+	}
+	of, isLeft := marks.AnsweredMark(nil)
+	require.False(t, isLeft || of != "" || marks.AnswerID(nil) != "")
 }

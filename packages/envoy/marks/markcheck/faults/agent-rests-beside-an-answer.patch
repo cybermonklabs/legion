@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -585,7 +585,7 @@
+ 	case left.isClear && agent.IsOver() && !left.isProven && before == nil:
+ 		l.remembers(look, agent, marks.ActLookAgain)
+ 		return nil
+-	case left.isClear && agent.IsOver():
++	case agent.IsOver():
+ 		return row.Save(ctx, agent.Rest(), "")
+ 	case len(left.ids) == 0 || store == "" || isThere && !goesSoon(ended) && (agent.IsOver() || row == nil):
+ 		return nil

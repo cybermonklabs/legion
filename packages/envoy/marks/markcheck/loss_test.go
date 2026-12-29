@@ -2,10 +2,12 @@ package markcheck
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -201,7 +204,9 @@ func (c *rigCase) cannotRead(member int, at key) {
 	value := []byte(c.text(at))
 	c.cluster.AwaitStreamStored(c.t, "$G", at.store, 3, summary.LastSeq)
 	server := c.cluster.Servers[member]
-	block := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", at.store, "msgs", "1.blk")
+	blocks := c.blocksOf(member, at.store)
+	require.Len(c.t, blocks, 1)
+	block := blocks[0]
 	server.Stop(c.t)
 	c.t.Cleanup(func() { server.Stop(c.t) })
 	stored, err := os.ReadFile(block)
@@ -355,7 +360,7 @@ func TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack(t *testing.T) {
 	closed := time.Now()
 	c.operates("marks", "complete", "--owner-is-gone", ownerA)
 	c.roles.isOff.Store(false)
-	c.keepsRoles(errHoldTime, "a1", "a2", "a3")
+	c.holdsRoles(func(string) time.Time { return closed }, "a1", "a2", "a3")
 	for _, session := range []string{"a1", "a2", "a3"} {
 		c.eventuallyTakes(roleOf(session), claimer)
 		require.GreaterOrEqual(t, time.Since(closed), c.ages.hold, "the role of "+session+" is kept for its time after its mark became absent")
@@ -680,17 +685,19 @@ func TestLoss12TheRoleServicesStoreIsLostAlone(t *testing.T) {
 // reachesBlock writes to the store of marks until its next message goes into block number block of each server.
 func (c *rigCase) reachesBlock(block int) {
 	c.t.Helper()
-	next := filepath.Join(c.blocksOf(0), fmt.Sprintf("%d.blk", block))
-	for n := 0; ; n++ {
-		if _, err := os.Stat(next); err == nil {
-			break
-		}
+	for n := 0; len(c.blocksOf(0, marksStore)) < block; n++ {
 		c.writes(ownerB, fmt.Sprintf("filler-%d-%d", block, n), native.Mark{State: native.MarkStateEnded, Reason: native.MarkEndSession, Title: strings.Repeat("t", native.MarkTitleMaxBytes)})
 	}
 }
 
-func (c *rigCase) blocksOf(member int) string {
-	return filepath.Join(c.cluster.Servers[member].StoreDir(), "jetstream", "$G", "streams", marksStore, "msgs")
+// blocksOf names the files in which member keeps the messages of store, the oldest first. A store that starts at a number
+// above 1 has none with the number 1.
+func (c *rigCase) blocksOf(member int, store string) []string {
+	c.t.Helper()
+	blocks, err := filepath.Glob(filepath.Join(c.cluster.Servers[member].StoreDir(), "jetstream", "$G", "streams", store, "msgs", "*.blk"))
+	require.NoError(c.t, err)
+	slices.SortFunc(blocks, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) })
+	return blocks
 }
 
 func (c *rigCase) cannotOpen(member, block int) {
@@ -700,7 +707,7 @@ func (c *rigCase) cannotOpen(member, block int) {
 	summary, err := bus.ReadStreamSummary(ctx, c.api, marksStore)
 	require.NoError(c.t, err)
 	c.cluster.AwaitStreamStored(c.t, "$G", marksStore, 3, summary.LastSeq)
-	server, file := c.cluster.Servers[member], filepath.Join(c.blocksOf(member), fmt.Sprintf("%d.blk", block))
+	server, file := c.cluster.Servers[member], c.blocksOf(member, marksStore)[block-1]
 	server.Stop(c.t)
 	require.NoError(c.t, os.Chmod(file, 0))
 	c.t.Cleanup(func() { _ = os.Chmod(file, 0o640) })
@@ -725,6 +732,7 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 		c.owner.resumes(session)
 		c.ended(session)
 		c.runs(session)
+		c.rests(session)
 	}
 	c.owner.ends()
 	c.reachesBlock(2)
@@ -766,4 +774,81 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	c.leads(good, marksStore, reader)
 	require.Equal(t, native.MarkEndResumed, c.ended("a2").Reason, "the owner finds the mark once another server leads its reader")
 	testwait.Eventually(t, "the report ends", func() bool { return c.owner.stalled.Load() == nil })
+}
+
+func TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	a := c.agent("a1", statement{topics: []string{"news"}})
+	c.owns(a)
+	c.passes(2)
+	c.owner.isBehind.Store(true)
+	c.operates("marks", "complete", "--owner-is-gone", ownerA)
+	c.owner.suspends("a1")
+	c.stands("a1")
+	time.Sleep(3 * c.compareEvery())
+	require.Nil(t, c.mail(ownerA, "a1"), "fan-out says nothing yet")
+	require.False(t, a.frozen())
+	c.owner.isBehind.Store(false)
+	c.freezesAtLast("a1")
+	c.owner.ends()
+	c.losesKey(markKey(ownerA, "a1"))
+	c.publishes(topicPrefix+"news", "now")
+	testwait.Eventually(t, "fan-out says under the lost mark that mail waits", func() bool {
+		answer := c.mail(ownerA, "a1")
+		return answer != nil && answer.State == native.AnswerStateWaits
+	})
+}
+
+func TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.ends()
+	c.lose(marksStore)
+	c.operates("marks", "complete", "--owner-is-gone", ownerA)
+	reached, release := c.hold("owner-2 sets the mark of a1")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	reached()
+	isGone := func() bool {
+		ctx, cancel := c.context()
+		defer cancel()
+		reading, err := c.roles.store.Read(ctx, ownerA, "a1")
+		require.NoError(t, err)
+		require.True(t, reading.IsComplete())
+		return reading.IsOwnerGone()
+	}
+	testwait.Eventually(t, "the owner takes away the word that it is gone", func() bool { return !isGone() })
+	release()
+	c.started(c.owner, "a1")
+}
+
+func TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.agent("a1", statement{})
+	stands := func() string {
+		c.writes(ownerA, "a1", native.Mark{State: native.MarkStateStands, Title: "t"})
+		_, mark := c.standing(ownerA, "a1")
+		return mark.ID
+	}
+	stands()
+	ctx, cancel := c.context()
+	defer cancel()
+	before, err := c.roles.store.Read(ctx, ownerA, "a1")
+	require.NoError(t, err)
+	c.lose(marksStore)
+	next := stands()
+	for writes := range 2 {
+		_, err = c.roles.store.End(ctx, before, native.MarkEndSession, time.Now())
+		require.ErrorIs(t, err, markstore.ErrChanged, "an end that was decided in the lost store")
+		for n := range 50 * (1 - writes) {
+			c.writes(ownerB, fmt.Sprintf("another-%d", n), native.Mark{State: native.MarkStateStands, Title: "t"})
+		}
+	}
+	standing, mark := c.standing(ownerA, "a1")
+	require.Equal(t, marks.Stands, standing)
+	require.Equal(t, next, mark.ID)
 }

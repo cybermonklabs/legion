@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,7 +23,10 @@ type work struct {
 	stored       markstore.Value
 	answer       native.Answer
 	noAnswer     error
+	isLost       bool
+	isSpoiled    bool
 	verdict      *native.Answer
+	isDone       bool
 	reading      markstore.Reading
 	id           string
 	hasSpoken    bool
@@ -34,25 +36,38 @@ type work struct {
 	list         List
 }
 
-var errUnreadable = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
+var (
+	errUnreadable  = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
+	errUndecodable = fmt.Errorf("its answer is none that this release knows: %w", bus.ErrUnreadableSubject)
+)
 
+// outcome is what came of the work on one mark. unreadable tells of what stays as it is, and is not tried again for that.
 type outcome struct {
-	isUnread, owesWake, isUnreadable, isStale bool
-	err                                       error
+	isUnread, owesWake, isStale bool
+	unreadable, err             error
 }
 
 func (m *Marks) settle(ctx context.Context, of Name, as class) outcome {
 	by := m.calls[as]
 	w := work{Marks: m, slice: by.slice, records: by.records, store: by.store, of: of}
 	isUnread, err := w.settles(ctx)
-	return outcome{isUnread: isUnread, owesWake: w.owesWake(as), isUnreadable: w.isUnreadable, isStale: w.isStale, err: err}
+	done := outcome{isUnread: isUnread, owesWake: w.owesWake(as), isStale: w.isStale, err: err}
+	if w.isUnreadable {
+		done.unreadable = errUnreadable
+	}
+	if w.isSpoiled || w.isForeign() {
+		done.unreadable = errors.Join(done.unreadable, errUndecodable)
+	}
+	return done
 }
 
+// owesWake reports whether the owner may still have to hear that mail waits: that was not written, or, for work that a
+// copy has asked for, not judged.
 func (w *work) owesWake(as class) bool {
-	if w.isAnswered() && w.answer.State == native.AnswerStateWaits {
+	if w.isDone {
 		return false
 	}
-	return as == wake || w.verdict != nil && w.verdict.State == native.AnswerStateWaits
+	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake && w.answer.State != native.AnswerStateWaits
 }
 
 func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
@@ -61,42 +76,61 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 		return false, nil
 	}
 	w.stores, w.next = w.slice.Stores(), w.known
-	w.next.compared, w.next.hasPassed = nil, true
+	w.next.compared, w.next.hasPassed, w.next.isHeldBack = nil, true, false
 	w.noAnswer = w.readsAnswer(ctx)
+	w.next.revision = max(w.known.revision, w.stored.Revision)
 	if isSilent {
-		w.counts(cmp.Or(w.answer.ID, w.known.id))
+		w.leavesEnded()
+		w.isAbout(cmp.Or(w.answer.ID, w.known.id))
 		err := w.judges(ctx)
 		return err == nil, err
 	}
 	if w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session); err != nil {
-		w.counts(cmp.Or(w.answer.ID, w.known.id))
+		w.leavesEnded()
+		w.isAbout(cmp.Or(w.answer.ID, w.known.id))
 		return false, errors.Join(err, w.judges(ctx))
 	}
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
+	if standing == marks.Stands && mark.ID == w.known.endedID {
+		w.known.endedID, w.next.endedID = "", ""
+	}
+	isOver := w.leavesEnded()
 	switch w.next.stands = standing == marks.Stands; {
 	case w.next.stands:
 		w.hasSpoken, w.next.at = true, mark.At
-		w.counts(cmp.Or(w.answer.ID, mark.ID))
+		w.isAbout(cmp.Or(w.answer.ID, mark.ID))
 	case w.noAnswer != nil:
-		w.counts(w.known.id)
+		w.isAbout(cmp.Or(w.answer.ID, w.known.id))
 	default:
-		w.counts(cmp.Or(w.answer.ID, w.known.waitsID))
+		w.isAbout(w.answer.ID)
 	}
 	w.next.isMissing = isMissing && w.id == ""
 	switch {
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
-	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && standing != marks.Unknown:
+	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || isOver):
+		if standing == marks.Ended && mark.ID == w.id {
+			w.next.endedID = w.id
+		}
 		return false, w.gone(ctx)
 	}
 	return false, w.judges(ctx)
 }
 
-// counts takes id as the mark that the answer is about. That is the one that the stored answer names for as long as there is
-// one, whatever the store of marks holds. Without one, it is the mark that stands, or one that was answered "mail waits":
-// servers can lose that answer.
-func (w *work) counts(id string) {
+// leavesEnded leaves an answer aside whose mark has ended, and which could not be removed yet. The servers can have lost
+// that end since, and then the mark stands again under its answer.
+func (w *work) leavesEnded() bool {
+	if w.known.endedID == "" || w.answer.ID != w.known.endedID {
+		return false
+	}
+	w.answer = native.Answer{}
+	return true
+}
+
+// isAbout takes id as the mark that the work is about. That is the one that the answer names for as long as there is one,
+// whatever the store of marks holds, and else the mark that stands.
+func (w *work) isAbout(id string) {
 	if w.id = id; w.known.id != id {
 		w.next.waitsFor = Position{}
 	}
@@ -112,24 +146,36 @@ func (m *Marks) snapshot(of Name) (known mark, isSilent, isKnown bool) {
 	return mark{}, false, false
 }
 
+// readsAnswer reads what the bucket holds. The answer that the slice knows of takes its place where the bucket gives
+// none, and where the servers have lost it: only an end of its mark says that it goes, and then a slice removes it under
+// a higher number. A wait stays one until then, with its first time, whatever a former owner of the slice has written
+// over it.
+//
+// A value that cannot be decoded and carries an id is an answer to that mark, which a later release has written. One that
+// carries none can have said that mail waits, so no mark is answered "nothing waits" in its place.
 func (w *work) readsAnswer(ctx context.Context) (err error) {
-	if w.mailKey, err = native.MailKey(w.of.Owner, w.of.Session); err != nil {
-		return err
+	if w.mailKey, err = native.MailKey(w.of.Owner, w.of.Session); err == nil {
+		w.stored, err = w.slice.Stored(ctx, w.mailKey)
 	}
-	if w.stored, err = w.slice.Stored(ctx, w.mailKey); err != nil {
-		return err
-	}
-	answer, err := native.DecodeAnswer(w.stored.Data)
-	if err == nil && answer.ID != w.known.endedID && (answer.State != native.AnswerStateNone || answer.UpTo != nil) {
+	was := w.known.answer
+	switch answer, noAnswer := native.DecodeAnswer(w.stored.Data); {
+	case noAnswer == nil && (answer.State != native.AnswerStateNone || answer.UpTo != nil):
 		w.answer = answer
+	case w.stored.Data != nil:
+		w.answer.ID, w.isSpoiled = marks.AnsweredMark(w.stored.Data)
+		w.isSpoiled = w.isSpoiled && w.answer.ID == ""
 	}
-	return nil
+	if err == nil && w.stored.Data == nil && w.stored.Revision >= w.known.revision && w.known.id == was.ID {
+		w.known.id = ""
+	}
+	isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && !w.isForeign() && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
+	if was.ID != "" && (w.stored.Revision < w.known.revision || w.isSpoiled) || isLater {
+		w.answer, w.isLost = was, true
+	}
+	return err
 }
 
 func (w *work) judges(ctx context.Context) error {
-	if w.answer.State == native.AnswerStateWaits {
-		w.next.waitsSince = earlier(w.next.waitsSince, w.answer.Since)
-	}
 	noEnd := w.passes(ctx)
 	w.list = w.slice.List(w.of.Session)
 	hasEnded, notEnded := w.ends(ctx)
@@ -141,26 +187,21 @@ func (w *work) judges(ctx context.Context) error {
 		isReady, notJudged = w.judge(ctx)
 	}
 	notWritten := w.writes(ctx)
-	w.observes()
+	w.isDone = isReady && notJudged == nil && notWritten == nil && !w.isStale
+	if w.next.answer = w.answer; w.answer.ID == "" {
+		w.next.revision = 0
+	}
 	w.keeps(isReady || w.noAnswer != nil || noEnd != nil)
 	return errors.Join(w.noAnswer, noEnd, notEnded, notJudged, notWritten)
 }
 
-func (w *work) observes() {
-	if w.isAnswered() && w.answer.State == native.AnswerStateWaits {
-		w.next.waitsID, w.next.waitsSince = w.id, earlier(w.next.waitsSince, w.answer.Since)
-	}
-}
-
-// waitsNot says that nothing waits by what is known now, or that the mark keeps nothing.
-func (w *work) waitsNot() { w.next.waitsID, w.next.waitsSince = "", time.Time{} }
+// isForeign reports whether the answer is one of a later release: only its id is known.
+func (w *work) isForeign() bool { return w.answer.ID != "" && w.answer.State == "" }
 
 func (w *work) isAnswered() bool { return w.id != "" && w.answer.ID == w.id }
 
-func (w *work) hasWaited() bool { return w.id != "" && w.known.waitsID == w.id }
-
 func (w *work) passes(ctx context.Context) (err error) {
-	if w.noAnswer != nil || w.id == "" || w.isAnswered() || w.hasWaited() {
+	if w.noAnswer != nil || w.id == "" || w.isAnswered() {
 		return nil
 	}
 	w.next.hasPassed = false
@@ -201,36 +242,52 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 	isAnswered := w.isAnswered()
 	switch {
-	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken && w.next.waitsSince.IsZero():
+	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken:
 	case w.hasSpoken && w.list.IsStated && w.list.Owner != w.of.Owner && w.list.Log == w.stores.Log:
-		w.waitsNot()
-		if !isAnswered || w.answer.State != native.AnswerStateRefused {
+		if !isAnswered || w.answer.State != native.AnswerStateRefused && !w.isForeign() {
 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
 		}
 	case isAnswered && w.answer.State == native.AnswerStateWaits:
-	case w.hasWaited() || w.isUnreadable || !w.isListed() || isAnswered && !w.isNoneIn(w.stores):
+	case w.waitsAnyway():
 		w.waits()
 	default:
 		if isReady, err = w.compares(ctx); !isReady || err != nil {
 			return isReady, err
 		}
 	}
+	if w.verdict == nil && w.isLost && (w.answer.State != native.AnswerStateNone || w.mayFreeze()) {
+		w.verdict = &w.answer
+	}
 	w.next.asked = w.known.asks
 	return true, err
+}
+
+// waitsAnyway reports whether mail has to count as waiting whatever the numbers of the copies say.
+func (w *work) waitsAnyway() bool {
+	switch {
+	case w.isUnreadable, !w.isListed():
+		return true
+	case w.isSpoiled:
+		return w.hasSpoken || w.isAnswered()
+	case w.isForeign():
+		return w.isLost
+	default:
+		return w.isAnswered() && !w.isNoneIn(w.stores)
+	}
 }
 
 func (w *work) isNoneIn(stores Stores) bool {
 	return w.answer.State == native.AnswerStateNone && w.answer.UpTo.Stores == stores.Digest()
 }
 
-// compares compares what the session has handled with its newest copy. What needs no such copy to say that mail waits says
-// so also while the slice does not know it.
+// compares compares what the session has handled with its newest copy. What needs no such copy to say that mail waits
+// says so also while the slice does not know it.
 func (w *work) compares(ctx context.Context) (isReady bool, err error) {
 	newest, isKnown := w.slice.Newest(w.of.Session)
 	now := comparison{newest, w.stores, w.list}
 	isAnswered := w.isAnswered()
 	if !isKnown || !isAnswered || !w.known.isComparedWith(now) {
-		doesWait, err := w.mailWaits(ctx, newest, isKnown, isAnswered && newest > w.answer.UpTo.Copy)
+		doesWait, err := w.mailWaits(ctx, newest, isKnown, isAnswered && (w.isForeign() || newest > w.answer.UpTo.Copy))
 		if doesWait {
 			w.waits()
 			return true, err
@@ -239,15 +296,24 @@ func (w *work) compares(ctx context.Context) (isReady bool, err error) {
 			return isKnown, err
 		}
 	}
-	if !isAnswered && !w.hasSpoken {
+	if w.isForeign() || !isAnswered && !w.mayFreeze() {
 		return true, nil
 	}
 	w.next.compared = &now
-	w.waitsNot()
 	if !isAnswered {
 		w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: newest, Stores: w.stores.Digest()}}
 	}
 	return true, nil
+}
+
+// mayFreeze reports whether "nothing waits" may be written, on which the owner can freeze the agent. It may not under an
+// operator's word that the owner is gone: that word takes the answers away once the servers lose the mark, and an owner
+// that has come back may not have seen it yet.
+func (w *work) mayFreeze() bool {
+	if w.next.isHeldBack = w.reading.IsOwnerGone(); w.next.isHeldBack {
+		return false
+	}
+	return w.reading.Store != "" && (w.hasSpoken || w.isLost)
 }
 
 func (w *work) isListed() bool {
@@ -255,15 +321,11 @@ func (w *work) isListed() bool {
 }
 
 func (w *work) waits() {
-	since := w.next.waitsSince
-	if since.IsZero() {
-		since = w.now()
-	}
-	w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateWaits, Since: since}
+	w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateWaits, Since: w.now()}
 }
 
-// mailWaits asks last for what only a comparison of numbers needs, so that a call that hangs there holds back no other
-// reason to wake.
+// mailWaits reports whether a reason to wake is known. Two calls can each give one, and a call that hangs holds back no
+// reason that the other one gives.
 func (w *work) mailWaits(ctx context.Context, newest uint64, isKnown, isNew bool) (bool, error) {
 	record, noRecord := w.records.Record(ctx, w.of.Session)
 	switch {
@@ -276,22 +338,55 @@ func (w *work) mailWaits(ctx context.Context, newest uint64, isKnown, isNew bool
 	case noRecord == nil && marks.Waits(marks.Copy{}, record.Place, marks.Copy{Mailbox: w.stores.Mailbox}):
 		return true, nil
 	}
-	isServed, noMoves := w.records.IsServedByListener(ctx, w.of.Session)
-	if noMoves == nil && isServed || errors.Is(noMoves, bus.ErrUnreadableSubject) {
-		return true, noRecord
+	isServed := func(ctx context.Context) (bool, error) {
+		isServed, err := w.records.IsServedByListener(ctx, w.of.Session)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return true, nil
+		}
+		return isServed || err != nil && isNew, err
 	}
-	failed := errors.Join(noRecord, noMoves)
-	if noMoves != nil && isNew {
-		return true, failed
+	isHeld := func(ctx context.Context) (bool, error) {
+		firstHeld, err := w.slice.FirstHeld(ctx)
+		if err != nil {
+			return isNew, err
+		}
+		return marks.Waits(marks.Copy{Number: newest, Mailbox: w.stores.Mailbox}, record.Place, firstHeld), nil
 	}
-	if noRecord != nil || !isKnown || newest <= record.Place.Number {
-		return false, failed
+	reasons := []func(context.Context) (bool, error){isServed}
+	if noRecord == nil && isKnown && newest > record.Place.Number {
+		reasons = append(reasons, isHeld)
 	}
-	firstHeld, err := w.slice.FirstHeld(ctx)
-	if err != nil {
-		return isNew, errors.Join(failed, err)
+	doesWait, err := anyOf(ctx, reasons...)
+	return doesWait, errors.Join(noRecord, err)
+}
+
+// anyOf asks for all reasons at once, and ends the other calls once one says yes. The error is that of each call that has
+// failed by itself.
+func anyOf(ctx context.Context, reasons ...func(context.Context) (bool, error)) (isAny bool, err error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	type result struct {
+		is  bool
+		err error
 	}
-	return marks.Waits(marks.Copy{Number: newest, Mailbox: w.stores.Mailbox}, record.Place, firstHeld), failed
+	results := make(chan result, len(reasons))
+	for _, reason := range reasons {
+		go func() {
+			is, err := reason(ctx)
+			results <- result{is, err}
+		}()
+	}
+	for range reasons {
+		found := <-results
+		if !isAny || !errors.Is(found.err, context.Canceled) {
+			err = errors.Join(err, found.err)
+		}
+		if found.is {
+			isAny = true
+			stop()
+		}
+	}
+	return isAny, err
 }
 
 func (w *work) writes(ctx context.Context) error {
@@ -308,14 +403,20 @@ func (w *work) writes(ctx context.Context) error {
 	if err := w.slice.Write(ctx, w.mailKey, data, w.stored.Revision); err != nil {
 		return err
 	}
-	w.answer = *w.verdict
+	w.answer, w.next.revision, w.isSpoiled = *w.verdict, w.stored.Revision+1, false
 	return nil
 }
 
+// gone removes the answer. Where that fails, an end that names its mark stays true. The end of a list holds in its log
+// alone, and an operator's word in its store, so until then the slice goes on to know the answer.
 func (w *work) gone(ctx context.Context) error {
 	left := w.noAnswer
+	w.isDone = true
 	if left == nil && w.stored.Data != nil {
 		left = w.slice.Write(ctx, w.mailKey, nil, w.stored.Revision)
+	}
+	if left == nil {
+		w.answer, w.isSpoiled = native.Answer{}, false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -325,7 +426,10 @@ func (w *work) gone(ctx context.Context) error {
 	case left != nil || known.asks != w.known.asks:
 		*known = mark{asks: known.asks, asked: w.known.asked}
 		if left != nil {
-			known.endedID = w.id
+			known.endedID = w.next.endedID
+		}
+		if left != nil && w.answer.ID != "" && w.answer.ID != known.endedID {
+			known.answer, known.revision = w.answer, w.next.revision
 		}
 	default:
 		delete(w.waiting, w.of)

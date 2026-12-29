@@ -29,7 +29,7 @@ func (m *Marks) Measure() Measure {
 				all.Standing++
 				all.Oldest = earlier(all.Oldest, known.at)
 			}
-			all.WaitsSince = earlier(all.WaitsSince, known.waitsSince)
+			all.WaitsSince = earlier(all.WaitsSince, known.answer.Since)
 		}
 	}
 	return all

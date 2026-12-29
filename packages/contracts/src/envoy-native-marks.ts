@@ -38,8 +38,8 @@ export type AnswerRefusalReason = (typeof ANSWER_REFUSAL_REASONS)[number];
 /** How long the owner's own end stays in the store: the `Nats-TTL` of its write. An end by an operator or by fan-out
  *  has none: it stays until the owner has seen it and has written its own over it. */
 export const MARK_ENDED_TTL_SECONDS = 259_200;
-/** The id of an operator's end over a mark that nobody can decode. It ends the suspend that its owner's record holds,
- *  and no mark is written under it. */
+/** The id of an operator's end where no mark can be named: the key is empty, or holds a mark that nobody can decode. No
+ *  mark has it. The suspend that the owner's record holds ends all the same, as with each end by an operator. */
 export const UNDECODABLE_MARK_ID = "0".repeat(RANDOM_ID_HEX_LENGTH);
 
 export const MARK_OWNER_MAX_BYTES = 64;

@@ -2,7 +2,6 @@ package markcheck
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -137,6 +136,12 @@ func (c *rigCase) runs(session string) {
 		return c.owner.book.see(session).State == marks.AgentRunning && !c.agents[session].frozen()
 	})
 	c.ended(session)
+}
+
+// rests waits until both services have found the end of session's mark and its owner has seen that.
+func (c *rigCase) rests(session string) {
+	c.t.Helper()
+	testwait.Eventually(c.t, "nothing is left of the last suspend of "+session, func() bool { return c.owner.book.see(session).IsAtRest() })
 }
 
 // isOver waits until the owner knows that the mark of session is over, and asks that it knew it by pass.
@@ -407,23 +412,41 @@ const claimer = "z9"
 func (c *rigCase) keepsRoles(reason error, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
-		err := c.softClaim(roleOf(session), claimer)
-		if _, mark := c.standing(c.agents[session].said.owner, session); errors.Is(reason, errHoldTime) && time.Since(mark.At) >= c.ages.hold {
-			c.t.Logf("the claim on the role of %s came too late to be refused", session)
-			continue
-		}
-		require.ErrorIs(c.t, err, reason, "the role of "+session+" is kept")
+		require.ErrorIs(c.t, c.softClaim(roleOf(session), claimer), reason, "the role of "+session+" is kept")
 	}
 }
 
+// holdsRoles asks that the role of each of sessions is kept for a time after its mark has gone, which was at goneAt. A claim
+// that comes after that time shows nothing about it, so one of them has to come before.
+func (c *rigCase) holdsRoles(goneAt func(session string) time.Time, sessions ...string) {
+	c.t.Helper()
+	held := 0
+	for _, session := range sessions {
+		at := goneAt(session)
+		if err := c.softClaim(roleOf(session), claimer); time.Since(at) < c.ages.hold {
+			require.ErrorIs(c.t, err, errHoldTime, "the role of "+session+" is kept")
+			held++
+		}
+	}
+	require.Positive(c.t, held, "each claim came too late to show anything")
+}
+
+func (c *rigCase) endedAt(session string) time.Time {
+	c.t.Helper()
+	_, mark := c.standing(c.agents[session].said.owner, session)
+	return mark.At
+}
+
+// losesRoles asks that the role of each of sessions is kept for its time after the end of its mark, and no longer.
 func (c *rigCase) losesRoles(sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
 		c.agents[session].set(func(a *agent) { a.isAway = true })
-		mark := c.ended(session)
-		c.keepsRoles(errHoldTime, session)
+		c.ended(session)
+	}
+	c.holdsRoles(c.endedAt, sessions...)
+	for _, session := range sessions {
 		c.sends(roleOf(session), "for "+session)
-		require.Less(c.t, time.Since(mark.At), c.ages.hold, "the claim came too late to show anything")
 	}
 	for _, session := range sessions {
 		c.eventuallyTakes(roleOf(session), claimer)

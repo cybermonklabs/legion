@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -201,7 +201,7 @@
- 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
- 		}
- 	case isAnswered && w.answer.State == native.AnswerStateWaits:
--	case w.hasWaited() || w.isUnreadable || !w.isListed() || isAnswered && !w.isNoneIn(w.stores):
-+	case w.hasWaited() || w.isUnreadable || !w.isListed():
- 		w.waits()
+@@ -272,7 +272,7 @@
+ 	case w.isForeign():
+ 		return w.isLost
  	default:
- 		if isReady, err = w.compares(ctx); !isReady || err != nil {
+-		return w.isAnswered() && !w.isNoneIn(w.stores)
++		return false
+ 	}
+ }
+ 
