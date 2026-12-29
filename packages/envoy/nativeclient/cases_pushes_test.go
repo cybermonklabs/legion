@@ -1475,6 +1475,8 @@ func TestCase_P15_AFieldThatIsNeverChanged(t *testing.T) {
 		{"half a character in the directory", func(p *native.Presence) { p.Dir = private + "\xc3" }, "dir", len(private) + 1},
 		{"a directory and a title", func(p *native.Presence) { p.Dir, p.Title = private+"\n", "t" }, "dir", len(private) + 1},
 		{"a machine", func(p *native.Presence) { p.MachineID = private + strings.Repeat("m", 300) }, "machine_id", len(private) + 300},
+		{"a machine's label", func(p *native.Presence) { p.MachineLabel = private + strings.Repeat("l", 300) }, "machine_label", len(private) + 300},
+		{"a machine's label that is not UTF-8", func(p *native.Presence) { p.MachineLabel = private + "\xff" }, "machine_label", len(private) + 1},
 		{"a capability", func(p *native.Presence) { p.Capabilities = []string{private} }, "capabilities", len(private)},
 	} {
 		for _, later := range []bool{false, true} {

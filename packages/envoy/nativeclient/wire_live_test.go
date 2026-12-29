@@ -109,6 +109,9 @@ func wireGrant(t *testing.T, contextID string) testnats.Grant {
 	if err := fixture.Decode(&grant); err != nil {
 		t.Fatal(err)
 	}
+	if len(grant.Publish) == 0 || len(grant.Subscribe) == 0 {
+		t.Fatalf("the grant's file allows everything: %s", raw)
+	}
 	ours := strings.NewReplacer(grant.SessionID, mySession, grant.ContextID, contextID)
 	for _, subjects := range [][]string{grant.Publish, grant.Subscribe} {
 		for i, subject := range subjects {

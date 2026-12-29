@@ -60,6 +60,7 @@ go_test(
         "close_test.go",
         "dial_test.go",
         "forms_test.go",
+        "heartbeat_test.go",
         "holder_test.go",
         "nats_live_test.go",
         "orders_test.go",

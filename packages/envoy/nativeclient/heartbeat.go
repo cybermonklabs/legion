@@ -114,6 +114,7 @@ func misfit(p native.Presence) *unfit {
 		text{"plugin_version", p.PluginVersion, &grown.PluginVersion},
 		text{"machine_id", p.MachineID, &grown.MachineID},
 		text{"host", p.Host, &grown.Host},
+		text{"machine_label", p.MachineLabel, &grown.MachineLabel},
 		text{"dir", p.Dir, &grown.Dir},
 		text{"title", p.Title, &grown.Title},
 	); bad != nil {
