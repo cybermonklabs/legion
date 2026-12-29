@@ -481,7 +481,6 @@ export function IssueTree({
         : rowKeyOf(first);
 
   const opening = useRef<{
-    blurredIn?: string;
     done: boolean;
     failed?: boolean;
     from?: HTMLElement;
@@ -501,14 +500,15 @@ export function IssueTree({
   >(undefined);
   const targetId = target?.id;
   const following = useFollowing();
+  const takenFor = useRef(following);
   useEffect(() => {
-    const arrived = opening.current;
-    if (arrived.blurredIn !== undefined && arrived.blurredIn !== following) {
-      arrived.blurredIn = undefined;
+    if (takenFor.current !== following) {
+      takenFor.current = following;
+      taken.current?.acts.abort();
+      taken.current = undefined;
     }
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
-    if (held === undefined && arrived.blurredIn !== undefined) return;
     const loose = focusIsLoose(body.current);
     if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
     const selector =
@@ -588,7 +588,10 @@ export function IssueTree({
       drawnAgain.current = undefined;
       if (again === undefined || again.signal.aborted) return;
       again.abort();
-      if (!focusIsLoose(body.current)) return;
+      if (!focusIsLoose(body.current)) {
+        addressActs?.current?.abort();
+        return;
+      }
       arrive(main);
     }, listening.signal);
     document.addEventListener(
@@ -598,22 +601,15 @@ export function IssueTree({
         if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
         held.from = undefined;
-        held.blurredIn = arrivedFor.current;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
-        taken.current?.acts.abort();
-        if (
-          held.landing?.signal.aborted === false ||
-          landingAsked.current?.signal.aborted === false
-        ) {
-          onScreenHold.current?.abort();
-        }
+        addressActs?.current?.abort();
       },
       { capture: true, signal: listening.signal }
     );
     return () => listening.abort();
-  }, [arrive]);
+  }, [addressActs, arrive]);
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;

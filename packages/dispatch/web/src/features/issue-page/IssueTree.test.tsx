@@ -5897,6 +5897,11 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
 
   const open = line.querySelector("button");
   if (open === null) throw new Error("the counted line opens nothing");
+  act(() => line.focus());
+  await user.keyboard("f");
+  expect(document.activeElement, "f did not reach the counted line's button").toBe(open);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement, "Escape did not give the counted line back").toBe(line);
   await user.click(open);
   await waitFor(() => expect(rowsFor(view.container, "first")).toHaveLength(1));
   expect(rowsFor(view.container, "head")).toHaveLength(1);
@@ -8868,6 +8873,47 @@ test("the shell's landing on main for a page drawn again gives way to a blur, no
   }
 });
 
+test.each([
+  ["leaves focus on the fallback heading while the visit is open", false],
+  ["leaves focus on the body after main blurred", true],
+] as const)("a missing comment after Back %s", async (_name, blur) => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const answer = Promise.withResolvers<Comment[]>();
+  const listed = spyOn(api, "listComments").mockReturnValue(answer.promise as never);
+  const missing = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
+  const page = renderBodyUnderFallback(
+    buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
+    undefined
+  );
+  const { main } = page;
+  try {
+    await waitFor(() => expect(listed).toHaveBeenCalled());
+    await page.hide();
+    expect(page.view.queryByTestId("fallback")).not.toBeNull();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.reveal({ arrival: true });
+    expect(document.activeElement, "the shell did not land on main").toBe(main);
+    expect(page.view.queryByRole("heading", { name: "Comment not found" })).toBeNull();
+    if (blur) {
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+    await act(async () => answer.resolve([...TWO_THREADS]));
+    const heading = await page.view.findByRole("heading", { name: "Comment not found" });
+    expect(missing).toHaveBeenCalledWith(GONE_COMMENT);
+    await framesPass();
+    expect(document.activeElement, "the missing-comment heading changed the visit's focus").toBe(
+      blur ? document.body : heading
+    );
+  } finally {
+    page.view.unmount();
+    missing.mockRestore();
+    listed.mockRestore();
+    names.mockRestore();
+  }
+});
+
 type MainBlurLanding =
   | "the first row"
   | "the waiting question"
@@ -8934,7 +8980,7 @@ function MainBlurOutline({
   );
 }
 
-function renderMainBlurOutline(landing: MainBlurLanding) {
+function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -8975,7 +9021,7 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(draw());
+  const view = render(draw(startsPending));
   const main = view.getByTestId("page-main");
   return {
     back: () =>
@@ -9226,6 +9272,88 @@ test.each([
       expect(main.querySelector('[role="tree"]')).toBe(tree);
       expect(focusedRow(main), `Back from B did not land on A (blur: ${blur})`).toBe(addressA);
     }
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["after an uninterrupted return", false],
+  ["after main blurred before the row could take focus", true],
+] as const)("Back from an undrawn comment restores the earlier comment %s", async (_name, blur) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment");
+  const { main } = page;
+  try {
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "the first visit to comment A did not land").toBe("head-b");
+
+    await user.keyboard("{Shift}");
+    await page.comeBack();
+    if (blur) {
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+    await frames.run();
+    await frames.run();
+    if (!blur) {
+      expect(focusedRow(main)).toBe("head-b");
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+    }
+
+    await page.follow(buildIssuePath({ id: "head-z", key: KEY, kind: "comment" }));
+    await frames.run();
+    await frames.run();
+    expect(rowsFor(main, "head-z"), "comment B must stay undrawn").toHaveLength(0);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement, "Back must start with no focused control").toBe(document.body);
+    await page.back();
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "Back from undrawn B did not land on comment A").toBe("head-b");
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["already drawn", false],
+  ["drawn after the first read answers", true],
+] as const)("outside focus survives Back with the comment %s", async (_name, pending) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment", pending);
+  const { control } = controlOutside();
+  try {
+    await frames.run();
+    await frames.run();
+    if (pending) {
+      expect(rowsFor(page.main, "head-b"), "the first read must leave the comment undrawn").toHaveLength(
+        0
+      );
+    } else {
+      expect(focusedRow(page.main)).toBe("head-b");
+      await user.keyboard("{Shift}");
+    }
+    await page.comeBack(control, { targetPending: pending });
+    if (pending) {
+      expect(rowsFor(page.main, "head-b")).toHaveLength(0);
+      await page.drawTarget();
+    }
+    await frames.run();
+    await frames.run();
+    expect(rowsFor(page.main, "head-b"), "the addressed comment did not draw").toHaveLength(1);
+    expect(document.activeElement, "the comment took focus from the outside control").toBe(control);
   } finally {
     page.unmount();
     frames.restore();
