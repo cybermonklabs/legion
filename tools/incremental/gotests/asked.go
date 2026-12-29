@@ -238,6 +238,26 @@ func (s standing) find(place string) (ids []int32, known bool) {
 	return nil, slices.ContainsFunc(fixed[1:], func(dir string) bool { return strings.HasPrefix(file, dir+"/") })
 }
 
+// leadsBelow says whether a whole path leads below the root, also through a link.
+func leadsBelow(root, path string) bool {
+	for {
+		// What is gone by now was below the directory that is still there.
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return real == root || strings.HasPrefix(real, root+"/")
+		}
+		path = filepath.Dir(path)
+	}
+}
+
+// knowsPlace says whether these looks show that a test knows where the project is. The record names what it read there by the
+// path from the root, and in another checkout that is another file.
+func knowsPlace(root string, looks []marks.Seen) bool {
+	return slices.ContainsFunc(looks, func(one marks.Seen) bool {
+		// os.Getwd looks at the variable.
+		return one == marks.Seen{"getenv", "PWD"} || one[0] == "whole" && leadsBelow(root, one[1])
+	})
+}
+
 // asked gives the questions that stand for what these looks show of the program and the machine.
 func (s standing) asked(looks []marks.Seen) []question {
 	var out []question

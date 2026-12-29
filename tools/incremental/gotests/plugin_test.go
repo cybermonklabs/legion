@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -230,6 +231,17 @@ func (h *host) settleAll() map[string]string {
 
 func (h *host) holds(c *talk, asker string, r kept) bool {
 	own := slices.Collect(maps.Keys(r.facts))
+	// Where the project is the engine knows itself.
+	if place := (question{kind: "place"}); slices.Contains(own, place) {
+		root, err := filepath.EvalSymlinks(h.root)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if r.facts[place] != strconv.Quote(root) {
+			return false
+		}
+		own = slices.DeleteFunc(own, func(q question) bool { return q == place })
+	}
 	if len(own) == 0 {
 		return true
 	}

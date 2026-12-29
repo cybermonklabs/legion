@@ -66,6 +66,8 @@ type process struct {
 	// Go's own start uses.
 	foreign bool
 	home    home
+	// root is where the project is, by its real path.
+	root string
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
 	limits      limits
@@ -282,7 +284,14 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	if p.holdsC {
 		shared.Asked = append(shared.Asked, f.number(own(kindTotal, ""), total()))
 	}
+	place := func(looks []marks.Seen) (out []any) {
+		if knowsPlace(p.root, looks) {
+			out = append(out, f.number(question{kind: "place"}, p.root))
+		}
+		return out
+	}
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
+	shared.Asked = append(shared.Asked, place(p.marks.SharedSeen)...)
 	shared.Asked = append(shared.Asked, of(stands.readers(run.Shared))...)
 	if b.Entry != "" {
 		shared.Asked = append(shared.Asked, of([]question{own(kindWhole, b.Name)})...)
@@ -308,6 +317,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 			r.Asked = append(r.Asked, decl(i))
 		}
 		r.Asked = append(r.Asked, of(stands.asked(looked[test]))...)
+		r.Asked = append(r.Asked, place(looked[test])...)
 		r.Asked = append(r.Asked, of(stands.readers(slices.Concat(t.Own, t.Left)))...)
 		switch {
 		case r.Word == "skip":

@@ -64,6 +64,15 @@ A test that goes by the clock, by chance or by which goroutine is first does not
 It rests on what its last 10 runs used besides the newest one (`earlierRuns`), so an edit of what only an earlier run used makes it run.
 A way that none of these runs took is not known, and an edit there keeps the test.
 
+## Another checkout
+
+A result counts in another checkout too, since a record names each file by its path from the root.
+A test that knows where the project is can still look into the first checkout from there.
+So a test rests on the place of the project if it gave Go's `os` package a whole path that leads below the root, or asked for `PWD`, as `os.Getwd` does.
+It then runs once in each checkout.
+
+This misses a test that has the whole path from a file and hands it only to `syscall` or to a program that it starts.
+
 ## What a test can see and no record shows
 
 Two more things in Go's runtime depend on the number of the machine's processors, and a test that looks for them is kept on a machine of another size:

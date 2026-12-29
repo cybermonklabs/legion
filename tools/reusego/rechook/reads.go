@@ -8,7 +8,8 @@ import (
 )
 
 // A Seen is something outside the process that code looked at, by its kind and its name: "open" or
-// "stat" with an absolute path, or "getenv" with the name of a variable.
+// "stat" with an absolute path, or "getenv" with the name of a variable. A path that the code itself gave as an absolute one
+// is there once more as "whole".
 type Seen [2]string
 
 type seenSet struct {
@@ -62,8 +63,13 @@ func Saw(kind, name string) {
 	if !Recording() || name == "" {
 		return
 	}
-	if kind == "getenv" || name[0] == '/' {
+	if kind == "getenv" {
 		saw(Seen{kind, name})
+		return
+	}
+	if name[0] == '/' {
+		saw(Seen{kind, name})
+		saw(Seen{"whole", name})
 		return
 	}
 	for _, dir := range places.list() {

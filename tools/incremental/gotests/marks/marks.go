@@ -29,7 +29,7 @@ type Process struct {
 }
 
 // Seen is something outside the process that code looked at: "open" or "stat" with a path, or "getenv"
-// with the name of a variable.
+// with the name of a variable. A path that the code itself gave as a whole one is there as "whole" too.
 type Seen [2]string
 
 // Test is one test or subtest. Name is as go test reports it, and Decls are the declarations that ran

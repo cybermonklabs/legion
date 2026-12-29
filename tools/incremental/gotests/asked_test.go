@@ -248,6 +248,40 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		"TestElsewhere", "TestSubtest", "TestText", "TestProfile", "TestEntry", "TestFrameEntry")
 }
 
+// A test that knows where the project is can look there from another checkout too. The others are kept there.
+func TestInAnotherCheckoutOnlyATestRunsThatKnowsWhereTheProjectIs(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	h := only(t, map[string]string{
+		"data.txt": "one",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\n" +
+			"func read(t *testing.T, name string) string {\n\tdata, err := os.ReadFile(name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\treturn string(data)\n}\n\n" +
+			"func TestPlain(t *testing.T) { read(t, \"data.txt\") }\n\n" +
+			"func TestTemporary(t *testing.T) {\n\tname := filepath.Join(t.TempDir(), \"x\")\n\tif err := os.WriteFile(name, nil, 0o600); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tread(t, name)\n}\n\n" +
+			"func TestTold(t *testing.T) { read(t, read(t, \"where.txt\")) }\n\n" +
+			"func TestLinked(t *testing.T) { read(t, read(t, \"link.txt\")) }\n\n" +
+			"func TestGone(t *testing.T) {\n\tif _, err := os.Stat(read(t, \"where.txt\") + \"/no/such\"); err == nil {\n\t\tt.Fatal()\n\t}\n}\n\n" +
+			"func TestAsks(t *testing.T) {\n\tif _, err := os.Getwd(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	if err := os.Symlink(h.root, link); err != nil {
+		t.Fatal(err)
+	}
+	h.write("where.txt", filepath.Join(h.root, "data.txt"))
+	h.write("link.txt", filepath.Join(link, "data.txt"))
+	h.settle()
+	if ran := h.settle(); len(ran) != 0 {
+		t.Fatalf("with no edit %v ran", ran)
+	}
+	before := h.root
+	h.root = t.TempDir()
+	if err := os.CopyFS(h.root, os.DirFS(before)); err != nil {
+		t.Fatal(err)
+	}
+	ran := slices.Sorted(maps.Keys(h.settle()))
+	if want := []string{"TestAsks", "TestGone", "TestLinked", "TestTold"}; !slices.Equal(ran, want) {
+		t.Errorf("in another checkout %v ran, want %v", ran, want)
+	}
+}
+
 func (h *host) asks(test string, q question) bool {
 	_, is := h.records["example.com/project "+test].facts[q]
 	return is

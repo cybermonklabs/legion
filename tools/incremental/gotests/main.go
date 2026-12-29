@@ -290,9 +290,13 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if early != "" {
 		blind = cmp.Or(blind, early+" runs before Go does, and can read what no declaration stands for")
 	}
+	root, err := filepath.EvalSymlinks(p.root)
+	if err != nil {
+		return err
+	}
 	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
-		one.blind, one.foreign = cmp.Or(one.blind, blind), early != ""
+		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }
