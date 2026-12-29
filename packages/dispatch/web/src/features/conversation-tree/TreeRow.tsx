@@ -241,7 +241,13 @@ function NarrowKind({
   );
 }
 
-function ByLine({ row }: { readonly row: Row }): ReactNode {
+function ByLine({
+  row,
+  note,
+}: {
+  readonly row: Row;
+  readonly note: string | undefined;
+}): ReactNode {
   return (
     <span className="col-span-full flex min-w-0 py-1 text-xs text-page-muted" data-tree-field="by">
       <span className="min-w-0">
@@ -257,6 +263,14 @@ function ByLine({ row }: { readonly row: Row }): ReactNode {
         {isOpenQuestion(row) ? (
           <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
         ) : null}
+      </span>
+      {note === undefined ? null : (
+        <span className="flex min-w-0 flex-1 pl-2">
+          <RefusalNote place="alone" words={note} />
+        </span>
+      )}
+      <span className="sr-only" data-tree-note={row.id} role="status">
+        {note}
       </span>
       <NarrowKind row={row} />
     </span>
@@ -675,7 +689,7 @@ function TreeRowView({
               row={row}
             />
           ) : (
-            <ByLine row={row} />
+            <ByLine note={note} row={row} />
           )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (

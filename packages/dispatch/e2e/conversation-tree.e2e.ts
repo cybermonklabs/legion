@@ -1,6 +1,6 @@
 /** @stack real every row seeds an issue's conversation through the API - an ask a session asked
  *  and a person answered, a person's post, a thread only a session wrote, and a session's
- *  proposals written through the node-operations route - and the Tree tab draws the server's
+ *  proposals written through the node-operations route - and the Conversation in tree mode draws the server's
  *  conversation read of it; Accept, Edit, Reject and their undo are node-operations writes the
  *  server stores, and the next read and a reload show what it stored */
 
@@ -72,7 +72,6 @@ interface ReadNode {
 
 interface ReadPage {
   readonly nodes: readonly ReadNode[];
-  readonly agent_threads: number;
   readonly may_write: boolean;
   readonly may_settle: boolean;
 }
@@ -134,7 +133,12 @@ async function seedTree(): Promise<Seeded> {
     selected: ["Write order"],
     text: WORDS.answer,
   });
-  await createComment(issue.key, { body: WORDS.post });
+  const posted = await fetch(new URL(`/api/v2/issues/${issue.key}/comments`, baseUrl), {
+    body: JSON.stringify({ body: WORDS.post, under: `dispatch://${issue.key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the person's post: ${await posted.clone().text()}`).toBe(true);
   await createComment(issue.key, { body: WORDS.agentThread }, asSession);
   const source = `dispatch://${issue.key}/ask/${ask.id}`;
   const [first, second] = await nodeOperations(issue.key, [
@@ -164,6 +168,11 @@ async function seedTree(): Promise<Seeded> {
       "proposed"
     );
   }
+  const stored = (await readTree(issue.key)).nodes.map((node) => `${node.kind}/${node.id}`);
+  expect(
+    stored.indexOf(rowIdOf(only.address)),
+    `the read holds one batch's checks in the order of its ops: ${stored.join(" ")}`
+  ).toBeLessThan(stored.indexOf(rowIdOf(shared.address)));
   return { ask: ask.id, first, key: issue.key, only, second, shared, source };
 }
 
@@ -221,7 +230,7 @@ function seededOrder(seeded: Seeded, post: string): string[] {
 }
 
 async function openTree(page: Page, seeded: Seeded): Promise<void> {
-  await page.goto(`/issues/${seeded.key}/tree`);
+  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
   await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
   const post = await treeOf(page)
     .locator('[data-tree-row][data-tree-kind="post"]')
@@ -287,8 +296,6 @@ test("tree-accept: Accept settles a session's proposal in place, Ctrl+Z puts it 
 }) => {
   await page.setViewportSize(DESK);
   const seeded = await seedTree();
-  const read = await readTree(seeded.key);
-  expect(read.agent_threads, "the read leaves out the thread only a session wrote").toBe(1);
   const seen = trafficOf(page);
   await openTree(page, seeded);
   await expect(treeOf(page).getByText(WORDS.post)).toBeVisible();
@@ -458,7 +465,7 @@ test("tree-no-settle: a reader whose credential may write but not settle sees ea
     expect(read.may_write, "the reader may write").toBe(true);
     expect(read.may_settle, "the reader may not settle").toBe(false);
     await page.setViewportSize(DESK);
-    await page.goto(new URL(`/issues/${seeded.key}/tree`, baseUrl).href);
+    await page.goto(new URL(`/issues/${seeded.key}/conversation?conversation=tree`, baseUrl).href);
     await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
     await expect(page.locator('[data-tree-row][data-tree-state="proposed"]')).toHaveCount(4);
     for (const name of ["Accept", "Edit", "Reject"]) {
@@ -574,7 +581,7 @@ test("tree-cursor: a cursor the server refuses reads the tree again from the fir
     await fresh.setViewportSize(DESK);
     const empty = await plantCursors(fresh, seeded.key);
     empty.unwritten = 4;
-    await fresh.goto(`/issues/${seeded.key}/tree`);
+    await fresh.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     const failed = fresh.getByText("The tree could not be read.");
     await expect(failed).toBeVisible();
     expect(empty.cursors, "four reads, each refused at its cursor, and no read after them").toEqual(

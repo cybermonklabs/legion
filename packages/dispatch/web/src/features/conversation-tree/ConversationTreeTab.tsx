@@ -45,6 +45,8 @@ import {
   type LineKind,
   nodeRowOf,
   readKindTag,
+  type StoredNode,
+  storedAddress,
   storedRowId,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
@@ -98,8 +100,22 @@ export default function ConversationTreeTab({
   }, [client, issueKey]);
   const reader = useQuery(whoAmIQuery()).data?.login;
   const treeNow = useRef(assembleTree([]));
-  const acts = useNodeActs({ issueKey, treeNow });
-  const lines = useTreeLines({ issueKey, readAgain, treeNow });
+  const created = useRef<(key: string, stored: StoredNode) => void>(() => undefined);
+  const onCreated = useCallback(
+    (key: string, stored: StoredNode) => created.current(key, stored),
+    []
+  );
+  const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
+  const { drop } = lines;
+  const forget = useCallback((key: string) => drop([key]), [drop]);
+  const acts = useNodeActs({ forget, issueKey, treeNow });
+  created.current = (key, stored) =>
+    acts.remember({
+      addresses: [storedAddress(issueKey, stored)],
+      created: { ...stored, line: key },
+      kind: "create",
+      rows: [storedRowId(stored)],
+    });
   const standing = useRef<readonly ConversationNode[]>([]);
   const nodes = useMemo(() => {
     const needed = new Set(

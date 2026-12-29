@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useState } from "react";
 
-import { ApiError, apiErrorMessage } from "../../api/client";
+import { ApiError, api, apiErrorMessage, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -16,6 +16,7 @@ import {
   nodeAddress,
   sendNodeOperations,
 } from "./conversation-wire";
+import type { StoredNode } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
@@ -23,10 +24,11 @@ export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
 export type ActKind = "accept" | "reject" | "text" | "undo";
 
 export interface UndoStep {
-  readonly kind: Exclude<ActKind, "undo">;
+  readonly kind: Exclude<ActKind, "undo"> | "create";
   readonly rows: readonly string[];
   readonly addresses: readonly string[];
   readonly text?: string;
+  readonly created?: StoredNode & { readonly line: string };
 }
 
 export interface EditSession {
@@ -54,6 +56,7 @@ export interface NodeActs {
   accept(row: TreeRow): void;
   reject(row: TreeRow): void;
   save(session: EditSession, text: string): void;
+  remember(step: UndoStep): void;
   undo(): void;
 }
 
@@ -121,9 +124,11 @@ function refusalCode(error: unknown): string | undefined {
 export function useNodeActs({
   issueKey,
   treeNow,
+  forget,
 }: {
   readonly issueKey: string;
   readonly treeNow: RefObject<AssembledTree>;
+  readonly forget: (line: string) => void;
 }): NodeActs {
   const client = useQueryClient();
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -298,17 +303,61 @@ export function useNodeActs({
     [send]
   );
 
+  const remember = useCallback((step: UndoStep) => {
+    setUndoSteps((before) => [step, ...before]);
+  }, []);
+
+  const takeBack = useCallback(
+    (rows: readonly string[], created: StoredNode) => {
+      const id = encodeURIComponent(created.id);
+      const request: WriteRequest =
+        created.kind === "comment"
+          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${id}` }
+          : {
+              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
+              method: "POST",
+              path: `/api/v1/asks/${id}/resolve`,
+            };
+      hold(rows, true);
+      api
+        .send(request, { key: crypto.randomUUID() })
+        .then(
+          () => note(rows, undefined),
+          (error: unknown) => note(rows, apiErrorMessage(error, TREE_WORDS.notes.refused))
+        )
+        .finally(() => {
+          hold(rows, false);
+          void readAgain();
+        });
+    },
+    [hold, note, readAgain]
+  );
+
   const undo = useCallback(() => {
     const [step, ...rest] = undoSteps;
     if (step === undefined) return;
     setUndoSteps(rest);
+    const created = step.created;
+    if (step.kind === "create" && created !== undefined) {
+      forget(created.line);
+      if (created.kind === "comment" || created.kind === "ask") {
+        takeBack(step.rows, created);
+        return;
+      }
+      send({
+        act: "undo",
+        ops: step.addresses.map((address) => withRevision({ node: address, op: "delete" })),
+        rows: step.rows,
+      });
+      return;
+    }
     const ops: NodeOperation[] = step.addresses.map((address) =>
       step.kind === "text"
         ? withRevision({ node: address, op: "text", text: step.text ?? "" })
         : withRevision({ node: address, op: step.kind === "accept" ? "unsettle" : "restore" })
     );
     send({ act: "undo", ops, rows: step.rows });
-  }, [send, undoSteps, withRevision]);
+  }, [forget, send, takeBack, undoSteps, withRevision]);
 
-  return { accept, notes, pending, reject, save, undo, undoSteps };
+  return { accept, notes, pending, reject, remember, save, undo, undoSteps };
 }

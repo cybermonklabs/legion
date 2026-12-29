@@ -33,6 +33,8 @@ interface Store {
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
+  deleted?: string[];
+  refuseDelete?: ApiError;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -83,9 +85,22 @@ async function withTree(
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
+    method: string;
     path: string;
     body: unknown;
   }) => {
+    const deleting = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
+    if (request.method === "DELETE" && deleting !== null) {
+      const id = decodeURIComponent(deleting[1] ?? "");
+      store.deleted = [...(store.deleted ?? []), id];
+      if (store.refuseDelete !== undefined) throw store.refuseDelete;
+      store.nodes = store.nodes.map((node) =>
+        node.id === id
+          ? { ...node, deleted_at: new Date().toISOString(), deleted_by: READER, state: "deleted" }
+          : node
+      );
+      return null;
+    }
     if (!request.path.endsWith("/comments")) throw new ApiError(404, { code: "NOT_FOUND" });
     const sent = { body: request.body as Sent["body"] };
     store.sent.push(sent);
@@ -202,5 +217,56 @@ test("a row opened after a sibling is sent after the sibling's stored address, o
       "comment/c-new-1",
       `comment/${IDS.reply1}`,
     ]);
+  });
+});
+
+async function writeOnePost(
+  row: (id: string) => HTMLElement,
+  user: ReturnType<typeof userEvent.setup>,
+  store: Store
+): Promise<HTMLElement> {
+  await openUnderAnswer(row, user);
+  await user.keyboard("A post to take back.");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(store.sent).toHaveLength(1));
+  await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+  const stored = row("comment/c-new-0");
+  await waitFor(() => expect(document.activeElement).toBe(stored));
+  return stored;
+}
+
+test("Ctrl+Z after writing a post takes the post back: it is deleted, and the row says so in place", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await writeOnePost(row, user, store);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
+    await waitFor(() =>
+      expect(row("comment/c-new-0").getAttribute("data-tree-state")).toBe("deleted")
+    );
+    expect(document.querySelector("[data-tree-line]")).toBeNull();
+  });
+});
+
+test("Ctrl+Z on a post the server will not delete leaves the post and says why on its row", async () => {
+  const store: Store = {
+    held: undefined,
+    nodes: sampleNodes(),
+    refuseDelete: new ApiError(403, {
+      code: "NOT_AUTHOR",
+      error: "Only its author may delete it.",
+    }),
+    sent: [],
+  };
+  await withTree(store, async ({ row, user }) => {
+    await writeOnePost(row, user, store);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
+    await waitFor(() =>
+      expect(row("comment/c-new-0").querySelector("[data-tree-note]")?.textContent ?? "").toContain(
+        "Only its author may delete it."
+      )
+    );
+    expect(row("comment/c-new-0").getAttribute("data-tree-state")).toBe("live");
   });
 });

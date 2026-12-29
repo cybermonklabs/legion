@@ -12,6 +12,7 @@ import {
   type LineKind,
   newLineKey,
   readLines,
+  type StoredNode,
   storedFrom,
   storedRowId,
   underAddress,
@@ -56,10 +57,12 @@ export function useTreeLines({
   issueKey,
   treeNow,
   readAgain,
+  onCreated,
 }: {
   readonly issueKey: string;
   readonly treeNow: RefObject<AssembledTree>;
   readonly readAgain: () => void;
+  readonly onCreated?: (key: string, stored: StoredNode) => void;
 }): TreeLines {
   const [lines, setLines] = useState<readonly Line[]>(() => readLines(issueKey));
   const [live, setLive] = useState<string | null>(() => {
@@ -175,6 +178,7 @@ export function useTreeLines({
             if (creating) {
               const stored = storedFrom(line.kind, answer);
               patch(key, { failed: undefined, savedText: sentText, stored });
+              if (stored !== undefined) onCreated?.(key, stored);
             } else {
               patch(key, { failed: undefined, savedText: sentText });
             }
@@ -214,7 +218,7 @@ export function useTreeLines({
           }
         });
     },
-    [flight, issueKey, lineOf, live, parentRowOf, patch, readAgain, treeNow]
+    [flight, issueKey, lineOf, live, onCreated, parentRowOf, patch, readAgain, treeNow]
   );
 
   const saveNow = useRef(save);
