@@ -411,6 +411,7 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: select-affected
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -508,11 +509,15 @@ jobs:
           if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
           selected_count=$(wc -l < "$selected")
           printf 'Selected %s affected target patterns.\n' "$selected_count"
-          # The build step accepts "no eligible tests" only for a selection this step completed.
-          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          # The build step requires a completed selection. Main cache comparisons mark it after release.
+          if [[ -z ${LEGION_CI_COMPARISON:-} || ${LEGION_MAIN_COMPARISON:-} != true ]]; then
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          fi
 
       - name: Release the comparison Bazel server
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
+        env:
+          LEGION_SELECT_OUTCOME: ${{ steps.select-affected.outcome }}
         run: |
           set -euo pipefail
           if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
@@ -521,6 +526,10 @@ jobs:
             source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
           fi
           ci_comparison_close
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true && "$LEGION_SELECT_OUTCOME" == success ]]; then
+            ci_comparison_verify_bazel
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          fi
 
       - name: Install the proposed Go release for the build
         if: >-

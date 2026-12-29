@@ -168,12 +168,13 @@ try:
         sys.exit(0)
     # The private output base identifies the server, including before Bazel writes the start time.
     arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-    if os.fsencode(f"--output_base={output}") not in arguments:
-        sys.exit("Cannot verify that the process owns the comparison Bazel output base")
     poller = select.poll()
     poller.register(fd, select.POLLIN)
+    # The argv can disappear after the stat read if the server exits on its own.
     if poller.poll(250):
         sys.exit(0)
+    if os.fsencode(f"--output_base={output}") not in arguments:
+        sys.exit("Cannot verify that the process owns the comparison Bazel output base")
     signal.pidfd_send_signal(fd, signal.SIGKILL)
 except (ProcessLookupError, FileNotFoundError):
     sys.exit(0)
