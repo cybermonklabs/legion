@@ -1,0 +1,14 @@
+# nats-session-list-effective-change-keeps-id: a new effective authority reuses its previous label's id.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestRequestedListSurvivesEffectiveLossAndReturn
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -87,7 +87,7 @@
+ 	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at, requested_projects, member, requested_stamp)
+ 		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval, $7, $8, gen_random_uuid())
+ 		on conflict (session) do update set
+-			id = case when ` + same + ` then held.id else excluded.id end,
++			id = case when ` + sameRequest + ` then held.id else excluded.id end,
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when ` + sameRequest + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end,
+ 			requested_projects = excluded.requested_projects, member = excluded.member, requested_stamp = excluded.requested_stamp
