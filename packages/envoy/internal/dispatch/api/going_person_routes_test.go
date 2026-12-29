@@ -39,13 +39,12 @@ const (
 	leftOutDaemonRecord     goingLeftOutKind = "a record only the Legion daemon writes"
 	// The rest, each a route that is no change of a person's for a plan to hold.
 	leftOutWritesNothing  goingLeftOutKind = "a read sent as a POST, which changes nothing"
-	leftOutOwnersChoice   goingLeftOutKind = "who may see a project, and its members, which is an owner's or an administrator's own decision"
 	leftOutThroughAnother goingLeftOutKind = "reached through another operation"
 )
 
 var goingLeftOutKinds = []goingLeftOutKind{
 	leftOutCredential, leftOutAgentToken, leftOutSignIn, leftOutMachineLogin, leftOutPushSubscription,
-	leftOutBar, leftOutDaemonRecord, leftOutWritesNothing, leftOutOwnersChoice, leftOutThroughAnother,
+	leftOutBar, leftOutDaemonRecord, leftOutWritesNothing, leftOutThroughAnother,
 }
 
 // goingLeftOut is one route the command bar leaves out: its kind and, for a route reached through
@@ -100,11 +99,6 @@ var goingPersonRoutesLeftOut = map[string]goingLeftOut{
 	"POST /api/v2/issues/{key}/results/dry-run":        {kind: leftOutWritesNothing},
 	"POST /api/v2/issues/{key}/result-carries/dry-run": {kind: leftOutWritesNothing},
 
-	"PUT /api/v2/members/{email}":                          {kind: leftOutOwnersChoice},
-	"PUT /api/v2/projects/{key}/access":                    {kind: leftOutOwnersChoice},
-	"PUT /api/v2/projects/{key}/access/persons/{email}":    {kind: leftOutOwnersChoice},
-	"DELETE /api/v2/projects/{key}/access/persons/{email}": {kind: leftOutOwnersChoice},
-
 	"PUT /api/v2/comments/{id}/body": {kind: leftOutThroughAnother, through: "dispatch_edit_comment writes a post's words"},
 }
 
@@ -148,8 +142,12 @@ var goingPersonRoutesNotBuiltYet = map[string]string{
 
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": "agree with a decision",
 
-	"POST /api/v2/projects":                                             "projects and their settings",
-	"PATCH /api/v2/projects/{key}":                                      "projects and their settings",
+	"PUT /api/v2/members/{email}":                                       "projects and their members",
+	"PUT /api/v2/projects/{key}/access":                                 "projects and their members",
+	"PUT /api/v2/projects/{key}/access/persons/{email}":                 "projects and their members",
+	"DELETE /api/v2/projects/{key}/access/persons/{email}":              "projects and their members",
+	"POST /api/v2/projects":                                             "projects and their members",
+	"PATCH /api/v2/projects/{key}":                                      "projects and their members",
 	"PUT /api/v2/settings/new-issue":                                    "projects and their settings",
 	"DELETE /api/v2/settings/new-issue":                                 "projects and their settings",
 	"PUT /api/v2/settings/delivery":                                     "projects and their settings",
