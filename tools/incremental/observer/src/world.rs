@@ -1381,7 +1381,7 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
-            SYS_ioctl if args[1] == TIOCSCTTY as u64 => self.comes(signal::OF_A_TERMINAL),
+            SYS_ioctl if args[1] as u32 == TIOCSCTTY as u32 => self.comes(signal::OF_A_TERMINAL),
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
             SYS_kill | SYS_tkill | SYS_rt_sigqueueinfo => {
                 self.sends(tid, args[0], args[1]);

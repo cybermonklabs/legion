@@ -920,7 +920,7 @@ fn a_signal_that_ends_a_call_is_a_gap_each_time() {
     let line = "at=0; while [ $at -lt 4000 ]; do (:) & [ -e a ] && [ -e a ] && [ -e a ] || break; wait; at=$((at + 1)); done; echo $at";
     let shell = |_| sh("a shell that says that a file is not there", line, gap("signal: one ended a call"));
     let mut all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
-    all.extend((0..40).map(shell).map(|case| case.setup(old())));
+    all.extend((0..40).map(shell).map(|case| case.setup(file("a", "old"))));
     all.extend(outside::HEARD.iter().flat_map(|from| (0..20).map(|_| outside::hears(from))));
     let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
     assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
@@ -931,7 +931,7 @@ fn a_signal_that_ends_a_call_is_a_gap_each_time() {
 fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
     let around = |line: &str| {
         let line = line.replace("ODD", ODD);
-        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(old())
+        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
     };
     let lines =
         ["ODD ends-asking; [ -e a ]", "ODD ends-asking | ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];

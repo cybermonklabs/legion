@@ -115,7 +115,7 @@ unsafe fn beside(what: impl Fn()) -> i32 {
 unsafe fn hears(from: &str) {
     unsafe {
         let me = getpid();
-        let nap = || drop(usleep(100));
+        let nap = || _ = usleep(100);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
         let is_early = || std::time::Instant::now() < until;
         let looks = || while !is_ended(50) && is_early() {};
@@ -124,7 +124,7 @@ unsafe fn hears(from: &str) {
             for round in 0.. {
                 let child = make();
                 if child == 0 {
-                    (0..round % 40).for_each(|_| drop(getppid()));
+                    (0..round % 40).for_each(|_| _ = getppid());
                     _exit(0);
                 }
                 let was_ended = is_ended(12);
@@ -195,7 +195,7 @@ unsafe fn hears(from: &str) {
             // A child of it stops and goes on, and does not end.
             "child-stops" => {
                 handle(SIGCHLD, false);
-                let child = beside(|| drop(raise(SIGSTOP)));
+                let child = beside(|| _ = raise(SIGSTOP));
                 let other = beside(|| {
                     kill(child, SIGCONT);
                     nap();
@@ -299,7 +299,7 @@ unsafe fn looks_beside(signal: c_int, after: bool) {
             setitimer_real(300);
             let mut end = pollfd { fd: ends[0], events: POLLIN, revents: 0 };
             while poll(&raw mut end, 1, 0) == 0 {
-                (0..20).for_each(|_| drop(access(c"/".as_ptr(), F_OK)));
+                (0..20).for_each(|_| _ = access(c"/".as_ptr(), F_OK));
             }
             _exit(0);
         }
