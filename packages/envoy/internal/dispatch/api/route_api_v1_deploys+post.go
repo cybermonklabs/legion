@@ -43,11 +43,14 @@ var routePostV1Deploys = declareRoute(routeDecl{
 		"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
 		"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
 		"or hyphens, and archive_digest, sha256: and 64 lowercase hexadecimal characters. With it, this " +
-		"repository and program's configured recorder is the only writer (403 DEPLOY_RECEIPT_FORBIDDEN), " +
-		"origin_repository_id must be the deployment's configured origin repository, deployed_at is required and " +
+		"repository and program's configured recorder is the only writer (403 DEPLOY_RECEIPT_FORBIDDEN; a deploy " +
+		"token that proves another session or service than the configured one is 403 DEPLOYS_ONLY_TOKEN before " +
+		"that), origin_repository_id must be the deployment's configured origin repository, deployed_at is " +
+		"required and " +
 		"is the Apply's completion, and no generation is taken (400 DEPLOY_RECEIPT_INVALID). The durable key, the " +
 		"receipt with this repo and program, holds one row for ever: the same key with the same facts answers 200 " +
-		"the stored row, and with other facts 409 DEPLOY_RECEIPT_CONFLICT. Any other receipt stores its own row " +
+		"the stored row, and with another commit, completion, url, image digest, configuration fingerprint, " +
+		"archive digest or writer 409 DEPLOY_RECEIPT_CONFLICT. Any other receipt stores its own row " +
 		"and answers 201, the same commit again and an Apply older than the current build included; neither " +
 		"rule of the senders before receipts applies to it. adopts, optional, names one existing row of this " +
 		"repository and program, with no receipt, this Apply's commit, deployed_at and url, this caller as its " +

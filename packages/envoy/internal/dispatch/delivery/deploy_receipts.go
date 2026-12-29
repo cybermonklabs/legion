@@ -208,6 +208,8 @@ func receiptDisagreement(row displaymodel.Deploy, digest string, deploy displaym
 		return "configuration fingerprint"
 	case digest != receipt.ArchiveDigest:
 		return "archive digest"
+	case !row.RecordedBy.SameCredential(deploy.RecordedBy):
+		return "writer"
 	}
 	return ""
 }

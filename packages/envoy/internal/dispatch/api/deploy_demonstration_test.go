@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,6 +46,7 @@ type demoRow struct {
 
 type demoResult struct {
 	Image    string              `json:"image"`
+	Revision string              `json:"revision"`
 	Version  string              `json:"version"`
 	Steps    []demoStep          `json:"steps"`
 	Rows     []demoRow           `json:"rows"`
@@ -55,6 +57,10 @@ type demoResult struct {
 
 func writeDemoResult(t *testing.T, result demoResult) {
 	t.Helper()
+	result.Revision = os.Getenv("DCB_DEMO_REVISION")
+	if result.Revision == "" {
+		result.Revision = "UNKNOWN: the run named no DCB_DEMO_REVISION"
+	}
 	encoded, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +121,11 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 				}
 				return "unknown"
 			}
+			keyedRead := func(run, attempt, key string) []receiptDeploy {
+				t.Helper()
+				return rig.read(version, "&program="+receiptProgram+"&origin_repository_id=171972716&run_id="+run+
+					"&run_attempt="+attempt+"&record_key="+key)
+			}
 			post := func(step, name, run, attempt, key, build string, at time.Time, want int) demoStep {
 				t.Helper()
 				record := demoStep{Step: step, Version: version, Run: run + "/" + attempt, Key: key, Build: build[:2],
@@ -132,6 +143,27 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 					if id == answer.ID {
 						record.Answer = known
 					}
+				}
+				read := keyedRead(run, attempt, key)
+				if len(read) != 1 || read[0].ID != answer.ID {
+					t.Fatalf("%s: the keyed read of %s/%s %s answered %+v; want the answered row %d alone",
+						step, run, attempt, key, read, answer.ID)
+				}
+				stored := read[0]
+				if stored.Commit != build || stored.URL != receiptApplyURL+key || !stored.DeployedAt.Equal(at.UTC().Truncate(time.Microsecond)) {
+					t.Fatalf("%s: the stored row is %+v; want commit %s, url %s and completion %s, the facts posted",
+						step, stored, build, receiptApplyURL+key, at.UTC().Format(time.RFC3339Nano))
+				}
+				if stored.Receipt == nil || stored.Receipt.RunID != run || stored.Receipt.RunAttempt != attempt ||
+					stored.Receipt.RecordKey != key || stored.Receipt.ArchiveDigest != receiptDigest ||
+					stored.Receipt.OriginRepositoryID != "171972716" {
+					t.Fatalf("%s: the stored receipt is %+v; want the key %s/%s %s of origin 171972716 with its digest",
+						step, stored.Receipt, run, attempt, key)
+				}
+				writer := rig.demoRow(t, answer.ID).Writer
+				if !strings.Contains(writer, receiptSession) || !strings.Contains(writer, receiptService) {
+					t.Fatalf("%s: row %d records the writer %s; want the posting session %s and service %s",
+						step, answer.ID, writer, receiptSession, receiptService)
 				}
 				record.HistoryAfter, record.CurrentAfter = rig.rows(receiptProgram), currentOf()
 				result.Steps = append(result.Steps, record)

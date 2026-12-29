@@ -139,20 +139,6 @@ type DeployPointerSwitch struct {
 // so both readers name the same row exactly when the pointer is the pair's latest row. With
 // switch false it reconciles or checks and leaves the reads as they are.
 func SwitchDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switchReads bool) (DeployPointerSwitch, error) {
-	return everyDeployPointer(ctx, pool, reconcile, switchReads, false)
-}
-
-// RollbackDeployPointer compares, and with reconcile sets, the pointer of every pair, the pairs
-// that hold a receipt included, against the greatest (deployed_at, id). That is the row a build
-// before the switch reads as current, so after it reports every pair agreeing, dropping the
-// receipt tables (20261229064715_deploy_receipts.down.sql) leaves each pair's current build where
-// it is. The switch's own comparison leaves a receipt-holding pair out, because a receipt moves
-// the pointer only with a later Apply completion and the pair's greatest row may be history.
-func RollbackDeployPointer(ctx context.Context, pool *store.Pool, reconcile bool) (DeployPointerSwitch, error) {
-	return everyDeployPointer(ctx, pool, reconcile, false, true)
-}
-
-func everyDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switchReads, receiptPairs bool) (DeployPointerSwitch, error) {
 	var done DeployPointerSwitch
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -173,7 +159,7 @@ func everyDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switch
 			return done, err
 		}
 	}
-	disagree, pairs, err := deployPointerDisagreements(ctx, tx, receiptPairs)
+	disagree, pairs, err := deployPointerDisagreements(ctx, tx)
 	if err != nil {
 		return done, err
 	}
@@ -194,7 +180,7 @@ func everyDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switch
 			}
 		}
 		done.Reconciled = disagree
-		if disagree, _, err = deployPointerDisagreements(ctx, tx, receiptPairs); err != nil {
+		if disagree, _, err = deployPointerDisagreements(ctx, tx); err != nil {
 			return done, err
 		}
 	}
@@ -210,16 +196,12 @@ func everyDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switch
 	return done, tx.Commit(ctx)
 }
 
-func deployPointerDisagreements(ctx context.Context, q store.Queryer, receiptPairs bool) ([]DeployPointerDisagreement, int, error) {
-	receiptClause := `where not exists (select from deploy_receipts receipt where receipt.repo = latest.repo and receipt.program = latest.program)`
-	if receiptPairs {
-		receiptClause = ""
-	}
+func deployPointerDisagreements(ctx context.Context, q store.Queryer) ([]DeployPointerDisagreement, int, error) {
 	rows, err := q.Query(ctx, `select latest.repo, latest.program, coalesce(pointer.deploy_id, 0), latest.id
 		from (select distinct on (repo, program) repo, program, id from deploys
 			order by repo, program, deployed_at desc, id desc) latest
 		left join deploy_current pointer on pointer.repo = latest.repo and pointer.program = latest.program
-		`+receiptClause+`
+		where not exists (select from deploy_receipts receipt where receipt.repo = latest.repo and receipt.program = latest.program)
 		order by latest.repo, latest.program`)
 	if err != nil {
 		return nil, 0, err

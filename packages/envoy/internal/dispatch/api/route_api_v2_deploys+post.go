@@ -17,9 +17,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
 			"time of the request where the body names none). generation, image_digest and config_fingerprint are " +
 			"optional: generation an integer of 1 or more, image_digest sha256: and 64 lowercase hexadecimal " +
-			"characters, config_fingerprint 1 to 128 characters. A deploy that names a generation is keyed by its " +
-			"program and its generation: a new generation is a new deploy whatever its commit, so a roll of one build " +
-			"with a new config opens a new observation window, and the same generation again answers 200 the stored " +
+			"characters, config_fingerprint 1 to 128 characters. The rules of this paragraph are those of a body " +
+			"with no apply_receipt; a body with one follows the receipt paragraph below. A deploy that names a " +
+			"generation is keyed by its " +
+			"program and its generation: a new generation is a new deploy whatever its commit, so a roll of one " +
+			"build with a new config opens a new observation window where that row becomes current, and the same " +
+			"generation again answers 200 the stored " +
 			"deploy. Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's " +
 			"current deploy where a body with no generation names that build again. Once the pair holds a receipt, " +
 			"201 says the row is stored, not that it is current: order_outcome below says which. 400 " +
@@ -34,10 +37,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
 			"or hyphens, naming the Apply within that attempt, and archive_digest, sha256: and 64 lowercase " +
 			"hexadecimal characters. With it, this repository and program's configured recorder is the only writer " +
-			"(403 DEPLOY_RECEIPT_FORBIDDEN), origin_repository_id must be the deployment's configured origin " +
+			"(403 DEPLOY_RECEIPT_FORBIDDEN; a deploy token that proves another session or service than the " +
+			"configured one is 403 DEPLOYS_ONLY_TOKEN before that), origin_repository_id must be the deployment's " +
+			"configured origin " +
 			"repository, deployed_at is required and is the Apply's completion, and no generation is taken (400 " +
 			"DEPLOY_RECEIPT_INVALID). The durable key, the receipt with this repo and program, holds one row for " +
-			"ever: the same key with the same facts answers 200 the stored row, and with other facts 409 " +
+			"ever: the same key with the same facts answers 200 the stored row, and with another commit, " +
+			"completion, url, image digest, configuration fingerprint, archive digest or writer 409 " +
 			"DEPLOY_RECEIPT_CONFLICT. An Apply completed strictly after the program's current one, at the " +
 			"microsecond Dispatch stores, becomes current; an earlier one, and one in the same stored microsecond, " +
 			"is stored as history alone. order_outcome says which: current, superseded, " +

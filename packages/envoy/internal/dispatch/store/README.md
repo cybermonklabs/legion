@@ -114,7 +114,7 @@ Read its header first, since a down file can delete data for good, and run it on
 Eight cases walk those files, one for each eighth of the migration history
 (`TestEveryDownFileOfThe{First,Second,Third,Fourth,Fifth,Sixth,Seventh,Last}EighthOfTheMigrationsRestoresTheSchemaBeforeItsUp` in `down_files_test.go`), each a Bazel target of its own.
 A case gets 60 s (`bazel/slow_tests.py`) and a part's target gets a 60 s outer deadline, of which a wait of `testwait` may use about 25 s.
-The 16 ranges are split two to a part, which held each part to 19-26 s of the 60 s on CI at the split's first run; a part that grows past the deadline is split again, into more parts or a different division of the ranges.
+The 16 ranges are split two to a part; a part that grows past the deadline is split again, into more parts or a different division of the ranges.
 `TestTheDownFileWalksTogetherRunEveryDownFile` reads the migrations directory and fails for a down file that no part holds, and `downWalkCases` keeps the case count equal to `downWalkParts`.
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
