@@ -15,6 +15,30 @@ use std::os::unix::fs::symlink;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
+/// A unit, not the load, reads a file by a path that leads through a link to what another unit of the run makes, while the
+/// directory of that output is not there yet. Wherever the run ends well, the reader has what the path leads to.
+#[test]
+#[ignore = "the engine of this line does not follow the links of a unit's path: the link following of \
+            scratch/infra-9656-core-up-links (f71f3fc0051) closes it"]
+fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_made() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("")).unwrap();
+    symlink("out/p/m", scratch.path("link")).unwrap();
+    scratch.write("in", "1");
+    let run = |name: &str| {
+        if name == "m" {
+            scratch.write("out/p/m", &scratch.read("in"));
+            return with_path(done("m", vec![Asked::Alone(file("in"))]), "out", "out/p/m");
+        }
+        let text = at(&scratch, "link");
+        scratch.write("r.out", &text);
+        with_path(done("r", vec![Asked::Alone(file("link"))]), "out", "r.out")
+    };
+    let mut plugin = Closures::new(vec![unit("r"), unit("m")], |_, asked| yes(asked), run);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("r.out"), at(&scratch, "link"), "{ends:?}");
+}
+
 /// The load of the host read a file by a path that leads to what a unit makes and does not say so. `link` leads to
 /// `out/p/m`, which `m` makes in a run from nothing, and `u` is made from what the load read of it. The run must not end
 /// well with the old value, as it must not where the load read the path that says where it leads (the control).
