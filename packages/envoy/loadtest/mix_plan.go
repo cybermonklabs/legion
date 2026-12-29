@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -49,6 +51,7 @@ type mixPlanCounts struct {
 	WriteContent       map[string]mixWriteContent `json:"write_content,omitempty"`
 	LeftOut            []mixLeftOut               `json:"left_out,omitempty"`
 	Schedule           *mixPlanSchedule           `json:"schedule,omitempty"`
+	TopUp              *mixTopUpRecord            `json:"top_up,omitempty"`
 }
 
 type mixPlanEntry struct {
@@ -93,6 +96,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{},
 		WriteContent: s.writeContent()}
+	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
 	switch {
@@ -113,6 +117,14 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	count := func(req mixRequest, held bool) {
 		e := req.entry
 		offered[e.Name]++
+		if out.TopUp != nil {
+			for i := range out.TopUp.Routes {
+				row := &out.TopUp.Routes[i]
+				if row.Method == e.Method && row.Route == e.Route {
+					row.Offered++
+				}
+			}
+		}
 		if e.poll {
 			out.Polls++
 			perSession[req.reader]++
@@ -184,7 +196,18 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 				rate = e.total * float64(s.opt.phaseCopies)
 			}
 		}
-		out.Entries = append(out.Entries, mixPlanEntry{Name: e.Name, PerSecond: rate, Offered: offered[e.Name]})
+		planEntry := mixPlanEntry{Name: e.Name, PerSecond: rate, Offered: offered[e.Name]}
+		if e.toppedUp {
+			planEntry.Name = strings.TrimSuffix(e.Name, " (top-up)")
+			if i := slices.IndexFunc(out.Entries, func(p mixPlanEntry) bool { return p.Name == planEntry.Name }); i >= 0 {
+				out.Entries[i].PerSecond += planEntry.PerSecond
+				out.Entries[i].Offered += planEntry.Offered
+			} else {
+				out.Entries = append(out.Entries, planEntry)
+			}
+		} else {
+			out.Entries = append(out.Entries, planEntry)
+		}
 		for i, h := range s.holes[e.Name] {
 			ph := mixPlanHole{Entry: e.Name, Hole: h.hole}
 			if t := holes[e.Name]; t != nil {

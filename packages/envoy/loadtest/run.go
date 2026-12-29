@@ -588,6 +588,7 @@ Other environment:
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
 		}
+		ms.opt.loadSeconds = warmup.Seconds() + ms.plannedLoadSeconds(*duration)
 		if ms.registered < 1 {
 			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g and -registered-session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions, o.registered)
 		}

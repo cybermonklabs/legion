@@ -855,8 +855,8 @@ func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) 
 		f.SessionsListed, f.SessionsListedNote = sum.Sessions.Listed.floor()
 	}
 	for _, e := range sum.Mix.Entries {
-		f.Offered += e.Offered
-		f.Sent += e.Sent
+		f.Offered += e.Offered - e.TopUpOffered
+		f.Sent += e.Sent - e.TopUpSent
 	}
 	for _, r := range doc.Routes {
 		f.MixDailyTotal += r.RequestsPerDay
@@ -1093,6 +1093,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		run.CreatesByProject = sum.Mix.CreatesByProject
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
+		run.TopUp = sum.Mix.TopUp
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,

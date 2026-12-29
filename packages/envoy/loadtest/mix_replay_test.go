@@ -190,9 +190,6 @@ func TestAHoleWithNoRestDrawsAnItemUnlessItsPoolTakesOne(t *testing.T) {
 	}
 }
 
-// TestTheThreeMultiplesAreIndependent: doubling r doubles the offered requests and not the
-// sessions, polls or sockets; doubling s doubles the sessions, polls and sockets and not the other
-// routes; the corpus multiple is the copy's under both.
 func TestTheThreeMultiplesAreIndependent(t *testing.T) {
 	t.Parallel()
 	const duration = time.Hour
@@ -209,9 +206,9 @@ func TestTheThreeMultiplesAreIndependent(t *testing.T) {
 		sessions, live, docs    int
 		polls, readRate, corpus float64
 	}{
-		{"base", base, 114, 2, 1, 38.4 * 0.05, 20000.0 / 3600, 2},
-		{"r doubled", rateX2, 114, 2, 1, 38.4 * 0.05, 2 * 20000.0 / 3600, 2},
-		{"s doubled", sessX2, 229, 4, 1, 38.4 * 0.1, 20000.0 / 3600, 2},
+		{"base", base, 114, 2, 1, 38.4, 20000.0 / 3600, 2},
+		{"r doubled", rateX2, 114, 2, 1, 76.8, 2 * 20000.0 / 3600, 2},
+		{"s doubled", sessX2, 229, 4, 1, 38.4, 20000.0 / 3600, 2},
 	} {
 		s := c.setup
 		if s.sessions != c.sessions || s.liveSockets != c.live || !within(s.pollsPerSecond, c.polls, 1e-9) || float64(s.copy.Multiple) != c.corpus {
@@ -228,20 +225,17 @@ func TestTheThreeMultiplesAreIndependent(t *testing.T) {
 	if got := ratio(rp.Offered, bp.Offered); !within(got, 2, 0.04) {
 		t.Errorf("doubling r took the offered requests from %d to %d (×%.3f), want ×2", bp.Offered, rp.Offered, got)
 	}
-	if got := ratio(rp.Polls, bp.Polls); !within(got, 1, 0.06) {
-		t.Errorf("doubling r took the polls from %d to %d, want them kept", bp.Polls, rp.Polls)
+	if got := ratio(rp.Polls, bp.Polls); !within(got, 2, 0.06) {
+		t.Errorf("doubling r took the polls from %d to %d, want doubled", bp.Polls, rp.Polls)
 	}
-	if got := ratio(sp.Polls, bp.Polls); !within(got, 2, 0.06) {
-		t.Errorf("doubling s took the polls from %d to %d (×%.3f), want ×2", bp.Polls, sp.Polls, got)
+	if got := ratio(sp.Polls, bp.Polls); !within(got, 1, 0.06) {
+		t.Errorf("doubling s took the polls from %d to %d (×%.3f), want unchanged", bp.Polls, sp.Polls, got)
 	}
 	if got := ratio(sp.Offered, bp.Offered); !within(got, 1, 0.04) {
 		t.Errorf("doubling s took the other requests from %d to %d, want them kept", bp.Offered, sp.Offered)
 	}
 }
 
-// TestTheAnswersPollOffersTheHoursRateOverItsRegisteredSessions: a saved mix whose peak hour holds
-// 1,650 sessions at its peak and the day 2,289: the replay registers 2,289 × s sessions and offers
-// the peak hour's polls a second × s in all, each session in turn.
 func TestTheAnswersPollOffersTheHoursRateOverItsRegisteredSessions(t *testing.T) {
 	t.Parallel()
 	const duration = 10 * time.Minute
@@ -252,12 +246,12 @@ func TestTheAnswersPollOffersTheHoursRateOverItsRegisteredSessions(t *testing.T)
 		polls    float64
 	}{
 		{mixHourPeak, 1, 2289, 38.4},
-		{mixHourPeak, 0.5, 1145, 19.2},
+		{mixHourPeak, 0.5, 1145, 38.4},
 		{"14", 1, 1650, 38.4},
 		{mixHourDay, 1, 2289, 20},
 	} {
 		t.Run(c.hour+"/"+fmt.Sprint(c.s), func(t *testing.T) {
-			s := mixTestSetup(t, mixReplayOptions{hour: c.hour, sessions: c.s, rate: 0.001})
+			s := mixTestSetup(t, mixReplayOptions{hour: c.hour, sessions: c.s, rate: 1})
 			if s.sessions != c.sessions || !within(s.pollsPerSecond, c.polls, 1e-9) {
 				t.Fatalf("sessions %d polling %g/s, want %d polling %g/s", s.sessions, s.pollsPerSecond, c.sessions, c.polls)
 			}
@@ -1587,6 +1581,47 @@ func TestEveryMixWriteRouteHasAnEventTypeEntry(t *testing.T) {
 	for route := range mixBodyGens {
 		if _, ok := mixWriteEventType[route]; !ok {
 			t.Errorf("mix write route %q has no mixWriteEventType entry; map it to its primary event, or to %q with the reason it appends none", route, "")
+		}
+	}
+}
+
+func TestTheTenfoldMultipleOffersTheFloorAtAnySessionMultiple(t *testing.T) {
+	t.Parallel()
+	hourly := func(perSecond, atPeak float64) mixHours {
+		var h mixHours
+		for i := range h {
+			h[i] = perSecond * 3600
+		}
+		h[22] = atPeak * 3600
+		return h
+	}
+	reads := readRoute(http.MethodGet, "/api/v1/issues/{key}", 86400*100, spreadOf("key", []string{"FIXT-1"}))
+	reads.RequestsPerHour = hourly(100, 240.7)
+	polls := readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400*40)
+	polls.RequestsPerHour = hourly(40, 46)
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{reads, polls}}
+	doc.Sessions.Day = mixSessionStat{Peak: 2289, AnswersPollsPerSecond: 40}
+	for h := range doc.Sessions.Hours {
+		doc.Sessions.Hours[h] = mixSessionStat{Peak: 2289, AnswersPollsPerSecond: polls.RequestsPerHour[h] / 3600}
+	}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "FIXT", Issues: 10}}}
+	offers := func(rate, sessions float64) *mixSetup {
+		s, err := planMixSetup(mixReplayOptions{rate: rate, sessions: sessions, hour: mixHourPeak, rngSeed: 1}, doc, "", rec, "", dryMixPools(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, sessions := range []float64{1, 10, 11.7} {
+		named := offers(1, sessions).tenfold
+		if named.Hour != 22 {
+			t.Fatalf("at %g times the sessions the plan names hour %d, want its busiest, 22", sessions, named.Hour)
+		}
+		if got := offers(named.RateMultiple, sessions).totalPerSecond(); got < tenfoldPeakOfferedRPS {
+			t.Errorf("at %g times the sessions the plan names the multiple %g, at which the hour offers %.1f requests a second, under %d", sessions, named.RateMultiple, got, tenfoldPeakOfferedRPS)
+		}
+		if got := offers(named.RateMultiple-0.1, sessions).totalPerSecond(); got >= tenfoldPeakOfferedRPS {
+			t.Errorf("at %g times the sessions the plan names the multiple %g, and a tenth less still offers %.1f requests a second", sessions, named.RateMultiple, got)
 		}
 	}
 }

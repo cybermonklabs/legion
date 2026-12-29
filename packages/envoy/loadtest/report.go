@@ -74,6 +74,7 @@ type reportRun struct {
 	Window             reportWindow               `json:"window"`
 	NamedChanges       []heldChange               `json:"named_changes,omitempty"`
 	Schedule           *mixScheduleRecord         `json:"schedule,omitempty"`
+	TopUp              *mixTopUpRecord            `json:"top_up,omitempty"`
 	GraphQLPricing     *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
 }
 

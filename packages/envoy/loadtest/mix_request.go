@@ -28,6 +28,7 @@ type mixRequest struct {
 	scheduleMinute     *mixMinuteCounts
 	landed             func()
 	sender             string
+	topUp              bool
 }
 
 type mixDrawer struct {
@@ -109,6 +110,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	e := d.pick(r.Float64())
 	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
+	req.topUp = e.toppedUp
 	switch req.caller {
 	case mixPersonKind:
 		callers := 1

@@ -129,6 +129,7 @@ go_library(
         "campaign_sql_proxy.go",
         "campaign_swap.go",
         "campaign_table.go",
+        "campaign_topup.go",
         "campaign_warmup.go",
         "catalog_price.go",
         "catalog_snapshot.go",
@@ -234,6 +235,8 @@ go_library(
         "mix_schedule.go",
         "mix_target_pool.go",
         "mix_targets.go",
+        "mix_topup.go",
+        "mix_topup_file.go",
         "neighbour.go",
         "neighbour_added.go",
         "neighbour_compare.go",
@@ -1237,6 +1240,7 @@ go_test(
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude mix_topup_test.go
 # gazelle:exclude mix_write_content_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
@@ -1279,6 +1283,7 @@ go_test(
         "mix_replay_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
+        "mix_topup_test.go",
         "mix_write_content_test.go",
         "oidc_subjects_test.go",
         "roster_authors_copy_test.go",
@@ -1967,6 +1972,7 @@ go_test(
 # gazelle:exclude campaign_swap_test.go
 # gazelle:exclude campaign_table_test.go
 # gazelle:exclude campaign_test.go
+# gazelle:exclude campaign_topup_test.go
 # gazelle:exclude campaign_warmup_test.go
 # gazelle:exclude campaign_window_times_test.go
 # keep
@@ -1981,6 +1987,7 @@ go_test(
         "campaign_records_fixture_test.go",
         "campaign_setup_test.go",
         "campaign_test.go",
+        "campaign_topup_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",

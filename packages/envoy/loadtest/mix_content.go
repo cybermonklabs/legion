@@ -195,8 +195,14 @@ func loadMixWriteContents(ctx context.Context, conn *pgx.Conn, s *mixSetup) (mix
 	if err != nil {
 		return c, err
 	}
+	loaded := map[string]bool{}
 	for _, e := range s.entries {
-		switch e.Method + " " + e.Route {
+		mount := e.Method + " " + e.Route
+		if loaded[mount] {
+			continue
+		}
+		loaded[mount] = true
+		switch mount {
 		case mixUploadRoute:
 			err = c.loadUploads(ctx, conn, s, form, e.source.Statuses["2xx"])
 		case mixCommentRoute:

@@ -59,6 +59,7 @@ func mixSuccess(status int) bool {
 }
 
 type mixEntryCounts struct {
+	topUpOffered, topUpSent                  atomic.Int64
 	offered, dropped, sent                   atomic.Int64
 	searchAnswers, searchFound, searchNoList atomic.Int64
 }
@@ -183,6 +184,15 @@ func (st *step) prepareMix(ctx context.Context) error {
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
 		len(pools.handoffIssues), handoffsOf)
+	planned.topUp = planned.topUpRecord(s.opt.loadSeconds)
+	if planned.topUp != nil {
+		for _, r := range planned.topUp.Routes {
+			st.lg.Printf("mix top-up: %s %s: mix %g/s, given %g/s, offered %g/s, left out %s", r.Method, r.Route, r.MixPerSecond, r.GivenPerSecond, r.PerSecond, r.LeftOut)
+			if r.TargetShortfall != nil && *r.TargetShortfall > 0 {
+				st.lg.Printf("mix top-up: %s %s: target pool holds %d, short by %g requests before load", r.Method, r.Route, *r.TargetCapacity, *r.TargetShortfall)
+			}
+		}
+	}
 	content := planned.writeContent()
 	for _, mount := range sortedKeys(content) {
 		if why := content[mount].Fallback; why != "" {
@@ -221,6 +231,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				reqs, held = []mixRequest{req}, []bool{ok}
 			}
 			entry, offered := reqs[0].entry, len(reqs)
+			topUp := reqs[0].topUp
 			sent := reqs[:0]
 			for k, req := range reqs {
 				if held[k] {
@@ -231,10 +242,16 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			c := mr.counts[entry.Name]
 			var minute *mixMinuteCounts
 			if in {
+				if topUp {
+					c.topUpOffered.Add(int64(offered))
+				}
 				minute = mr.scheduleLedger.minute(at)
 				c.offered.Add(int64(offered))
 				if minute != nil {
 					minute.offered.Add(int64(offered))
+					if topUp {
+						minute.topUpOffered.Add(int64(offered))
+					}
 				}
 			}
 			if len(reqs) == 0 {
@@ -316,6 +333,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
 		c.sent.Add(1)
+		if req.topUp {
+			c.topUpSent.Add(1)
+		}
 	}
 	if mr.phaseReceipts != nil && begin != 0 {
 		end := res.wrote
@@ -350,6 +370,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	if req.scheduleMinute != nil && res.wrote != 0 {
 		req.scheduleMinute.sent.Add(1)
+		if req.topUp {
+			req.scheduleMinute.topUpSent.Add(1)
+		}
 	}
 	if up, ok := req.body.(mixUpload); ok && in {
 		mr.uploads.Add(1)
@@ -875,6 +898,7 @@ type mixRecord struct {
 	Frames            mixFrames                  `json:"frames"`
 	Schedule          *mixScheduleRecord         `json:"schedule,omitempty"`
 	SessionTraffic    *sessionTrafficRecord      `json:"session_traffic,omitempty"`
+	TopUp             *mixTopUpRecord            `json:"top_up,omitempty"`
 }
 
 type mixFrames struct {
@@ -909,6 +933,8 @@ type mixEntryRecord struct {
 	SearchAnswers       int64       `json:"search_answers,omitempty"`
 	SearchFound         int64       `json:"search_found,omitempty"`
 	SearchUnlisted      int64       `json:"search_unlisted,omitempty"`
+	TopUpOffered        int64       `json:"top_up_offered,omitempty"`
+	TopUpSent           int64       `json:"top_up_sent,omitempty"`
 }
 
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
@@ -928,6 +954,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	out.SessionTraffic = mr.sessionTraffic.record()
+	out.TopUp = s.topUpRecord(0)
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()
@@ -960,6 +987,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
 			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
 			SearchAnswers: c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
+		rec.TopUpOffered, rec.TopUpSent = c.topUpOffered.Load(), c.topUpSent.Load()
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
 		if t := by[e.Name]; t != nil {
 			rec.Answered, rec.OK = t.answered, t.ok
@@ -974,6 +1002,17 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 			out.UnmeasuredEntries = append(out.UnmeasuredEntries, e.Name)
 		}
 		out.Entries = append(out.Entries, rec)
+	}
+	if out.TopUp != nil {
+		for i := range out.TopUp.Routes {
+			row := &out.TopUp.Routes[i]
+			for _, e := range out.Entries {
+				if e.Method == row.Method && e.Route == row.Route {
+					row.Offered += e.Offered
+					row.Sent += e.Sent
+				}
+			}
+		}
 	}
 	committed := map[int64]bool{}
 	for _, c := range commits {

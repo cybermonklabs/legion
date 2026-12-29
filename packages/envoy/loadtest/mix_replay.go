@@ -56,6 +56,9 @@ type mixReplayOptions struct {
 	daemonBrokerTokensFile string
 	schedule               *mixScheduleInput
 	scheduleStart          int
+	topUpPath              string
+	topUp                  *mixTopUpInput
+	loadSeconds            float64
 }
 
 type mixFlags struct {
@@ -71,6 +74,7 @@ type mixFlags struct {
 	daemonBrokerTokensFile *string
 	fs                     *flag.FlagSet
 	scheduleStart          *int
+	topUp                  *string
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -81,7 +85,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		only:          fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
 		createProject: fs.String("mix-create-project", "", "send issue creates to this existing copy project. Empty keeps the saved project spread. Other draws stay unchanged"),
 		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
-		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
+		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions and the browser and document sockets times s"),
 		registered: fs.Float64("registered-session-multiple", 0, "the sessions that register with the listener times this, in place of s, at most s: each has a consumer of its own on "+
 			"the bus. Every session that writes or that a request names is one of them, but the polls' and the readers are of all; 0, the default, registers all"),
 		rosterSessionsPath: fs.String("roster-sessions", "", "roster-sessions JSON file of added ids, also given to roster-front -sessions; the driver polls and reads as these ids beyond the registered ones"),
@@ -89,6 +93,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
+		topUp:           fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
 	}
 	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
 	for _, c := range mixCredentialFiles {
@@ -106,6 +111,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
 		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
+	o.topUpPath = *f.topUp
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -123,6 +129,8 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-registered-session-multiple must be from 0 to -session-multiple's %g, not %g", o.sessions, o.registered)
 	case o.phaseCopies < 0:
 		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
+	case o.topUpPath != "" && (o.phaseCopies > 0 || o.only != ""):
+		return o, fmt.Errorf("-mix-top-up cannot be combined with -phase-copies or -mix-only")
 	}
 	if _, err := parseMixHour(o.hour); err != nil {
 		return o, err
@@ -133,6 +141,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
+	names = append(names, "mix-top-up")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -174,6 +183,7 @@ type mixEntry struct {
 	segments      []string
 	searchKeys    []string
 	correlation   mixCorrelation
+	toppedUp      bool
 }
 
 func (e *mixEntry) finish() {
@@ -249,6 +259,7 @@ type mixSetup struct {
 	entries          []*mixEntry
 	liveOpens        *mixEntry
 	changes          []mixChange
+	topUp            *mixTopUpRecord
 	leftOut          []mixLeftOut
 	sessions         int
 	registered       int
@@ -325,6 +336,11 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.topUpPath != "" && o.topUp == nil {
+		if o.topUp, err = readMixTopUp(o.topUpPath); err != nil {
+			return nil, err
+		}
+	}
 	s, err := planMixSetup(o, doc, mixSHA, rec, copySHA, pools)
 	if err != nil || pools.dry {
 		return s, err
@@ -393,6 +409,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 				return nil, err
 			}
 		}
+	}
+	if err := s.applyTopUp(); err != nil {
+		return nil, err
 	}
 	if o.rosterSessionsPath != "" {
 		rec, err := readRosterSessions(o.rosterSessionsPath)
@@ -574,7 +593,7 @@ func (s *mixSetup) planPopulations() {
 	}
 	s.sessions = int(math.Round(peak * s.opt.sessions))
 	s.registered = int(math.Round(peak * cmp.Or(s.opt.registered, s.opt.sessions)))
-	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.sessions
+	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.rate
 	s.liveSockets = s.socketsOf(accesslog.LiveSocketRoute)
 	s.docSockets = s.socketsOf(mixDocSocketRoute)
 }
@@ -610,17 +629,7 @@ func (s *mixSetup) planEntries() {
 			pollRequests += s.perSecond(r.RequestsPerDay, r.RequestsPerHour)
 			continue
 		}
-		if forms := routeForms[r.Method+" "+r.Route]; forms != nil && len(r.Forms) > 0 {
-			for _, form := range forms {
-				for _, counted := range r.Forms {
-					if counted.Form == form.Name {
-						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay, counted.PerHour)
-					}
-				}
-			}
-			continue
-		}
-		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay, r.RequestsPerHour)
+		s.addRouteEntries(r)
 	}
 	for _, r := range pollRoutes {
 		share := 1 / float64(len(pollRoutes))
