@@ -1,0 +1,16 @@
+["TestABrokerAnswerKeepsItsRetryAfter"]	300
+["TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing"]	300
+["TestARefusalKeepsTheBrokersRetryAfter"]	300
+["TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses"]	300
+["TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead"]	300
+["TestDecisionsSendBearerPathAndTheApproverDispatchNames"]	300
+["TestDismissSendsBearerPathAndTheApprover"]	300
+["TestGrantsSendsBearerAndApproverQuery"]	300
+["TestMachineLookupSendsBearerAndPath"]	300
+["TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody"]	300
+["TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode"]	300
+["TestPendingSendsBearerApproverAndBothStates"]	300
+["TestRevokeByApproverSendsBearerPathAndTheApprover"]	300
+["TestRevokeSignInSendsBearerPathAndThePerson"]	300
+["TestSignInsSendsBearerAndPersonQuery"]	300
+["TestTransportFailureIsNotATypedError"]	300

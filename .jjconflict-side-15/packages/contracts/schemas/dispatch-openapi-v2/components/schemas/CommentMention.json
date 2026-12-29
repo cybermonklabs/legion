@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "delivery": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "delivery",
+    "session_id"
+  ],
+  "type": "object"
+}

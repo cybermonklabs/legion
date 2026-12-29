@@ -1,0 +1,17 @@
+# nats-verify-disjoint-deny-unchecked: disjoint-pair takes a listing without judging the client grants against the pair's intersection.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/disjoint-deny-removed
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -846,11 +846,6 @@
+ 		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
+ 			j.refuse(RuleDisjointPair, d.Account, d.Second, "its deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 		}
+-		for _, o := range j.placed(d.Account) {
+-			if o.hasGrant && publishes(o.grant, meet) {
+-				j.refuse(RuleDisjointPair, d.Account, d.Second, "%s's grant allows a subject of %s, which both imports match", occupantName(o.Occupant), meet)
+-			}
+-		}
+ 	}
+ }
+ 

@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "replace_with": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "replace_with",
+    "accepted"
+  ],
+  "type": "object"
+}

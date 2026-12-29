@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A member that leaves a merge bot group because it is not ready, at its
+  staging's end, when the merge window holds it or it becomes a draft again, or
+  when its own change ends a landing before its merge, now leaves with a
+  not_ready departure, and the bot writes on its Dispatch issue the staging's
+  run and the fact that held it. The member rejoins a group once it is ready.
+time: 2026-12-17T00:19:11Z
+custom:
+  Issue: merge-bot-landing

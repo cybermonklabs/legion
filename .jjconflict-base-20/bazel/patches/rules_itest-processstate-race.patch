@@ -1,0 +1,80 @@
+rules_itest 0.0.61 reads a service's cmd.ProcessState without a lock while cmd.Wait, in another
+goroutine, writes it (hermeticbuild/rules_itest#71). --config=race builds svcinit with the race
+detector, which reports that read and fails the test. This is the runner/ part of the fix,
+hermeticbuild/rules_itest#75 (open), rebased onto v0.0.61: Wait's goroutine stores the state under
+the instance's mutex, and every reader takes it there. MODULE.bazel applies it; drop it with the
+first release that carries the fix.
+
+diff --git a/runner/runner.go b/runner/runner.go
+index 93bf92c..3cf8f59 100644
+--- a/runner/runner.go
++++ b/runner/runner.go
+@@ -293,7 +293,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
+ 	instance.startErrFn = sync.OnceValue(cmd.Start)
+ 	instance.waitErrFn = sync.OnceValue(func() error {
+ 		res := cmd.Wait()
+-		instance.SetDone()
++		instance.setProcessState(cmd.ProcessState)
+ 		return res
+ 	})
+ 
+@@ -307,6 +307,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
+ 
+ 	instance.mu.Lock()
+ 	instance.runErr = nil
++	instance.processState = nil
+ 	instance.done = false
+ 	instance.healthcheckAttempted = false
+ 	instance.mu.Unlock()
+diff --git a/runner/service_instance.go b/runner/service_instance.go
+index e645d96..2898355 100644
+--- a/runner/service_instance.go
++++ b/runner/service_instance.go
+@@ -31,6 +31,7 @@ type ServiceInstance struct {
+ 
+ 	mu                   sync.Mutex
+ 	runErr               error
++	processState         *os.ProcessState
+ 	killed               bool
+ 	healthcheckAttempted bool
+ 	done                 bool
+@@ -87,7 +88,7 @@ func (s *ServiceInstance) WaitUntilHealthy(ctx context.Context) error {
+ 		}
+ 
+ 		if s.isDone() {
+-			state := s.cmd.ProcessState
++			state := s.ProcessState()
+ 			if state != nil {
+ 				return fmt.Errorf("%s exited before becoming healthy: %s", coloredLabel, state.String())
+ 			}
+@@ -323,7 +324,9 @@ func (s *ServiceInstance) Pid() int {
+ }
+ 
+ func (s *ServiceInstance) ProcessState() *os.ProcessState {
+-	return s.cmd.ProcessState
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.processState
+ }
+ 
+ // Returns true if killed by svcinit / svcctl instead of exited normally or crashed.
+@@ -336,7 +339,7 @@ func (s *ServiceInstance) Killed() bool {
+ func (s *ServiceInstance) isDone() bool {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	return s.done && s.cmd.ProcessState != nil
++	return s.done && s.processState != nil
+ }
+ 
+ func (s *ServiceInstance) isRunning() bool {
+@@ -353,3 +356,10 @@ func (s *ServiceInstance) SetDone() {
+ 	defer s.mu.Unlock()
+ 	s.done = true
+ }
++
++func (s *ServiceInstance) setProcessState(state *os.ProcessState) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.processState = state
++	s.done = true
++}

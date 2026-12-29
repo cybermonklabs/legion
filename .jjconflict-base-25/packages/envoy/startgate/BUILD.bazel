@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "startgate",
+    srcs = ["startgate.go"],
+    importpath = "github.com/sjawhar/envoy/startgate",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "startgate_test",
+    size = "small",
+    srcs = [
+        "startgate_live_test.go",
+        "startgate_test.go",
+    ],
+    embed = [":startgate"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+filegroup(
+    name = "startgate_image_archive",
+    srcs = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    output_group = "tarball",
+)
+
+# keep
+go_tagged_test(
+    name = "startgate_image_test",
+    of = "startgate_test",
+    data = [":startgate_image_archive"],
+    deadline = 60,
+    env = {"STARTGATE_IMAGE_ARCHIVE": "$(rlocationpath :startgate_image_archive)"},
+    tag = "natslive",
+    tags = ["block-network"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = ["crane"],
+)

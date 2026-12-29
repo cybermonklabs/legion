@@ -1,0 +1,32 @@
+package store
+
+import (
+	"context"
+	"testing"
+)
+
+func TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	ctx := context.Background()
+	migrateThrough(t, store, 67)
+	if _, err := store.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into phases
+		(issue, role, claim, handoff_commit, rounds, verdict, summary, last_handoff)
+		values ('LEGION-208', 'implementer', 'legion-legion-legion-208-implementer', '', 3, '', '', 'handoff-3')`); err != nil {
+		t.Fatal(err)
+	}
+	migrateThrough(t, store, 20261029120000)
+	var pass, rounds int
+	if err := store.Pool().QueryRow(ctx, `select pass, rounds from phases where issue = 'LEGION-208' and role = 'implementer'`).
+		Scan(&pass, &rounds); err != nil {
+		t.Fatalf("read the phase after 20261029120000: %v", err)
+	}
+	if pass != 3 || rounds != 3 {
+		t.Fatalf("pass=%d rounds=%d after 20261029120000, want the legacy row's 3 counted as both", pass, rounds)
+	}
+}

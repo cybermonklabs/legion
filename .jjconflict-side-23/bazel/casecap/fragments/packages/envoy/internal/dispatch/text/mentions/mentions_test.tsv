@@ -1,0 +1,17 @@
+["TestADashboardURLOfEitherOriginIsAReference"]	300
+["TestAHeadCutKeepsALinkAtAServedOrFormerAddressWhole"]	300
+["TestAKeptHeadIsTheCutOfItsOwnText"]	300
+["TestHeadRefsCostsTheSameOnABodyOfAnyLength"]	300
+["TestHeadRefsMatchesTheSharedHeadTable"]	300
+["TestHeadRefsOfPieceReadsTheLeadingMarkAsText"]	300
+["TestHeadRefsReadsAWindowOfTheText"]	300
+["TestIsIDPrefixReadsShortIDsAndNoWholeUUID"]	300
+["TestLinkRangesDropOneLeadingByteOrderMark"]	300
+["TestMentionsAsksTheResolverOnceForEachKind"]	300
+["TestMentionsMarksBareCandidatesInCode"]	300
+["TestMentionsMatchesTheSharedTextTable"]	300
+["TestMentionsReadsAWhitespaceReferenceAsWhitespace"]	300
+["TestMentionsReadsTheBareAndShortGrammar"]	300
+["TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder"]	300
+["TestMentionsReturnsTheResolversError"]	300
+["TestMentionsWithoutAResolverIsExtractAt"]	300

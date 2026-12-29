@@ -1,0 +1,22 @@
+# nats-catchup-witness-row-dropped: the family table loses notifications.envoy.catchup.witness, so the verifier refuses catch-up's own crossing of it under the fixture input.
+# package: ./natslayout/reviewed/
+# must fail: TestCatchupsRecordsHaveTheirRows
+# package: ./natslayout/verify/
+# must fail: TestCatchupsRecordCapturesPassTheFamilyTable
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -192,14 +192,6 @@
+     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+   },
+   {
+-    "pattern": "notifications.envoy.catchup.witness",
+-    "writers": ["catchup-store"],
+-    "except": [],
+-    "class": "never-joins",
+-    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
+-    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+-  },
+-  {
+     "pattern": "notifications.envoy.control.catchup.>",
+     "writers": ["catchup-store"],
+     "except": [],

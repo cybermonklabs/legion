@@ -1,0 +1,146 @@
+package cipherclient
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+)
+
+type stubRequest struct {
+	Method                   string
+	Path                     string
+	ContentType              string
+	Form                     url.Values
+	ProofHeader, ProofClaims map[string]any
+	Proof                    string
+}
+
+type stubBroker struct {
+	server *httptest.Server
+	answer func(n int, form url.Values) (int, map[string]any)
+
+	mu       sync.Mutex
+	requests []stubRequest
+}
+
+func newStubBroker(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *stubBroker {
+	t.Helper()
+	broker := &stubBroker{answer: answer}
+	mux := http.NewServeMux()
+	mux.HandleFunc(TokenPath, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "unparsable form", http.StatusBadRequest)
+			return
+		}
+		header, claims, err := decodeProof(r.Header.Get("DPoP"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		broker.mu.Lock()
+		n := len(broker.requests)
+		broker.requests = append(broker.requests, stubRequest{
+			Method: r.Method, Path: r.URL.Path, ContentType: r.Header.Get("Content-Type"),
+			Form: r.PostForm, ProofHeader: header, ProofClaims: claims, Proof: r.Header.Get("DPoP"),
+		})
+		broker.mu.Unlock()
+		status, body := broker.answer(n, r.PostForm)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	})
+	broker.server = httptest.NewServer(mux)
+	t.Cleanup(broker.server.Close)
+	return broker
+}
+
+func (b *stubBroker) URL() string { return b.server.URL }
+
+func (b *stubBroker) Address() cipheraddr.Address { return cipheraddr.New(b.server.URL) }
+
+func (b *stubBroker) Requests() []stubRequest {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]stubRequest(nil), b.requests...)
+}
+
+func decodeProof(compact string) (header, claims map[string]any, err error) {
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 {
+		return nil, nil, errNoProof
+	}
+	if header, err = decodeSegment(parts[0]); err != nil {
+		return nil, nil, err
+	}
+	if claims, err = decodeSegment(parts[1]); err != nil {
+		return nil, nil, err
+	}
+	return header, claims, nil
+}
+
+func decodeSegment(segment string) (map[string]any, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(segment)
+	if err != nil {
+		return nil, err
+	}
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, err
+	}
+	return object, nil
+}
+
+var errNoProof = &proofError{"the request carries no DPoP proof"}
+
+type proofError struct{ message string }
+
+func (e *proofError) Error() string { return e.message }
+
+func testKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate a key: %v", err)
+	}
+	return key
+}
+
+type scriptedSource struct {
+	token, tokenType, describe string
+}
+
+func (s *scriptedSource) Token(context.Context) (string, string, error) {
+	return s.token, s.tokenType, nil
+}
+
+func (s *scriptedSource) Describe() string { return s.describe }
+
+func newRawServer(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func ownTransport(t testing.TB) *http.Transport {
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return transport
+}
+
+func ownHTTPClient(t testing.TB) *http.Client {
+	client := HTTPClient()
+	client.Transport = ownTransport(t)
+	return client
+}

@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "default_assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "default_repository": {
+      "anyOf": [
+        {
+          "description": "a GitHub repository as \"owner/name\"",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "gated_steps": {
+      "items": {
+        "enum": [
+          "decisions",
+          "criteria",
+          "spec"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "proven_sessions": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    }
+  },
+  "type": "object"
+}

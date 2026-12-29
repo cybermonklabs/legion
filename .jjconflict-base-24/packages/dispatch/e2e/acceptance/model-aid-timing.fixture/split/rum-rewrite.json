@@ -1,0 +1,1260 @@
+{
+  "data": [
+    {
+      "type": "rum",
+      "id": "ok-w1",
+      "attributes": {
+        "timestamp": "2026-12-21T10:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w2",
+      "attributes": {
+        "timestamp": "2026-12-21T10:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w3",
+      "attributes": {
+        "timestamp": "2026-12-21T10:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w4",
+      "attributes": {
+        "timestamp": "2026-12-21T10:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1400,
+            "whole_ms": 5400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w5",
+      "attributes": {
+        "timestamp": "2026-12-21T10:05:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1500,
+            "whole_ms": 5500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w6",
+      "attributes": {
+        "timestamp": "2026-12-21T10:06:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1600,
+            "whole_ms": 5600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w7",
+      "attributes": {
+        "timestamp": "2026-12-21T10:07:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1700,
+            "whole_ms": 5700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w8",
+      "attributes": {
+        "timestamp": "2026-12-21T10:08:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1800,
+            "whole_ms": 5800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w9",
+      "attributes": {
+        "timestamp": "2026-12-21T10:09:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 1900,
+            "whole_ms": 5900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w10",
+      "attributes": {
+        "timestamp": "2026-12-21T10:10:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 2000,
+            "whole_ms": 6000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w-failed",
+      "attributes": {
+        "timestamp": "2026-12-21T10:11:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "failed",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-w-staging",
+      "attributes": {
+        "timestamp": "2026-12-21T10:12:00.000Z",
+        "tags": ["env:staging"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": true,
+            "first_word_ms": 100,
+            "whole_ms": 100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n1",
+      "attributes": {
+        "timestamp": "2026-12-21T11:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1000,
+            "whole_ms": 5000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n2",
+      "attributes": {
+        "timestamp": "2026-12-21T11:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n3",
+      "attributes": {
+        "timestamp": "2026-12-21T11:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n4",
+      "attributes": {
+        "timestamp": "2026-12-21T11:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n5",
+      "attributes": {
+        "timestamp": "2026-12-21T11:05:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1400,
+            "whole_ms": 5400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n6",
+      "attributes": {
+        "timestamp": "2026-12-21T11:06:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1500,
+            "whole_ms": 5500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n7",
+      "attributes": {
+        "timestamp": "2026-12-21T11:07:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1600,
+            "whole_ms": 5600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n8",
+      "attributes": {
+        "timestamp": "2026-12-21T11:08:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1700,
+            "whole_ms": 5700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n9",
+      "attributes": {
+        "timestamp": "2026-12-21T11:09:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1800,
+            "whole_ms": 5800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n10",
+      "attributes": {
+        "timestamp": "2026-12-21T11:10:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false,
+            "first_word_ms": 1900,
+            "whole_ms": 5900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n-unsaid",
+      "attributes": {
+        "timestamp": "2026-12-21T11:11:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "first_word_ms": 600,
+            "whole_ms": 4000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "ok-n-abandoned",
+      "attributes": {
+        "timestamp": "2026-12-21T11:12:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "abandoned",
+            "web_build": "/assets/index-SPLITOK1.js",
+            "instructions": false
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w1",
+      "attributes": {
+        "timestamp": "2026-12-22T10:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1100,
+            "whole_ms": 6100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w2",
+      "attributes": {
+        "timestamp": "2026-12-22T10:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1200,
+            "whole_ms": 6200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w3",
+      "attributes": {
+        "timestamp": "2026-12-22T10:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1300,
+            "whole_ms": 6300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w4",
+      "attributes": {
+        "timestamp": "2026-12-22T10:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1400,
+            "whole_ms": 6400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w5",
+      "attributes": {
+        "timestamp": "2026-12-22T10:05:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1500,
+            "whole_ms": 6500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w6",
+      "attributes": {
+        "timestamp": "2026-12-22T10:06:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1600,
+            "whole_ms": 6600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w7",
+      "attributes": {
+        "timestamp": "2026-12-22T10:07:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1700,
+            "whole_ms": 6700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w8",
+      "attributes": {
+        "timestamp": "2026-12-22T10:08:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1800,
+            "whole_ms": 6800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w9",
+      "attributes": {
+        "timestamp": "2026-12-22T10:09:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 1900,
+            "whole_ms": 6900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-w10",
+      "attributes": {
+        "timestamp": "2026-12-22T10:10:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": true,
+            "first_word_ms": 2000,
+            "whole_ms": 7000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n1",
+      "attributes": {
+        "timestamp": "2026-12-22T11:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1000,
+            "whole_ms": 5000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n2",
+      "attributes": {
+        "timestamp": "2026-12-22T11:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n3",
+      "attributes": {
+        "timestamp": "2026-12-22T11:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n4",
+      "attributes": {
+        "timestamp": "2026-12-22T11:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n5",
+      "attributes": {
+        "timestamp": "2026-12-22T11:05:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1400,
+            "whole_ms": 5400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n6",
+      "attributes": {
+        "timestamp": "2026-12-22T11:06:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1500,
+            "whole_ms": 5500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n7",
+      "attributes": {
+        "timestamp": "2026-12-22T11:07:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1600,
+            "whole_ms": 5600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n8",
+      "attributes": {
+        "timestamp": "2026-12-22T11:08:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1700,
+            "whole_ms": 5700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n9",
+      "attributes": {
+        "timestamp": "2026-12-22T11:09:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1800,
+            "whole_ms": 5800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "slow-n10",
+      "attributes": {
+        "timestamp": "2026-12-22T11:10:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITSLO.js",
+            "instructions": false,
+            "first_word_ms": 1900,
+            "whole_ms": 5900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-w1",
+      "attributes": {
+        "timestamp": "2026-12-23T10:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": true,
+            "first_word_ms": 1100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-w2",
+      "attributes": {
+        "timestamp": "2026-12-23T10:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": true,
+            "first_word_ms": 1200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-w3",
+      "attributes": {
+        "timestamp": "2026-12-23T10:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": true,
+            "first_word_ms": 1300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-w4",
+      "attributes": {
+        "timestamp": "2026-12-23T10:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": true,
+            "first_word_ms": 1400,
+            "whole_ms": 5400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n1",
+      "attributes": {
+        "timestamp": "2026-12-23T11:01:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1000,
+            "whole_ms": 5000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n2",
+      "attributes": {
+        "timestamp": "2026-12-23T11:02:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n3",
+      "attributes": {
+        "timestamp": "2026-12-23T11:03:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n4",
+      "attributes": {
+        "timestamp": "2026-12-23T11:04:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n5",
+      "attributes": {
+        "timestamp": "2026-12-23T11:05:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1400,
+            "whole_ms": 5400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n6",
+      "attributes": {
+        "timestamp": "2026-12-23T11:06:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1500,
+            "whole_ms": 5500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n7",
+      "attributes": {
+        "timestamp": "2026-12-23T11:07:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1600,
+            "whole_ms": 5600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n8",
+      "attributes": {
+        "timestamp": "2026-12-23T11:08:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1700,
+            "whole_ms": 5700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n9",
+      "attributes": {
+        "timestamp": "2026-12-23T11:09:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1800,
+            "whole_ms": 5800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n10",
+      "attributes": {
+        "timestamp": "2026-12-23T11:10:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 1900,
+            "whole_ms": 5900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n11",
+      "attributes": {
+        "timestamp": "2026-12-23T11:11:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 2000,
+            "whole_ms": 6000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "few-n12",
+      "attributes": {
+        "timestamp": "2026-12-23T11:12:00.000Z",
+        "tags": ["env:prod"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-SPLITFEW.js",
+            "instructions": false,
+            "first_word_ms": 2100,
+            "whole_ms": 6100
+          }
+        }
+      }
+    }
+  ],
+  "meta": { "status": "done", "page": {} }
+}

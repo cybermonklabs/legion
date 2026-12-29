@@ -1,0 +1,260 @@
+package logindb_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func pathPool(t *testing.T, login *logindb.Database, size int) *pgxpool.Pool {
+	t.Helper()
+	pool, err := login.OpenPool("the paths", size, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func onEach(t *testing.T, pool *pgxpool.Pool, ask func(conn *pgxpool.Conn)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for range pool.Config().MaxConns {
+		conn, err := pool.Acquire(ctx)
+		require.NoError(t, err, "a pool of %d connections did not open them all", pool.Config().MaxConns)
+		defer conn.Release()
+		ask(conn)
+	}
+}
+
+func openAll(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	onEach(t, pool, func(*pgxpool.Conn) {})
+}
+
+func requirePrepared(t *testing.T, pool *pgxpool.Pool, when string) {
+	t.Helper()
+	onEach(t, pool, func(conn *pgxpool.Conn) {
+		var statements int
+		require.NoError(t, conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%session_path%'`,
+			pgx.QueryExecModeSimpleProtocol).Scan(&statements))
+		require.Equal(t, 4, statements, "the statements of a sign-in on a connection of the pool %s", when)
+	})
+}
+
+func signIn(t *testing.T, login *logindb.Database, pool *pgxpool.Pool, session string) {
+	t.Helper()
+	paths := sessionpath.Store{Pool: pool, Schema: login.Schema}
+	admitted, refused, err := paths.Admit(t.Context(), sessionpath.Rules{}, sessionpath.Login{Session: session})
+	require.NoError(t, err)
+	require.Nil(t, refused)
+	require.Equal(t, sessionpath.Legacy, admitted.Path)
+}
+
+type trips struct {
+	mu      sync.Mutex
+	count   int
+	waiting bool
+}
+
+func (r *trips) sent([]byte) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.waiting {
+		r.count++
+	}
+	r.waiting = true
+	return true
+}
+
+func (r *trips) answered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = false
+}
+
+func (r *trips) soFar() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.count
+}
+
+func TestASignInTakesOneTripForEachStatement(t *testing.T) {
+	t.Parallel()
+	var made trips
+	address, _ := relayed(t, storetest.URL(t), func() func([]byte) bool { return made.sent }, made.answered)
+	login := open(t, address)
+	unused := func(pool *pgxpool.Pool) *pgxpool.Pool {
+		t.Helper()
+		openAll(t, pool)
+		testwait.Pause(1100 * time.Millisecond)
+		return pool
+	}
+	requireTrips := func(what string, want int, ask func()) {
+		t.Helper()
+		before := made.soFar()
+		ask()
+		require.Equal(t, want, made.soFar()-before, "the trips to the database of %s", what)
+	}
+	for n := range 3 {
+		paths := unused(pathPool(t, login, 1))
+		requireTrips(fmt.Sprintf("first sign-in %d, on a connection of its own", n+1), 3, func() { signIn(t, login, paths, fmt.Sprintf("ses_%d", n)) })
+	}
+	paths := unused(pathPool(t, login, 1))
+	requireTrips("a sign-in with a stored path on a connection that nobody used", 1, func() { signIn(t, login, paths, "ses_0") })
+	holds, err := login.OpenPool("the hold", 1, natshold.Store{Schema: login.Schema}.PrepareRead)
+	require.NoError(t, err)
+	t.Cleanup(holds.Close)
+	unused(holds)
+	for n := range 2 {
+		requireTrips(fmt.Sprintf("read %d of the hold on a connection", n+1), 1, func() {
+			_, _, err := natshold.Read(t.Context(), holds, login.Schema)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestAPoolIsWholeAgainAfterTheServerEndedItsConnections(t *testing.T) {
+	t.Parallel()
+	const size = 3
+	login := open(t, storetest.URL(t)+"&pool_health_check_period=100ms")
+	pool := pathPool(t, login, size)
+	openAll(t, pool)
+	testwait.Pause(1100 * time.Millisecond)
+	var ended int
+	require.NoError(t, login.Pool.QueryRow(t.Context(), `select count(*) filter (where pg_terminate_backend(pid, 10000))
+		from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&ended))
+	require.Equal(t, size, ended, "the connections that the server ended")
+	signIn(t, login, pool, "ses_after_the_end")
+	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the pool to open its connections again", func() bool {
+		return pool.Stat().IdleConns() == size
+	})
+	require.EqualValues(t, 2*size, pool.Stat().NewConnsCount(), "the connections that the pool opened")
+	requirePrepared(t, pool, "that the pool opened again")
+}
+
+func TestAPoolOpensAllItsConnectionsAtTheStart(t *testing.T) {
+	t.Parallel()
+	pool := pathPool(t, open(t, storetest.URL(t)), 3)
+	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "a pool that nobody used to open its 3 connections", func() bool {
+		return pool.Stat().IdleConns() == 3
+	})
+}
+
+func TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade(t *testing.T) {
+	t.Parallel()
+	var made trips
+	address, _ := relayed(t, storetest.DatabaseURL(t), func() func([]byte) bool { return made.sent }, made.answered)
+	login := open(t, address)
+	pool := pathPool(t, login, 3)
+	openAll(t, pool)
+	require.NoError(t, login.Migrate(t.Context()))
+	login.PreparePools(t.Context())
+	requirePrepared(t, pool, "from before the tables were made")
+	before := made.soFar()
+	signIn(t, login, pool, "ses_after")
+	require.Equal(t, 3, made.soFar()-before, "the trips to the database of the first sign-in once the tables are made")
+	require.EqualValues(t, 3, pool.Stat().NewConnsCount(), "the connections that the pool opened")
+}
+
+func TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared(t *testing.T) {
+	t.Parallel()
+	var made trips
+	address, _ := relayed(t, storetest.DatabaseURL(t), func() func([]byte) bool { return made.sent }, made.answered)
+	login := open(t, address)
+	refused, goOn := make(chan error, 1), make(chan struct{})
+	letItOpen := sync.OnceFunc(func() { close(goOn) })
+	defer letItOpen()
+	var first sync.Once
+	pool, err := login.OpenPool("the paths", 1, func(ctx context.Context, conn *pgx.Conn) error {
+		err := sessionpath.Store{Schema: login.Schema}.PrepareAdmit(ctx, conn)
+		first.Do(func() {
+			refused <- err
+			<-goOn
+		})
+		return err
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.Error(t, testwait.Receive(t, "the opening connection to be refused its statements", refused))
+	require.NoError(t, login.Migrate(t.Context()))
+	prepared := make(chan struct{})
+	go func() {
+		login.PreparePools(t.Context())
+		close(prepared)
+	}()
+	testwait.Pause(200 * time.Millisecond)
+	letItOpen()
+	testwait.Receive(t, "the pools to be prepared", prepared)
+	before := made.soFar()
+	signIn(t, login, pool, "ses_after")
+	require.Equal(t, 3, made.soFar()-before, "the trips to the database of the first sign-in once the tables are made")
+}
+
+func TestAConnectionThatGoesSilentAtItsStartLeavesThePool(t *testing.T) {
+	t.Parallel()
+	address, silent, _ := silentFrom(t, storetest.URL(t), "session_paths")
+	login := open(t, address)
+	pool := pathPool(t, login, 1)
+	testwait.Receive(t, "the pool's connection to go silent", silent)
+	openAll(t, pool)
+	signIn(t, login, pool, "ses_after")
+}
+
+func TestAConnectionWithoutAnAnswerGivesItsPlaceUpAtOnceAndItsStatementEnds(t *testing.T) {
+	t.Parallel()
+	for name, poolOf := range map[string]func(t *testing.T, address string) *pgxpool.Pool{
+		"the-pool-that-makes-the-tables": func(t *testing.T, address string) *pgxpool.Pool {
+			return open(t, address+"&pool_max_conns=1").Pool
+		},
+		"a-pool-to-the-brokers-own-database": func(t *testing.T, address string) *pgxpool.Pool {
+			broker, err := store.New(t.Context(), setting, address)
+			require.NoError(t, err)
+			t.Cleanup(broker.Close)
+			return pathPool(t, logindb.In(broker, "broker_test"), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			databaseURL := storetest.URL(t)
+			pool, watch := poolOf(t, lostAnswers(t, databaseURL, "pg_sleep")), open(t, databaseURL)
+			requireSleeping := func(want int, when string) {
+				t.Helper()
+				testwait.Until(t, when, func() (sleeping int, as bool) {
+					require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+						where datname = current_database() and state = 'active' and query = 'select pg_sleep(600)'`).Scan(&sleeping))
+					return sleeping, sleeping == want
+				})
+			}
+			asking, end := context.WithCancel(t.Context())
+			defer end()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := pool.Exec(asking, `select pg_sleep(600)`, pgx.QueryExecModeSimpleProtocol)
+				ended <- err
+			}()
+			requireSleeping(1, "the statement to run on the server")
+			end()
+			require.Error(t, testwait.Receive(t, "the statement to end with its time", ended))
+
+			began := time.Now()
+			conn, err := pool.Acquire(testwait.Context(t))
+			require.NoError(t, err)
+			conn.Release()
+			require.Less(t, time.Since(began), 10*time.Second, "the time until the pool of one connection gave another")
+			requireSleeping(0, "the server to end the statement")
+		})
+	}
+}

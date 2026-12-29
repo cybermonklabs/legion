@@ -1,0 +1,430 @@
+package agentwire
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+)
+
+const Version = "agent/v1"
+
+const SecretSize = 32
+
+const (
+	CallHello  = "hello"
+	CallClaim  = "claim"
+	CallRenew  = "renew"
+	CallStep   = "step"
+	CallFrames = "frames"
+	CallCall   = "call"
+	CallEnd    = "end"
+)
+
+const (
+	ReadRoster       = "read_roster"
+	ReadProgress     = "read_progress"
+	ReadArchitecture = "read_architecture"
+)
+
+const (
+	KindRoute    = "route"
+	KindGitHub   = "github"
+	KindWeb      = "web"
+	KindPlan     = "plan"
+	KindReview   = "review"
+	KindBlock    = "block"
+	KindLine     = "line"
+	KindDecision = "decision"
+)
+
+const (
+	LineAsk  = "ask"
+	LineDo   = "do"
+	LineFile = "file"
+)
+
+var Lines = []string{LineAsk, LineDo, LineFile}
+
+type LineAnswer struct {
+	Line string `json:"line"`
+}
+
+type PlanProposal struct {
+	Summary string       `json:"summary"`
+	Changes []PlanChange `json:"changes"`
+}
+
+type PlanChange struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Needs     []int           `json:"needs,omitempty"`
+}
+
+type PlanAnswer struct {
+	Plan int           `json:"plan"`
+	Rows []PlanRowRead `json:"rows"`
+	Run  []PlanRun     `json:"run,omitempty"`
+}
+
+type PlanRowRead struct {
+	Row       int             `json:"row"`
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Item      string          `json:"item,omitempty"`
+	Fields    []string        `json:"fields,omitempty"`
+	Now       json.RawMessage `json:"now,omitempty"`
+	Waits     []string        `json:"waits,omitempty"`
+}
+
+type ReviewAnswer struct {
+	Run     []PlanRun `json:"run"`
+	Waiting int       `json:"waiting"`
+}
+
+type PlanRow struct {
+	Plan int `json:"plan"`
+	Row  int `json:"row"`
+}
+
+type PlanRun struct {
+	PlanRow
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Step      int             `json:"step,omitempty"`
+}
+
+type PersonStep struct {
+	Plan     int       `json:"plan"`
+	Approved []PlanRun `json:"approved,omitempty"`
+	Unticked []int     `json:"unticked,omitempty"`
+	Revise   string    `json:"revise,omitempty"`
+	Rows     []PlanRun `json:"rows,omitempty"`
+}
+
+const (
+	StateDone    = "done"
+	StateWaiting = "waiting"
+	StateStopped = "stopped"
+	StateFailed  = "failed"
+)
+
+const (
+	StepModel  = "model"
+	StepTool   = "tool"
+	StepReview = "review"
+	StepPerson = "person"
+)
+
+const CallBodyLimit = 1 << 20
+
+const (
+	helloRequestLimit  = 4 << 10
+	helloAnswerLimit   = 4 << 10
+	claimRequestLimit  = 4 << 10
+	claimAnswerLimit   = 3 << 20
+	renewRequestLimit  = 64 << 10
+	renewAnswerLimit   = 64 << 10
+	stepRequestLimit   = 2 << 20
+	stepAnswerLimit    = 4 << 10
+	framesRequestLimit = stepRequestLimit
+	framesAnswerLimit  = stepAnswerLimit
+	callRequestLimit   = 1 << 20
+	callAnswerLimit    = 2 << 20
+	endRequestLimit    = 64 << 10
+	endAnswerLimit     = 4 << 10
+)
+
+const MaxRequestLimit = stepRequestLimit
+
+func RequestLimit(call string) int {
+	switch call {
+	case CallHello:
+		return helloRequestLimit
+	case CallClaim:
+		return claimRequestLimit
+	case CallRenew:
+		return renewRequestLimit
+	case CallStep:
+		return stepRequestLimit
+	case CallFrames:
+		return framesRequestLimit
+	case CallCall:
+		return callRequestLimit
+	case CallEnd:
+		return endRequestLimit
+	}
+	return 0
+}
+
+func AnswerLimit(call string) int {
+	switch call {
+	case CallClaim:
+		return claimAnswerLimit
+	case CallRenew:
+		return renewAnswerLimit
+	case CallStep:
+		return stepAnswerLimit
+	case CallFrames:
+		return framesAnswerLimit
+	case CallCall:
+		return callAnswerLimit
+	case CallEnd:
+		return endAnswerLimit
+	}
+	return helloAnswerLimit
+}
+
+type Request struct {
+	Version string          `json:"version"`
+	Secret  []byte          `json:"secret"`
+	Call    string          `json:"call"`
+	Body    json.RawMessage `json:"body"`
+}
+
+type Answer struct {
+	Error *Error          `json:"error,omitempty"`
+	Body  json.RawMessage `json:"body,omitempty"`
+}
+
+const (
+	CodeUnauthorized       = "UNAUTHORIZED"
+	CodeVersion            = "VERSION_UNSUPPORTED"
+	CodeBadRequest         = "BAD_REQUEST"
+	CodeTooLarge           = "TOO_LARGE"
+	CodeStaleLease         = "STALE_LEASE"
+	CodeUnknownTool        = "UNKNOWN_TOOL"
+	CodeWriteNotApproved   = "WRITE_NOT_APPROVED"
+	CodeRowWaits           = "ROW_WAITS"
+	CodeRowSkipped         = "ROW_SKIPPED"
+	CodeCallRefused        = "CALL_REFUSED"
+	CodeCallChanged        = "CALL_CHANGED"
+	CodeCallUnknown        = "CALL_UNKNOWN"
+	CodeCallPanicked       = "CALL_PANICKED"
+	CodeCallFailed         = "CALL_FAILED"
+	CodeCallBudget         = "CALL_BUDGET"
+	CodeTimeBudget         = "TIME_BUDGET"
+	CodeBlockRefused       = "BLOCK_REFUSED"
+	CodeGrantEnded         = "GRANT_ENDED"
+	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
+	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
+	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
+	CodeAddressUnseen      = "WEB_ADDRESS_UNSEEN"
+	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
+	CodeWebFailed          = "WEB_READ_FAILED"
+	CodeInternal           = "INTERNAL"
+)
+
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+func (e *Error) Error() string {
+	return e.Code + ": " + e.Message
+}
+
+type HelloRequest struct {
+	Instance string `json:"instance"`
+}
+
+type HelloAnswer struct {
+	Freed int `json:"freed"`
+}
+
+type ClaimRequest struct {
+	Instance string `json:"instance"`
+}
+
+type ClaimAnswer struct {
+	Run *ClaimedRun `json:"run"`
+}
+
+type Budget struct {
+	Calls     int   `json:"calls"`
+	WorkingMS int64 `json:"working_ms"`
+	ModelMS   int64 `json:"model_ms"`
+	PaceMS    int64 `json:"pace_ms"`
+	ToolMS    int64 `json:"tool_ms"`
+	Tokens    int   `json:"tokens"`
+}
+
+type ClaimedRun struct {
+	ID           string          `json:"id"`
+	Conversation string          `json:"conversation"`
+	Continues    string          `json:"continues,omitempty"`
+	Words        string          `json:"words"`
+	Context      json.RawMessage `json:"context,omitempty"`
+	Kind         string          `json:"kind,omitempty"`
+	Line         string          `json:"line,omitempty"`
+	Decider      bool            `json:"decider,omitempty"`
+	Level        string          `json:"level"`
+	Mode         string          `json:"mode"`
+	Shape        int             `json:"shape"`
+	BudgetUsed   Budget          `json:"budget_used"`
+	CallLimit    int             `json:"call_limit,omitempty"`
+	LeaseToken   string          `json:"lease_token"`
+	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
+	History      []SavedStep     `json:"history"`
+	Rows         []PlanRun       `json:"rows,omitempty"`
+	Turns        []Turn          `json:"turns"`
+}
+
+const EarlierTurns = 8
+
+const RunNewIssue = "new_issue"
+
+var RunKinds = []string{RunNewIssue}
+
+type Turn struct {
+	Run   string   `json:"run"`
+	Words string   `json:"words"`
+	Notes []string `json:"notes"`
+}
+
+type SavedStep struct {
+	Step int             `json:"step"`
+	Kind string          `json:"kind"`
+	Body json.RawMessage `json:"body,omitempty"`
+	Note string          `json:"note"`
+}
+
+const WholeTurns = 8
+
+func WholeFrom(history []SavedStep) int {
+	models := 0
+	for at := len(history) - 1; at >= 0; at-- {
+		if history[at].Kind != StepModel {
+			continue
+		}
+		if models++; models == WholeTurns {
+			return history[at].Step
+		}
+	}
+	return 0
+}
+
+type Lease struct {
+	Run        string `json:"run"`
+	LeaseToken string `json:"lease_token"`
+}
+
+type Health struct {
+	Goroutines       int    `json:"goroutines"`
+	HeapLiveBytes    uint64 `json:"heap_live_bytes"`
+	TotalBytes       uint64 `json:"total_bytes"`
+	MemoryLimitBytes uint64 `json:"memory_limit_bytes"`
+	Working          int    `json:"working"`
+	StuckGoroutines  int    `json:"stuck_goroutines"`
+}
+
+type RenewRequest struct {
+	Instance string  `json:"instance"`
+	Leases   []Lease `json:"leases"`
+	Health   Health  `json:"health"`
+}
+
+type RenewAnswer struct {
+	Renewed []RenewedLease `json:"renewed"`
+	Stopped []string       `json:"stopped"`
+	Lost    []string       `json:"lost"`
+}
+
+type RenewedLease struct {
+	Run    string    `json:"run"`
+	EndsAt time.Time `json:"ends_at"`
+}
+
+type Frame struct {
+	Name string          `json:"name"`
+	Data json.RawMessage `json:"data"`
+}
+
+type StepRequest struct {
+	Run        string          `json:"run"`
+	LeaseToken string          `json:"lease_token"`
+	Step       int             `json:"step"`
+	Kind       string          `json:"kind"`
+	Body       json.RawMessage `json:"body"`
+	Whole      json.RawMessage `json:"whole,omitempty"`
+	Note       string          `json:"note"`
+	Frames     []Frame         `json:"frames"`
+}
+
+type StepAnswer struct {
+	Sequence int64 `json:"sequence"`
+}
+
+type FramesRequest struct {
+	Run        string  `json:"run"`
+	LeaseToken string  `json:"lease_token"`
+	Frames     []Frame `json:"frames"`
+}
+
+type FramesAnswer struct {
+	Sequence int64 `json:"sequence"`
+}
+
+type CallRequest struct {
+	Run        string           `json:"run"`
+	LeaseToken string           `json:"lease_token"`
+	Step       int              `json:"step"`
+	Call       int              `json:"call"`
+	Kind       string           `json:"kind"`
+	Tool       string           `json:"tool,omitempty"`
+	Arguments  json.RawMessage  `json:"arguments,omitempty"`
+	Row        *PlanRow         `json:"row,omitempty"`
+	Proposal   *PlanProposal    `json:"proposal,omitempty"`
+	Asked      []int            `json:"asked,omitempty"`
+	Repository string           `json:"repository,omitempty"`
+	Path       string           `json:"path,omitempty"`
+	URL        string           `json:"url,omitempty"`
+	Block      json.RawMessage  `json:"block,omitempty"`
+	Decision   *DecisionRequest `json:"decision,omitempty"`
+}
+
+type DecisionRequest struct {
+	State     json.RawMessage               `json:"state"`
+	Questions map[string]agentloop.Question `json:"questions"`
+}
+
+type DecisionAnswer struct {
+	Answers   map[string]agentloop.Decision `json:"answers,omitempty"`
+	Fault     agentloop.Fault               `json:"fault,omitempty"`
+	CallsUsed int                           `json:"calls_used"`
+}
+
+type CallAnswer struct {
+	Status      int             `json:"status"`
+	Body        []byte          `json:"body"`
+	Cut         bool            `json:"cut"`
+	ContentType string          `json:"content_type,omitempty"`
+	ETag        string          `json:"etag,omitempty"`
+	Replayed    bool            `json:"replayed"`
+	Decision    *DecisionAnswer `json:"decision,omitempty"`
+}
+
+type EndRequest struct {
+	Run        string   `json:"run"`
+	LeaseToken string   `json:"lease_token"`
+	State      string   `json:"state"`
+	Reason     string   `json:"reason,omitempty"`
+	Used       Budget   `json:"used"`
+	Offers     []string `json:"offers,omitempty"`
+}
+
+const OfferContinue = "continue"
+
+const OfferUndo = "undo"
+
+const FrameEnd = "end"
+
+type EndFrame struct {
+	State  string   `json:"state"`
+	Reason string   `json:"reason,omitempty"`
+	Offers []string `json:"offers"`
+	Issue  string   `json:"issue,omitempty"`
+}
+
+type EndAnswer struct{}

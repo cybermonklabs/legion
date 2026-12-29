@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "code": {
+      "enum": [
+        "RANK_BOUND",
+        "RANK_INPUT_MISSING"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "reason"
+  ],
+  "type": "object"
+}

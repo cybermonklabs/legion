@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Migration `20261201131239` adds the table `spec_check_run_reads`, which keeps one row for each
+  CI-results run and attempt Dispatch reads: recorded, with its count of results, or refused, with
+  a code and words that name what GitHub showed. The row is written in the transaction that writes
+  the attempt's results, so a second read of the same attempt writes nothing. Its census answers 0,
+  and the boot's repository-rename pass moves its rows to a repository's new name. A result of a
+  spec check that Dispatch's read writes names that read as its recorder: the session
+  `dispatch:ci-results-read`, the principal of the run's workflow, and `recorder.read`, the run's
+  `repository`, `run_id` and `attempt`; a result a results token writes carries no `read`.
+time: 2026-12-01T17:21:55Z
+custom:
+    Issue: pr6720

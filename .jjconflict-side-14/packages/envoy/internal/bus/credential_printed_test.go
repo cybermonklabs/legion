@@ -1,0 +1,377 @@
+package bus
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func takingListener(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener.Addr().String()
+}
+
+const printedRun = 10
+
+type printedCredential struct{ name, value string }
+
+func requirePrintsNoCredential(t *testing.T, what, text string, credentials []printedCredential) {
+	t.Helper()
+	for _, c := range credentials {
+		for i := 0; i+printedRun <= len(c.value); i++ {
+			if run := c.value[i : i+printedRun]; strings.Contains(text, run) {
+				t.Errorf("%s holds %q, a run of %d characters of %s: %s", what, run, printedRun, c.name, text)
+				break
+			}
+		}
+	}
+}
+
+func madeUpSeed(t *testing.T, prefix nkeys.PrefixByte, words string) (seed, public string) {
+	t.Helper()
+	raw := sha256.Sum256([]byte(words))
+	encoded, err := nkeys.EncodeSeed(prefix, raw[:])
+	require.NoError(t, err)
+	pair, err := nkeys.FromSeed(encoded)
+	require.NoError(t, err)
+	public, err = pair.PublicKey()
+	require.NoError(t, err)
+	return string(encoded), public
+}
+
+func madeUpServiceToken() string {
+	segment := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	signature := sha256.Sum256([]byte("a made-up signature"))
+	return segment(map[string]string{"alg": "RS256", "kid": "made-up-key", "typ": "JWT"}) + "." +
+		segment(map[string]any{"sub": "system:serviceaccount:example-ns:example-listener", "iat": 4070905200, "exp": 4070908800}) + "." +
+		base64.RawURLEncoding.EncodeToString(signature[:])
+}
+
+func lookupOf(values map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		value, set := values[name]
+		return value, set
+	}
+}
+
+func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
+	t.Parallel()
+	seed, public := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed")
+	account, _ := madeUpSeed(t, nkeys.PrefixByteAccount, "a made-up account seed")
+	letter := byte('A')
+	if seed[20] == letter {
+		letter = 'B'
+	}
+	mistyped := seed[:20] + string(letter) + seed[21:]
+	token := madeUpServiceToken()
+	slashed := sha256.Sum256([]byte("a made-up NATS credential holding a slash"))
+	tail := base64.RawURLEncoding.EncodeToString(slashed[:12])
+	slashedPassword, queryPassword := "madeUpNatsPassword/"+tail, "madeUpNatsPassword?"+tail
+	fragmentPassword, spacedPassword := "madeUpNatsPassword#"+tail, "madeUpNatsPassword "+tail
+	commaPassword := "madeUpNatsPassword," + tail
+	digitsPassword, commaToken := "8472915603918274,"+tail, "madeUpNatsToken,"+tail
+	plainPassword := "madeUpNatsPasswordPlain" + tail
+	slashedToken := "madeUpNatsToken/" + base64.RawURLEncoding.EncodeToString(slashed[12:24])
+	schemedToken := "madeUpNatsToken,x://" + tail
+	opaqueRaw := sha256.Sum256([]byte("a made-up opaque token pasted as a path"))
+	opaque := "madeUpOpaqueToken" + hex.EncodeToString(opaqueRaw[:])
+	splitHead := "madeUpNatsTokenHead" + hex.EncodeToString(slashed[:8])
+	splitTokens := map[string]string{}
+	for _, scheme := range []string{"nats", "tls", "ws", "wss"} {
+		splitTokens[scheme] = splitHead + "," + scheme + "://madeUpNatsTokenTail" + hex.EncodeToString(slashed[8:16])
+	}
+	credentials := []printedCredential{
+		{"the made-up seed", seed}, {"the made-up account seed", account}, {"the mistyped seed", mistyped}, {"the made-up service token", token},
+		{"the made-up password holding a /", slashedPassword}, {"the made-up password holding a ?", queryPassword},
+		{"the made-up password holding a #", fragmentPassword}, {"the made-up password holding a space", spacedPassword},
+		{"the made-up password holding a comma", commaPassword}, {"the made-up token holding a /", slashedToken},
+		{"the made-up password holding a comma after digits", digitsPassword}, {"the made-up token holding a comma", commaToken},
+		{"the made-up password that parses", plainPassword}, {"the made-up token holding a comma and a scheme", schemedToken},
+		{"the made-up opaque token", opaque},
+	}
+	for scheme, split := range splitTokens {
+		credentials = append(credentials, printedCredential{"the made-up token holding a comma and " + scheme + "://", split})
+	}
+	splitURLs := func(scheme string) []string { return strings.Split("nats://"+splitTokens[scheme]+"@127.0.0.1:1", ",") }
+	fileUnread := func(variable string) []string { return []string{variable + " names", "could not be read", "open: "} }
+	unparsed := []string{"NATS server URL 1 of 1 cannot be read", "does not parse as a URL"}
+	remote := map[string]string{AllowRemoteEnvVar: "1"}
+	withPassword := func(password string) string { return "nats://legion:" + password + "@127.0.0.1:1" }
+
+	dir := t.TempDir()
+	write := func(name, contents string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		return path
+	}
+	unreadable := func(name, contents string) string {
+		path := write(name, contents)
+		require.NoError(t, os.Chmod(path, 0))
+		return path
+	}
+	tokenFile, seedFile := write("service.token", token), write("nats.seed", seed)
+	emptyToken, emptySeed := write("empty.token", " \n"), write("empty.seed", "\n")
+	missingToken, missingSeed := filepath.Join(dir, "missing.token"), filepath.Join(dir, "missing.seed")
+	unreadableToken, unreadableSeed := unreadable("unreadable.token", token), unreadable("unreadable.seed", seed)
+	mistypedFile, tokenAsSeedFile, accountFile := write("mistyped.seed", mistyped), write("token-as.seed", token), write("account.seed", account)
+
+	t.Run("each refusal of a credential or a server URL", func(t *testing.T) {
+		for _, row := range []struct {
+			name       string
+			urls       []string
+			env        map[string]string
+			unreadable bool
+			wraps      error
+			names      []string
+		}{
+			{name: "a service token file beside a seed", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, NkeySeedEnvVar: seed},
+				names: []string{ServiceTokenFileEnvVar, NkeySeedEnvVar, "one identity"}},
+			{name: "a service token file beside a Google audience", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, ServiceGoogleAudienceEnvVar: token},
+				names: []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar, "one identity"}},
+			{name: "a Google audience beside a seed file", env: map[string]string{ServiceGoogleAudienceEnvVar: token, nkeySeedFileVariable: seedFile},
+				names: []string{ServiceGoogleAudienceEnvVar, nkeySeedFileVariable, "one identity"}},
+			{name: "NATS_SERVICE_TOKEN_FILE set but empty", env: map[string]string{ServiceTokenFileEnvVar: ""},
+				names: []string{ServiceTokenFileEnvVar, "set but empty"}},
+			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{ServiceGoogleAudienceEnvVar: " "},
+				names: []string{ServiceGoogleAudienceEnvVar, "set but empty"}},
+			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{nkeySeedFileVariable: "", NkeySeedEnvVar: seed},
+				names: []string{nkeySeedFileVariable, "set but empty"}},
+			{name: "NATS_NKEY_SEED set but blank", env: map[string]string{NkeySeedEnvVar: "  "},
+				names: []string{NkeySeedEnvVar, "set but empty"}},
+			{name: "a service token file that is not there", env: map[string]string{ServiceTokenFileEnvVar: missingToken},
+				names: append(fileUnread(ServiceTokenFileEnvVar), "no such file")},
+			{name: "a service token file that cannot be read", env: map[string]string{ServiceTokenFileEnvVar: unreadableToken}, unreadable: true,
+				names: append(fileUnread(ServiceTokenFileEnvVar), "permission denied")},
+			{name: "an empty service token file", env: map[string]string{ServiceTokenFileEnvVar: emptyToken},
+				names: []string{ServiceTokenFileEnvVar, emptyToken, "is empty"}},
+			{name: "a seed file that is not there", env: map[string]string{nkeySeedFileVariable: missingSeed, NkeySeedEnvVar: seed},
+				names: append(fileUnread(nkeySeedFileVariable), "no such file")},
+			{name: "a seed file that cannot be read", env: map[string]string{nkeySeedFileVariable: unreadableSeed}, unreadable: true,
+				names: append(fileUnread(nkeySeedFileVariable), "permission denied")},
+			{name: "the seed pasted as the seed file", env: map[string]string{nkeySeedFileVariable: seed}, names: fileUnread(nkeySeedFileVariable)},
+			{name: "an opaque token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: opaque}, names: fileUnread(nkeySeedFileVariable)},
+			{name: "the service token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: token}, names: fileUnread(nkeySeedFileVariable)},
+			{name: "the seed pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: seed}, names: fileUnread(ServiceTokenFileEnvVar)},
+			{name: "an opaque token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: opaque}, names: fileUnread(ServiceTokenFileEnvVar)},
+			{name: "the service token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: token}, names: fileUnread(ServiceTokenFileEnvVar)},
+			{name: "a token holding a comma and nats://, split, on a run that has not opted into remote NATS", urls: splitURLs("nats"),
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+			{name: "a token holding a comma and tls://, split, on a run that has not opted into remote NATS", urls: splitURLs("tls"),
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+			{name: "a token holding a comma and ws://, split, on a run that has not opted into remote NATS", urls: splitURLs("ws"),
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+			{name: "a token holding a comma and wss://, split, on a run that has not opted into remote NATS", urls: splitURLs("wss"),
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+			{name: "an empty seed file", env: map[string]string{nkeySeedFileVariable: emptySeed},
+				names: []string{nkeySeedFileVariable, emptySeed, "is empty"}},
+			{name: "the service token where the seed goes", env: map[string]string{NkeySeedEnvVar: token},
+				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
+			{name: "the seed mistyped", env: map[string]string{NkeySeedEnvVar: mistyped},
+				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the service token", env: map[string]string{nkeySeedFileVariable: tokenAsSeedFile},
+				names: []string{nkeySeedFileVariable, tokenAsSeedFile, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the seed mistyped", env: map[string]string{nkeySeedFileVariable: mistypedFile},
+				names: []string{nkeySeedFileVariable, mistypedFile, "does not hold a valid nkey seed"}},
+			{name: "an account's seed", env: map[string]string{NkeySeedEnvVar: account},
+				names: []string{NkeySeedEnvVar, "not a user's"}},
+			{name: "a seed file holding an account's seed", env: map[string]string{nkeySeedFileVariable: accountFile},
+				names: []string{nkeySeedFileVariable, accountFile, "not a user's"}},
+			{name: "a server URL naming the token as its user that does not parse", urls: []string{"nats://" + token + "%zz@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a server URL whose password holds a /", urls: []string{"nats://legion:" + slashedPassword + "@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a server URL whose password holds a ?", urls: []string{"nats://legion:" + queryPassword + "@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a server URL whose password holds a #", urls: []string{"nats://legion:" + fragmentPassword + "@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a server URL whose password holds a space", urls: []string{"nats://legion:" + spacedPassword + "@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a server URL whose password holds a comma, split as every caller splits its list", urls: strings.Split(withPassword(commaPassword), ","),
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 2 cannot be read", "does not parse as a URL"}},
+			{name: "a server URL whose password holds a comma after digits, split", urls: strings.Split(withPassword(digitsPassword), ","),
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+			{name: "a server URL naming a token that holds a comma as its user, split", urls: strings.Split("nats://"+commaToken+"@127.0.0.1:1", ","),
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+			{name: "a server URL naming a token that holds a comma and a scheme as its user, split", urls: strings.Split("nats://"+schemedToken+"@127.0.0.1:1", ","),
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+			{name: "a server URL naming a token that holds a / as its user", urls: []string{"nats://" + slashedToken + "@127.0.0.1:1"},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
+			{name: "a server URL that does not parse with the token in its query", urls: []string{"nats://127.0.0.1:1/%zz?token=" + token},
+				wraps: ErrUnreadableNATSURL, names: unparsed},
+			{name: "a websocket URL with the token in its query whose path stops parsing once decoded", urls: []string{"ws://" + takingListener(t) + "/%25zz?token=" + token},
+				wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
+			{name: "a ws list's later URL with no scheme, the token in its query, whose path stops parsing once decoded",
+				urls:  []string{"ws://127.0.0.1:1", takingListener(t) + "/%25zz?token=" + token},
+				wraps: ErrUnreadableNATSURL,
+				names: []string{"NATS server URL 2 of 2 cannot be read", "does not parse once decoded", "%2525"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if row.unreadable && os.Geteuid() == 0 {
+					t.Skip("root reads a 0000 file")
+				}
+				urls := row.urls
+				if urls == nil {
+					urls = []string{"nats://127.0.0.1:1"}
+				}
+				nc, err := Dial("credential-printed-test", urls, lookupOf(row.env))
+				if err == nil {
+					nc.Close()
+					t.Fatal("Dial connected with a credential it should refuse")
+				}
+				printed := err.Error()
+				requirePrintsNoCredential(t, "the error", printed, credentials)
+				for _, name := range row.names {
+					require.Contains(t, printed, name, "the error does not name what it is about")
+				}
+				if row.wraps != nil {
+					require.ErrorIs(t, err, row.wraps)
+				}
+				if strings.Contains(printed, "could not be read") {
+					require.NotContains(t, printed, dir, "a file that could not be read is named by its variable, never its path")
+				}
+			})
+		}
+		for _, passes := range [][]string{
+			{"nats://127.0.0.1:4222", "tls://legion:" + plainPassword + "@127.0.0.1:4223"},
+			{"legion:" + plainPassword + "@127.0.0.1:4222"},
+			{"ws://127.0.0.1:4222/nats%2Fsub?compress=1"},
+		} {
+			_, err := checkedNATSURLs(passes)
+			require.NoError(t, err, "a list the rules let through was refused")
+		}
+		trimmed, err := checkedNATSURLs([]string{" nats://127.0.0.1:4222 ", "\t127.0.0.1:4223\n"})
+		require.NoError(t, err)
+		require.Equal(t, []string{"nats://127.0.0.1:4222", "127.0.0.1:4223"}, trimmed)
+		untrimmed, err := Dial("credential-printed-test", []string{" " + withPassword(plainPassword) + " "}, lookupOf(nil), WithConnectInBackground())
+		require.NoError(t, err, "a URL with white space around it was refused")
+		untrimmed.Close()
+	})
+
+	t.Run("the reconnect line of a list a comma in a token split", func(t *testing.T) {
+		logs := captureLogs()
+		for scheme := range splitTokens {
+			name := "printed-split-" + scheme
+			lookup := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: splitHead, IsNotFound: true}}
+			lines := newCallbackLines(logs.logger, name)
+			options(lines, name, splitURLs(scheme), connectCallbacks{}, nil).ReconnectErrCB(nil, lookup)
+			var line map[string]any
+			for _, record := range recordsHandedBefore(t, lines, logs, name) {
+				if record["name"] == name && record["msg"] == "envoy nats reconnect attempt failed" {
+					line = record
+				}
+			}
+			require.NotNil(t, line, "no failed-reconnect line for the %s split:\n%s", scheme, logs)
+			requirePrintsNoCredential(t, "the failed-reconnect line of the "+scheme+" split", fmt.Sprint(line), credentials)
+			assert.Equal(t, float64(2), line["servers"], "the line does not name the servers by their count")
+			assert.Equal(t, "name resolution failed", line["error"], "the line does not name the failure by its class")
+		}
+	})
+
+	t.Run("every line logged while a server refuses the connection", func(t *testing.T) {
+		logs := captureLogs()
+		logged := func(name, message string) bool {
+			for _, record := range logs.records(t) {
+				if record["name"] == name && record["msg"] == message {
+					return true
+				}
+			}
+			return false
+		}
+		requireLogged := func(what string, lines ...[2]string) {
+			t.Helper()
+			testwait.Until(t, what+": its lines logged, so the check below sees them", func() (string, bool) {
+				var absent [][2]string
+				for _, line := range lines {
+					if !logged(line[0], line[1]) {
+						absent = append(absent, line)
+					}
+				}
+				return fmt.Sprintf("%q not logged; the log so far:\n%s", absent, logs), len(absent) == 0
+			})
+		}
+		withUser := func(t *testing.T, raw, user string) string {
+			t.Helper()
+			parsed, err := url.Parse(raw)
+			require.NoError(t, err)
+			parsed.User = url.User(user)
+			return parsed.String()
+		}
+
+		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
+		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
+		require.NoError(t, err)
+		defer seeded.Close()
+		_, other := testnats.User(t)
+		server.Restart(t, fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q } ]\n}\n", other))
+		requireLogged("the refused seed's disconnect, refusal and close",
+			[2]string{"printed-seed-refused", "envoy nats disconnected"}, [2]string{"printed-seed-refused", "envoy nats async error"},
+			[2]string{"printed-seed-refused", "envoy nats connection closed"})
+
+		_, serviceURL := testnats.StartConfig(t, "authorization {\n  users = [ { user: \"service\", password: \"another-service-password\" } ]\n}\n", nil, false)
+		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}), WithConnectInBackground(), WithLogger(logs.logger))
+		require.NoError(t, err)
+		defer serviced.Close()
+
+		_, tokenServerURL := testnats.StartConfig(t, "authorization {\n  token: \"another-nats-token\"\n}\n", nil, false)
+		refusedInURL, err := Dial("printed-url-token-refused", []string{withUser(t, tokenServerURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		require.NoError(t, err)
+		defer refusedInURL.Close()
+		requireLogged("the refusals of the service token and of the URL's token",
+			[2]string{"printed-token-refused", "envoy nats authorization refused"}, [2]string{"printed-url-token-refused", "envoy nats authorization refused"})
+
+		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
+		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		require.NoError(t, err)
+		defer admittedInURL.Close()
+		requireLogged("the URL token's connect", [2]string{"printed-url-token-admitted", "envoy nats connected"})
+		slow, err := admittedInURL.SubscribeSync("printed.slow")
+		require.NoError(t, err)
+		require.NoError(t, slow.SetPendingLimits(1, -1))
+		for range 5 {
+			require.NoError(t, admittedInURL.Publish("printed.slow", []byte("{}")))
+		}
+		require.NoError(t, admittedInURL.FlushWithContext(testnats.Context(t)))
+		requireLogged("the slow consumer", [2]string{"printed-url-token-admitted", "envoy nats async error"})
+		admitting.Stop(t)
+		requireLogged("the stopped server's disconnect", [2]string{"printed-url-token-admitted", "envoy nats disconnected"})
+		admitting.Start(t)
+		requireLogged("the reconnect", [2]string{"printed-url-token-admitted", "envoy nats reconnected"})
+
+		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		require.NoError(t, err)
+		defer unanswered.Close()
+		requireLogged("the failed dial", [2]string{"printed-url-token-unanswered", "envoy nats reconnect attempt failed"})
+
+		for _, nc := range []*nats.Conn{seeded, serviced, refusedInURL, admittedInURL, unanswered} {
+			nc.Close()
+		}
+		requireLogged("every client's close",
+			[2]string{"printed-token-refused", "envoy nats connection closed"}, [2]string{"printed-url-token-refused", "envoy nats connection closed"},
+			[2]string{"printed-url-token-admitted", "envoy nats connection closed"}, [2]string{"printed-url-token-unanswered", "envoy nats connection closed"})
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			requirePrintsNoCredential(t, "the logged line", line, credentials)
+		}
+	})
+}
