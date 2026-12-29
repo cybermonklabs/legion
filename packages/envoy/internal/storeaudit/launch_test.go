@@ -259,7 +259,7 @@ func (c *cluster) execute(t testing.TB, p process, r run) record {
 	began := time.Now()
 	if r.unset {
 		p.settings = maps.Clone(p.settings)
-		delete(p.settings, bus.StreamsOperatorMadeEnvVar)
+		p.settings[bus.StreamsOperatorMadeEnvVar] = "1"
 	}
 	l := c.prepare(t, p)
 	conn := c.connect(t, 0)
