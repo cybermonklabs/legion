@@ -1,3 +1,4 @@
+import { createButton } from "@legion/design/dom";
 import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -134,9 +135,7 @@ export const outlinerControlsPlugin = $prose(
         wrapper.className = "proof-outline-controls";
         wrapper.contentEditable = "false";
         wrapper.hidden = true;
-        // biome-ignore lint/plugin/native-control: @legion/design has no control for a ProseMirror DOM handle
-        const control = document.createElement("button");
-        control.type = "button";
+        const control = createButton(document, { look: "outline-handle" });
         wrapper.append(control);
         (view.dom.parentElement ?? document.body).append(wrapper);
         const line = document.createElement("div");
