@@ -162,6 +162,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if first := row.FirstPublish; first != nil && first.Launch != 0 {
 		meantFor = first.Launch
 	}
+	if m.role == claim.RoleReviewer {
+		return nil
+	}
 	taken, published := r.sendAttempt(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, false, []claim.Role{m.role}, meantFor)
 	if outcome, over := unreadEnd(taken, published); over {
 		r.log.Info("outbox message to a role finished with no session told", append(m.attributes, "outcome", outcome)...)
