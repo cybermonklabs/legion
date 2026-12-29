@@ -1,5 +1,5 @@
 /** @stack real The command bar's kept plans on the real server's planner, with stand-ins for its two
- *  models: two waiting plans reopened on a slow network. */
+ *  models: two waiting plans reopened on a slow network, and a kept plan opened on another page. */
 import { createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import {
@@ -96,4 +96,60 @@ test("two waiting plans are both kept, and a plan with an untick reopened at 400
   ).toBeNull();
   expect(await priorityOf(cask), "the cask issue's priority").toBe(1);
   expect(await priorityOf(drum), "the drum issue's priority").toBe(1);
+});
+
+test("a kept plan opened on another page plans its follow-up for the page it was made on", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "PIER", name: "Pier" });
+  const [bollard, fender] = await issuesOf("PIER", ["Bollard check", "Fender wear"]);
+  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
+  const sent: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs") {
+      const body: unknown = request.postDataJSON();
+      sent.push(
+        body !== null && typeof body === "object" && "context" in body ? body.context : null
+      );
+    }
+  });
+  await page.goto(`/issues/${bollard}`);
+  await expect(page.getByRole("heading", { name: /Bollard check/u })).toBeVisible();
+  await openBar(page);
+  const words = "set this one to P1";
+  await ask(page, words);
+  await expect(
+    bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
+    "the plan made on the first issue's page"
+  ).toHaveCount(1);
+  await closeBar(page);
+
+  await page
+    .getByRole("complementary", { name: "Navigation" })
+    .getByRole("link", { name: /Pier/u })
+    .click();
+  await page.getByRole("link", { name: /Fender wear/u }).click();
+  await expect(
+    page.getByRole("heading", { name: /Fender wear/u }),
+    "the other issue's page, opened without a fresh page load"
+  ).toBeVisible();
+  await openBar(page);
+  await bar(page)
+    .getByTestId("kept-run")
+    .filter({ hasText: words })
+    .getByRole("button", { name: "Open" })
+    .click();
+  await ask(page, "make it P0 instead");
+  await expect(
+    bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
+    "the follow-up's plan"
+  ).toHaveCount(1);
+  expect(sent, "the page each request was made on").toHaveLength(2);
+  expect(sent[1], "the follow-up's page, which is the page the plan was made on").toEqual(sent[0]);
+  await expect(
+    planRow(bar(page).getByRole("region", { name: "Plan" }), bollard),
+    "the follow-up's row, on the issue the plan was made for"
+  ).toBeVisible();
+  expect(await priorityOf(fender), "the issue whose page the plan was reopened on").toBeNull();
 });

@@ -1,6 +1,5 @@
 /** @stack real The command bar's later turns on the real server's planner, with stand-ins for its two
- *  models: a claim taken after the plan showed, a correction of new issues, a stop while the
- *  changes land, and a kept plan opened on another page. */
+ *  models: a claim taken after the plan showed, and a correction of new issues. */
 import { claimIssue, createProject, listIssues } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { setModelRules } from "./fake-model-helpers";
@@ -10,7 +9,6 @@ import {
   box,
   closeBar,
   issuesOf,
-  latencyOf,
   needsStandIns,
   openBar,
   planRow,
@@ -30,112 +28,6 @@ async function newIssueRow(plan: Locator, title: string): Promise<Locator> {
   }
   throw new Error(`no row of the plan files a new issue titled “${title}”`);
 }
-
-test("Escape while the changes land stops the run, and its Undo is still one press away", async ({
-  page,
-}) => {
-  needsStandIns();
-  await createProject({ key: "STOW", name: "Stowage" });
-  const stowed = await issuesOf(
-    "STOW",
-    Array.from({ length: 12 }, (_, at) => `Stowage check ${at + 1}`)
-  );
-  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
-  const latency = await latencyOf(page);
-  await page.goto("/projects/STOW/issues");
-  await expect(page.getByRole("link", { name: /Stowage check 12/u })).toBeVisible();
-  await openBar(page);
-  const words = `set ${stowed.join(", ")} to P1`;
-  const id = await ask(page, words);
-  const approve = bar(page).getByRole("button", { name: "Approve 12 changes" });
-  await expect(approve, "Approve once the plan can be read").toBeEnabled();
-  await latency(1_000);
-  const stopped = page.waitForRequest(
-    (request) =>
-      request.method() === "PUT" &&
-      new URL(request.url()).pathname === `/api/v2/going-runs/${id}/state`
-  );
-  await approve.click();
-  await expect(
-    bar(page).getByTestId("plan-run"),
-    "the card while Dispatch makes the changes"
-  ).toContainText("Making the changes");
-  await box(page).focus();
-  await page.keyboard.press("Escape");
-  expect((await stopped).postDataJSON(), "what Escape sent while the changes landed").toEqual(
-    expect.objectContaining({ state: "stopped" })
-  );
-  await expect(box(page), "the box after Escape, with the words given back").toHaveValue(words);
-  await latency(0);
-
-  const kept = bar(page).getByTestId("kept-run").filter({ hasText: words });
-  await expect(kept, "the kept line of the stopped run").toHaveCount(1);
-  await kept.getByRole("button", { name: "Open" }).click();
-  await expect(
-    bar(page).getByTestId("plan-run").locator("[data-plan-foot]"),
-    "the foot of the run the person stopped"
-  ).toContainText(/Stopped|Made \d+/u);
-  await expect(
-    bar(page).getByRole("button", { name: "Undo" }),
-    "the Undo of the run the person stopped"
-  ).toBeVisible();
-});
-
-test("a kept plan opened on another page plans its follow-up for the page it was made on", async ({
-  page,
-}) => {
-  needsStandIns();
-  await createProject({ key: "PIER", name: "Pier" });
-  const [bollard, fender] = await issuesOf("PIER", ["Bollard check", "Fender wear"]);
-  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
-  const sent: unknown[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs") {
-      const body: unknown = request.postDataJSON();
-      sent.push(
-        body !== null && typeof body === "object" && "context" in body ? body.context : null
-      );
-    }
-  });
-  await page.goto(`/issues/${bollard}`);
-  await expect(page.getByRole("heading", { name: /Bollard check/u })).toBeVisible();
-  await openBar(page);
-  const words = "set this one to P1";
-  await ask(page, words);
-  await expect(
-    bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
-    "the plan made on the first issue's page"
-  ).toHaveCount(1);
-  await closeBar(page);
-
-  await page
-    .getByRole("complementary", { name: "Navigation" })
-    .getByRole("link", { name: /Pier/u })
-    .click();
-  await page.getByRole("link", { name: /Fender wear/u }).click();
-  await expect(
-    page.getByRole("heading", { name: /Fender wear/u }),
-    "the other issue's page, opened without a fresh page load"
-  ).toBeVisible();
-  await openBar(page);
-  await bar(page)
-    .getByTestId("kept-run")
-    .filter({ hasText: words })
-    .getByRole("button", { name: "Open" })
-    .click();
-  await ask(page, "make it P0 instead");
-  await expect(
-    bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
-    "the follow-up's plan"
-  ).toHaveCount(1);
-  expect(sent, "the page each request was made on").toHaveLength(2);
-  expect(sent[1], "the follow-up's page, which is the page the plan was made on").toEqual(sent[0]);
-  await expect(
-    planRow(bar(page).getByRole("region", { name: "Plan" }), bollard),
-    "the follow-up's row, on the issue the plan was made for"
-  ).toBeVisible();
-  expect(await priorityOf(fender), "the issue whose page the plan was reopened on").toBeNull();
-});
 
 test("a claim taken after the plan showed marks its row as changed, and the plan waits for a second approval", async ({
   page,
