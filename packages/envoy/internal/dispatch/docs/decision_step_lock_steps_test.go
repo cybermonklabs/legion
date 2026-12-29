@@ -98,6 +98,11 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
+				name: "the decisions document's links", order: docsProjectionStep,
+				hold: holdDocsTableWrites(r, "refs"), at: "delete from refs where from_kind = $1",
+				takes: []docsTableLock{{"refs", docsRowExclusiveMode}},
+			}, decisionsFence),
+			fenced(docsStep{
 				name: "the decisions document's excerpt freshness", order: docsProjectionStep,
 				hold: gatedDocsWrites(r, "insert", "reference_excerpt_freshness", func() string {
 					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
