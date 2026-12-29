@@ -33,7 +33,7 @@ import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
-import { afterPress } from "./held-press";
+import { afterPress, holdEnter } from "./held-press";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -2482,7 +2482,7 @@ test("Use it here and Discard my draft pressed by key give the focus to the box 
       await deleteComment(left.id);
       const offer = composer(page).getByRole("button", { exact: true, name });
       await composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue }).click();
-      await offer.press("Enter");
+      await holdEnter(page, offer);
       await expect(offer, `${name}: the kept reply goes with its button`).toHaveCount(0);
       await afterPress(page);
       await expect(composerField(page), `${name}: the box has the focus`).toBeFocused();

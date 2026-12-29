@@ -88,7 +88,7 @@ import {
   waitingOf,
 } from "./dashboard-support";
 import { PRESS_SQUARE } from "./design-audits";
-import { afterPress } from "./held-press";
+import { afterPress, holdEnter } from "./held-press";
 import { asSession } from "./inbox-threads";
 import {
   contentsPane,
@@ -1104,7 +1104,7 @@ async function expectLastRowsHandTheFocusOn(
 ) {
   const firstNew = rows.nth(await rows.count());
   if (by === "pointer") await more.click();
-  else await more.press("Enter");
+  else await holdEnter(page, more);
   await expect(more, `${by}: the last rows take their button away`).toHaveCount(0);
   await afterPress(page);
   await expect(firstNew).toBeVisible();
@@ -1266,7 +1266,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
       for (const words of ["", "Half a change"]) {
         await change.press("Enter");
         if (words !== "") await decision.getByRole("textbox").fill(words);
-        await cancel.press("Enter");
+        await holdEnter(page, cancel);
         await expect(cancel, "Cancel closes the change").toHaveCount(0);
         await afterPress(page);
         await expect(change, `Change has the focus again, with "${words}" typed`).toBeFocused();
@@ -1276,7 +1276,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
       await thread.getByRole("textbox", { name: "Reply" }).fill("Half a reply");
       await deleteComment(seed.threads.comment, { login: "alice" });
       const discard = thread.getByRole("button", { exact: true, name: "Discard my draft" });
-      await discard.press("Enter");
+      await holdEnter(page, discard);
       await expect(discard, "the kept reply goes with its button").toHaveCount(0);
       await afterPress(page);
       await expect(

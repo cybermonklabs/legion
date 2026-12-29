@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { focusLost } from "../../components/focus-place";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -20,7 +20,6 @@ import { rowDepthGuides } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
-import { moveToRow } from "./useTreeKeymap";
 
 export function TreeRows({
   artifacts,
@@ -153,7 +152,7 @@ function openInPlace(control: Element, open: () => void): void {
   const above = control.closest("[data-branch-more]")?.previousElementSibling;
   flushSync(open);
   const opened = above?.nextElementSibling;
-  if (focusLost() && opened instanceof HTMLElement) moveToRow(opened, { preventScroll: true });
+  if (focusLost() && opened instanceof HTMLElement) focusNoScroll(opened);
 }
 
 function BranchMore({

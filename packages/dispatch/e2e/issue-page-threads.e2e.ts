@@ -34,7 +34,7 @@ import {
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { afterPress } from "./held-press";
+import { afterPress, holdEnter } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -2576,11 +2576,11 @@ test("a thread the reader closes by key gives the focus to its entry in the list
       await page.setViewportSize(viewportAt(width));
       if (width === PHONE_WIDTH) {
         await open();
-        await backToList(page).press("Enter");
+        await holdEnter(page, backToList(page));
         await expectOnEntry("Back to the list");
         const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
         await newThread.press("Enter");
-        await backToList(page).press("Enter");
+        await holdEnter(page, backToList(page));
         await afterPress(page);
         await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
       }
