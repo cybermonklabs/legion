@@ -1751,7 +1751,7 @@ describe("a batch's own containers", () => {
       { mode: 0o755 }
     );
     const result = bash(
-      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down")}\n` +
+      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down", "on_exit", "finalize_exit", "stop_batch")}\n` +
         `python3() {
   local status=0
   command python3 "$@" || status=$?
@@ -1762,9 +1762,9 @@ describe("a batch's own containers", () => {
   return "$status"
 }\n` +
         `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
-        `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
+        `stop_tree() { :; }\ntmux() { :; }\nstop_env_processes() { return "\${sweep_status:-0}"; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
         `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
-        `S=$1 tag=fixture pg_socket='' batch_containers='' services_env=$1/env services_postgres=$1/postgres-url\n` +
+        `S=$1 work=$1 tag=fixture pg_socket='' batch_containers='' services_env=$1/env services_postgres=$1/postgres-url\n` +
         body,
       [dir],
       { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_DOCKER_TIMEOUT: timeout }
@@ -1774,7 +1774,13 @@ describe("a batch's own containers", () => {
     const probe = existsSync(probeFile)
       ? readFileSync(probeFile, "utf8").trimEnd().split("\n")
       : [];
-    return { result, seen, probe, ready: existsSync(path.join(dir, "client-ready")) };
+    return {
+      result,
+      seen,
+      probe,
+      ready: existsSync(path.join(dir, "client-ready")),
+      up: existsSync(path.join(dir, "up")),
+    };
   }
 
   for (const [name, client, how, status, complete] of [
@@ -1786,6 +1792,13 @@ describe("a batch's own containers", () => {
       "yes",
     ],
     ["never answers", "exec sleep 600", "deadline", "137", "no"],
+    [
+      "prints only whitespace",
+      "if [ \"$1\" = version ]; then printf ' \\t \\n'; else exit 7; fi",
+      "exit",
+      "0",
+      "yes",
+    ],
   ] as const) {
     test(`services_up refuses before any container when the Docker daemon ${name}`, () => {
       const { result, seen, probe } = batch(client, "1");
@@ -1817,12 +1830,10 @@ describe("a batch's own containers", () => {
     }).toEqual({ code: 1, namesIt: true, seen: ["released"] });
   });
 
-  test("services_down names the batch's containers when docker does not confirm their removal, and goes on", () => {
-    const { result, seen, probe } = batch(
-      "exec sleep 600",
-      "1",
-      'batch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
-    );
+  const batchExit = ': >"$S/up"\nbatch_containers=1\non_exit stop_batch\nexit 0';
+
+  test("the batch exits nonzero when its Docker removal times out and still releases its services", () => {
+    const { result, seen, probe, up } = batch("exec sleep 600", "1", batchExit);
     expect(probe).toHaveLength(1);
     const fields = probe[0].split(" ");
     expect([fields[2], fields[4], fields[5], fields[6]]).toEqual(["deadline", "137", "no", "1"]);
@@ -1832,10 +1843,24 @@ describe("a batch's own containers", () => {
         .split("\n")
         .some((line) => line.includes("fixture-nats") && line.includes("fixture-pg")),
       seen,
+      up,
     }).toEqual({
-      code: 0,
+      code: 137,
       namesBoth: true,
-      seen: ["docker rm -fv fixture-nats fixture-pg", "released", "services_down 0"],
+      seen: ["docker rm -fv fixture-nats fixture-pg", "released"],
+      up: false,
+    });
+  });
+
+  test.each([
+    ["removal confirmed", "", 0],
+    ["process sweep failed", "sweep_status=1\n", 1],
+  ] as const)("the batch keeps its exit status when %s", (_name, setup, code) => {
+    const { result, seen, up } = batch("exit 0", "5", setup + batchExit);
+    expect({ code: result.code, seen, up }).toEqual({
+      code,
+      seen: ["docker rm -fv fixture-nats fixture-pg", "released"],
+      up: false,
     });
   });
 
@@ -2676,10 +2701,21 @@ describe("launch", () => {
     );
     writeFileSync(path.join(run, "out.txt"), "the first turn\nexit=0\n");
     mkdirSync(path.join(bin, "pin", "bin"), { recursive: true });
-    writeFileSync(path.join(bin, "pin", "bin", "omp"), "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(
+      path.join(bin, "pin", "bin", "omp"),
+      `#!/bin/sh\nprintf '%s\\0' "$0" "$@" >"${run}/pane-argv"\nif [ -f "${run}/mise-path-prefix" ]; then
+  command -v docker >"${run}/docker-lookup"
+  status=0
+  docker || status=$?
+  printf '%s\\n' "$status" >"${run}/docker-status"
+fi\nprintf '%s\\n' 'the first turn'\n`,
+      { mode: 0o755 }
+    );
     writeFileSync(
       path.join(bin, "mise"),
-      `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\nprintf '%s\\0' "$@" >"${run}/pane-argv"\necho "$@"\n`,
+      `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\nif [ -f "${run}/mise-path-prefix" ]; then
+  export PATH="$(cat "${run}/mise-path-prefix"):$PATH"
+fi\nexec "$@"\n`,
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
@@ -2781,12 +2817,9 @@ sleep() { open_gate; command sleep 0.05; }`;
     const { code, read, run, work, stdout, stderr } = launchRun(
       "",
       { LEGION_E2E_DOCKER_GUARD: guard },
-      ({ run, profile }) => {
-        const file = path.join(run, "pane.env");
-        writeFileSync(
-          file,
-          readFileSync(file, "utf8").replace("PATH=", () => `PATH=${guard}:`)
-        );
+      ({ run, bin, profile }) => {
+        writeFileSync(path.join(bin, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        writeFileSync(path.join(run, "mise-path-prefix"), `${bin}\n`);
         writeFileSync(path.join(profile, "checkout"), `${checkout}\n`);
       }
     );
@@ -2801,6 +2834,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       .find((line) => line.startsWith("PATH="));
     if (!panePath) throw Error("the launcher passed no PATH to Bubblewrap");
     expect(panePath).toStartWith(`PATH=${guard}:`);
+    expect(read("docker-lookup").trim()).toBe(`${guard}/docker`);
+    expect(read("docker-status")).toBe("126\n");
     const staged = path.join(work, "commands", path.basename(run), "docker-path");
     const binds = viewOf(read("view")).binds;
     const mounts = binds.filter(({ dest }) => dest === guard);

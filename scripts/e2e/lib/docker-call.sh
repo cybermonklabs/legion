@@ -31,6 +31,10 @@ docker_client_on_path() {
   return 1
 }
 
+docker_version_reported() {
+  [[ $1 == *[![:space:]]* ]]
+}
+
 docker_call_require_python() {
   command -v python3 >/dev/null && [ -r "$docker_call_program" ] && return 0
   printf 'bounded call: python3 and %s are required\n' "$docker_call_program" >&2

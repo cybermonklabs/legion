@@ -29,6 +29,7 @@ function probePath(dir: string): string {
 const clients = {
   "a client whose daemon does not answer": `printf 'Client: 29.1.0\\n'; echo '${down}' >&2; exit 1`,
   "a client that prints no server version": "exit 0",
+  "a client that prints only whitespace": "printf ' \\t \\n'",
   "a client whose daemon answers": `[ "$*" = "version --format {{.Server.Version}}" ] || exit 2; echo 29.1.0`,
 } as const;
 
@@ -105,6 +106,7 @@ exit 0`);
 const shellExits: Record<keyof typeof clients, number> = {
   "a client whose daemon does not answer": 1,
   "a client that prints no server version": 1,
+  "a client that prints only whitespace": 1,
   "a client whose daemon answers": 0,
 };
 

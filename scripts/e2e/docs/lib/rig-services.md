@@ -35,17 +35,20 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   An unexercised code path that calls Docker directly is invisible until it runs.
   A call outside the guarded `PATH` is not checked: it can name an absolute executable, replace `PATH`, or enter a mount namespace that cannot read the refusal program.
   The skill rig mounts read-only copies after the other mounts in both its Bubblewrap pane and Bubblewrap judge.
-  The copies must be first on the search path and reachable in the process's own mount namespace.
+  Both copies lead their respective search paths.
+  The skill rig also puts the refusal first in the base environment and in the path it reads from a remote procedure call pane's launch answer.
+  The pane launcher restores that order when it hands the environment to Bubblewrap and after `mise x` changes the path.
   This checks which client starts; it does not check access to a daemon.
   The `rig-docker` suite exercises the four drivers' startup and the search path passed to their scratch Dispatch child.
   The `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites cover service and cleanup paths with stand-in clients, not a real Compose project.
   The skill-scenario `rig` and `docker-daemon` suites cover the skill batch and controller preflight.
+  If Docker does not confirm removal of a skill batch's containers, the batch names them, finishes its other cleanup, and exits nonzero.
   The separate `judge_docker` target covers the judge's Docker routes with stand-ins; the shell adapter suites do not run the judge.
 
 - `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_dsn DATABASE` where the run chose host services.
   It is the one place a rig's query branches on `rig_backend`; `single-node-acceptance.sh`'s `counter_db` reads the daemon's database through it.
 
-- `docker_daemon SECONDS` succeeds only when `docker version` exits successfully with a complete, nonempty server version within `SECONDS`.
+- `docker_daemon SECONDS` succeeds only when `docker version` exits successfully with a complete server-version reply containing a non-whitespace character within `SECONDS`.
   A client on `PATH` alone does not qualify.
   An incomplete or failed probe means Docker is unavailable to the run, not that the daemon is absent.
   A version probe ends at its bound even when a wrapper leaves a child holding its output open.

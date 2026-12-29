@@ -34,8 +34,9 @@
 #                                                  or label tree <base> when given, in the
 #                                                  patch's lines alone, reversed
 #                                                  (cmd_unpatch_holds)
-#   rig.sh plans-capture <checkout> <out dir>      the recorded answer of a real plans read at the
-#                                                  checkout, and its source (cmd_plans_capture)
+#   rig.sh plans-capture <historical checkout> <out dir>
+#                                                  the recorded answer and source of a real plans
+#                                                  read at a checkout that supplies its driver
 #   rig.sh source-features <checkout>              reads the original source head's features before
 #                                                  any control, using the batch's services for the
 #                                                  label's own tests; writes
@@ -1121,6 +1122,7 @@ owner_only() {
 }
 
 base_env() {
+  local docker_guard=${LEGION_E2E_DOCKER_GUARD:-}
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
   {
@@ -1134,7 +1136,7 @@ base_env() {
     echo "PI_NOTIFICATIONS=off"
     echo "PI_NO_TITLE=1"
     echo "SKILL_SCENARIO_RUN=$R"
-    echo "PATH=${1:-/opt/legion/bin}:$PATH"
+    echo "PATH=${docker_guard:+$docker_guard:}${1:-/opt/legion/bin}:${PATH#"$docker_guard:"}"
   } | owner_only "$R/pane.env"
 }
 
@@ -1385,7 +1387,7 @@ memory_cap_remove() {
 
 launch() {
   local omp mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cap=() run=()
+  local docker_guard=${LEGION_E2E_DOCKER_GUARD:-} cap=() run=()
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   run=("$omp")
@@ -1393,6 +1395,14 @@ launch() {
     mise=$(command -v mise) || fail "mise is not on PATH: a run's agent runs its pin through \`mise x\`"
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
     run=("$mise" x "$pin" -- "$omp")
+    if [ -n "$docker_guard" ]; then
+      # shellcheck disable=SC2016 # the pane shell expands its own PATH
+      run=("$mise" x "$pin" -- /usr/bin/bash -c '
+        case $PATH in "$1" | "$1":*) ;; *) export PATH="$1:$PATH" ;; esac
+        shift
+        exec "$@"
+      ' bash "$docker_guard" "$omp")
+    fi
   fi
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
@@ -1411,7 +1421,7 @@ launch() {
   : >"$R/out.txt"
   if ! tmux new-session -d -s "$session" -x 200 -y 50 \
     bash "$here/launch-pane.sh" \
-      outer "$R" "$work/views/${R##*/}" "$bwrap" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
+      outer "$R" "$work/views/${R##*/}" "$bwrap" "$docker_guard" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -1888,16 +1898,18 @@ services_up() {
 
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
-  local status=0
+  local status=0 docker_status=0
   stop_tree "${listener_pid:-}" || status=$?
   if [ -n "$batch_containers" ]; then
-    services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null ||
+    services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null || {
+      docker_status=$?
       echo "skill-scenarios: docker did not confirm that $tag-nats and $tag-pg are gone, so they may be left: docker rm -fv $tag-nats $tag-pg" >&2
+    }
   fi
   release_nats_host || status=$?
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket" || status=$?
   rm -f "$services_env" "$services_postgres" "$S/up" || status=$?
-  return "$status"
+  return "$((status != 0 ? status : docker_status))"
 }
 
 own_dispatch() {
@@ -2248,7 +2260,7 @@ judge_keys() {
 docker_daemon() {
   local version
   version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null &&
-    [ "$rig_docker_complete" = yes ]) && [ -n "$version" ]
+    [ "$rig_docker_complete" = yes ]) && docker_version_reported "$version"
 }
 
 cmd_judge_image() {
@@ -2775,7 +2787,11 @@ launch_env() {
     fail "the launch's environment holds $(paste -sd' ' <<<"$names"), which is no shell variable's name: the launch file could not export it, and the agent would run without it, so the launch is refused"
   jq -e '[.env[] | test("\n")] | any | not' "$1" >/dev/null ||
     fail "a variable of the launch answer $1 holds a line break, which a pane file cannot carry"
-  jq -r '.env | to_entries[] | "\(.key)=\(.value)"' "$1"
+  jq -r --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" '
+    .env | to_entries[] |
+    if .key == "PATH" and $guard != "" and .value != $guard and (.value | startswith($guard + ":") | not)
+    then .value = ($guard + ":" + .value) else . end |
+    "\(.key)=\(.value)"' "$1"
 }
 
 owner_launch() {
@@ -2977,7 +2993,7 @@ run_owner_walk() {
   local case=$2 kind form models=() plans=${SKILL_SCENARIOS_PLANS_ANSWER:-}
   require_label_texts "$co" "$3"
   [ -n "$plans" ] && [ -f "$plans/plans-answer.json" ] && [ -f "$plans/plans-answer.source" ] ||
-    fail "SKILL_SCENARIOS_PLANS_ANSWER '$plans' holds no plans-answer.json and plans-answer.source: run \`rig.sh plans-capture <checkout> <dir>\` first"
+    fail "SKILL_SCENARIOS_PLANS_ANSWER '$plans' holds no plans-answer.json and plans-answer.source: run \`rig.sh plans-capture <historical checkout> <dir>\` first"
   cp "$plans/plans-answer.json" "$plans/plans-answer.source" "$R/"
   IFS=- read -r kind form _ <<<"$case"
   case $form in
@@ -3576,18 +3592,20 @@ plans_source() {
 }
 
 cmd_plans_capture() {
-  [ $# = 2 ] || fail "usage: rig.sh plans-capture <checkout> <out dir>"
-  local co out status=0 commit
+  [ $# = 2 ] || fail "usage: rig.sh plans-capture <historical checkout> <out dir>"
+  local co out status=0 commit driver=scripts/e2e/plan-ratings.sh
   co=$(cd "$1" && pwd -P) || fail "no checkout $1"
+  (cd "$co" && [ -f "$driver" ]) ||
+    fail "plans-capture requires a historical checkout with $driver: $co has no driver"
   out=$(realpath -m -- "$2")
   mkdir -p "$out"
   commit=$(git -C "$co" rev-parse HEAD) || fail "cannot read the commit of $co"
   note "the plans capture at $co ($commit)"
   (
     cd "$co" &&
-      PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash "$co/scripts/e2e/plan-ratings.sh"
+      PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash "$driver"
   ) >"$out/plans-capture.log" 2>&1 || status=$?
-  [ "$status" = 0 ] || fail "scripts/e2e/plan-ratings.sh at $co exited $status; see $out/plans-capture.log"
+  [ "$status" = 0 ] || fail "$driver at $co exited $status; see $out/plans-capture.log"
   decode_plans_answer "$out/plans-capture.log" "$out/plans-answer.json"
   cmp -s "$out/plans-answer.json" "$out/plans-answer.driver.json" ||
     fail "the answer decoded from $out/plans-capture.log is not the file the driver wrote, $out/plans-answer.driver.json"

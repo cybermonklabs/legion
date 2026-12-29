@@ -7,8 +7,8 @@ if [[ $mode == outer ]]; then
   printf 'exit=%s\n' "$status" >>"$1/out.txt"
   exit "$status"
 fi
-R=$1 view=$2 bwrap=$3 n=$4
-shift 4
+R=$1 view=$2 bwrap=$3 docker_guard=$4 n=$5
+shift 5
 cap=("${@:1:n}")
 shift "$n"
 n=$1
@@ -25,4 +25,14 @@ if [[ -f $R/system-prompt-path ]]; then
 fi
 exec "${cap[@]}" env -i "$bwrap" --args 3 --args 4 -- "${run[@]}" -p "$prompt" "$@" "${system[@]}" \
   --session-dir "$R/home/.omp/sessions" 3<"$view" \
-  4< <(for var in "${vars[@]}"; do [ -z "$var" ] || printf '%s\0' --setenv "${var%%=*}" "${var#*=}"; done)
+  4< <(
+    for var in "${vars[@]}"; do
+      if [[ -n $docker_guard && $var == PATH=* ]]; then
+        case ${var#*=} in
+          "$docker_guard" | "$docker_guard":*) ;;
+          *) var="PATH=$docker_guard:${var#*=}" ;;
+        esac
+      fi
+      [ -z "$var" ] || printf '%s\0' --setenv "${var%%=*}" "${var#*=}"
+    done
+  )

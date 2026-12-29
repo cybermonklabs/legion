@@ -54,7 +54,7 @@ Read the label's result at the exact tested commit; guard or render tests do not
 
 The manual proof uses the full `dev-stack.sh --callout` stack and builds the checkout's Envoy image.
 It needs a Linux host with Docker Compose, Go, Bun with the checkout's dependencies installed, psql, curl, jq and Python 3.
-The proof requires a Docker server-version reply before it starts the stack or builds the image.
+The proof requires a successful, complete Docker server-version reply containing a non-whitespace character before it checks Compose, starts the stack or builds the image.
 The bounded Docker runner gives the image build 20 minutes and other Docker and Compose commands 30 seconds each.
 Its directory binds require the Docker daemon to see that host's paths.
 The Docker daemon must also be able to run a command in a container whose main process is not root: Dispatch runs as `envoy`, and the proof reads its environment with `docker exec`.
@@ -104,7 +104,9 @@ It adds `admitted-process` or `refused-process` when the token-file setting of D
 Where Docker cannot run a command, both failed checks give Docker's message, the NATS checks of both starts still run, and the proof prints its summary.
 A failed check exits 1.
 A missing prerequisite, failed image build, stack readiness failure or Dispatch startup failure exits 2.
-The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, each start's health and process-setting records, and the connection and refusal evidence.
+If Docker does not confirm removal of the Compose project or Envoy image, the proof names the unconfirmed resource and finishes the other cleanup.
+The proof keeps an earlier failure status. If it had succeeded, it exits with the failed Docker removal's status.
+The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, the image removal log, each start's health and process-setting records, and the connection and refusal evidence.
 
 ## Focused safety checks
 
@@ -118,6 +120,7 @@ bazel test --config=ci //packages/envoy/deploy/scripts:compose_nats_token_test
 
 The guard label exercises real libpq parsing and the opt-in passphrase policy.
 The preflight label executes the three entries and checks that unsafe effective inputs reach no client or build.
+The preflight label also checks that a whitespace-only Docker server version prevents the manual entry from checking Compose or starting setup.
 The compose rows replace the delegated dev-stack with a recording stand-in; the dev-stack rows execute the real script.
 The no-daemon render label uses the shared writer and both pinned Compose versions to check dollar preservation and proof limits.
 It also executes the manual entry through URI construction to check that unrelated libpq settings survive: every case on Compose 2.40.3, and the encoded-space and encoded-byte cases again on 2.12.2, since URI construction does not depend on the Compose version.
