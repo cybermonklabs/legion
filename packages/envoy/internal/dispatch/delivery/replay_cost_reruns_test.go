@@ -365,8 +365,13 @@ func TestARetriedDeployDeliveryWritesTheJobsOfAnAttemptGitHubRerunAndCompleted(t
 
 	fake.attempt.Store(2)
 	fake.list(rerunPassedProduction())
+	beforeReplay := fake.runReads.Load()
 	replayErr := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1)
 	owed := timelineRetry(replayErr) != nil
+	if reads := fake.runReads.Load() - beforeReplay; reads != 1 || !errors.Is(replayErr, ErrRunAttemptMoved) || !owed {
+		t.Fatalf("the older in-progress delivery read the run %d times and returned %v (retry owed: %t); want one run read and a retry for the unstored attempt",
+			reads, replayErr, owed)
+	}
 
 	fake.listing.Store(nil)
 	if err := fake.deliver(ctx, pool, settings, "attempt-2-completed", "completed", 2); !errors.Is(err, ErrRunNotFound) {

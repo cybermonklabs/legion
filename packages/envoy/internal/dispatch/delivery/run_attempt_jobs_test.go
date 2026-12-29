@@ -507,8 +507,8 @@ func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *
 // A deploy run's jobs record its production deploy, so a repeat of a deploy run's in-progress
 // delivery still writes them when GitHub's completed delivery and job events of the run were lost:
 // it reads the run and, now GitHub answers it completed, its jobs, once. A further repeat reads
-// nothing. A repeat of either delivery of a deploy run whose completed delivery stored its final
-// jobs, the usual case, reads nothing at all.
+// nothing. With final jobs already stored, an in-progress replay reads only the current attempt,
+// while a completed replay that wrote the jobs reads nothing.
 func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -570,10 +570,16 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 
 	before := requests()
 	handle("final-in-progress", final, "in_progress")
+	afterInProgress := before
+	afterInProgress[2]++
+	if got := requests(); got != afterInProgress {
+		t.Fatalf("the in-progress replay of final run %d made run and jobs reads %v; want %v, one run read and no jobs read beyond %v",
+			ids[final], got, afterInProgress, before)
+	}
 	handle("final-completed", final, "completed")
-	if after := requests(); after != before {
-		t.Fatalf("the repeats of run %d's deliveries, whose final jobs are stored, made requests: run and jobs reads %v before, %v after; want none",
-			ids[final], before, after)
+	if after := requests(); after != afterInProgress {
+		t.Fatalf("the completed replay of final run %d made run and jobs reads %v; want %v, no additional reads",
+			ids[final], after, afterInProgress)
 	}
 
 	handle("lost-in-progress", lost, "in_progress")
