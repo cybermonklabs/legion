@@ -7,9 +7,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const searchTextVersionsVersion = 20261120021308
@@ -484,6 +489,214 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	if err != nil || !reached || !computed.After(past) || !computed.Before(now) {
 		t.Fatalf("TextVersionsReach with nothing left unwritten = %s, reached %v, %v; want a time after %s and before now",
 			computed, reached, err, past)
+	}
+}
+
+func pastTimeStore(t *testing.T) *Store {
+	t.Helper()
+	s := openTestStore(t)
+	s.TextVersionsReachMargin = 10 * time.Millisecond
+	seedSearchItemsExec(t, s, "a fill with nothing left to write", `
+		insert into search_text_versions_fill (id, event_id, reach, rules)
+		select 1, coalesce(max(id), 0), now() - interval '1 hour', $1 from events`, TextVersionsRules)
+	return s
+}
+
+func cutAfter(t *testing.T, s *Store, start time.Time) time.Time {
+	t.Helper()
+	cut := start.Add(time.Millisecond)
+	testwait.Eventually(t, "the database's clock to pass the cut and the margin", func() bool {
+		return databaseNow(t, s.Pool).After(cut.Add(10 * s.TextVersionsReachMargin))
+	})
+	return cut
+}
+
+// A search is answered for a time after an index build of the server began, since the build writes no
+// event: one of a search index, one of a migration outside a transaction, and one of a deferred index
+// migration. Each is a real build, held at its first row by a predicate that waits for a session's
+// lock, so no other transaction is open. Once it has ended, no session has its name, so none that the
+// pool hands out is passed over.
+//
+// Negative controls: a query that passes over no build refuses each; one that leaves out a builder's
+// key, or a builder that takes no name, refuses that one; a builder that gives its connection back to
+// the pool leaves a session with the name.
+func TestAnIndexBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
+	t.Parallel()
+	const index = "search_items_held"
+	migration := func(version int) func(context.Context, *Store) error {
+		return func(ctx context.Context, s *Store) error {
+			if _, err := s.Pool.Exec(ctx, `delete from schema_migrations where version = $1`, version); err != nil {
+				return err
+			}
+			set, err := pgmigrate.LoadBuilt(fstest.MapFS{fmt.Sprintf("migrations/%d_held.up.sql", version): {Data: []byte(
+				"-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on search_items (kind) where held_kind(kind);")}}, "migrations")
+			if err != nil {
+				return err
+			}
+			ran, err := s.applyMigrationWith(ctx, s.locking, set, set[0])
+			if err == nil && !ran {
+				return errors.New("the migration was taken for an applied one")
+			}
+			return err
+		}
+	}
+	const deferred = 20261221100612
+	if !deferredIndexVersion(deferred) {
+		t.Fatalf("%d is no deferred index migration", deferred)
+	}
+	for _, row := range []struct {
+		name  string
+		build func(context.Context, *Store) error
+	}{
+		{"a search index", func(ctx context.Context, s *Store) error {
+			_, err := s.buildSearchIndexes(ctx, []SearchIndex{searchIndexOf(index, `USING btree (kind) WHERE held_kind(kind)`)})
+			return err
+		}},
+		{"a migration outside a transaction", migration(29991231235959)},
+		{"a deferred index migration", migration(deferred)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := pastTimeStore(t)
+			seedSearchItemsExec(t, s, "a predicate that waits for a session's lock", `create function held_kind(k text) returns boolean language plpgsql immutable
+				as $$ begin perform pg_advisory_xact_lock_shared(4242); return k = 'message'; end $$`)
+			seedSearchItemsExec(t, s, "a row to index", `
+				insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+				values ('message', 'held', now(), 'message', 'held', 'held', to_tsvector('english', 'held'))`)
+			holder := connectForTest(t, ctx, s)
+			if _, err := holder.Exec(ctx, `select pg_advisory_lock(4242)`); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- row.build(ctx, s) }()
+			started := testwait.UntilBeforeAnswer(t, "the build to wait at its first row", "the build", done, func() (*time.Time, bool) {
+				var started *time.Time
+				if err := s.Pool.QueryRow(ctx, `select min(a.xact_start) from pg_stat_activity a join pg_locks l on l.pid = a.pid
+					where a.datname = current_database() and l.locktype = 'advisory' and not l.granted
+					  and a.query ilike 'create index concurrently%`+index+`%'`).Scan(&started); err != nil {
+					t.Fatal(err)
+				}
+				return started, started != nil
+			})
+			cut := cutAfter(t, s, *started)
+			if _, err := s.TextVersionsAt(ctx, cut, time.Minute); err != nil {
+				t.Errorf("a search at %s beside a build that began at %s: %v, want an answer", cut, started, err)
+			}
+			var oldest *time.Time
+			var hidden bool
+			if err := s.Pool.QueryRow(ctx, textVersionsOpenWritersQuery, "UPDATE").Scan(&oldest, &hidden); err != nil || hidden || oldest != nil {
+				t.Errorf("beside the build the oldest transaction that may update an event began at %v (hidden %v, %v), want none", oldest, hidden, err)
+			}
+			if _, err := holder.Exec(ctx, `select pg_advisory_unlock(4242)`); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the build", done); err != nil {
+				t.Fatalf("the build: %v", err)
+			}
+			if _, valid, found := indexValidity(t, s, index); !found || !valid {
+				t.Errorf("after the build its index stands: %v, valid: %v, want both", found, valid)
+			}
+			testwait.Eventually(t, "the build's session to end, so that none has its name", func() bool {
+				var named int
+				if err := s.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`,
+					MaintenanceIndexBuildApplication).Scan(&named); err != nil {
+					t.Fatal(err)
+				}
+				return named == 0
+			})
+		})
+	}
+}
+
+// A transaction that has the name of an index build without one of the builds' keys, or a key without
+// the name, still ends the reach at its start, since it may write an event that carries that time. So
+// does one with the name and a key in shared mode or the key of another maintenance task, and so does
+// a migration in a transaction, which holds the runner's key. Only the name and a key together are a
+// build.
+//
+// Negative controls: a query that asks for the name alone, for a key alone, or for a key in any mode,
+// answers a reach after the start of the transaction that has it.
+func TestOnlyTheNameAndAKeyTogetherAreAnIndexBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := pastTimeStore(t)
+	named := `set local application_name = ` + QuoteLiteral(MaintenanceIndexBuildApplication)
+	key := func(key int64) string { return fmt.Sprintf(`select pg_advisory_xact_lock(%d)`, key) }
+	requireReach := func(what string, tx pgx.Tx, passedOver bool) {
+		t.Helper()
+		var start time.Time
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.TextVersionsAt(ctx, cutAfter(t, s, start), time.Minute)
+		if passedOver {
+			if err != nil {
+				t.Errorf("a search after the start of %s: %v, want an answer", what, err)
+			}
+			return
+		}
+		if refused := (*TextVersionsNotReachedError)(nil); !errors.As(err, &refused) || refused.Reach.After(start) {
+			t.Errorf("a search after the start of %s: %v, want a refusal that names a reach no later than %s", what, err, start)
+		}
+	}
+	for _, row := range []struct {
+		what       string
+		statements []string
+		passedOver bool
+	}{
+		{what: "a transaction with the name alone", statements: []string{named}},
+		{what: "a transaction with the search index build's key alone", statements: []string{key(SearchIndexLockKey)}},
+		{what: "a transaction with the migration runner's key alone", statements: []string{key(migrationLockKey)}},
+		{what: "a transaction with the deferred index key alone", statements: []string{key(deferredIndexKey)}},
+		{what: "a transaction with the name and a key in shared mode", statements: []string{named, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d)`, SearchIndexLockKey)}},
+		{what: "a transaction with the name and the index retirement's key", statements: []string{named, key(IndexRetirementLockKey)}},
+		{what: "a transaction with the name and a key", statements: []string{named, key(SearchIndexLockKey)}, passedOver: true},
+	} {
+		other, err := connectForTest(t, ctx, s).Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range row.statements {
+			if _, err := other.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %s: %v", row.what, statement, err)
+			}
+		}
+		requireReach(row.what, other, row.passedOver)
+		if err := other.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.inMigrationLockTx(ctx, func(_ context.Context, tx pgx.Tx) error {
+		requireReach("a migration in a transaction", tx, false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A search index build that finds another process's build running gives its connection back to the
+// pool as it took it, without the name of a build.
+//
+// Negative control: a build that takes the name before the key leaves it on the connection.
+func TestASearchIndexBuildThatFindsAnotherLeavesNoNameOnItsConnection(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	s, backend := singleConnection(t, database)
+	if _, err := connectForTest(t, ctx, database).Exec(ctx, `select pg_advisory_lock($1)`, SearchIndexLockKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BuildSearchIndexes(ctx); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatalf("the build beside another one = %v, want %v", err, ErrSearchIndexBuildHeld)
+	}
+	var pid uint32
+	var name string
+	if err := s.Pool.QueryRow(ctx, `select pg_backend_pid(), current_setting('application_name')`).Scan(&pid, &name); err != nil {
+		t.Fatal(err)
+	}
+	if pid != backend || name == MaintenanceIndexBuildApplication {
+		t.Errorf("after the refused build the pool hands out backend %d under the name %q, want the build's own, %d, without the name of a build", pid, name, backend)
 	}
 }
 
