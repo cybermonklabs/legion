@@ -14528,7 +14528,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSearchFallbackReasonReadsTheContexts"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestServedOpenAPIDocument"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownEndsPendingLateStopWork"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSubscribersShowADeadSessionsLastHeartbeat"]	300	-

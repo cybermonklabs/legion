@@ -150,7 +150,6 @@
 ["TestSearchFallbackReasonReadsTheContexts"]	300
 ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
 ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
-["TestServedOpenAPIDocument"]	300
 ["TestShutdownEndsPendingLateStopWork"]	300
 ["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300
 ["TestSubscribersShowADeadSessionsLastHeartbeat"]	300
