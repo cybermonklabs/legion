@@ -159,7 +159,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	// route is a reply: that is another act, and another relation.
 	case ok && comment && parent.kind == graphstore.KindMessage:
 		return nodeKey{}, refuse(apicode.UnderInput,
-			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, a requirement or a check", under)
+			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, an ask, a comment, a requirement or a check", under)
 	case ok && parent.kind != graphstore.KindConstraint:
 		shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
 		if err != nil {
@@ -171,7 +171,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	}
 	nodes := "an ask, a comment, a message, a requirement or a check"
 	if comment {
-		nodes = "a requirement or a check"
+		nodes = "an ask, a comment, a requirement or a check"
 	}
 	return nodeKey{}, refuse(apicode.UnderInput,
 		"under names no node %[1]s of %[2]s can stand under: give the issue itself, dispatch://%[2]s, or the dispatch:// address of "+
