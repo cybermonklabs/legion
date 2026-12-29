@@ -312,7 +312,6 @@ if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
 fi
 release_log_env=()
 if [ -n "${DISPATCH_E2E_RELEASE_LOG_DIR:-}" ]; then
-  # The release smoke joins this launch's registry log to the PID whose executable it measured.
   server_log="$DISPATCH_E2E_RELEASE_LOG_DIR/$$.log"
   release_log_env=(DISPATCH_E2E_RELEASE_LOG="$server_log")
 fi
@@ -443,9 +442,6 @@ rum_secret_env=()
 if [ -n "$rum_application_id" ]; then
   rum_secret_env=(DISPATCH_RUM_APPLICATION_ID="$rum_application_id" DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token")
 fi
-# The server starts from an empty environment. Without an AWS fixture it keeps the caller's AWS values,
-# as main's launcher did. With the fake embedder or the file store, the fixture's AWS values are the only ones,
-# so no caller credential (a session token, a profile) reaches the server beside the fixture's keys.
 aws_env=()
 if [ "${#file_store_env[@]}" -eq 0 ] && [ "${#fake_embedder_env[@]}" -eq 0 ]; then
   mapfile -t caller_names < <(compgen -e)
