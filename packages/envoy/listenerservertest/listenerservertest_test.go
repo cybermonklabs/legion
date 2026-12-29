@@ -107,9 +107,6 @@ func TestAServerWhoseKeysFailAnswersDispatchsToken503(t *testing.T) {
 	}
 }
 
-// A session that EndSession stopped leaves nothing to answer the listener's probe of its relay subject:
-// once the listener no longer reads it live, its lookup that includes stopped sessions answers it stopped
-// from its known-session record, not unresponsive.
 func TestASessionThatEndSessionStoppedReadsStopped(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)

@@ -67,15 +67,16 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 }
 
 type sendOutcome struct {
-	envelopeID  *string
-	duplicate   bool
-	queued      bool
-	kept        bool
-	failure     string
-	refused     *ResolvedMention
-	reached     string
-	roleNotKept bool
-	destination string
+	envelopeID    *string
+	duplicate     bool
+	queued        bool
+	kept          bool
+	failure       string
+	refused       *ResolvedMention
+	reached       string
+	roleNotKept   bool
+	destination   string
+	beforeSendErr error
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {
@@ -99,6 +100,7 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	beforeSend     func(context.Context, ResolvedMention) error
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
@@ -116,6 +118,9 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	if d.beforeSend != nil && target.redirect != nil {
+		return sendOutcome{beforeSendErr: errStaleFixFinding}
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -129,6 +134,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
+	if d.beforeSend != nil {
+		if err := d.beforeSend(ctx, target); err != nil {
+			return sendOutcome{beforeSendErr: err}
+		}
+	}
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
