@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Role mail: a program that ends, or gives a role up, no longer leaves the role or the receipt of a finished message behind, also where a claim of its own won and the answer never came. A `release` that is still open when the program ends answers `going-on` at once. Before, it kept the program alive for up to 11 seconds. The host hears that a role is lost also while it already wants the role again, and no message reaches it once a call before that message has broken the connection. Nothing uses role mail yet.
+time: 2026-12-29T07:10:00Z
+custom:
+    Issue: INFRA-9025
