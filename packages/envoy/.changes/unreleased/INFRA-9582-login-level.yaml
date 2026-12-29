@@ -40,7 +40,7 @@ body: |-
   deployment writes by hand keeps both until the deployment changes that set.
 
   The protected-consumer denies also cover `legion-go-<project>-kept`, the durable from which
-  a later Legion daemon reads its kept notices.
+  the Legion daemon of this release reads its kept notices.
 
   These denies change the file of a hub that builds a listener, Dispatch or shared host user
   from `natsgrant`. So a move of that hub to this release restarts a clustered hub's pods once,
