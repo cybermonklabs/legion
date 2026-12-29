@@ -290,7 +290,12 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, reconnecting) })
-		proxy.FreezeServerReplies()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		held := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+		t.Cleanup(held.Release)
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
@@ -305,7 +310,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if err := reconnecting.Connection().ForceReconnect(); err != nil {
 			t.Fatalf("force reconnect: %v", err)
 		}
-		proxy.Restore()
 		got := testwait.Receive(t, "the handover record write interrupted by reconnect to return", answered)
 		if got != nil {
 			t.Fatalf("a handover record write the stream stored before the reconnect = %v, want nil: the subject holds the record", got)
