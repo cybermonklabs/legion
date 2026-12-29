@@ -272,12 +272,19 @@ func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath
 	return health
 }
 
-type outboxConnection chan *natsgo.Conn
-
-func (c outboxConnection) Keep(_ context.Context, nc *natsgo.Conn) {
-	select {
-	case c <- nc:
-	default:
+func handingOver(credential natsgo.Option, connections chan<- *natsgo.Conn) natsgo.Option {
+	return func(o *natsgo.Options) error {
+		connected := o.ConnectedCB
+		o.ConnectedCB = func(nc *natsgo.Conn) {
+			select {
+			case connections <- nc:
+			default:
+			}
+			if connected != nil {
+				connected(nc)
+			}
+		}
+		return credential(o)
 	}
 }
 
@@ -313,8 +320,8 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		connections := make(outboxConnection, 1)
-		path := dialOutboxAs(t, hold.URL(), seed, machine, bus.WithCredential(credential, connections))
+		connections := make(chan *natsgo.Conn, 1)
+		path := dialOutboxAs(t, hold.URL(), seed, machine, bus.WithCredential(handingOver(credential, connections), nil))
 		handshake := testwait.Receive(t, "the outbox's connection", connections).Opts.Timeout
 		t.Cleanup(hold.Release)
 		inbox, database := natsgrant.DispatchOutboxInbox(machine), storetest.Open(t)
