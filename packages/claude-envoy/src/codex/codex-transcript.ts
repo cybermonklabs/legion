@@ -4,6 +4,7 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
@@ -20,7 +21,12 @@ import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly outcome: Exclude<AgentStreamSubagentState, "running">
+      readonly at: number
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -754,7 +760,13 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const outcome =
+          kind === "turn_aborted"
+            ? "incomplete"
+            : record(payload["error"]) === undefined
+              ? "completed"
+              : "failed"
+        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])

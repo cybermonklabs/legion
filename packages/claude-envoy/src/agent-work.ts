@@ -4,6 +4,7 @@ import {
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts"
+import { rememberBoundedEntry } from "./bounded-set"
 
 export const WORK_ROWS_MAX = 256
 
@@ -17,7 +18,7 @@ export interface WorkDeps {
 
 export class WorkHold {
   readonly #send: WorkDeps["publish"]
-  #held = false
+  #holds = new Set<object>()
   #lists: Parameters<WorkDeps["publish"]> | undefined
 
   constructor(send: WorkDeps["publish"]) {
@@ -25,17 +26,26 @@ export class WorkHold {
   }
 
   readonly publish: WorkDeps["publish"] = (plan, subagents) => {
-    if (this.#held) this.#lists = [plan, subagents]
+    if (this.#holds.size > 0) this.#lists = [plan, subagents]
     else this.#send(plan, subagents)
   }
 
-  hold(): void {
-    this.#held = true
+  hold(): () => void {
+    const holds = this.#holds
+    const token = {}
+    holds.add(token)
+    return () => {
+      if (holds.delete(token) && holds.size === 0 && holds === this.#holds) this.#flush()
+    }
   }
 
   release(): void {
+    this.#holds = new Set()
+    this.#flush()
+  }
+
+  #flush(): void {
     const lists = this.#lists
-    this.#held = false
     this.#lists = undefined
     if (lists !== undefined) this.#send(...lists)
   }
@@ -81,9 +91,36 @@ export interface SubagentEnd {
   readonly toolCount?: number | undefined
 }
 
+export interface SubagentRecord {
+  readonly at: number | undefined
+  readonly own?: boolean
+}
+
+interface Child {
+  readonly row: AgentStreamSubagent
+  readonly at: number | undefined
+  readonly own: boolean
+}
+
+function newer(child: Child, record: SubagentRecord | undefined): boolean {
+  if (record?.at === undefined || child.at === undefined) return true
+  return record.at > child.at || (record.at === child.at && (record.own === true || !child.own))
+}
+
+function recorded(
+  row: AgentStreamSubagent,
+  before: Child | undefined,
+  record: SubagentRecord | undefined,
+): Child {
+  return record?.at === undefined
+    ? { at: before?.at, own: before?.own ?? false, row }
+    : { at: record.at, own: record.own === true, row }
+}
+
 export class Subagents {
   #startedAt: number
-  readonly #rows = new Map<string, AgentStreamSubagent>()
+  readonly #rows = new Map<string, Child>()
+  readonly #left = new Map<string, AgentStreamSubagent>()
   readonly #endedIn = new Map<string, number>()
   #turn = 0
   #turnRunning = false
@@ -93,7 +130,7 @@ export class Subagents {
   }
 
   list(): AgentStreamSubagent[] {
-    return [...this.#rows.values()]
+    return [...this.#rows.values()].map(({ row }) => row)
   }
 
   has(id: string): boolean {
@@ -101,13 +138,14 @@ export class Subagents {
   }
 
   ended(id: string): boolean {
-    const row = this.#rows.get(id)
+    const row = this.#rows.get(id)?.row
     return row !== undefined && agentStreamSubagentEnded(row) && row.endedAt !== undefined
   }
 
   clear(startedAt = this.#startedAt): void {
     this.#startedAt = startedAt
     this.#rows.clear()
+    this.#left.clear()
     this.#endedIn.clear()
     this.#turn = 0
     this.#turnRunning = false
@@ -119,8 +157,7 @@ export class Subagents {
     let removed = false
     for (const [id, turn] of this.#endedIn) {
       if (turn >= this.#turn) continue
-      this.#rows.delete(id)
-      this.#endedIn.delete(id)
+      this.#leave(id)
       removed = true
     }
     return removed
@@ -130,27 +167,40 @@ export class Subagents {
     this.#turnRunning = false
   }
 
-  start(id: string, { agent, at, title }: SubagentStart): boolean {
+  start(id: string, { agent, at, title }: SubagentStart, record?: SubagentRecord): boolean {
     if (this.#rows.has(id)) return false
+    this.#left.delete(id)
     const live = this.#live(at)
-    this.#rows.set(id, {
+    const row: AgentStreamSubagent = {
       id,
       title,
       state: live ? "running" : "incomplete",
       ...(agent !== undefined && { agent }),
       ...(at !== undefined && { startedAt: at }),
-    })
+    }
+    this.#rows.set(id, recorded(row, undefined, record))
     if (!live) this.#endedNow(id)
     this.#bound()
     return true
   }
 
-  run(id: string, at: number | undefined): boolean {
-    const row = this.#rows.get(id)
-    if (row === undefined || row.state === "running" || !this.#live(at)) return false
-    const { endedAt: _endedAt, ...rest } = row
-    this.#rows.set(id, { ...rest, state: "running" })
-    this.#endedIn.delete(id)
+  back(id: string, at: number | undefined, record?: SubagentRecord): boolean {
+    const row = this.#left.get(id)
+    return row !== undefined && this.start(id, { agent: row.agent, at, title: row.title }, record)
+  }
+
+  run(id: string, at: number | undefined, record?: SubagentRecord): boolean {
+    const child = this.#rows.get(id)
+    const live = this.#live(at)
+    if (child === undefined || !newer(child, record) || !(live || record?.own)) return false
+    const { endedAt: _endedAt, ...rest } = child.row
+    const running = child.row.state === "running"
+    const row: AgentStreamSubagent = running
+      ? child.row
+      : { ...rest, state: live ? "running" : "incomplete" }
+    if (!this.#put(id, recorded(row, child, record), child)) return false
+    if (live) this.#endedIn.delete(id)
+    else this.#endedNow(id)
     return true
   }
 
@@ -159,9 +209,11 @@ export class Subagents {
     state: AgentStreamSubagentState,
     at: number | undefined,
     detail: SubagentEnd = {},
+    record?: SubagentRecord,
   ): boolean {
-    const row = this.#rows.get(id)
-    if (row === undefined) return false
+    const child = this.#rows.get(id)
+    if (child === undefined || !newer(child, record)) return false
+    const { row } = child
     const repeated = this.ended(id) && row.state === state
     const kept = repeated ? row.endedAt : at
     const { endedAt: _endedAt, ...rest } = row
@@ -172,8 +224,7 @@ export class Subagents {
       ...(detail.agent !== undefined && { agent: detail.agent }),
       ...(detail.toolCount !== undefined && { toolCount: detail.toolCount }),
     }
-    if (JSON.stringify(next) === JSON.stringify(row)) return false
-    this.#rows.set(id, next)
+    if (!this.#put(id, recorded(next, child, record), child)) return false
     if (!repeated) this.#endedNow(id)
     return true
   }
@@ -193,13 +244,26 @@ export class Subagents {
 
   stop(at: number): boolean {
     let stopped = false
-    for (const row of this.#rows.values()) {
+    for (const child of this.#rows.values()) {
+      const { row } = child
       if (agentStreamSubagentEnded(row)) continue
-      this.#rows.set(row.id, { ...row, state: "incomplete", endedAt: at })
+      this.#rows.set(row.id, { ...child, row: { ...row, state: "incomplete", endedAt: at } })
       this.#endedNow(row.id)
       stopped = true
     }
     return stopped
+  }
+
+  #put(id: string, next: Child, before: Child): boolean {
+    this.#rows.set(id, next)
+    return JSON.stringify(next.row) !== JSON.stringify(before.row)
+  }
+
+  #leave(id: string): void {
+    const child = this.#rows.get(id)
+    if (child !== undefined) rememberBoundedEntry(this.#left, id, child.row, WORK_ROWS_MAX)
+    this.#rows.delete(id)
+    this.#endedIn.delete(id)
   }
 
   #endedNow(id: string): void {
@@ -213,10 +277,10 @@ export class Subagents {
   #bound(): void {
     while (this.#rows.size > WORK_ROWS_MAX) {
       const oldest =
-        [...this.#rows.values()].find(agentStreamSubagentEnded) ?? this.#rows.values().next().value
+        [...this.#rows.values()].find(({ row }) => agentStreamSubagentEnded(row)) ??
+        this.#rows.values().next().value
       if (oldest === undefined) return
-      this.#rows.delete(oldest.id)
-      this.#endedIn.delete(oldest.id)
+      this.#leave(oldest.row.id)
     }
   }
 }

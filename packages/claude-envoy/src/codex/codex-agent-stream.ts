@@ -3,8 +3,10 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
+import { type ChildFollower, ChildFollowers } from "../child-followers"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
+import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
 import {
   attachmentNote,
@@ -15,7 +17,7 @@ import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): () => void
+  attachRollout(rollout: CodexRollout, codexHome?: string): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -28,6 +30,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
 }
 
 const CODEX_PROVIDER = "openai"
@@ -194,6 +197,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publisher.setSubagents(framesSubject(), subagents)
   })
   const work = new CodexWork({ publish: hold.publish, startedAt: now() })
+  let children: ChildFollowers | undefined
+  let firstRead: (() => void) | undefined
+  const childEvent = (id: string, event: CodexTranscriptEvent): void => {
+    if (control.stopped) return
+    try {
+      work.child(id, event)
+    } catch (error) {
+      warn(`the live view could not read a subagent's turn — ${messageFor(error)}`)
+    }
+  }
   let rollout: CodexRollout | undefined
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -350,6 +363,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   const forget = (): void => {
+    children?.follow([])
+    children = undefined
+    firstRead = undefined
     toolNames.clear()
     allocated = 0
     context = { model: context.model, paths: [] }
@@ -366,6 +382,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       } catch (error) {
         warn(`the live view could not read a work event — ${messageFor(error)}`)
       }
+      if (firstRead === undefined) children?.follow(work.listed())
       if (event.kind === "subagent") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
@@ -384,16 +401,33 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
-    attachRollout(next) {
+    attachRollout(next, codexHome) {
       if (control.stopped) return () => undefined
-      hold.hold()
+      const read = hold.hold()
+      const earlier = firstRead
       forget()
+      earlier?.()
+      firstRead = read
       publisher.resetConversation()
       work.reset()
+      if (codexHome !== undefined) {
+        const follow = options.followChild ?? followCodexChild
+        children = new ChildFollowers((id) =>
+          follow(id, {
+            event: (event) => childEvent(id, event),
+            hold: () => (firstRead === read ? hold.hold() : () => undefined),
+            home: codexHome,
+            warn,
+          }),
+        )
+      }
       rollout = next
       publisher.attachHistory(session, next)
       return () => {
-        if (rollout === next) hold.release()
+        if (rollout !== next) return
+        children?.follow(work.listed())
+        firstRead = undefined
+        read()
       }
     },
     rebind(next) {
@@ -415,6 +449,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         work.stop(now())
         hold.release()
       }
+      children?.follow([])
       control.stop()
     },
   }
