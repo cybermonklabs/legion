@@ -11,6 +11,15 @@ export interface NodeAnswer {
   readonly text_tree?: DisplayTree;
 }
 
+export type ResolutionKind = "resolved" | "retracted" | "declined";
+
+export interface NodeResolution {
+  readonly kind: ResolutionKind;
+  readonly reason: string;
+  readonly by: Actor;
+  readonly at: string;
+}
+
 export interface NodePlace {
   readonly document: string;
   readonly slug: string;
@@ -19,10 +28,11 @@ export interface NodePlace {
 
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "revision" | "serves"
+  "text_tree" | "answer" | "resolution" | "revision" | "serves"
 > & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
+  readonly resolution?: NodeResolution;
   readonly revision?: string;
   readonly serves?: readonly string[];
   readonly on?: NodePlace;

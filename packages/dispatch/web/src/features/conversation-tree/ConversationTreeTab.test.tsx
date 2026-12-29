@@ -219,6 +219,36 @@ test("an agent's row is named by the title the issue's asks carry for its sessio
   });
 });
 
+test("a question closed with no answer draws closed: Declined by who and when in its Status, the reason under it, no options, no unanswered mark, and Enter opens no answer", async () => {
+  const page = samplePage();
+  const reason = "The map keeps its width for now; we look again after the first week.";
+  const closedAt = "2026-12-22T10:00:00Z";
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.q2
+        ? { ...node, resolution: { at: closedAt, by: READER, kind: "declined" as const, reason } }
+        : node
+    ),
+  });
+  await withTree(given, async ({ row, user }) => {
+    await waitFor(() =>
+      expect(row(`ask/${IDS.q1}`).querySelector("[data-tree-options]")).not.toBeNull()
+    );
+    const q2 = row(`ask/${IDS.q2}`);
+    expect(q2.querySelector("[data-tree-closed]")?.textContent).toMatch(
+      new RegExp(`^${TREE_WORDS.closed.declined} ${TREE_WORDS.by} ${READER.id} · `)
+    );
+    expect(q2.querySelector("[data-tree-reason]")?.textContent).toBe(reason);
+    expect(q2.querySelector("[data-tree-options]")).toBeNull();
+    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
+    await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    expect(document.querySelector("[data-tree-answering]")).toBeNull();
+  });
+});
+
 test("Edit saves the words after a pause and on leaving, and Ctrl+Z puts the old words back", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {

@@ -1,5 +1,10 @@
 import type { Actor, DisplayTree } from "../../api/types";
-import { type ConversationNode, type NodeState, nodeAddress } from "./conversation-wire";
+import {
+  type ConversationNode,
+  type NodeResolution,
+  type NodeState,
+  nodeAddress,
+} from "./conversation-wire";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -295,8 +300,21 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   return row?.id;
 }
 
+export function closedOf(row: TreeRow): NodeResolution | undefined {
+  return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
+}
+
+export function isOpenQuestion(row: TreeRow): boolean {
+  return (
+    row.kind === "question" &&
+    row.node.answer === undefined &&
+    closedOf(row) === undefined &&
+    !isRemoved(row.state)
+  );
+}
+
 export function waitsOnReader(row: TreeRow, maySettle: boolean): boolean {
-  if (row.kind === "question") return row.node.answer === undefined && !isRemoved(row.state);
+  if (row.kind === "question") return isOpenQuestion(row);
   return rowWaits(row, maySettle);
 }
 

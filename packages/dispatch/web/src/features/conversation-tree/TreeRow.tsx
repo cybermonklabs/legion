@@ -16,9 +16,16 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
+import {
+  closedOf,
+  isOpenQuestion,
+  isProposalKind,
+  isRemoved,
+  type TreeRow as Row,
+  type RowKind,
+} from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
-import type { NodePlace } from "./conversation-wire";
+import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { QuestionOptions } from "./QuestionOptions";
 import { TreeAnswer } from "./TreeAnswer";
 import { NodeActor } from "./tree-names";
@@ -247,12 +254,46 @@ function ByLine({ row }: { readonly row: Row }): ReactNode {
             {row.at === null ? null : <Timestamp at={row.at} />}
           </>
         )}
-        {row.kind === "question" && row.children.every((child) => !child.endsWith("/answer")) ? (
+        {isOpenQuestion(row) ? (
           <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
         ) : null}
       </span>
       <NarrowKind row={row} />
     </span>
+  );
+}
+
+function closedWord(kind: string): string {
+  return kind === "declined" || kind === "retracted"
+    ? TREE_WORDS.closed[kind]
+    : TREE_WORDS.closed.resolved;
+}
+
+function ClosedLine({ closed }: { readonly closed: NodeResolution }): ReactNode {
+  const line = useRef<HTMLSpanElement | null>(null);
+  useFitSteps(line, `${closed.kind}|${closed.at}`);
+  return (
+    <Field name={TREE_WORDS.fields.status} status>
+      <span
+        className="flex h-9 min-w-0 flex-nowrap items-center whitespace-nowrap md:h-7"
+        ref={line}
+      >
+        <span
+          className="shrink-0 whitespace-nowrap text-xs text-page-quiet"
+          data-tree-closed={closed.kind}
+        >
+          {closedWord(closed.kind)}
+          <span className="group-data-[fit-who]/fit:sr-only">
+            {` ${TREE_WORDS.by} `}
+            <Who actor={closed.by} />
+          </span>
+          <span className="group-data-[fit-when]/fit:sr-only">
+            {" · "}
+            <Timestamp at={closed.at} />
+          </span>
+        </span>
+      </span>
+    </Field>
   );
 }
 
@@ -548,6 +589,7 @@ function TreeRowView({
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
   const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
   const decided = row.kind === "question" && row.node.answer !== undefined;
+  const closed = closedOf(row);
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -592,7 +634,7 @@ function TreeRowView({
         ) : (
           <Words issueKey={issueKey} near={isNear} row={row} />
         )}
-        {row.kind === "question" ? (
+        {row.kind === "question" && closed === undefined ? (
           <QuestionOptions
             answering={answering}
             askId={row.node.id}
@@ -600,7 +642,7 @@ function TreeRowView({
             pickable={!decided && !isRemoved(row.state) && mayWrite}
           />
         ) : null}
-        {answering ? (
+        {answering && closed === undefined ? (
           <TreeAnswer
             askId={row.node.id}
             issueKey={issueKey}
@@ -634,6 +676,15 @@ function TreeRowView({
             />
           ) : (
             <ByLine row={row} />
+          )}
+          {closed === undefined ? null : <ClosedLine closed={closed} />}
+          {closed === undefined || closed.reason.trim() === "" ? null : (
+            <div
+              className="col-span-full min-w-0 py-1 text-sm leading-prose whitespace-pre-wrap text-page-words [overflow-wrap:anywhere]"
+              data-tree-reason=""
+            >
+              {closed.reason}
+            </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>

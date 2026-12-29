@@ -25,6 +25,7 @@ import {
   assembleTree,
   firstLine,
   hereOf,
+  isOpenQuestion,
   isProposalKind,
   isRemoved,
   rootOf,
@@ -228,7 +229,7 @@ export default function ConversationTreeTab({
   useEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
-    if (row === undefined || row.node.answer !== undefined) setAnswering(null);
+    if (row === undefined || !isOpenQuestion(row)) setAnswering(null);
   }, [answering, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
@@ -389,7 +390,7 @@ export default function ConversationTreeTab({
     }
     const row = tree.rows.get(selected);
     if (row === undefined) return;
-    if (row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state)) {
+    if (isOpenQuestion(row)) {
       setAnswering(row.id);
       return;
     }
@@ -423,7 +424,7 @@ export default function ConversationTreeTab({
       },
       answer: (id: string, label: string) => {
         const row = treeNow.current.rows.get(id);
-        if (row === undefined || row.kind !== "question" || row.node.answer !== undefined) return;
+        if (row === undefined || !isOpenQuestion(row)) return;
         setAnswerPick(row.node.id, (choice) => ({
           ...choice,
           held: false,

@@ -34,6 +34,8 @@ export function useTreeTitles(
       keep(node.answer?.by);
       keep(node.rejected_by);
       keep(node.withdrawn_by);
+      keep(node.deleted_by);
+      keep(node.resolution?.by);
     }
     return titles;
   }, [asks, nodes]);

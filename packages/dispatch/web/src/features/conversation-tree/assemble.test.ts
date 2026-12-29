@@ -296,6 +296,22 @@ test("you are here: what waits on the reader in the branch they wrote in last, e
   expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
 });
 
+test("a question closed with no answer, or a deleted post, no longer waits on the reader", () => {
+  const open = treeNode({ id: IDS.q2, kind: "ask", text: "A question nobody answered." });
+  const closed: ConversationNode = {
+    ...open,
+    resolution: { at: "2026-12-22T10:00:00Z", by: READER, kind: "declined", reason: "" },
+  };
+  const rowOf = (node: ConversationNode) => {
+    const row = assembleTree([node]).rows.get(rowIdOf("ask", IDS.q2));
+    if (row === undefined) throw new Error("the tree holds no question");
+    return row;
+  };
+  expect(waitsOnReader(rowOf(open), true)).toBe(true);
+  expect(waitsOnReader(rowOf(closed), true)).toBe(false);
+  expect(isRemoved("deleted")).toBe(true);
+});
+
 test("a node the read drops while a written row stands under it or after it stays in its place as withdrawn", () => {
   const previous = sampleNodes();
   const read = previous.filter((node) => node.id !== IDS.r2);
