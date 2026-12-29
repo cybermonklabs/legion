@@ -47,7 +47,7 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 }
 
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	return readValidatedDocument(frag, readUnsharedText, true)
+	return readValidatedDocument(frag, newUnsharedTexts().read, true)
 }
 
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
@@ -179,33 +179,47 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-	var out []*Node
-	var node *Node
-	var run strings.Builder
-	walk := liveWalk{
-		current:  crdt.Attributes{},
-		runAttrs: crdt.Attributes{},
-		openTextNode: func(_ int, attrs crdt.Attributes) error {
-			var err error
-			node, err = deltaTextNode("", attrs, copyAttrs)
-			return err
-		},
-		textChunk: func(chunk string) error {
-			run.WriteString(chunk)
-			return nil
-		},
-		closeTextNode: func(int, int) error {
-			node.Text = run.String()
-			run.Reset()
-			out = append(out, node)
-			return nil
-		},
-	}
-	if err := walk.text(text); err != nil {
+type unsharedTexts struct {
+	walk      liveWalk
+	out       []*Node
+	node      *Node
+	run       strings.Builder
+	copyAttrs bool
+}
+
+func newUnsharedTexts() *unsharedTexts {
+	r := &unsharedTexts{}
+	r.walk.openTextNode = r.open
+	r.walk.textChunk = r.chunk
+	r.walk.closeTextNode = r.close
+	return r
+}
+
+func (r *unsharedTexts) read(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+	r.out, r.copyAttrs = nil, copyAttrs
+	r.run.Reset()
+	if err := r.walk.text(text); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return r.out, nil
+}
+
+func (r *unsharedTexts) open(_ int, attrs crdt.Attributes) error {
+	var err error
+	r.node, err = deltaTextNode("", attrs, r.copyAttrs)
+	return err
+}
+
+func (r *unsharedTexts) chunk(chunk string) error {
+	r.run.WriteString(chunk)
+	return nil
+}
+
+func (r *unsharedTexts) close(int, int) error {
+	r.node.Text = r.run.String()
+	r.run.Reset()
+	r.out = append(r.out, r.node)
+	return nil
 }
 
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {

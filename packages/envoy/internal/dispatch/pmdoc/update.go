@@ -688,44 +688,42 @@ func TextInTransaction(text *crdt.YXmlText) string {
 }
 
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
-	current := make(crdt.Attributes)
 	var delta []crdt.Delta
-	runOpen, attrsDirty := false, false
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
-		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
-				runOpen = false
+	var first string
+	var joined strings.Builder
+	chunks := 0
+	walk := liveWalk{
+		strict: true,
+		openTextNode: func(_ int, attrs crdt.Attributes) error {
+			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpInsert, Attributes: cloneYAttributes(attrs)})
+			chunks = 0
+			return nil
+		},
+		textChunk: func(chunk string) error {
+			switch chunks {
+			case 0:
+				first = chunk
+			case 1:
+				joined.Reset()
+				joined.WriteString(first)
+				joined.WriteString(chunk)
+			default:
+				joined.WriteString(chunk)
 			}
-			attrsDirty = false
-			if content.Str == "" {
-				continue
-			}
-			if runOpen {
-				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
-				continue
-			}
-			delta = append(delta, crdt.Delta{
-				Op:         crdt.DeltaOpInsert,
-				Insert:     content.Str,
-				Attributes: cloneYAttributes(current),
-			})
-			runOpen = true
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
+			chunks++
+			return nil
+		},
+		closeTextNode: func(int, int) error {
+			if chunks == 1 {
+				delta[len(delta)-1].Insert = first
 			} else {
-				current[content.Key] = content.Val
+				delta[len(delta)-1].Insert = joined.String()
 			}
-			attrsDirty = true
-		case *crdt.ContentEmbed:
-			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
-		default:
-			return nil, fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
-		}
+			return nil
+		},
+	}
+	if err := walk.text(text); err != nil {
+		return nil, err
 	}
 	return delta, nil
 }

@@ -17,9 +17,12 @@ type liveWalk struct {
 	closeTextNode func(pos, end int) error
 
 	intoLeaves bool
+	strict     bool
 	pos        int
 	inLeaf     int
 	stop       bool
+
+	strictRefused bool
 
 	current  crdt.Attributes
 	runAttrs crdt.Attributes
@@ -33,8 +36,9 @@ type liveWalk struct {
 }
 
 func (w *liveWalk) prepare() {
-	w.current = crdt.Attributes{}
-	w.runAttrs = crdt.Attributes{}
+	if w.child != nil {
+		return
+	}
 	w.child = func(_ int, node crdt.XMLNode) bool {
 		switch child := node.(type) {
 		case *crdt.YXmlElement:
@@ -106,7 +110,11 @@ func (w *liveWalk) element(e *crdt.YXmlElement) error {
 }
 
 func (w *liveWalk) text(t *crdt.YXmlText) error {
-	clear(w.current)
+	if w.current == nil {
+		w.current, w.runAttrs = crdt.Attributes{}, crdt.Attributes{}
+	} else {
+		clear(w.current)
+	}
 	w.runOpen, w.runUnits, w.carried = false, 0, 0
 	attrsDirty := false
 	for item := yTextStart(t); item != nil; item = item.Right {
@@ -155,6 +163,10 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 			}
 			w.countChunk(content.Str)
 		case *crdt.ContentEmbed:
+			w.strictRefused = true
+			if w.strict {
+				return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
+			}
 			if err := w.closeRun(); err != nil {
 				return err
 			}
@@ -175,6 +187,11 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 				w.current[content.Key] = content.Val
 			}
 			attrsDirty = true
+		default:
+			w.strictRefused = true
+			if w.strict {
+				return fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
+			}
 		}
 	}
 	if w.stop {

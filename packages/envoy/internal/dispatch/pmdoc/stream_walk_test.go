@@ -60,7 +60,7 @@ func TestLiveWalkCountsJoinedUTF8Runs(t *testing.T) {
 			if !reflect.DeepEqual(starts, []int{0, row.units}) || !reflect.DeepEqual(ranges, []Range{{From: 0, To: row.units}, {From: row.units, To: row.units + 1}}) {
 				t.Fatalf("joined run positions: starts %v, ranges %v; want first end %d", starts, ranges, row.units)
 			}
-			nodes, err := readUnsharedText(text, true)
+			nodes, err := newUnsharedTexts().read(text, true)
 			if err != nil || len(nodes) != 2 || nodes[0].Text != strings.Join(row.chunks, "") || nodes[1].Text != "z" {
 				t.Fatalf("shared reader segmentation: nodes %#v, error %v", nodes, err)
 			}
