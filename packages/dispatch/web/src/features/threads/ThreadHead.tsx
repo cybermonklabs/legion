@@ -208,8 +208,8 @@ export function ThreadHead({
     <span
       className={
         showOwner
-          ? "self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
-          : "self-center justify-self-end"
+          ? "flex self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+          : "flex self-center justify-self-end"
       }
     >
       <KindLabel kind={kind} />
