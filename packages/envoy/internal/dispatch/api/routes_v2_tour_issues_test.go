@@ -410,7 +410,7 @@ func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 
 func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
+	session := "session-tour-subscriber-" + uuid.NewString()
 	tour.listener.mu.Lock()
 	tour.listener.interests[session] = []string{issueSubscriberBase(key) + ".>"}
 	tour.listener.mu.Unlock()
