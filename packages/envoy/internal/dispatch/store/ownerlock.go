@@ -14,12 +14,12 @@ const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
 
-const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
+var deploymentDeliveryEvidenceLock = AdvisoryLock{Key: `hashtext($1), 0`, Arg: "dispatch-delivery-evidence-deployment"}
 
 // LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
 // commit. Acquire it after the existing graph lock and before taking issue owner locks.
 func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+	if err := LockAdvisory(ctx, tx, deploymentDeliveryEvidenceLock); err != nil {
 		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
 	}
 	return nil
@@ -29,7 +29,7 @@ func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
 // their writes commit. Take it before repository, pull request or owner locks. A transaction
 // that already takes the graph lock exclusively has the required hold.
 func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+	if err := LockAdvisoryShared(ctx, tx, deploymentDeliveryEvidenceLock); err != nil {
 		return fmt.Errorf("lock delivery evidence for write: %w", err)
 	}
 	return nil
@@ -84,11 +84,12 @@ type ownerLockLevel struct {
 	statement string
 	skips     bool
 	named     string
+	mode      turnMode
 }
 
 var (
-	ownerLockExclusive = &ownerLockLevel{statement: ownersLock}
-	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share"}
+	ownerLockExclusive = &ownerLockLevel{statement: ownersLock, mode: turnExclusive}
+	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share", mode: turnShared}
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
@@ -136,6 +137,12 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
+	if turn := openingTurn(q); turn != nil && !level.skips {
+		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
+	}
+	if watch := watchedTurns.Load(); watch != nil && !level.skips {
+		watch.locks(q, owners)
+	}
 	keys := lockKeys(owners)
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
@@ -209,6 +216,9 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
+	if watchedTurns.Load() != nil {
+		b.watched = append(b.watched, owner)
+	}
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 

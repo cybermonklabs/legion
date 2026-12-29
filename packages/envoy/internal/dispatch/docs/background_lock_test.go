@@ -1,0 +1,326 @@
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// quickHold is a limit that a step of these tests keeps, unless pastTheLimit makes it slow.
+const quickHold = 400 * time.Millisecond
+
+func pastTheLimit(t *testing.T) {
+	t.Helper()
+	testwait.Span(t, quickHold+50*time.Millisecond, "a step holds its locks past its limit")
+}
+
+// limitSteps lets each step of service hold its locks for hold, and answers the counts of its steps.
+func limitSteps(service *Service, hold time.Duration) *metrics.Registry {
+	limits := service.store.Pool.TurnLimits()
+	limits.Hold = hold
+	service.store.Pool.SetTurnLimitsForTest(limits)
+	registry := metrics.New()
+	service.store.Pool.RegisterTurnMetrics(registry)
+	return registry
+}
+
+func requireHoldEnds(t *testing.T, counts *metrics.Registry, step string, ended, again int) {
+	t.Helper()
+	for name, want := range map[string]int{"ended": ended, "ended_again": again} {
+		metric := "envoy_dispatch_background_holds_" + name + "_total"
+		line := fmt.Sprintf("%s{step=%q} %d\n", metric, step, want)
+		if served := string(counts.Text(metric)); !strings.Contains(served, line) {
+			t.Fatalf("the metrics lack %q:\n%s", line, linesHolding(served, step))
+		}
+	}
+}
+
+func holdIssue(t *testing.T, database *store.Store, issue string) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder of issue %s's owner lock: %v", issue, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold issue %s's owner lock: %v", issue, err)
+	}
+	return func() {
+		t.Helper()
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("give issue %s's owner lock back: %v", issue, err)
+		}
+	}
+}
+
+// limitedPass is a document whose passes run in a process with quickHold.
+func limitedPass(t *testing.T, slug string, paragraphs int) (*batchedDocument, *loadsThen, *metrics.Registry) {
+	t.Helper()
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, slug, strings.Repeat("A paragraph.\n\n", paragraphs))
+	passing, loads, _, _ := passingService(t, database)
+	passing.reads = newDocumentReads(0)
+	loads.document = d.id
+	d.watch(passing)
+	return d, loads, limitSteps(passing, quickHold)
+}
+
+func (d *batchedDocument) requireStopped(ctx context.Context, t *testing.T, what string) {
+	t.Helper()
+	if indexed, err := d.run(ctx, time.Minute); indexed || !errors.Is(err, errPassUnfinished) {
+		t.Fatalf("%s: the run answered indexed=%t (%v), want it to end at the limit", what, indexed, err)
+	}
+}
+
+func (d *batchedDocument) requirePass(ctx context.Context, t *testing.T, what string) {
+	t.Helper()
+	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+		t.Fatalf("%s: the run answered indexed=%t (%v), want the document indexed", what, indexed, err)
+	}
+	d.requireIndexed(t, what)
+}
+
+func TestAPassTooSlowAtEachSizeHalvesUntilItEnds(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	d, _, counts := limitedPass(t, "halves", 24)
+	keepRows(t, d.database, d.id, "before", indexRows)
+	standing := countRows(t, d.database, "document_blocks", d.id)
+	d.passing.blockBatchSize = 16
+	d.passing.afterBlockIndexWrite = func(_ string, writes int, _ bool) error {
+		if writes > 2 {
+			pastTheLimit(t)
+		}
+		return nil
+	}
+	for _, size := range []int{16, 8, 4} {
+		if got := d.passing.batchSize(d.id); got != size {
+			t.Fatalf("a batch has at most %d writes, want %d", got, size)
+		}
+		d.requireStopped(ctx, t, fmt.Sprintf("batches of %d", size))
+		if blocks := countRows(t, d.database, "document_blocks", d.id); blocks != standing || d.batches != 0 {
+			t.Fatalf("a batch of %d that ended at the limit left %d blocks and %d commits, want the %d blocks of before and none",
+				size, blocks, d.batches, standing)
+		}
+	}
+	d.requirePass(ctx, t, "batches of 2")
+	requireHoldEnds(t, counts, "block-index", 3, 1)
+	d.passing.afterBlockIndexWrite = nil
+	d.requireIndexOfOnePass(t, "after the halved batches", false)
+}
+
+// This test runs alone, because the form logs with the process's own logger.
+func TestAStepThatEndsAtItsLimitStoresNothingAndIsNamed(t *testing.T) {
+	logs, logger := testLogger(slog.LevelWarn)
+	usual := slog.Default()
+	slog.SetDefault(logger)
+	t.Cleanup(func() { slog.SetDefault(usual) })
+	ctx := testwait.Context(t)
+	d, _, counts := limitedPass(t, "named", 3)
+	d.passing.afterBlockIndexWrite = func(string, int, bool) error {
+		pastTheLimit(t)
+		return nil
+	}
+	d.requireStopped(ctx, t, "a pass that is too slow")
+	if version := blockIndexAt(t, d.database, d.id); version != nil || countRows(t, d.database, "document_blocks", d.id) != 0 {
+		t.Fatalf("a pass that ended at the limit left the index at %v", derefOrNil(version))
+	}
+	requireHoldEnds(t, counts, "block-index", 1, 0)
+	if named := linesHolding(logs.String(), "kept its locks for as long as it may"); !strings.Contains(named, "block-index") || !strings.Contains(named, d.id) {
+		t.Fatalf("the log does not name the step and its document: %s", logs.String())
+	}
+	d.passing.afterBlockIndexWrite = nil
+	d.requirePass(ctx, t, "the next try")
+	requireHoldEnds(t, counts, "block-index", 1, 0)
+}
+
+func TestThreeEndsInARowForOneDocumentRaiseTheSecondCount(t *testing.T) {
+	t.Parallel()
+	t.Run("with nothing between them", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		d, _, counts := limitedPass(t, "in-a-row", 3)
+		d.passing.afterBlockIndexWrite = func(string, int, bool) error {
+			pastTheLimit(t)
+			return nil
+		}
+		for try, again := range []int{0, 0, 1} {
+			d.requireStopped(ctx, t, "a pass that is too slow")
+			requireHoldEnds(t, counts, "block-index", try+1, again)
+		}
+	})
+	t.Run("of a read under the lock, with overtaken reads and batches between them", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		d, loads, counts := limitedPass(t, "slow-read", 40)
+		d.edit(t, reworded(t, 0, "The first edit."))
+		d.passing.blockBatchSize = 4
+		for try, again := range []int{0, 0, 1} {
+			d.passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+			loads.after = func() { pastTheLimit(t) }
+			d.requireStopped(ctx, t, "a read under the lock that is too slow")
+			requireHoldEnds(t, counts, "block-index", try+1, again)
+
+			loads.after = func() {
+				loads.after = nil
+				d.edit(t, reworded(t, 0, fmt.Sprintf("The edit after end %d.", try)))
+			}
+			batches := d.batches
+			if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) || d.batches != batches+1 || loads.after != nil {
+				t.Fatalf("the overtaken read answered %v after %d batches, want one batch and more to do", err, d.batches-batches)
+			}
+			if count := d.passing.blockPasses.of(d.id).overtaken; count != 1 {
+				t.Fatalf("after the edit during its read the pass counts %d overtaken reads, want 1", count)
+			}
+		}
+	})
+	t.Run("of the last batch, beside a writer", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		d, _, counts := limitedPass(t, "slow-last-batch", 12)
+		d.passing.blockBatchSize = 8
+		slow := func(_ string, _ int, last bool) error {
+			if last {
+				pastTheLimit(t)
+			}
+			return nil
+		}
+		for try, again := range []int{0, 0, 1} {
+			d.batches, d.passing.afterBlockIndexWrite = 0, slow
+			d.requireStopped(ctx, t, "a last batch that is too slow")
+			if d.batches == 0 {
+				t.Fatalf("no early batch came before end %d: this test proves nothing", try+1)
+			}
+			requireHoldEnds(t, counts, "block-index", try+1, again)
+			d.edit(t, appended(t, strings.Repeat("One more paragraph.\n\n", 5)))
+		}
+		d.passing.afterBlockIndexWrite = nil
+		d.requirePass(ctx, t, "once the last batch is quick")
+	})
+}
+
+func TestOnlyACompleteIndexClearsTheEnds(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	d, _, counts := limitedPass(t, "clears", 12)
+	d.passing.blockBatchSize = 8
+	slow := func(string, int, bool) error {
+		pastTheLimit(t)
+		return nil
+	}
+	d.passing.afterBlockIndexWrite = slow
+	for range 2 {
+		d.requireStopped(ctx, t, "a pass that is too slow")
+	}
+	d.passing.afterBlockIndexWrite = nil
+	if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) || d.batches != 1 {
+		t.Fatalf("the first quick run answered %v after %d batches, want one early batch", err, d.batches)
+	}
+	d.requirePass(ctx, t, "the rest of the pass")
+	d.edit(t, appended(t, "One more paragraph.\n"))
+	d.passing.afterBlockIndexWrite = slow
+	for try, again := range []int{0, 0, 1} {
+		d.requireStopped(ctx, t, "a pass after the complete one")
+		requireHoldEnds(t, counts, "block-index", 3+try, again)
+	}
+}
+
+// quickRounds lets a step give up on the owners that it does not get within a moment.
+func quickRounds(service *Service) {
+	limits := service.store.Pool.TurnLimits()
+	limits.GiveWay, limits.Round = 50*time.Millisecond, 200*time.Millisecond
+	service.store.Pool.SetTurnLimitsForTest(limits)
+}
+
+func TestTheEventCursorWaitsForACommentWhoseOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, service := blockIndexService(t)
+	quickRounds(service)
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	author := model.Actor{Kind: "user", ID: "alice"}
+	free, _ := commentOnIssueAsThePreviousRelease(t, database, "CORE-2", author, "", "A remark on the free issue.")
+	busy, busyEvent := commentOnIssueAsThePreviousRelease(t, database, "CORE-1", author, "", "A remark on the held issue.")
+	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	release := holdIssue(t, database, "CORE-1")
+	var tick BlockIndexTick
+	if full, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil || !full {
+		t.Fatalf("the tick beside the held issue answered full=%t (%v), want more to read", full, err)
+	}
+	if !commentNamesItsNode(t, database, free) || commentNamesItsNode(t, database, busy) {
+		t.Fatal("beside the held issue the tick did not write the node of the free issue's comment alone")
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); cursor != busyEvent-1 {
+		t.Fatalf("the cursor stands at %d, want just before event %d, whose comment has no node", cursor, busyEvent)
+	}
+	release()
+	if _, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
+		t.Fatalf("the tick after the issue was given back: %v", err)
+	}
+	if !commentNamesItsNode(t, database, busy) || blockIndexEventCursor(t, database, "") < busyEvent {
+		t.Fatalf("the next tick left the comment of event %d without a node", busyEvent)
+	}
+}
+
+func TestTheObjectPassStaysOwedWhileAnOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, service := blockIndexService(t)
+	quickRounds(service)
+	appendIssueEvent(t, database)
+	// The pass takes the documents in the order of their addresses.
+	addresses := make(map[string]string)
+	for _, issue := range []string{"CORE-1", "CORE-2"} {
+		var address string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, 'CORE', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}') returning ref_key
+		`, issue).Scan(&address); err != nil {
+			t.Fatalf("write a document of %s with no node: %v", issue, err)
+		}
+		addresses[issue] = address
+	}
+	hasNode := func(issue string) bool {
+		var found bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from graph_nodes where kind = 'artifact' and id = $1)`,
+			addresses[issue]).Scan(&found); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the node of %s: %v", addresses[issue], err)
+		}
+		return found
+	}
+	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	release := holdIssue(t, database, "CORE-2")
+	ended := make(chan error, 1)
+	go func() {
+		_, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		ended <- err
+	}()
+	testwait.Eventually(t, "the node of the free issue's document", func() bool { return hasNode("CORE-1") })
+	if hasNode("CORE-2") || objectNodesOwed(t, database) == nil {
+		t.Fatal("beside the held issue the pass wrote the node of its document, or is no longer owed")
+	}
+	release()
+	if err := testwait.Receive(t, "the tick to end", ended); err != nil {
+		t.Fatalf("the tick: %v", err)
+	}
+	if !hasNode("CORE-2") || objectNodesOwed(t, database) != nil {
+		t.Fatal("after the issue was given back the pass left a document without a node, or is still owed")
+	}
+}

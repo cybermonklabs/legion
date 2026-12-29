@@ -86,22 +86,33 @@ func documentHoldsMention(id string) string {
 	return `(select 1 from refs m where m.from_kind = 'artifact' and m.from_id = ` + id + `::text limit 1) is not null`
 }
 
-const recordRuleWrites = `
-	cut as (
-		select r.to_kind, r.to_id, e.block_id, e.text,
+func excerptNeedsWrite(cut string) string {
+	return `(r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (` + cut + `.block_id, ` + cut + `.text)))`
+}
+
+// recordRuleWrites holds its joins to a cost that grows with the references, whatever the planner
+// expects of a source it has no statistics for: a full join on equal keys runs as a hash or a merge
+// join only, and the update finds its rows by keys that cut brings, which refs_pkey answers whole.
+var recordRuleWrites = `
+	cut as materialized (
+		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
 		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
-		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
-		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+		from (
+			select * from refs
+			where from_kind = 'artifact' and from_id = $1::text and (select recorded from document)
+		) r
+		full join e on e.kind = r.to_kind and e.id = r.to_id
+		where ` + excerptNeedsWrite("e") + `
 	),
 	written as (
 		update refs r
 		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
 		from cut c
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
-		  and (r.excerpt_version is null
-		       or (r.excerpt_version < $2 and (select unchecked from document)
-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
+		where r.from_kind = c.from_kind and r.from_id = c.from_id and r.to_kind = c.to_kind and r.to_id = c.to_id
+		  and ` + excerptNeedsWrite("c") + `
 		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
 	),
@@ -118,14 +129,14 @@ const recordRuleWrites = `
 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
 	order by w.to_kind, w.to_id`
 
-const recordExcerptsStatement = `
+var recordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-const queueRecordExcerptsStatement = `
+var queueRecordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select true as recorded,
@@ -423,7 +434,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
 }
 
-func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
+func MarkStaleExcerpts(ctx context.Context, pool Background) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := staleExcerptsBatch
@@ -434,7 +445,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
-		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		documents, marked, more, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
@@ -448,7 +459,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 		if len(documents) > 0 && seams.between != nil {
 			seams.between(documents)
 		}
-		if len(documents) < size {
+		if !more {
 			return owed, nil
 		}
 		after = documents[len(documents)-1]
@@ -493,60 +504,64 @@ var markStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+// markStaleExcerptsBatch answers the documents that it took of the next size, and whether more can
+// be left after them.
+func markStaleExcerptsBatch(ctx context.Context, pool Background, after string, size int, locked func(pgx.Tx, []string)) (documents []string, owed int64, more bool, err error) {
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "stale-excerpts",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			listed, owners, err := listStaleExcerpts(ctx, tx, after, size)
+			if err != nil {
+				return err
+			}
+			taken, owners := store.OwnersOfFirst(owners, most)
+			documents, more = listed[:taken], taken < len(listed) || len(listed) == size
+			return store.LockOwners(ctx, tx, owners...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if len(documents) == 0 {
+				return tx.Rollback(ctx)
+			}
+			if locked != nil {
+				locked(tx, documents)
+			}
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
+				for _, document := range documents {
+					b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
+						var marked int64
+						if err := row.Scan(&marked); err != nil {
+							return err
+						}
+						owed += marked
+						return nil
+					})
+				}
+				restore()
+				return nil
+			})
+		},
+	})
+	return documents, owed, more, err
+}
+
+func listStaleExcerpts(ctx context.Context, tx pgx.Tx, after string, size int) (documents []string, owners []store.Owner, err error) {
 	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
 	}
-	var documents []string
-	var owners []store.Owner
+	defer rows.Close()
 	for rows.Next() {
 		var document string
 		var issueKey *string
 		if err := rows.Scan(&document, &issueKey); err != nil {
-			rows.Close()
-			return nil, 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
+			return nil, nil, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
 		}
 		documents = append(documents, document)
 		owners = append(owners, *store.OwnerOf(issueKey, &document))
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
 	}
-	if len(documents) == 0 {
-		return nil, 0, nil
-	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, 0, err
-	}
-	if locked != nil {
-		locked(tx, documents)
-	}
-	var owed int64
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
-		for _, document := range documents {
-			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
-				var marked int64
-				if err := row.Scan(&marked); err != nil {
-					return err
-				}
-				owed += marked
-				return nil
-			})
-		}
-		restore()
-		return nil
-	}); err != nil {
-		return nil, 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
-	}
-	return documents, owed, nil
+	return documents, owners, nil
 }

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -512,4 +513,73 @@ func clearExcerptsOnPool(ctx context.Context, pool *store.Pool, fromID string) e
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Postgres joins by nested loops, which take minutes at this size, where its statistics do not know
+// the source of the references.
+func TestThousandsOfExcerptsAreRecordedInSeconds(t *testing.T) {
+	t.Parallel()
+	const references = 13107
+	database := storetest.Open(t)
+	ctx := context.Background()
+	setup, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Rollback(ctx)
+	createReferenceProject(t, setup, "CORE")
+	document, _ := createReferenceArtifact(t, setup, "", "CORE", "design")
+	if err := setup.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	excerpts := make(map[Target]model.GraphExcerpt, references)
+	for i := 1; i <= references; i++ {
+		excerpts[Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}] = model.GraphExcerpt{BlockID: fmt.Sprintf("block-%d", i), Text: "The new text."}
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		for _, c := range []struct {
+			name         string
+			storedText   string
+			storedAt     int
+			wantsUpdates int64
+		}{
+			{"each excerpt changed", "The old text.", 1, references},
+			{"each excerpt stands already", "The new text.", 2, 0},
+		} {
+			t.Run(c.name+" "+mode, func(t *testing.T) {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `
+					insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
+					select 'artifact', $1::text, 'issue', 'CORE-' || i, now(), $2::int, 'block-' || i, $3::text
+					from generate_series(1, $4::int) as i
+				`, document, c.storedAt, c.storedText, references); err != nil {
+					t.Fatalf("store the references: %v", err)
+				}
+				if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true), set_config('statement_timeout', '10s', true)`, mode); err != nil {
+					t.Fatal(err)
+				}
+				updates := writePhase(t, tx, "record the excerpts of version 2", func(b *store.WriteBatch) {
+					QueueRecordExcerpts(b, document, 2, excerpts)
+				})
+				if updates != c.wantsUpdates {
+					t.Errorf("the record updated %d references, want %d", updates, c.wantsUpdates)
+				}
+				var right int
+				if err := tx.QueryRow(ctx, `
+					select count(*) from refs
+					where from_kind = 'artifact' and from_id = $1 and excerpt_version = 2
+					  and excerpt_text = 'The new text.' and excerpt_block_id = 'block-' || split_part(to_id, '-', 2)
+				`, document).Scan(&right); err != nil {
+					t.Fatal(err)
+				}
+				if right != references {
+					t.Errorf("%d references hold their new excerpt, want %d", right, references)
+				}
+			})
+		}
+	}
 }

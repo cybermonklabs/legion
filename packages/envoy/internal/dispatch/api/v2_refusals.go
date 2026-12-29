@@ -8,6 +8,7 @@ import (
 
 var (
 	issueClosedRefusal           = apicode.Refusal{Condition: apicode.OwnerIssueClosed, Code: apicode.IssueClosed}
+	ownerBusyRefusal             = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	postDeletedRefusal           = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 	valuePastBoundRefusal        = apicode.Refusal{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded}
 	artifactNotDocumentRefusal   = apicode.Refusal{Condition: apicode.ArtifactNotDocument, Code: apicode.NotDocument}
@@ -55,6 +56,7 @@ var (
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	documentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
 	documentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
+	pointerIndexOwedRefusal      = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 )
 
 func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -79,7 +81,7 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(more...)...)
+	return documentRefusals(markdownWriteRefusals(append(more, pointerIndexOwedRefusal)...)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {

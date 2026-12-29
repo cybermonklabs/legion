@@ -104,7 +104,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		written, err := writeObjectBatch(ctx, database, kind, nodes)
+		written, _, err := writeObjectBatch(ctx, database, kind, nodes)
 		answered <- answer{written, err}
 	}()
 	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {

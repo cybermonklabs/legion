@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const parentStatusRepairRoute = "parent-status-repair"
@@ -75,7 +76,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	}
 	reopened, failed := 0, 0
 	for _, repair := range repairs {
-		written, err := s.writeIssue(ctx, repair.call(ctx))
+		written, err := s.writeParentStatusRepair(ctx, pool, repair)
 		if err != nil {
 			failed++
 			s.log().Error("dispatch: the parent status repair could not reopen an issue; the next run tries it again",
@@ -92,6 +93,49 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 		return fmt.Errorf("parent status repair could not reopen %d issues", failed)
 	}
 	return nil
+}
+
+func (s *server) writeParentStatusRepair(
+	ctx context.Context, pool *store.Pool, repair parentStatusRepair,
+) (written issueWriteResult, err error) {
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "parent-statuses", Subject: repair.key,
+		OutsidePlaces: true,
+		Options:       pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			var project string
+			if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, repair.key).Scan(&project); err != nil {
+				return err
+			}
+			if _, err := readProvenSessionsShared(ctx, tx, project); err != nil {
+				return err
+			}
+			if err := lockIssueDependencyWrite(ctx, tx, project, "", issueWaitsInput{}, ""); err != nil {
+				return err
+			}
+			above, err := lockPatchOwnersAndParent(ctx, tx, repair.key, true, true)
+			if err != nil {
+				return err
+			}
+			before, err := s.loadIssue(ctx, tx, repair.key)
+			if err != nil {
+				return err
+			}
+			projects, err := rankOrderProjects(ctx, tx, slices.Concat([]string{repair.key}, before.BlockedBy, above))
+			if err != nil {
+				return err
+			}
+			return s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, parentStatusRuleActor)...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			call := repair.call(ctx)
+			call.tx = tx
+			var err error
+			written, err = s.writeIssueAttempt(ctx, call)
+			return err
+		},
+	})
+	return written, err
 }
 
 func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {

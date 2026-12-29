@@ -10,15 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const provenSessionsLockKey = `hashtext('dispatch-proven-sessions'), hashtext($1)`
+
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: provenSessionsLockKey, Arg: project}); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil
 }
 
 func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	if err := store.LockAdvisoryShared(ctx, tx, store.AdvisoryLock{Key: provenSessionsLockKey, Arg: project}); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s for share: %w", project, err)
 	}
 	return nil

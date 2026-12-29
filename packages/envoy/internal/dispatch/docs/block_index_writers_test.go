@@ -170,7 +170,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 
 	before := highestTuple(t, database)
 	var killedDocuments []string
-	service.afterBlockIndexWrite = func(artifactID string) error {
+	service.afterBlockIndexWrite = func(artifactID string, _ int, _ bool) error {
 		killedDocuments = append(killedDocuments, artifactID)
 		return errors.New("kill the tick's transaction")
 	}

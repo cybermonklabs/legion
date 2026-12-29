@@ -59,7 +59,7 @@ var routePostV1Issues = declareRoute(routeDecl{
 		"an import.",
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
-	),
+	) + " " + pointerIndexOwedDescription,
 	Handler:    (*server).createIssue,
 	Successor:  successorIs(http.MethodPost, "/issues"),
 	WriteClass: scopeProjectInBody,

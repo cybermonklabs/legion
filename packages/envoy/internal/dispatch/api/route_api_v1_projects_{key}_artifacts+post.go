@@ -27,7 +27,7 @@ var routePostV1ProjectsKeyArtifacts = declareRoute(routeDecl{
 		"room that starts loading after its process answered is not covered. A stale listener can hide a live " +
 		"process from the count. Edits a room accepts before its replacement close do not reach storage.\n\n" +
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
-		"version.",
+		"version.\n\n" + pointerIndexOwedDescription,
 	Handler:       (*server).uploadProjectArtifact,
 	Replay:        uploadReplayV1,
 	BodyLimit:     uploadBodyLimit,

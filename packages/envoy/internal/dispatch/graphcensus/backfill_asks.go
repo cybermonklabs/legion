@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,17 +131,18 @@ func readAskBatch(ctx context.Context, database *store.Store, read string, args 
 	})
 }
 
-// lockAskOwners takes the owner row of every ask of batch, each once, in ascending owner key
-// (events.LockOwnerRows), the one order over owner rows, which lockBlockDocuments takes a block
-// batch's owners in: a batch over the asks of two issues takes the two issues' rows in key order
-// whatever order its asks' ids put them in. An owner gone since the batch was read locks nothing,
-// and the read under the locks leaves out its rows, which went with it.
-func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow) error {
-	owners := events.OwnerRows{}
-	for _, row := range batch {
-		owners.Add(row.issue, row.document)
+// lockAskOwners takes the owner lock of the asks of batch, for as many of its first rows as have at
+// most most owners (store.OwnersOfFirst), and answers how many. store.LockOwners takes them in the
+// one order of owners, which lockBlockDocuments takes a block batch's owners in. An owner gone since
+// the batch was read locks nothing, and the read under the locks leaves out its rows, which went
+// with it.
+func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow, most int) (int, error) {
+	rows := make([]store.Owner, len(batch))
+	for index, row := range batch {
+		rows[index] = ownerOf(row.issue, row.document)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	taken, owners := store.OwnersOfFirst(rows, most)
+	return taken, store.LockOwners(ctx, tx, owners...)
 }
 
 // backfillAsks states each asks row that names no node on the ask's node and marks the row: the
@@ -168,13 +168,14 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 			break
 		}
 		after = batch[len(batch)-1].askID
-		rows, nodes, tuples, err := writeAskBatch(ctx, database, batch)
-		if err != nil {
-			return done, err
+		for rest := batch; len(rest) > 0; {
+			written, taken, err := writeAskBatch(ctx, database, rest)
+			if err != nil {
+				return done, err
+			}
+			done.add(written)
+			rest = rest[taken:]
 		}
-		done.Rows += rows
-		done.Nodes += nodes
-		done.Tuples += tuples
 		if len(batch) < backfillBatch {
 			break
 		}
@@ -189,121 +190,128 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 // writeAskBatch takes the owner locks of batch's asks (lockAskOwners), then locks the rows of
 // batch still owed (askRowsLock), reads them again (askRowsRead) and states them, in one
 // transaction, and answers how many rows it marked and the nodes and the tuples it stated as the
-// upper bound the report states. Every node of the batch - the authors' and the answerers' - goes
+// upper bound the report states, and how many of the first rows of batch it took: the caller gives
+// it the others again. Every node of the batch - the authors' and the answerers' - goes
 // in its one store write before the first tuple, and the rows are marked after both, as
 // writeCommentBatch orders its write. The ask nodes themselves are not written again: the object
 // pass wrote each, and this states only the facts the row projects.
-func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (int64, int64, int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("begin an ask batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockAskOwners(ctx, tx, batch); err != nil {
-		return 0, 0, 0, err
-	}
-	read := make([]string, len(batch))
-	for index, row := range batch {
-		read[index] = row.askID
-	}
-	if err := lockOwedAsks(ctx, tx, read); err != nil {
-		return 0, 0, 0, err
-	}
-	rows, err := tx.Query(ctx, askRowsRead, read, graphstore.NoEvent)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("read the asks naming no node: %w", err)
-	}
+func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (written KindBackfill, taken int, err error) {
 	var ids []string
-	var nodes []graphstore.Node
-	var tuples []graphstore.Tuple
-	written := map[[2]string]struct{}{}
-	addNodes := func(more []graphstore.Node) {
-		for _, node := range more {
-			if _, made := written[[2]string{node.Kind, node.ID}]; !made {
-				written[[2]string{node.Kind, node.ID}] = struct{}{}
-				nodes = append(nodes, node)
+	// kept for one release: decisions-step
+	var pid uint32
+	var xid string
+	if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "decisions", Subject: "asks",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			taken, err = lockAskOwners(ctx, tx, batch, most)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			read := make([]string, taken)
+			for index, row := range batch[:taken] {
+				read[index] = row.askID
 			}
-		}
-	}
-	for rows.Next() {
-		var id, state string
-		var authorJSON, answerJSON, resolutionJSON []byte
-		var createdAt time.Time
-		var places graphstore.AskPlaces
-		var opened, settled int64
-		if err := rows.Scan(&id, &authorJSON, &createdAt, &state, &answerJSON, &resolutionJSON,
-			&places.Anchor, &places.Owner, &places.Document, &opened, &settled); err != nil {
-			rows.Close()
-			return 0, 0, 0, fmt.Errorf("read an ask naming no node: %w", err)
-		}
-		var author model.Actor
-		if err := json.Unmarshal(authorJSON, &author); err != nil {
-			rows.Close()
-			return 0, 0, 0, fmt.Errorf("read the author of ask %s: %w", id, err)
-		}
-		var answer *model.AskAnswer
-		if len(answerJSON) > 0 {
-			answer = &model.AskAnswer{}
-			if err := json.Unmarshal(answerJSON, answer); err != nil {
-				rows.Close()
-				return 0, 0, 0, fmt.Errorf("read the answer of ask %s: %w", id, err)
+			if err := lockOwedAsks(ctx, tx, read); err != nil {
+				return err
 			}
-		}
-		var resolution *model.AskResolution
-		if len(resolutionJSON) > 0 {
-			resolution = &model.AskResolution{}
-			if err := json.Unmarshal(resolutionJSON, resolution); err != nil {
-				rows.Close()
-				return 0, 0, 0, fmt.Errorf("read the resolution of ask %s: %w", id, err)
+			rows, err := tx.Query(ctx, askRowsRead, read, graphstore.NoEvent)
+			if err != nil {
+				return fmt.Errorf("read the asks naming no node: %w", err)
 			}
-		}
-		// The ask's node is the object pass's, written already; its facts are what this states.
-		askNodes, facts, _ := graphstore.AskFacts(id, "", nil, author, createdAt, opened, places)
-		addNodes(askNodes[1:])
-		tuples = append(tuples, facts...)
-		who, at := backfillActor, createdAt
-		switch {
-		case state == asks.StateResolved && resolution != nil:
-			who, at = resolution.Actor, resolution.At
-		case answer != nil:
-			who, at = model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}, answer.At
-		}
-		answerNodes, answerFacts, err := asks.AnswerFacts(id, state, answer, resolution, who, at, settled)
-		if err != nil {
+			var nodes []graphstore.Node
+			var tuples []graphstore.Tuple
+			made := map[[2]string]struct{}{}
+			addNodes := func(more []graphstore.Node) {
+				for _, node := range more {
+					if _, found := made[[2]string{node.Kind, node.ID}]; !found {
+						made[[2]string{node.Kind, node.ID}] = struct{}{}
+						nodes = append(nodes, node)
+					}
+				}
+			}
+			for rows.Next() {
+				var id, state string
+				var authorJSON, answerJSON, resolutionJSON []byte
+				var createdAt time.Time
+				var places graphstore.AskPlaces
+				var opened, settled int64
+				if err := rows.Scan(&id, &authorJSON, &createdAt, &state, &answerJSON, &resolutionJSON,
+					&places.Anchor, &places.Owner, &places.Document, &opened, &settled); err != nil {
+					rows.Close()
+					return fmt.Errorf("read an ask naming no node: %w", err)
+				}
+				var author model.Actor
+				if err := json.Unmarshal(authorJSON, &author); err != nil {
+					rows.Close()
+					return fmt.Errorf("read the author of ask %s: %w", id, err)
+				}
+				var answer *model.AskAnswer
+				if len(answerJSON) > 0 {
+					answer = &model.AskAnswer{}
+					if err := json.Unmarshal(answerJSON, answer); err != nil {
+						rows.Close()
+						return fmt.Errorf("read the answer of ask %s: %w", id, err)
+					}
+				}
+				var resolution *model.AskResolution
+				if len(resolutionJSON) > 0 {
+					resolution = &model.AskResolution{}
+					if err := json.Unmarshal(resolutionJSON, resolution); err != nil {
+						rows.Close()
+						return fmt.Errorf("read the resolution of ask %s: %w", id, err)
+					}
+				}
+				// The ask's node is the object pass's, written already; its facts are what this states.
+				askNodes, facts, _ := graphstore.AskFacts(id, "", nil, author, createdAt, opened, places)
+				addNodes(askNodes[1:])
+				tuples = append(tuples, facts...)
+				who, at := backfillActor, createdAt
+				switch {
+				case state == asks.StateResolved && resolution != nil:
+					who, at = resolution.Actor, resolution.At
+				case answer != nil:
+					who, at = model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}, answer.At
+				}
+				answerNodes, answerFacts, err := asks.AnswerFacts(id, state, answer, resolution, who, at, settled)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				addNodes(answerNodes)
+				tuples = append(tuples, answerFacts...)
+				ids = append(ids, id)
+			}
 			rows.Close()
-			return 0, 0, 0, err
-		}
-		addNodes(answerNodes)
-		tuples = append(tuples, answerFacts...)
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, 0, 0, fmt.Errorf("read the asks naming no node: %w", err)
-	}
-	if len(ids) == 0 {
-		return 0, 0, 0, nil
-	}
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		return 0, 0, 0, fmt.Errorf("state a batch of asks: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update asks set node_kind = $2, node_address = id::text
-		where id = any($1::uuid[]) and node_kind is null
-	`, ids, graphstore.KindAsk); err != nil {
-		return 0, 0, 0, fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("read the asks naming no node: %w", err)
+			}
+			if len(ids) == 0 {
+				return tx.Rollback(ctx)
+			}
+			if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+				return fmt.Errorf("state a batch of asks: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `
+				update asks set node_kind = $2, node_address = id::text
+				where id = any($1::uuid[]) and node_kind is null
+			`, ids, graphstore.KindAsk); err != nil {
+				return fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
+			}
+			// kept for one release: decisions-step
+			if pid, xid, err = askBatchTransaction(ctx, tx); err != nil {
+				return err
+			}
+			written = KindBackfill{Rows: int64(len(ids)), Nodes: int64(len(nodes)), Tuples: int64(len(tuples)) + 2*int64(len(nodes))}
+			return nil
+		},
+	}); err != nil {
+		return KindBackfill{}, 0, fmt.Errorf("write an ask batch: %w", err)
 	}
 	// kept for one release: decisions-step
-	pid, xid, err := askBatchTransaction(ctx, tx)
-	if err != nil {
-		return 0, 0, 0, err
+	if len(ids) > 0 {
+		logAskBatchWrite(ctx, "writeAskBatch", ids, pid, xid)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
-	}
-	// kept for one release: decisions-step
-	logAskBatchWrite(ctx, "writeAskBatch", ids, pid, xid)
-	return int64(len(ids)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
+	return written, taken, nil
 }
 
 func lockOwedAsks(ctx context.Context, tx pgx.Tx, ids []string) error {
@@ -361,13 +369,14 @@ func backfillAskFollowers(ctx context.Context, database *store.Store) (KindBackf
 		}
 		last := batch[len(batch)-1]
 		after = [2]string{last.askID, last.session}
-		rows, nodes, tuples, err := writeAskFollowerBatch(ctx, database, batch)
-		if err != nil {
-			return done, err
+		for rest := batch; len(rest) > 0; {
+			written, taken, err := writeAskFollowerBatch(ctx, database, rest)
+			if err != nil {
+				return done, err
+			}
+			done.add(written)
+			rest = rest[taken:]
 		}
-		done.Rows += rows
-		done.Nodes += nodes
-		done.Tuples += tuples
 		if len(batch) < backfillBatch {
 			break
 		}
@@ -381,66 +390,68 @@ func backfillAskFollowers(ctx context.Context, database *store.Store) (KindBackf
 
 // writeAskFollowerBatch takes the owner rows of batch's asks (lockAskOwners), then reads again and
 // locks the follower rows of batch still owed (askFollowerRowsRead) and states them, in one
-// transaction - the sessions' nodes, then each followed_by, then the marks - and answers how many
-// rows it marked and the nodes and the tuples it stated as the upper bound the report states.
-func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (int64, int64, int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("begin an ask follower batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockAskOwners(ctx, tx, batch); err != nil {
-		return 0, 0, 0, err
-	}
-	readAsks := make([]string, len(batch))
-	readSessions := make([]string, len(batch))
-	for index, row := range batch {
-		readAsks[index], readSessions[index] = row.askID, row.session
-	}
-	rows, err := tx.Query(ctx, askFollowerRowsRead, readAsks, readSessions)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("read the ask followers naming no node: %w", err)
-	}
-	var askIDs, sessions []string
-	var nodes []graphstore.Node
-	var tuples []graphstore.Tuple
-	made := map[string]struct{}{}
-	for rows.Next() {
-		var askID, session string
-		var since time.Time
-		if err := rows.Scan(&askID, &session, &since); err != nil {
+// transaction - the sessions' nodes, then each followed_by, then the marks - and answers what
+// writeAskBatch answers.
+func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (written KindBackfill, taken int, err error) {
+	if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "decisions", Subject: "ask followers",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			taken, err = lockAskOwners(ctx, tx, batch, most)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			readAsks := make([]string, taken)
+			readSessions := make([]string, taken)
+			for index, row := range batch[:taken] {
+				readAsks[index], readSessions[index] = row.askID, row.session
+			}
+			rows, err := tx.Query(ctx, askFollowerRowsRead, readAsks, readSessions)
+			if err != nil {
+				return fmt.Errorf("read the ask followers naming no node: %w", err)
+			}
+			var askIDs, sessions []string
+			var nodes []graphstore.Node
+			var tuples []graphstore.Tuple
+			made := map[string]struct{}{}
+			for rows.Next() {
+				var askID, session string
+				var since time.Time
+				if err := rows.Scan(&askID, &session, &since); err != nil {
+					rows.Close()
+					return fmt.Errorf("read an ask follower naming no node: %w", err)
+				}
+				if _, ok := made[session]; !ok {
+					made[session] = struct{}{}
+					nodes = append(nodes, graphstore.SessionNode(session, backfillActor, since, graphstore.NoEvent))
+				}
+				tuples = append(tuples, asks.FollowedBy(askID, session, true, backfillActor, since, graphstore.NoEvent))
+				askIDs = append(askIDs, askID)
+				sessions = append(sessions, session)
+			}
 			rows.Close()
-			return 0, 0, 0, fmt.Errorf("read an ask follower naming no node: %w", err)
-		}
-		if _, ok := made[session]; !ok {
-			made[session] = struct{}{}
-			nodes = append(nodes, graphstore.SessionNode(session, backfillActor, since, graphstore.NoEvent))
-		}
-		tuples = append(tuples, asks.FollowedBy(askID, session, true, backfillActor, since, graphstore.NoEvent))
-		askIDs = append(askIDs, askID)
-		sessions = append(sessions, session)
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("read the ask followers naming no node: %w", err)
+			}
+			if len(askIDs) == 0 {
+				return tx.Rollback(ctx)
+			}
+			if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+				return fmt.Errorf("state a batch of ask followers: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `
+				update ask_followers f set node_kind = $3, node_address = p.ask_id
+				from unnest($1::text[], $2::text[]) as p (ask_id, session_id)
+				where f.ask_id = p.ask_id::uuid and f.session_id = p.session_id and f.node_kind is null
+			`, askIDs, sessions, graphstore.KindAsk); err != nil {
+				return fmt.Errorf("name the nodes of an ask follower batch on their rows: %w", err)
+			}
+			written = KindBackfill{Rows: int64(len(askIDs)), Nodes: int64(len(nodes)), Tuples: int64(len(tuples)) + 2*int64(len(nodes))}
+			return nil
+		},
+	}); err != nil {
+		return KindBackfill{}, 0, fmt.Errorf("write an ask follower batch: %w", err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, 0, 0, fmt.Errorf("read the ask followers naming no node: %w", err)
-	}
-	if len(askIDs) == 0 {
-		return 0, 0, 0, nil
-	}
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		return 0, 0, 0, fmt.Errorf("state a batch of ask followers: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update ask_followers f set node_kind = $3, node_address = p.ask_id
-		from unnest($1::text[], $2::text[]) as p (ask_id, session_id)
-		where f.ask_id = p.ask_id::uuid and f.session_id = p.session_id and f.node_kind is null
-	`, askIDs, sessions, graphstore.KindAsk); err != nil {
-		return 0, 0, 0, fmt.Errorf("name the nodes of an ask follower batch on their rows: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, 0, fmt.Errorf("commit an ask follower batch: %w", err)
-	}
-	return int64(len(askIDs)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
+	return written, taken, nil
 }
 
 // askPasses are the asks pass and the follower pass, in the order Backfill and BackfillAsks both

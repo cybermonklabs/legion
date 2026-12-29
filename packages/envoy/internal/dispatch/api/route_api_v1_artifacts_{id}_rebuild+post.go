@@ -32,7 +32,8 @@ var _ = declareRoute(routeDecl{
 		routeDescriptionNumbers.Sprintf("%d", docs.MaxUpdateItems()) + " items in one " +
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
-		"the latest saved version or the new version created from the supplied Markdown.",
+		"the latest saved version or the new version created from the supplied Markdown.\n\n" +
+		pointerIndexOwedDescription,
 	Handler:       (*server).rebuildArtifact,
 	GoingExempt:   goingWriteNoToolYet,
 	Successor:     successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
