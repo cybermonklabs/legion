@@ -133,8 +133,12 @@ const heldVisibilitiesStatement = `SELECT
     project_key AS project,
     if(project_key IN (SELECT project_key FROM events.public_projects), 'public', 'private') AS held_visibility,
     max(event_id) AS newest_event_id,
-    argMaxIf(repositories, (event_id, written_at), is_snapshot = 1) AS held_repositories
-FROM events.project_visibility
+    argMaxIf(instant_repositories, (event_id, written_at), is_snapshot = 1) AS held_repositories
+FROM (
+    SELECT project_key, event_id, is_snapshot, written_at, groupArrayArray(repositories) AS instant_repositories
+    FROM events.project_visibility
+    GROUP BY project_key, event_id, is_snapshot, written_at
+)
 GROUP BY project_key
 FORMAT JSONEachRow`
 

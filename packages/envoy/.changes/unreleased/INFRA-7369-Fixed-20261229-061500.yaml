@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The event store's views for every reader now leave out the GitHub and CI rows of each repository of a private project, also when two Dispatch processes stored that project's repositories in the same millisecond and each list lacks a repository of the other. Before, the store took either list, so the rows of a repository on the other list alone could be read until the next pass, a minute later.
+time: 2026-12-29T06:15:00Z
+custom:
+    Issue: INFRA-7369

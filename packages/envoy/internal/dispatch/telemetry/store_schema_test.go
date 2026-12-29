@@ -1149,6 +1149,45 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
 }
 
+// Two processes' snapshot rows of one private project at one event id and one written_at, each with
+// a repository the other lacks: events.private_repositories lists both, and neither the repository
+// of an older row. The next Update stores each project as its read answers it, whichever of the two
+// rows that read repeats, and the one after it stores nothing.
+func TestTwoSnapshotRowsOfOneInstantBothCount(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(ctx, "SYSTEM STOP MERGES events.project_visibility"); err != nil {
+		t.Fatalf("stop events.project_visibility's merges: %v", err)
+	}
+	const insert = "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories, written_at) VALUES "
+	for _, rows := range []string{
+		"('PA', 'private', 9701, 1, ['acme/older'], '2026-12-01 00:00:00.000')",
+		"('PA', 'private', 9702, 1, ['acme/first'], '2026-12-02 00:00:00.007'), ('PB', 'private', 9702, 1, ['acme/first'], '2026-12-02 00:00:00.007')",
+		"('PA', 'private', 9702, 1, ['acme/second'], '2026-12-02 00:00:00.007'), ('PB', 'private', 9702, 1, ['acme/second'], '2026-12-02 00:00:00.007')",
+	} {
+		if err := admin.Exec(ctx, insert+rows); err != nil {
+			t.Fatalf("store the snapshot rows %s: %v", rows, err)
+		}
+	}
+	if hidden := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(repository)) FROM events.private_repositories"); hidden != "['acme/first','acme/second']" {
+		t.Errorf("events.private_repositories lists %s, want the repositories of both newest rows", hidden)
+	}
+
+	snapshot := telemetry.SnapshotOf(store.Client(telemetrytest.Schema))
+	read := func(context.Context) ([]telemetry.Visibility, error) {
+		return []telemetry.Visibility{
+			{Project: "PA", Visibility: model.ProjectPrivate, EventID: 9702, Repositories: []string{"acme/first"}},
+			{Project: "PB", Visibility: model.ProjectPrivate, EventID: 9702, Repositories: []string{"acme/second"}},
+		}, nil
+	}
+	for i, want := range []int{2, 0} {
+		if stored, err := snapshot.Update(ctx, read); err != nil || stored != want {
+			t.Errorf("Update %d stored %d rows, %v; want %d", i+1, stored, err, want)
+		}
+	}
+}
+
 // recordUnder is publish, a dispatch-outbox publish, stored on subject: the outbox's envelope of
 // its event, on a subject the outbox would not choose.
 func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) telemetrytest.Publish {

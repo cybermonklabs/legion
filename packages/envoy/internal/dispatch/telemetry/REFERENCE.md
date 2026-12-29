@@ -600,7 +600,7 @@ The projects marked public: each project whose row of `events.project_visibility
 
 ### events.private_repositories
 
-The repositories of the projects not marked public, each project's as its newest snapshot row lists them. GitHub's and the CI lane's views keep a row only when its repository is not here. `legion_reader` does not read it.
+The repositories of the projects not marked public, each project's as its newest snapshot row lists them; where two snapshot rows share the greatest (`event_id`, `written_at`), the repositories of both (migration `20261229061500_tied_snapshot_repositories`). GitHub's and the CI lane's views keep a row only when its repository is not here. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
