@@ -58,16 +58,24 @@ function splitCall(state: Follows, call: ListCall): Follows {
   });
 }
 
+const isAskMarked = (state: Follows): boolean =>
+  state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
+
 function askWhole(state: Follows, { base, topics }: ListCall): Follows {
   if (base !== null) {
     const { firstPageHadGap, ...asked } = state;
     const at = listAt(base);
-    const isMarked = state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
     const next: Follows = { ...asked, due: "whole", whole: { at, topics } };
-    return isMarked ? next : queueNews(next, { listWasAsked: true });
+    return isAskMarked(state) ? next : queueNews(next, { listWasAsked: true });
   }
   const { base: lost, ...rest } = state;
   return { ...rest, due: "whole", whole: "wanted" };
+}
+
+function isListLost(state: Follows, { base, whole, start }: ListCall, list: SessionList): boolean {
+  if (base === null) return false;
+  if (list.log_id === base.log_id) return list.list_seq < base.list_seq;
+  return whole || (start && isAskMarked(state));
 }
 
 function takeChanged(
@@ -76,10 +84,7 @@ function takeChanged(
   call: ListCall,
   answer: Exclude<Taken, Stored>
 ): Follows {
-  const isOtherLog = answer.list.log_id !== call.base?.log_id;
-  const isBaseRefused =
-    call.base !== null && !isOtherLog && answer.list.list_seq < call.base.list_seq;
-  if ((isRestore(call) && isOtherLog) || isBaseRefused) {
+  if (isListLost(before, call, answer.list)) {
     const { base, firstList, list, ...rest } = state;
     return { ...rest, due: "whole", whole: "wanted" };
   }
