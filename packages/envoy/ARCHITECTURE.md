@@ -444,6 +444,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
 
+`heldinputs` owns the nonsecret maintenance-input contract shared by deployment producers and maintenance consumers and imports only the standard library.
+The infrastructure module's `heldinputs` adapter owns Kubernetes reads and version-bound input preparation; the caller owns claim, broker, journal and execution ordering.
+
 ## Invariants
 
 - The Envoy image also carries the `envoy-infra` command, which lets a deployment run [infrastructure operations](infra/ARCHITECTURE.md#build-and-deploy) from the image it already pins.

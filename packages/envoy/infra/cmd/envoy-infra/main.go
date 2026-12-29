@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sjawhar/envoy/heldinputs"
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
@@ -34,6 +35,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
+	if len(args) > 0 && args[0] == "maintenance" {
+		return heldinputs.Command(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "census" {
 		return census.Command(ctx, args[1:], stdout, stderr)
 	}
@@ -70,9 +74,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, barrier-read or step-read, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, barrier-read, step-read or maintenance, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
+	stderrf(stderr, "usage: envoy-infra maintenance --list-report-keys\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)

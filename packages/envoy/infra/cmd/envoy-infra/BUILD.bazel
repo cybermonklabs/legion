@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/heldinputs",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
@@ -38,6 +39,7 @@ go_test(
         "census_test.go",
         "generation_test.go",
         "main_test.go",
+        "maintenance_test.go",
         "reads_test.go",
     ],
     data = [

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Maintenance deployment inputs have one public declaration and strict parser shared with
+  their producer. The in-cluster loader retains one commands-report revision, validates one
+  deploy report and binds the original values to a verified maintenance Job and hold journal.
+  Recovery retains effective provisioning separately from desired deploy settings, including
+  recorded absence and explicitly captured committed fallback values.
+time: 2026-12-29T15:30:00Z
+custom:
+  Issue: INFRA-7052

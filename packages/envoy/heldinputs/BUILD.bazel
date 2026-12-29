@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "heldinputs",
+    srcs = [
+        "arguments.go",
+        "command.go",
+        "json.go",
+        "observations.go",
+        "projection.go",
+        "provisioning.go",
+        "report.go",
+        "services.go",
+        "snapshot.go",
+        "template.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/heldinputs",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "heldinputs_test",
+    size = "small",
+    srcs = [
+        "arguments_test.go",
+        "observations_test.go",
+        "projection_test.go",
+        "provisioning_test.go",
+        "report_test.go",
+        "services_test.go",
+        "snapshot_test.go",
+    ],
+    embed = [":heldinputs"],
+)
