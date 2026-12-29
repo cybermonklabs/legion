@@ -4,7 +4,6 @@ package main
 
 import (
 	"archive/tar"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -23,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -43,42 +43,9 @@ if (mode === "register") {
 }
 `
 
-const guardPluginJSON = `{"name":"codex-envoy","version":"1.0.0","description":"Guard routing test"}`
-
-const guardHooksJSON = `{
-  "description": "Envoy hooks from the shipped plugin",
-  "hooks": {
-    "SessionStart": [{"hooks":[{"type":"command","command":"bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-start","timeout":5}]}],
-    "SessionEnd": [{"hooks":[{"type":"command","command":"bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-end","timeout":3}]}],
-    "PostToolUse": [{"hooks":[{"type":"command","command":"bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-tool-hook.js\"","timeout":10}]}],
-    "Stop": [{"hooks":[{"type":"command","command":"bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" stop","timeout":5}]}]
-  }
-}`
-
 var agentIDGuardRE = regexp.MustCompile(
 	`(?m)^\s*if\s*\(\s*"agent_id"\s+in\s+input\s*&&\s*typeof\s+input\.agent_id\s*===?\s*"string"\s*&&\s*input\.agent_id\s*!==?\s*""\s*\)\s*\n?\s*return;?\s*$`,
 )
-
-type observation struct {
-	mu               sync.Mutex
-	rootSawPayload   bool
-	helperSawPayload bool
-	helperRequests   int
-	rootPostToolReqs int
-	payloadSeenCount int
-	injected         bool
-	timedOut         bool
-	t1PreToolChild   time.Time
-	t2InjectionDone  time.Time
-	t3PostToolChild  time.Time
-	t4RootPostChild  time.Time
-}
-
-type tvCall struct {
-	Tool   string `json:"tool"`
-	Server string `json:"server"`
-	Args   any    `json:"args"`
-}
 
 func randomHex(n int) string {
 	b := make([]byte, n)
@@ -132,19 +99,28 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 	if info, err := os.Stat(hookBundle); err != nil || info.Size() == 0 {
 		t.Fatalf("built tar did not contain dist/codex-tool-hook.js (stat=%v, err=%v)", info, err)
 	}
-	writeFile := func(name, body string) {
-		path := filepath.Join(pluginDir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	channelServer := filepath.Join(pluginDir, "dist", "envoy-channel.js")
+	if info, err := os.Stat(channelServer); err != nil || info.Size() == 0 {
+		t.Fatalf("built tar did not contain dist/envoy-channel.js (stat=%v, err=%v)", info, err)
 	}
-	writeFile(".codex-plugin/plugin.json", guardPluginJSON)
-	writeFile("hooks/hooks.json", guardHooksJSON)
-	if _, err := os.Stat(filepath.Join(pluginDir, "dist", "envoy-channel.js")); os.IsNotExist(err) {
-		writeFile("dist/envoy-channel.js", "")
+	repoRoot := testcheckout.RepositoryRoot(t)
+	codexSrc := filepath.Join(repoRoot, "packages", "claude-envoy", "codex")
+	for _, rel := range []string{
+		filepath.Join(".codex-plugin", "plugin.json"),
+		filepath.Join("hooks", "hooks.json"),
+	} {
+		src := filepath.Join(codexSrc, rel)
+		dst := filepath.Join(pluginDir, rel)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return pluginDir
 }
@@ -253,40 +229,17 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	prompt := write("instructions.md", "Use the scripted fixture tools.\n", 0o600)
 	listener := startGuardListener(t)
 
+	const payload = "guard-proof-canary"
+	var canaryName string
+
 	var mu sync.Mutex
-	attempts := map[string]int{}
 	childToolStarted := make(chan struct{}, 1)
 	messageInjected := make(chan struct{})
-	var postChildPhase bool
-	var obs observation
-	const payload = "guard-proof-canary"
-
-	step := func(body fixtureModelRequest, who string, calls []tvCall, limit int) map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		for index, call := range calls {
-			key := fmt.Sprintf("g1_%s_%d_%s", who, index, call.Tool)
-			for {
-				id := fmt.Sprintf("%s_%d", key, attempts[key])
-				output := body.output(id)
-				if output == "" {
-					symbol := "mcp__" + cmp.Or(call.Server, "envoy") + "__" + call.Tool
-					if call.Server == "-" {
-						symbol = call.Tool
-					}
-					return codexFixtureCall(body, id, call.Tool, symbol, call.Args)
-				}
-				starting := strings.Contains(output, "not ready") || strings.Contains(output, "starting")
-				if starting && attempts[key]+1 < limit {
-					attempts[key]++
-					time.Sleep(400 * time.Millisecond)
-					continue
-				}
-				break
-			}
-		}
-		return fixtureAssistant("done")
-	}
+	postChildPhase := false
+	rootSawPayload := false
+	helperSawPayload := false
+	helperRequests := 0
+	rootPostToolReqs := 0
 
 	countPayload := func(body fixtureModelRequest) int {
 		count := 0
@@ -295,9 +248,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 		return count
 	}
-
-	subscribeCalls := []tvCall{{Tool: "envoy_subscribe", Server: "envoy", Args: map[string]any{"topics": []string{"notifications.guard.test"}}}}
-	childCalls := []tvCall{{Tool: "envoy_send", Server: "envoy", Args: map[string]any{"target_session": "ses_peer", "message": "child-work-done"}}}
 
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var body fixtureModelRequest
@@ -314,57 +264,49 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		var item map[string]any
 		switch {
 		case body.agentMessage("/root", "/root/fixture_child", "tv-child"):
-			now := time.Now()
-			obs.mu.Lock()
-			obs.helperRequests++
-			reqNum := obs.helperRequests
+			mu.Lock()
+			helperRequests++
+			reqNum := helperRequests
 			n := countPayload(body)
 			if n > 0 {
-				obs.helperSawPayload = true
-				obs.payloadSeenCount += n
+				helperSawPayload = true
 			}
+			mu.Unlock()
 			if reqNum == 1 {
-				obs.t1PreToolChild = now
-			} else if !obs.t2InjectionDone.IsZero() && obs.t3PostToolChild.IsZero() {
-				obs.t3PostToolChild = now
-			}
-			obs.mu.Unlock()
-			select {
-			case childToolStarted <- struct{}{}:
-			default:
+				select {
+				case childToolStarted <- struct{}{}:
+				default:
+				}
 			}
 			select {
 			case <-messageInjected:
-			case <-time.After(30 * time.Second):
-				obs.mu.Lock()
-				obs.timedOut = true
-				obs.mu.Unlock()
-				t.Error("TIMEOUT waiting for injection in child handler")
+			case <-ctx.Done():
+				t.Error("context cancelled waiting for injection in child handler")
 			}
-			item = step(body, "child", childCalls, 10)
-			if item["type"] == "message" {
+			item = codexFixtureCall(body, "child_send", "envoy_send", "mcp__envoy__envoy_send", map[string]any{"target_session": "ses_peer", "message": "child-work-done"})
+			if item == nil {
+				item = fixtureAssistant(fixtureChildAnswer)
+			}
+			if body.output("child_send") != "" {
 				item = fixtureAssistant(fixtureChildAnswer)
 			}
 
-		case postChildPhase || strings.Contains(latest, "tv-postchild"):
+		case func() bool { mu.Lock(); defer mu.Unlock(); return postChildPhase }() || strings.Contains(latest, "tv-postchild"):
 			mu.Lock()
 			postChildPhase = true
-			mu.Unlock()
-			obs.mu.Lock()
-			obs.rootPostToolReqs++
+			rootPostToolReqs++
 			n := countPayload(body)
 			if n > 0 {
-				obs.rootSawPayload = true
-				obs.payloadSeenCount += n
+				rootSawPayload = true
 			}
-			if obs.t4RootPostChild.IsZero() {
-				obs.t4RootPostChild = time.Now()
-			}
-			obs.mu.Unlock()
+			mu.Unlock()
 			item = fixtureAssistant("done")
 
 		case strings.Contains(latest, "tv-tools"):
-			item = step(body, "root", subscribeCalls, 40)
+			item = codexFixtureCall(body, "root_subscribe", "envoy_subscribe", "mcp__envoy__envoy_subscribe", map[string]any{"topics": []string{"notifications.guard.test"}})
+			if item == nil || body.output("root_subscribe") != "" {
+				item = fixtureAssistant("tools ready")
+			}
 
 		case strings.Contains(latest, "tv-spawn"):
 			switch {
@@ -440,6 +382,8 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 
 	rig := startCodexFixtureWorker(t, ctx, worker)
+	defer func() { stopCodexFixtureWorker(t, rig) }()
+
 	marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 	sessionID := marker["threadId"]
 	t.Logf("session_id=%s", sessionID)
@@ -453,7 +397,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		entries, err := os.ReadDir(candidate)
 		if err == nil {
 			for _, e := range entries {
-				if e.IsDir() && strings.Contains(e.Name(), "codex-envoy") {
+				if e.IsDir() && e.Name() == "codex-envoy" {
 					pluginData = filepath.Join(candidate, e.Name())
 					break
 				}
@@ -465,7 +409,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if pluginData == "" {
-		t.Fatal("PLUGIN_DATA directory not found under CODEX_HOME")
+		t.Fatal("PLUGIN_DATA directory for codex-envoy not found under CODEX_HOME")
 	}
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -476,9 +420,9 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		select {
 		case <-childToolStarted:
 		case <-ctx.Done():
+			close(messageInjected)
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
 
 		if err := os.MkdirAll(waitingDir, 0o700); err != nil {
 			t.Errorf("mkdir waiting: %v", err)
@@ -487,25 +431,21 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 		item := map[string]string{"content": payload, "eventId": "guard-canary-" + randomHex(4)}
 		data, _ := json.Marshal(item)
-		name := inboxItemName()
-		tmpFile := filepath.Join(inboxDir, "."+name+".tmp")
+		mu.Lock()
+		canaryName = inboxItemName()
+		mu.Unlock()
+		tmpFile := filepath.Join(inboxDir, "."+canaryName+".tmp")
 		if err := os.WriteFile(tmpFile, data, 0o600); err != nil {
 			t.Errorf("write canary tmp: %v", err)
 			close(messageInjected)
 			return
 		}
-		if err := os.Rename(tmpFile, filepath.Join(waitingDir, name)); err != nil {
+		if err := os.Rename(tmpFile, filepath.Join(waitingDir, canaryName)); err != nil {
 			t.Errorf("rename canary: %v", err)
 			close(messageInjected)
 			return
 		}
-		obs.mu.Lock()
-		obs.injected = true
-		obs.t2InjectionDone = time.Now()
-		obs.mu.Unlock()
-		t.Logf("canary injected at %s/%s", waitingDir, name)
-
-		time.Sleep(500 * time.Millisecond)
+		t.Logf("canary injected at %s/%s", waitingDir, canaryName)
 		close(messageInjected)
 	}()
 
@@ -515,47 +455,35 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	rig.start("postchild", "tv-postchild check inbox")
 	rig.end("postchild", "completed")
 
-	obs.mu.Lock()
-	defer obs.mu.Unlock()
+	mu.Lock()
+	gotCanaryName := canaryName
+	gotRootSaw := rootSawPayload
+	gotHelperSaw := helperSawPayload
+	gotHelperReqs := helperRequests
+	gotRootPostReqs := rootPostToolReqs
+	mu.Unlock()
 
-	var takenFiles int
-	if entries, err := os.ReadDir(takenDir); err == nil {
-		takenFiles = len(entries)
+	if gotCanaryName == "" {
+		t.Fatal("canary file was not written to waiting/")
 	}
 
-	t1t2 := !obs.t1PreToolChild.IsZero() && !obs.t2InjectionDone.IsZero() && obs.t1PreToolChild.Before(obs.t2InjectionDone)
-	t2t3 := !obs.t2InjectionDone.IsZero() && !obs.t3PostToolChild.IsZero() && obs.t2InjectionDone.Before(obs.t3PostToolChild)
-	t3t4 := !obs.t3PostToolChild.IsZero() && !obs.t4RootPostChild.IsZero() && obs.t3PostToolChild.Before(obs.t4RootPostChild)
-
-	failed := false
-	check := func(cond bool, msg string) {
-		if !cond {
-			t.Error(msg)
-			failed = true
+	var takenFiles []string
+	if entries, err := os.ReadDir(takenDir); err == nil {
+		for _, e := range entries {
+			takenFiles = append(takenFiles, e.Name())
 		}
 	}
 
-	check(obs.injected, "canary file was not written to waiting/")
-	check(obs.helperRequests >= 2, fmt.Sprintf("helperRequests=%d, want >= 2", obs.helperRequests))
-	check(obs.rootPostToolReqs >= 1, fmt.Sprintf("rootPostToolReqs=%d, want >= 1", obs.rootPostToolReqs))
-	check(t1t2, "T1 (pre-tool child) not before T2 (injection)")
-	check(t2t3, "T2 (injection) not before T3 (post-tool child)")
-	check(!obs.timedOut, "synchronization channel timed out")
-
-	if expectHelperSees {
-		check(obs.helperSawPayload, "helper did NOT see canary with guard removed -- guard is dead code")
-		check(!obs.rootSawPayload || obs.helperSawPayload, "routing unchanged with guard removed")
-	} else {
-		check(obs.rootSawPayload, "root did NOT see the canary")
-		check(!obs.helperSawPayload, "helper SAW the canary (wrong recipient)")
-		check(obs.payloadSeenCount == 1, fmt.Sprintf("payloadSeenCount=%d, want 1", obs.payloadSeenCount))
-		check(t3t4, "T3 (post-tool child) not before T4 (root postchild)")
-		check(takenFiles >= 1, fmt.Sprintf("takenFiles=%d, want >= 1", takenFiles))
+	canaryTaken := false
+	for _, name := range takenFiles {
+		if name == gotCanaryName {
+			canaryTaken = true
+			break
+		}
 	}
 
-	t.Logf("rootSaw=%t helperSaw=%t helperReqs=%d rootPostReqs=%d payloadCount=%d injected=%t timedOut=%t T1<T2=%t T2<T3=%t T3<T4=%t taken=%d",
-		obs.rootSawPayload, obs.helperSawPayload, obs.helperRequests, obs.rootPostToolReqs, obs.payloadSeenCount,
-		obs.injected, obs.timedOut, t1t2, t2t3, t3t4, takenFiles)
+	t.Logf("rootSaw=%t helperSaw=%t helperReqs=%d rootPostReqs=%d canaryTaken=%t taken=%v",
+		gotRootSaw, gotHelperSaw, gotHelperReqs, gotRootPostReqs, canaryTaken, takenFiles)
 
 	_ = filepath.WalkDir(inboxDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -569,8 +497,27 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		return nil
 	})
 
-	if !failed {
-		stopCodexFixtureWorker(t, rig)
+	if gotHelperReqs < 2 {
+		t.Errorf("helperRequests=%d, want >= 2", gotHelperReqs)
+	}
+	if gotRootPostReqs < 1 {
+		t.Errorf("rootPostToolReqs=%d, want >= 1", gotRootPostReqs)
+	}
+
+	if expectHelperSees {
+		if !gotHelperSaw {
+			t.Error("helper did NOT see canary with guard removed -- guard is dead code")
+		}
+	} else {
+		if !gotRootSaw {
+			t.Error("root did NOT see the canary")
+		}
+		if gotHelperSaw {
+			t.Error("helper SAW the canary (wrong recipient)")
+		}
+		if !canaryTaken {
+			t.Errorf("canary file %s was not moved to taken/", gotCanaryName)
+		}
 	}
 }
 

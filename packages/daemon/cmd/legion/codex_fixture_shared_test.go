@@ -1,8 +1,5 @@
 package main
 
-// Shared fixture helpers for Codex bridge tests. Used by codex_child_sandbox
-// and codex_guard_routing tagged tests.
-
 import (
 	"bytes"
 	"context"
