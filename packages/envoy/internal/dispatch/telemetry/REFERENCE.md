@@ -68,6 +68,8 @@ Two snapshot rows of one project can share an `event_id`: a change of visibility
 
 **Since migration `20261227173000_public_views_prewhere`, the public views of the raw lanes apply the private rule in `PREWHERE`**: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public` and `events.ci_markers_public`. With the rule in `WHERE`, ClickHouse 26.8, which keeps column statistics by default, moved the reader's condition into one `PREWHERE` with the view's own and ran it on every row first when it seemed the more selective. So a reader's condition that fails on a value, such as a cast, printed a hidden row's value in its error, and a `throwIf` on a hidden key threw. ClickHouse moves nothing into an explicit `PREWHERE`, so the rule now runs on every row before any condition of the reader's. The columns, the rule and the rows of each view are as before. `TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView` (GitHub's and the CI lane's views) and `TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView` (the views that keep rows by project, on seeds of one Compact and one Wide part) probe each view as `legion_reader`, with a visible control, and check that each view leaks again with its rule back in `WHERE`.
 
+**Since migration `20261229030000_public_views_derived`, the public views over derived tables and other views take that form too.** `events.first_starts_public`, `events.issue_blocked_by_edges_public` and `events.ci_run_requests_public` have the rule and their other conditions in the `PREWHERE` of the table they read, and a `WITH` entry that no column uses (`rowNumberInAllBlocks()`), which keeps the former planner (`enable_analyzer = 0`) from rewriting the view. `events.review_rounds_public` has the rule in the `PREWHERE` of `events.pull_request_credit_events`. `events.pull_request_heads_public`, `events.issue_ci_jobs_public`, `events.issue_ci_runs_public`, `events.issue_blocker_waits_public`, `events.issue_roots_public`, `events.project_ci_jobs_public`, `events.project_ci_runs_public` and every `events.repository_ci_*_public` read a parametrised view, and have the rule under a `LIMIT` that no result reaches. A new public view takes one of these forms.
+
 ## What a deployment must provide
 
 - The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
@@ -3993,7 +3995,7 @@ Each review GitHub took on a pull request credited to an issue (`events.pull_req
 | `repo` | `String` | As `events.review_rounds`. |
 | `number` | `UInt64` | As `events.review_rounds`. |
 | `review_id` | `UInt64` | As `events.review_rounds`. |
-| `round` | `UInt32` | As `events.review_rounds`. |
+| `round` | `UInt32` | The review's place, from 1, among the issue's reviews that this view returns, in order of submission. |
 | `reviewer` | `String` | As `events.review_rounds`. |
 | `state` | `String` | As `events.review_rounds`. |
 | `head` | `String` | As `events.review_rounds`. |
