@@ -106,6 +106,15 @@ func (r *marksRig) head(t *testing.T, repo string, number int, sha, state, issue
 		values ($1, $2, $3, $4, nullif($5, ''), now())`, repo, number, sha, state, issue)
 }
 
+func (r *marksRig) headOntoItsRow(t *testing.T, repo string, number int, sha, state, issue string) {
+	t.Helper()
+	r.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ($1, $2, $3, $4, nullif($5, ''), now())
+		on conflict (lower(repo), number) do update set
+			(head_sha, state, issue_key, event_at) = (excluded.head_sha, excluded.state, excluded.issue_key, excluded.event_at)`,
+		repo, number, sha, state, issue)
+}
+
 func (r *marksRig) link(t *testing.T, issue, url string) {
 	t.Helper()
 	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
@@ -379,7 +388,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "an open row inserted under another letter case marks the displaced row's issue " +
+			name: "an open head written under another letter case marks the issue its row had and the issue it has now, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *marksRig) {
 				r.otherProject(t)
@@ -387,19 +396,19 @@ func markRows() []markRow {
 				r.head(t, marksOtherRepo, 70, headCommit, "open", "OTHR-1")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepoCased, 70, newHeadCommit, "open", "ACME-2")
+				r.headOntoItsRow(t, marksOwnRepoCased, 70, newHeadCommit, "open", "ACME-2")
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a closed row inserted under another letter case marks the displaced open row's issue " +
+			name: "a close written under another letter case marks the issue its open row had " +
 				"and the issue that links the pull request alone", issues: 2,
 			seed: func(t *testing.T, r *marksRig) {
 				r.head(t, marksLinkedRepoCased, 71, headCommit, "open", "ACME-1")
 				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, headCommit, "closed", "")
+				r.headOntoItsRow(t, marksLinkedRepo, 71, headCommit, "closed", "")
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
@@ -749,7 +758,7 @@ func markRows() []markRow {
 	}
 	for _, state := range []string{"open", "merged", "closed"} {
 		rows = append(rows, markRow{
-			name: "a " + state + " insert under another letter case displacing a merged row marks its attributed and linked holders", issues: 3,
+			name: "a merged row written as " + state + " under another letter case marks its attributed and linked holders", issues: 3,
 			seed: func(t *testing.T, r *marksRig) {
 				r.otherProject(t)
 				r.head(t, marksLinkedRepoCased, 71, headCommit, "merged", "ACME-1")
@@ -757,7 +766,7 @@ func markRows() []markRow {
 				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, headCommit, state, "ACME-3")
+				r.headOntoItsRow(t, marksLinkedRepo, 71, headCommit, state, "ACME-3")
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"}, unmarked: []string{"OTHR-1"},
 		})
