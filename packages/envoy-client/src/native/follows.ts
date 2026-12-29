@@ -58,6 +58,7 @@ export interface Follows extends NewsQueue {
     | "ready-empty"
     | "ready-list"
     | { readonly at: ListAt; readonly topics: readonly string[] };
+  readonly recovery?: "asking" | "saving";
   readonly listWasAsked: boolean;
   readonly firstPageHadGap?: boolean;
   readonly split: readonly string[];
@@ -138,6 +139,8 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
+  if (state.recovery === "saving" && state.news.some(({ news }) => news.list !== undefined))
+    return undefined;
   const restoring = typeof state.whole === "object" ? state.whole : undefined;
   const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
   if (
@@ -209,8 +212,12 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
     ...beforePage,
     listWasAsked: !state.isNew,
   };
-  if (words === "not-known")
-    return queueNews({ ...next, whole: "saving-empty" }, { followsGone: true });
+  if (words === "not-known") {
+    const { recovery, ...rest } = next;
+    return recovery === undefined
+      ? queueNews({ ...rest, whole: "saving-empty" }, { followsGone: true })
+      : { ...rest, due: "start", whole: "none" };
+  }
   const changes = joined(new Map(), words);
   for (const [topic, word] of state.changes) {
     const listed = changes.get(topic);
