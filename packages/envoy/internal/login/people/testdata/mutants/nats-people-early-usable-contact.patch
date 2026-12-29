@@ -1,0 +1,8 @@
+# nats-people-early-usable-contact: a second copy uses contact before durable cuts begin.
+# package: ./internal/login/people/
+# must fail: TestContactCannotBeUsedBeforeCutsBegin
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -148,1 +148,1 @@
+-		contact = "begun_contact_at"
++		contact = "contact_at"

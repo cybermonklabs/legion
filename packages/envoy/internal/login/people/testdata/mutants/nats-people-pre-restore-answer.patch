@@ -1,0 +1,8 @@
+# nats-people-pre-restore-answer: a request sent before restore reestablishes source authority.
+# package: ./internal/login/people/
+# must fail: TestRestoreRejectsAQuestionSentBeforeTheRestore
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -169,1 +169,1 @@
+-			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)`,
++			where $3 > clock_timestamp() - `+contactLasts+``,

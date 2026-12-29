@@ -1,0 +1,8 @@
+# nats-people-first-preparation-lost: the first snapshot keeps no preparation revision.
+# package: ./internal/login/people/
+# must fail: TestFirstSnapshotKeepsItsPreparationRevision
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -71,1 +71,1 @@
+-		if list.Projects[i].State == accesswire.Preparing {
++		if false && list.Projects[i].State == accesswire.Preparing {

@@ -1,0 +1,8 @@
+# nats-people-cut-off-stops-polling: queued cuts prevent cut-off copies from confirming current state.
+# package: ./internal/login/people/
+# must fail: TestCutOffPollingContinuesThroughLossAndLift
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -137,1 +137,1 @@
+-	if s.CutOn && waiting {
++	if waiting {

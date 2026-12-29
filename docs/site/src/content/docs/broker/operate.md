@@ -409,6 +409,15 @@ stack runs with both settings. An end that was stored before that is not lost: t
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
 
+The held-list store compares requested keys separately from retained authority.
+Verified issuer omissions count toward the request, never toward project rights.
+A change to retained projects or membership gets a fresh list ID at the first admission of the same request, while keeping its greatest reservation end.
+An older writer invalidates the requested-key and membership metadata on every successful admission; readers then use its retained projects and unknown membership.
+The current token adapter supplies no omitted-key or membership fields.
+Before CIPHER enables omission issuance, deploy requested-key comparison to every login writer and establish that release as the supported rollback floor through the existing coordinated rollout.
+Do not issue omitted-key tokens during a mixed incompatible rollout or roll back below that floor while such tokens remain usable.
+This order adds no switch and does not change the release of native session lists.
+
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 

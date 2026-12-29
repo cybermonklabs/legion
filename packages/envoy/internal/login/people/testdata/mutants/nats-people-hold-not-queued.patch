@@ -1,0 +1,8 @@
+# nats-people-hold-not-queued: newly held people get no semantic loss event.
+# package: ./internal/login/people/
+# must fail: TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -33,1 +33,1 @@
+-		if !slices.Contains(before.OnHold, person) {
++		if false && !slices.Contains(before.OnHold, person) {
