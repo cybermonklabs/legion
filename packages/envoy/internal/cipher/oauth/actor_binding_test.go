@@ -739,8 +739,8 @@ func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T)
 // binding and gives its hold an expiry, as a build from before migration 0075 registered it and
 // an older pass left it. No pass gives that hold back its lack of an expiry, since the row names
 // no holder. The pilot's own broker registers the same generation and key again, an exact retry,
-// which names the holder and holds the name with no expiry; a later pass of a replica whose
-// settings do not name the pilot then leaves the hold alone.
+// which names the holder and holds the name with no expiry; the pass of a replica that starts
+// after it, which each broker runs once (oauth.Provider.reserveSessions), then leaves it alone.
 func TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
@@ -762,8 +762,8 @@ func TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook(t *testing.T) {
 	}
 	registerPilot(t, f, key, 1)
 	pilotHasFixedHold(t, f, "after the registration of the same generation and key again")
-	reservationPassOf(t, replica, "after the registration named the holder")
-	pilotHasFixedHold(t, f, "after the next pass of the replica")
+	reservationPassOf(t, f.withoutPilot(t, func(*oauth.Config) {}), "on a replica that has not run its pass, after the registration named the holder")
+	pilotHasFixedHold(t, f, "after the pass of a replica that started later")
 }
 
 // TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim

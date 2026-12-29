@@ -174,12 +174,14 @@ func TestARegistrationNamesTheHolderItTookTheNameFor(t *testing.T) {
 	}
 }
 
-// TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry gives each binding a build before
-// migration 0075 wrote the holder of a hold of its name with no expiry, which only a registration
-// or a configuration that fixes the name makes. A hold with an expiry is not the registration's
-// to claim, and an ended binding holds nothing, so those name no holder and no pass restores
-// their holds.
-func TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry(t *testing.T) {
+// TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote applies migration 0075 to
+// bindings an earlier release registered, each with a hold of its name. None names a holder
+// afterwards, a hold with no expiry among them: such a hold does not say that this binding's
+// registration took the name, since a pass of a broker from before the rule can give the
+// registration's hold an expiry and a broker whose settings fix the name for another principal
+// can then take it with no expiry. A holder read from the hold would name that other principal,
+// and the pass would make its hold permanent.
+func TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
 	if _, err := pool.Exec(ctx, `alter table oauth_actor_bindings drop column holder`); err != nil {
@@ -191,7 +193,8 @@ func TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry(t *testing.T) {
 		ended                 bool
 	}{
 		{session: "held-with-no-expiry", hold: accountPrincipal, expiry: "'infinity'::timestamptz"},
-		{session: "held-with-an-expiry", hold: otherPrincipal, expiry: "now() + interval '90 days'"},
+		{session: "held-by-another-with-no-expiry", hold: otherPrincipal, expiry: "'infinity'::timestamptz"},
+		{session: "held-with-an-expiry", hold: accountPrincipal, expiry: "now() + interval '90 days'"},
 		{session: "held-by-a-lapsed-hold", hold: accountPrincipal, expiry: "now() - interval '1 second'"},
 		{session: "held-by-no-one", hold: "", expiry: ""},
 		{session: "ended-with-no-expiry", hold: accountPrincipal, expiry: "'infinity'::timestamptz", ended: true},
@@ -215,32 +218,27 @@ func TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry(t *testing.T) {
 	if _, err := pool.Exec(ctx, string(migration)); err != nil {
 		t.Fatalf("apply 0075: %v", err)
 	}
-	want := map[string]string{
-		"held-with-no-expiry":   accountPrincipal,
-		"held-with-an-expiry":   "",
-		"held-by-a-lapsed-hold": "",
-		"held-by-no-one":        "",
-		"ended-with-no-expiry":  "",
-	}
-	rows, err := pool.Query(ctx, `select session, coalesce(holder, '') from oauth_actor_bindings`)
+	rows, err := pool.Query(ctx, `select session, coalesce(holder, '') from oauth_actor_bindings where holder is not null`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	got := map[string]string{}
+	named := map[string]string{}
 	for rows.Next() {
 		var session, holder string
 		if err := rows.Scan(&session, &holder); err != nil {
 			t.Fatal(err)
 		}
-		got[session] = holder
+		named[session] = holder
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for session, holder := range want {
-		if named, ok := got[session]; !ok || named != holder {
-			t.Errorf("after the migration the binding of %s names holder %q (read %t); want %q", session, named, ok, holder)
-		}
+	if len(named) != 0 {
+		t.Errorf("after the migration these bindings name a holder: %v; want none, since no hold says who registered the name", named)
+	}
+	var rowsRead int
+	if err := pool.QueryRow(ctx, `select count(*) from oauth_actor_bindings`).Scan(&rowsRead); err != nil || rowsRead != 6 {
+		t.Fatalf("the migration left %d bindings (%v); want the 6 the test wrote, so the read above read them", rowsRead, err)
 	}
 }
