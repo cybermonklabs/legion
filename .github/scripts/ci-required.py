@@ -23,6 +23,11 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
+CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
+CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
+CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
+CHANGELOG_TEST = '//:changelog_fragments_test'
+
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
@@ -103,8 +108,14 @@ def changed_inputs(base, head):
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
     packages, modules, native = set(), set(), set()
+    entries = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
+        entry = CHANGELOG_ENTRY.fullmatch(path)
+        modes = {tree[path] for tree in (old_paths, paths) if path in tree}
+        if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
+            entries = True
+            continue
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
@@ -121,7 +132,7 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after
+    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries
 
 
 def owners(base, head):
@@ -260,7 +271,7 @@ def workspace_changed(base, head):
 
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
-    before, packages, modules, native, paths, old_tree, new_tree = changed_inputs(base, head)
+    before, packages, modules, native, paths, old_tree, new_tree, entries = changed_inputs(base, head)
     models, previous = set(), set()
     if mode == 'required':
         changed = before | packages
@@ -280,6 +291,9 @@ def select(base, head, mode='required'):
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])
+        if entries:
+            print('Changed changelog entries', file=sys.stderr)
+            labels.add(CHANGELOG_TEST)
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)

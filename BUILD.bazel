@@ -246,6 +246,7 @@ tool_harness_test(
         "ci_required_test",
     ],
     data = [
+        ".github/changelog-packages",
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_required_test.py",
         ".github/workflows/ci.yaml",
