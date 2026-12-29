@@ -529,23 +529,55 @@ impl World {
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
-        self.lock_with(File::try_lock)
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock())?;
+        Ok(root)
     }
 
-    /// The same, but lets those in that take the lock in this way too: each asks for its units ([`crate::plugin::Plugin::claim`]).
-    pub fn lock_shared(&self) -> Result<File> {
-        self.lock_with(File::try_lock_shared)
+    /// The same, but none where another engine is here now.
+    pub fn lock_if_alone(&self) -> Result<Option<File>> {
+        let root = self.opened()?;
+        Ok(self.is_free(root.try_lock())?.then_some(root))
     }
 
-    fn lock_with(&self, lock: impl Fn(&File) -> std::result::Result<(), TryLockError>) -> Result<File> {
-        let root = File::open(self.root()).on(self.root().display())?;
-        match lock(&root) {
-            Ok(()) => Ok(root),
-            Err(TryLockError::WouldBlock) => {
-                Err(Error::new(format!("another engine works in {}", self.root().display())))
-            }
+    /// Lets in those that take the lock in this way too: each asks for its units ([`crate::plugin::Plugin::claim`]). Where nobody
+    /// else is here, `alone` comes first, and nobody else comes in until it ends.
+    ///
+    /// The directory is opened once for both. A program that another thread starts has all that this process has open until it
+    /// runs its own code, so a lock that is let go by closing its file can live on there, and would keep out this engine too.
+    pub fn lock_beside<T>(&self, alone: impl FnOnce() -> Result<T>) -> Result<(File, Option<T>)> {
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock_shared())?;
+        let did = if self.is_free(root.try_lock())? { Some(alone()?) } else { None };
+        // Also where it could not be made stronger, since it can be lost then.
+        self.wait_for(|| root.try_lock_shared())?;
+        Ok((root, did))
+    }
+
+    fn opened(&self) -> Result<File> {
+        File::open(self.root()).on(self.root().display())
+    }
+
+    fn is_free(&self, lock: std::result::Result<(), TryLockError>) -> Result<bool> {
+        match lock {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
             Err(TryLockError::Error(error)) => Err(error).on(self.root().display()),
         }
+    }
+
+    /// An engine that was killed can still have its lock for a moment, in a program that it was just starting.
+    fn wait_for(&self, lock: impl Fn() -> std::result::Result<(), TryLockError>) -> Result<()> {
+        for pause in PAUSES {
+            if self.is_free(lock())? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        if self.is_free(lock())? {
+            return Ok(());
+        }
+        Err(Error::new(format!("another engine works in {}", self.root().display())))
     }
 
     /// Takes what an earlier engine saw.
@@ -884,6 +916,10 @@ pub fn files_read() -> Vec<PathBuf> {
 /// Why nobody can tell whether a file is written to, where that was found first.
 static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 
+/// How long to wait between looks, in milliseconds, where a program that is just being started may still have what the process
+/// that starts it has open.
+const PAUSES: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
 /// The files that somebody still had open for writing after all pauses, so that each costs them once: by device and inode, and
 /// by when it was made, since a new file can get the inode of one that is gone.
 static HELD: Mutex<BTreeSet<(u64, u64, Option<SystemTime>)>> = Mutex::new(BTreeSet::new());
@@ -917,8 +953,8 @@ fn open(path: &Path) -> io::Result<(File, bool)> {
     let known = held();
     let pauses: &[u64] = match known.len() {
         _ if known.contains(&of) => &[],
-        HELD_AT_LENGTH.. => &[1, 2, 4, 8],
-        _ => &[1, 2, 4, 8, 16, 32, 64, 128],
+        HELD_AT_LENGTH.. => &PAUSES[..4],
+        _ => &PAUSES,
     };
     drop(known);
     for pause in pauses {

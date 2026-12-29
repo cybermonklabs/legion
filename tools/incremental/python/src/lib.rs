@@ -394,18 +394,23 @@ fn whole(
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
-    let left = match world.lock() {
-        Ok(_alone) => store.put_back(world.root())?,
-        Err(_) if claims || !asked.does_run => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let _lock = match (claims, asked.does_run) {
-        (true, true) => Some(world.lock_shared()?),
-        (false, true) => Some(world.lock()?),
-        (_, false) => None,
+    let put_back = || store.put_back(world.root());
+    let (_lock, left) = if !asked.does_run {
+        let alone = world.lock_if_alone()?;
+        let left = alone.as_ref().map(|_| put_back()).transpose()?;
+        // Not by closing it alone: a program that is being started can have it too.
+        if let Some(alone) = alone {
+            alone.unlock().map_err(python)?;
+        }
+        (None, left)
+    } else if claims {
+        let (lock, left) = world.lock_beside(put_back)?;
+        (Some(lock), left)
+    } else {
+        (Some(world.lock()?), Some(put_back()?))
     };
     drop(begins);
-    for (path, was) in left {
+    for (path, was) in left.unwrap_or_default() {
         aside::tell(&format!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),
