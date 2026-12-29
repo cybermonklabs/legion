@@ -17,7 +17,7 @@ From `legion-v30.0.2` to `legion-v28.13.1`, the 26 ways back run clean in the or
 No daemon has run on the result, so how `legion-v28.13.1` drives a plan of several tasks that `legion-v30.0.2` left in flight is untested, and so is the time the ways back take on a production store: on a synthetic store of 20,000 issues they take 16 s.
 A migration whose header says going back needs the database restored from a backup has no way back to run: a rollback past it restores the project's database from a point-in-time clone of a moment before that migration applied (its `schema_version.applied_at`).
 The same restore is the fallback where a way back fails for a reason its header does not cover.
-A refusal to keep the current release, as an unresolved replacement preparation's (below), is no reason to restore: keep the schema and the current release.
+An unresolved replacement preparation (below) is no reason to restore: keep the schema and the current release.
 The deployment's restore procedure gives the steps, which no rollback has run yet; a restore must start within 7 days of its restore point, the transaction logs the instance keeps (`TransactionLogRetentionDays` in `packages/envoy/infra/gcp/dispatch_cloud.go`), and loses every write made after that point and what the procedure lists beside it.
 
 **Which ways back.**
