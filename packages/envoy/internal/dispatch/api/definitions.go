@@ -210,6 +210,24 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		item := ""
+		switch {
+		case where.askID != nil:
+			item = *where.askID
+		case where.artifactID != nil:
+			item = *where.artifactID
+		}
+		if mutation.item != item {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusCreated); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

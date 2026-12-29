@@ -320,6 +320,17 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if mutation.item != key {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusCreated); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

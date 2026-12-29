@@ -279,6 +279,15 @@ func (s *server) writeDecisionKeep(
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if document.IssueKey == nil || mutation.item != *document.IssueKey {
+			return model.DecisionKeep{}, errGoingMutation
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusOK); err != nil {
+			return model.DecisionKeep{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.DecisionKeep{}, err
 	}

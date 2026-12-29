@@ -795,6 +795,15 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			appended = append(appended, written)
 		}
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if model.CanonicalLogin(mutation.item) != login {
+			return 0, nil, errGoingMutation
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusOK); err != nil {
+			return 0, nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
@@ -1056,6 +1065,21 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		}
 		return true
 	}
+	mutation := goingMutation(r.Context())
+	kept := false
+	if mutation != nil {
+		if model.CanonicalLogin(mutation.item) != model.CanonicalLogin(actor.ID) {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return 0, false
+		}
+		r = r.WithContext(store.WithBeforeCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			if kept {
+				return nil
+			}
+			kept = true
+			return mutation.keep(ctx, tx, nil, http.StatusOK)
+		}))
+	}
 	var changed int
 	var events []model.Event
 	switch {
@@ -1089,6 +1113,28 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
+	if mutation != nil && !kept {
+		kept = true
+		if err := s.keepMarksAlone(r.Context(), mutation); err != nil {
+			s.writeHandlerError(w, r, err)
+			return 0, false
+		}
+	}
 	s.publish(r.Context(), events...)
 	return changed, true
+}
+
+func (s *server) keepMarksAlone(ctx context.Context, mutation *goingRouteMutation) error {
+	if mutation == nil {
+		return nil
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := mutation.keep(ctx, tx, nil, http.StatusOK); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

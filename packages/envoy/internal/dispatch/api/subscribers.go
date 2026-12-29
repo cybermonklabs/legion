@@ -396,6 +396,17 @@ func (s *server) pendingSubscriptionRemoval(
 	return &requestID, nil
 }
 
+func subscriptionItem(own owner) string {
+	switch {
+	case own.IssueKey != nil:
+		return *own.IssueKey
+	case own.ArtifactID != nil:
+		return *own.ArtifactID
+	default:
+		return ""
+	}
+}
+
 func (s *server) completeSubscriptionRemoval(
 	ctx context.Context,
 	own owner,
@@ -415,6 +426,15 @@ func (s *server) completeSubscriptionRemoval(
 	defer tx.Rollback(ctx)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
 		return nil, err
+	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if mutation.item != subscriptionItem(own) {
+			return nil, errGoingMutation
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusNoContent); err != nil {
+			return nil, err
+		}
 	}
 
 	var payloadJSON []byte

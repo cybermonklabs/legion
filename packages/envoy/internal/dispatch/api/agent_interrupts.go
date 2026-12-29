@@ -277,6 +277,9 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
+		if err := s.keepStoppedTurnAlone(ctx, sessionID); err != nil {
+			return nil, withdrawalCounts{}, err
+		}
 		return withdrawn, counts, nil
 	}
 	valid := make([]string, 0, len(ids))
@@ -296,6 +299,9 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		valid = append(valid, parsed.String())
 	}
 	if len(valid) == 0 {
+		if err := s.keepStoppedTurnAlone(ctx, sessionID); err != nil {
+			return nil, withdrawalCounts{}, err
+		}
 		return withdrawn, counts, nil
 	}
 
@@ -366,6 +372,14 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	if len(changes) == 0 {
+		if goingMutation(ctx) != nil {
+			if err := keepStoppedTurn(ctx, tx, sessionID); err != nil {
+				return nil, withdrawalCounts{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, withdrawalCounts{}, fmt.Errorf("commit the stopped turn's record: %w", err)
+			}
+		}
 		return withdrawn, counts, nil
 	}
 	updated, err := tx.Exec(ctx, `
@@ -389,9 +403,38 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
 	}
+	if err := keepStoppedTurn(ctx, tx, sessionID); err != nil {
+		return nil, withdrawalCounts{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
 	}
 	s.publish(ctx, changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+}
+
+func keepStoppedTurn(ctx context.Context, tx pgx.Tx, sessionID string) error {
+	mutation := goingMutation(ctx)
+	if mutation == nil {
+		return nil
+	}
+	if mutation.item != sessionID {
+		return errGoingMutation
+	}
+	return mutation.keep(ctx, tx, nil, http.StatusOK)
+}
+
+func (s *server) keepStoppedTurnAlone(ctx context.Context, sessionID string) error {
+	if goingMutation(ctx) == nil {
+		return nil
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := keepStoppedTurn(ctx, tx, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

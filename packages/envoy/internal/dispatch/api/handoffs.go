@@ -127,6 +127,15 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if mutation.item != issueKey {
+			return model.HandoffSummary{}, errGoingMutation
+		}
+		if err := mutation.keep(ctx, tx, nil, http.StatusCreated); err != nil {
+			return model.HandoffSummary{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.HandoffSummary{}, err
 	}
