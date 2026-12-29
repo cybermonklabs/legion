@@ -161,7 +161,6 @@ func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", stub); got == nil || got.Rule != KeepMostWords || got.Reason != "the rewrite has 1 word, fewer than a third of the text's 23" {
 		t.Errorf("Preserve of a stub ask = %+v", got)
 	}
-	// An issue counts its title with its spec.
 	issue := Text{Kind: KindIssue, Title: "Land the reviewer before the release", Body: "This names the problem."}
 	if got := Preserve(Record{Text: issue}, "", Text{Kind: KindIssue, Title: "Land the reviewer", Body: "Today."}); got != nil {
 		t.Errorf("an issue's rewrite of 4 of its 10 words, most in its title: %v", got)
@@ -194,7 +193,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 		t.Fatalf("Preserve = %+v, want the option line the document keeps", got)
 	}
 
-	// The block's own options keep their count, order, labels and choice first.
 	fewer := record.Text
 	fewer.Options = fewer.Options[:1]
 	if got := Preserve(record, "", fewer); got == nil || got.Rule != KeepOptionCount {
@@ -204,7 +202,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	if got := Preserve(Record{Text: record.Text}, "", marked); got != nil {
 		t.Errorf("Preserve with no document = %v", got)
 	}
-	// A block the document does not hold is not applied either.
 	missing := record
 	missing.Document = &Document{Markdown: "# Plan\n", Holds: true, BlockID: "blk"}
 	if got := Preserve(missing, "", marked); got == nil || got.Rule != KeepOptionLines || !strings.HasPrefix(got.Reason, "the decision block cannot be read in its document") {
@@ -240,7 +237,6 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 			}
 		}
 	}
-	// An ask's options are weighed with its question.
 	ask := pictureAsk()
 	ask.Options[1].Description = "Wait <writer_answer>The node is the test server.</writer_answer>"
 	if got := Preserve(Record{Text: pictureAsk()}, "", ask); got == nil || got.Rule != KeepNoRecordTags {
@@ -326,7 +322,6 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 	if got := Preserve(record, "", with(strings.Join(specWords[:recordRunWords+1], " "))); got == nil || got.Rule != KeepNoRecordRun {
 		t.Errorf("a run one word past recordRunWords: Preserve = %+v, want not applied", got)
 	}
-	// The text quotes the record itself, so its rewrite may keep the quote.
 	quoting := Record{Text: with(spec), Document: record.Document}
 	if got := Preserve(quoting, "", Text{Kind: KindComment, Body: "The design is at dispatch://PRJ-1/artifact/design.\n\n" + spec}); got != nil {
 		t.Errorf("a rewrite that keeps the text's own quote of the record: %v", got)

@@ -282,6 +282,17 @@ func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 	return info
 }
 
+func (r *ciRig) awaitNoPull(stream, durable string) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the server to drop the stopped intake's pull of %s", durable), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(stream, durable)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", durable, err)
+		}
+		return fmt.Sprintf("%d pulls", info.NumWaiting), info.NumWaiting == 0
+	})
+}
+
 func (r *ciRig) awaitAckFloor(seq uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the durable's ack floor to reach %d", seq), func() (string, bool) {

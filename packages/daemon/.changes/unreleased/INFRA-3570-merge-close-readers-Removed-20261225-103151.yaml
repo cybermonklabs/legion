@@ -1,0 +1,15 @@
+kind: Removed
+body: >-
+  The daemon reads no merge state, merge queue, conflict, close checks, merge or base push from
+  GitHub, and its workflow engine decides no merge or close from such a read. Gone with them are the
+  Verifying close wait and its `close-wait.md` publication, the next change started from a merge,
+  linger's wait for merged members, the readmission of a merged issue on a person's request for new
+  work (a person's `todo` on a done issue now readmits it as a fresh run),
+  `legion merge-history-report`, and the `merge_state_reads` caller of the GitHub rate messages.
+  `github_graphql_share` is read no more: setting it logs one line saying so. Dispatch's
+  `pull_request.finalized` makes the daemon read the issue's workflow snapshot again, and the task
+  reconcile asks the issue's close once that snapshot shows every task delivered or passed, every
+  pull request merged into a protected branch, and every current check passed.
+time: 2026-12-25T10:31:51Z
+custom:
+    Issue: INFRA-3570
