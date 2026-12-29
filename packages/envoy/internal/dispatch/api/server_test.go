@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -99,6 +100,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
@@ -302,6 +304,7 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	routeRequests                *routeRequests
 
 	afterConditionalEditAdmission func(artifactID string)
 	afterSettleVersionWrite       func(room string) error
@@ -347,12 +350,6 @@ func newTestHandler(t *testing.T) http.Handler {
 func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	return handler, database
-}
-
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
 }
 
@@ -619,7 +616,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -3004,15 +3001,6 @@ func relayBesideServing(t *testing.T, handler http.Handler) {
 	if database, ok := storeServing(handler); ok {
 		relayBesideOnce(t, database)
 	}
-}
-
-func databaseServing(t *testing.T, handler http.Handler) *store.Store {
-	t.Helper()
-	database, ok := storeServing(handler)
-	if !ok {
-		t.Fatalf("no registered test server answers through handler %T: a test that wraps its server's mux sets testServerOptions.relay on it", handler)
-	}
-	return database
 }
 
 func storeServing(handler http.Handler) (*store.Store, bool) {
