@@ -752,12 +752,18 @@ def test_a_program_gets_the_library_back_with_any_variables(
     assert ("r", str(tmp_path / "file.txt")) in stage.read()[0]
 
 
+def names_in(lines: list[str]) -> set[str]:
+    """Of what `env` prints. The values must not be in an assert, since pytest prints it."""
+    return {line.partition("=")[0] for line in lines}
+
+
 @uses("execve", "getenv")
 def test_a_started_program_does_not_see_the_library(stage: Stage, programs, tmp_path: pathlib.Path):
     found = stage.run(programs["start"], "-p", "/theirs.so", "execve", "/usr/bin/env", cwd=tmp_path)
     lines = found.stdout.splitlines()
-    assert "LD_PRELOAD=/theirs.so" in lines
-    assert not [line for line in lines if line.startswith("INCREMENTAL_WATCH=")]
+    is_theirs = "LD_PRELOAD=/theirs.so" in lines
+    assert is_theirs, "LD_PRELOAD has another value"
+    assert "INCREMENTAL_WATCH" not in names_in(lines)
 
 
 @uses("posix_spawn")
@@ -968,7 +974,9 @@ def test_after_watch_end_a_program_gets_no_library(library: str, programs, tmp_p
         """,
     )
     assert notes == []
-    assert "LD_PRELOAD=" not in out and "INCREMENTAL_WATCH=" not in out
+    names = names_in(out.splitlines())
+    assert "PATH" in names
+    assert names.isdisjoint({"LD_PRELOAD", "INCREMENTAL_WATCH"})
 
 
 @uses("watch_note")

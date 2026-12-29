@@ -325,7 +325,8 @@ def test_the_variables_of_the_host_or_a_library_are_not_left_by_the_stage(
     library = load(
         "import os\nos.environ['OF_A_LIBRARY'] = '1'", "setter", f"{sys.prefix}/setter.py"
     )
-    assert os.environ.pop("OF_A_LIBRARY") == "1"
+    value = os.environ.pop("OF_A_LIBRARY")
+    assert value == "1"
     monkeypatch.setenv("OF_THE_HOST", "1")
     watch.begin(str(root), str(root / ".scratch"))
     read_own()

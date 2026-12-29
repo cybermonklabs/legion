@@ -3,6 +3,7 @@ does some stages one after the other."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import zlib
 from collections.abc import Callable
 
 import pytest
@@ -388,13 +390,83 @@ def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
 
 
 def test_programs_do_not_see_the_library(root: pathlib.Path, stages: Stages) -> None:
-    stages(
-        "import os; os.system('env > seen.txt'); open('own.txt', 'w').write(repr(dict(os.environ)))"
-    )
+    stages("""
+        import os
+        os.system("env | cut -d= -f1 > seen.txt")
+        open("own.txt", "w").write(" ".join(os.environ))
+    """)
     for name in ("seen.txt", "own.txt"):
-        text = (root / name).read_text()
-        assert "INCREMENTAL_WATCH" not in text
-        assert "LD_PRELOAD" not in text
+        names = (root / name).read_text().split()
+        assert "PATH" in names
+        assert {"INCREMENTAL_WATCH", "LD_PRELOAD"}.isdisjoint(names)
+
+
+def forms_of(value: str) -> dict[str, bytes]:
+    """The value, and what someone can find it from by trying values."""
+    texts = {"value": value.encode(), "name and value": f"LEVEL={value}".encode()}
+    digests = {
+        f"{kind} of the {what}": hashlib.new(kind, text, usedforsecurity=False).digest()[:8]
+        for kind in ("md5", "sha1", "sha256", "sha512", "sha3_256", "blake2b", "blake2s")
+        for what, text in texts.items()
+    }
+    for size in (8, 16, 20, 32):
+        for what, text in texts.items():
+            digest = hashlib.blake2b(text, digest_size=size).digest()[:8]
+            digests[f"blake2b of {size} bytes of the {what}"] = digest
+    for kind in b"\0bcdefgilmnprsuvwxEFNPSTX":  # as watch.c does it for a note of this kind
+        for what, text in texts.items():
+            seen = 1469598103934665603 ^ kind
+            for byte in text:
+                seen = (seen ^ byte) * 1099511628211 % (1 << 64)
+            digests[f"watch.c's hash of the {what} for {chr(kind)!r}"] = seen.to_bytes(8)
+    found = dict(texts)
+    for name, digest in digests.items():
+        found |= {name: digest, f"{name}, turned": digest[::-1]}
+        found |= {f"{name}, in hex": digest.hex().encode()}
+    return found | {"crc32 in hex": b"%08x" % zlib.crc32(texts["value"])}
+
+
+def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> None:
+    copies = """
+        import shutil
+        before_copy = _library.read
+        def copied(notes):
+            shutil.copy(notes, f"{scratch}/{len(raw)}.copy")
+            return before_copy(notes)
+        _library.read = copied
+    """
+    asks = compiled(root.parent, '#include <stdlib.h>\nint main(void) { return !getenv("LEVEL"); }')
+    records, raw = do(
+        root,
+        library,
+        f"""
+        import os, subprocess, sys
+        level = os.environ["LEVEL"]
+        os.environ["MORE"] = level
+        subprocess.run([{asks!r}], check=True)
+        subprocess.run(["sh", "-c", "echo $LEVEL"], capture_output=True)
+        subprocess.run([sys.executable, "-c", "import os; os.getenv('LEVEL')"], check=True)
+        subprocess.run(["env"], env={{**os.environ, "OTHER": level}}, capture_output=True)
+        """,
+        "import os; dict(os.environ)",
+        before=copies,
+        LEVEL="a value that nobody else has",
+    )
+    assert "LEVEL" in records[0]["of_project"] and "vLEVEL" in raw[1]  # 0 is before the stages
+    written = {
+        str(path): path.read_bytes()
+        for path in (root.parent / "scratch").rglob("*")
+        if path.is_file()
+    }
+    assert len([name for name in written if name.endswith(".copy")]) == len(raw)
+    written["the records"] = json.dumps([records, raw]).encode()
+    shown = [
+        (where, name)
+        for name, form in forms_of("a value that nobody else has").items()
+        for where, data in written.items()
+        if form in data
+    ]
+    assert shown == []
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
