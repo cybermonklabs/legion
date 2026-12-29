@@ -509,7 +509,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
 		if err != nil {
 			return nil, err
 		}
-		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false)
+		out = t.write.AgreeWithReadBack(tree, out, index, index, false)
 	}
 	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
@@ -524,6 +524,9 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
 }
 
 func stampOperation(index int, err error) error {
+	if errors.Is(err, ErrDocumentTooLarge) {
+		return err
+	}
 	var stamped operationStamped
 	if errors.As(err, &stamped) {
 		stamped.setOperation(index)
@@ -1495,6 +1498,7 @@ type batchTree struct {
 	footnotes        []string
 	deferredReadBack string
 	wrote            map[string]struct{}
+	write            *pmdoc.Write
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1546,7 +1550,7 @@ func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node) 
 	if t.deferReadBack(field, out, fragment) {
 		return nil
 	}
-	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out))
+	return invalidSchemaOp(field, t.write.RefuseMisread(t.node, out))
 }
 
 func (t *batchTree) deferReadBack(field string, out, fragment *pmdoc.Node) bool {
@@ -1618,7 +1622,7 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 }
 
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	batch, err := runBatch(start, ops, validate, before, newBlockReadBacks(start.node))
+	batch, err := runBatch(start, ops, validate, before, newBlockReadBacks(pmdoc.WriteOver(start.node)))
 	if err == nil {
 		return batch, nil
 	}
@@ -1645,7 +1649,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, newBlockReadBacks(start.node))
+		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, newBlockReadBacks(nil))
 		if err != nil {
 			return nil, err
 		}
@@ -1752,7 +1756,14 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		blockText = pmdoc.BlockText(tree.node)
 	}
 	deferredAt, deferredField := -1, ""
+	var write *pmdoc.Write
+	if backs != nil {
+		write, backs.write = backs.write, nil
+	}
 	for index, op := range ops {
+		if index+1 == len(ops) && backs != nil {
+			tree.write, backs.write = write, write
+		}
 		op = withLineFeeds(op)
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
@@ -1822,7 +1833,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		tree = tree.next(next, wrote)
 	}
 	if deferredAt >= 0 {
-		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node); err != nil {
+		if err := write.RefuseMisread(beforeTree, tree.node); err != nil {
 			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
 		}
 	}
@@ -2020,7 +2031,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before, newBlockReadBacks(tree))
+	}, before, newBlockReadBacks(nil))
 	if err != nil {
 		return err
 	}
@@ -3259,7 +3270,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		return nil, err
 	}
 	if blocks {
-		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
+		next = settleBlockReplacement(tree.write, valid, next, found, at, r, removed, with, op.With)
 	}
 	if backs == nil {
 		return next, nil
@@ -3445,10 +3456,10 @@ func refuseWrittenBlocks(tree *batchTree, next, fragment *pmdoc.Node) error {
 	return tree.refuseMisreadWrite("with", next, fragment)
 }
 
-func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
+func settleBlockReplacement(write *pmdoc.Write, valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
 	held := at.Node.ID()
 	trimSplitEdges(splitHalves(valid.Node(), next, found, at, r), r, removed)
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(write, valid, next, found, with)
 	carryReplacedBlockIDs(next, found, held, fragment)
 	return next
 }

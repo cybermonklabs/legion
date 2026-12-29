@@ -71,7 +71,7 @@ func TestAWritesRenderingStopsPastTwiceWhatItMayStore(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := renderWrite(test.before, test.after, maxSpanCells, true, false)
+			r, err := WriteOver(test.before).render(test.after, maxSpanCells, true, false)
 			if test.refusal == "" {
 				if err != nil {
 					t.Fatal(err)

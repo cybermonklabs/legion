@@ -81,7 +81,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func (d ValidDocument) RenderWriteWithBlockOffsets(before *Node) (string, []BlockOffset, error) {
-	r, err := renderWrite(before, d.doc, maxSpanCells, false, false)
+	r, err := WriteOver(before).render(d.doc, maxSpanCells, false, false)
 	if err != nil {
 		return "", nil, err
 	}

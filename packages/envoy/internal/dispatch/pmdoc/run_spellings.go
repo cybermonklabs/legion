@@ -20,7 +20,6 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	if r.err != nil {
 		return
 	}
-	// A later spelling can be the shorter one, so only the one that is kept is held to the limit.
 	r.limit = 0
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
 	if needs == (runNeeds{}) {

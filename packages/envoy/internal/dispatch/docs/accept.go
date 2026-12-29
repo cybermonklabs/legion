@@ -50,13 +50,14 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, acceptSpliceRefusal(err)
 		}
 	}
-	backs := newBlockReadBacks(tree)
+	write := pmdoc.WriteOver(tree)
+	backs := newBlockReadBacks(write)
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(write, valid, next, found, with)
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -94,8 +95,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+func settleAccepted(write *pmdoc.Write, before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
+	return write.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
@@ -284,12 +285,12 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 }
 
 type blockReadBacks struct {
-	before *pmdoc.Node
-	read   map[*pmdoc.Node]pmdoc.BlockReadBack
+	write *pmdoc.Write
+	read  map[*pmdoc.Node]pmdoc.BlockReadBack
 }
 
-func newBlockReadBacks(before *pmdoc.Node) *blockReadBacks {
-	return &blockReadBacks{before: before, read: map[*pmdoc.Node]pmdoc.BlockReadBack{}}
+func newBlockReadBacks(write *pmdoc.Write) *blockReadBacks {
+	return &blockReadBacks{write: write, read: map[*pmdoc.Node]pmdoc.BlockReadBack{}}
 }
 
 func (backs *blockReadBacks) reads(block *pmdoc.Node) error { return backs.of(block).Read }
@@ -300,7 +301,7 @@ func (backs *blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 	if back, read := backs.read[block]; read {
 		return back
 	}
-	back := pmdoc.ReadBackWrittenBlock(backs.before, block)
+	back := backs.write.ReadBackBlock(block)
 	countBlockReadBack()
 	backs.read[block] = back
 	return back

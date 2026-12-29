@@ -85,8 +85,8 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return readStored(doc, r.b.String())
 }
 
-func readBackWrite(before, doc *Node, spanCells int) (*Node, error) {
-	r, err := renderWrite(before, doc, spanCells, true, false)
+func (w *Write) readBack(doc *Node, spanCells int) (*Node, error) {
+	r, err := w.render(doc, spanCells, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -100,12 +100,12 @@ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 }
 
 func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+	found, err := WriteOver(before).newMisread(before, after, maxSpanCells)
 	return found.reason, err
 }
 
-func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBackWrite(before, after, spanCells)
+func (w *Write) newMisread(before, after *Node, spanCells int) (misread, error) {
+	backAfter, err := w.readBack(after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -145,7 +145,7 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(before, doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := renderWrite(before, doc, maxSpanCells, true, false)
+	r, err := WriteOver(before).render(doc, maxSpanCells, true, false)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -164,7 +164,11 @@ func RefuseMisreadDocument(doc *Node) error {
 }
 
 func RefuseMisreadWrite(before, after *Node) error {
-	misread, err := newMisread(before, after, 0)
+	return WriteOver(before).RefuseMisread(before, after)
+}
+
+func (w *Write) RefuseMisread(before, after *Node) error {
+	misread, err := w.newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
 
@@ -281,7 +285,7 @@ func differingSpan(wanted, read string) string {
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
 }
 
-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+func (w *Write) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
 		out.Children[index] = cloneNode(doc.Children[index])
@@ -304,7 +308,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		out.Children = kept
 		last -= dropped
 	}
-	back, err := readBackWrite(before, out, maxSpanCells)
+	back, err := w.readBack(out, maxSpanCells)
 	if err != nil {
 		return out
 	}

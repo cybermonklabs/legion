@@ -36,7 +36,7 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func (d ValidDocument) RenderWriteWithLayout(before *Node) (string, []BlockOffset, *Layout, error) {
-	return withLayout(renderWrite(before, d.doc, maxSpanCells, false, true))
+	return withLayout(WriteOver(before).render(d.doc, maxSpanCells, false, true))
 }
 
 func withLayout(r *renderer, err error) (string, []BlockOffset, *Layout, error) {

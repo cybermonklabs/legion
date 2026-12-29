@@ -657,18 +657,10 @@ type BlockReadBack struct {
 	Block *Node
 }
 
-func ReadBackBlock(block *Node) BlockReadBack {
-	return readBackBlock(block, func(alone *Node) (*renderer, error) { return render(alone, 0) })
-}
+func ReadBackBlock(block *Node) BlockReadBack { return (*Write)(nil).ReadBackBlock(block) }
 
-// ReadBackWrittenBlock is ReadBackBlock of a block of the document that a write makes of before, held to the
-// length that write is held to.
-func ReadBackWrittenBlock(before, block *Node) BlockReadBack {
-	return readBackBlock(block, func(alone *Node) (*renderer, error) { return renderWrite(before, alone, 0, true, false) })
-}
-
-func readBackBlock(block *Node, render func(*Node) (*renderer, error)) BlockReadBack {
-	doc, back, err := readBlockAlone(block, render)
+func (w *Write) ReadBackBlock(block *Node) BlockReadBack {
+	doc, back, err := w.readBlockAlone(block)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -682,9 +674,9 @@ func readBackBlock(block *Node, render func(*Node) (*renderer, error)) BlockRead
 	return read
 }
 
-func readBlockAlone(block *Node, render func(*Node) (*renderer, error)) (alone, back *Node, err error) {
+func (w *Write) readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	r, err := render(alone)
+	r, err := w.render(alone, 0, true, false)
 	if err != nil {
 		return alone, nil, err
 	}
