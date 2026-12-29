@@ -78,6 +78,22 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await expect(popup.locator(":focus")).toHaveCount(1);
 });
 
+test("Tab goes from the button of an open popover that has no trigger to the control after it, and closes the popover", async ({
+  page,
+}) => {
+  await load(page);
+  const usage = button(page, "Usage");
+  await usage.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel(page, "Usage")).toBeVisible();
+  await expect(usage).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "After the usage")).toBeFocused();
+  await expect(panel(page, "Usage")).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await expect(usage).toBeFocused();
+});
+
 test("a popover cut by a window that gets shorter keeps the focused control in sight, unless the person scrolled away from it", async ({
   page,
 }) => {

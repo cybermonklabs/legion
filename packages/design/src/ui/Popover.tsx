@@ -3,6 +3,7 @@ import { createContext, type FocusEvent, useContext, useRef, useState } from "re
 import { buttonLook } from "./Button";
 import { CONTROL_TARGET } from "./control-size";
 import {
+  goOnPastStuckGuard,
   isFocusGuard,
   isInputMethodKey,
   PANEL_MARKER,
@@ -148,6 +149,7 @@ export function PopoverPopup({
         ref={setPositioner}
         sticky={staysInWindow && anchorOut}
         className={placement.layer}
+        onFocus={goOnPastStuckGuard}
         onFocusCapture={tabLeavesTo === "trigger" ? leaveByTab : undefined}
       >
         <BasePopover.Popup
