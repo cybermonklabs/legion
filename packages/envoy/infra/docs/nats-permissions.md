@@ -288,10 +288,10 @@ set of the user a host's listener and every session on the host share. That list
 owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the server holds none,
 and opens only the buckets it finds at `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its
 own must make them first. `SessionPermissions`, the hub's shared session user, and
-`natsgrant.Session`, the grant of a session the auth service admits, hold no stream call. So no
-session can configure a stream. Of the auth service's other kinds only `topology`, which makes the
-stores the topology table declares, and the operator's `held` phase hold a stream's create or
-update.
+`natsgrant.Session` and `natsgrant.NativeSession`, the grants of a session the auth service admits,
+hold no stream call. So no session can configure a stream. Of the auth service's other kinds only
+`topology`, which makes the stores the topology table declares, and the operator's `held` phase hold a
+stream's create or update.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -450,7 +450,8 @@ so a session can read no topic the listener does not relay to it. While sessions
 each holds the same set, so the relay subject carries `*` and one session can read another's
 relay frames. A session the NATS auth service admits holds `natsgrant.Session` instead, which
 names its own id alone and publishes its replies under `_INBOX.*.<session id>.>` alone
-(`bus.SessionReplies`).
+(`bus.SessionReplies`), or, where its stored path is `native`, `natsgrant.NativeSession`
+([Role service grant](#role-service-grant)).
 It does not
 subscribe to `_INBOX.>`, so a client holding this set alone may answer a request but not make one:
 sessions that share one user holding it, as a `gcp:NatsHub`'s `sessionUser` does, would otherwise
@@ -1234,9 +1235,11 @@ The five grants:
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
 
-- `natsgrant.NativeSession` is the whole grant of a session on the new path, and the auth service answers no session with it yet.
+- `natsgrant.NativeSession` is the whole grant of a session on the new path, whose stored path is `native` ([A session's mail path](nats-hub.md#a-sessions-mail-path)).
   It holds what `natsgrant.RoleSession` holds; the publish of the session's own heartbeat to the read service, `envoy.catchup.v1.heartbeat.session.<session>.<context id>`, and the subscribe of the answers, `_INBOX_envoy.session.<session>.<context id>.catchup.>`; and what `natsgrant.Session` holds for Dispatch's live view.
   It leaves out `notifications.envoy.deliver.<session>`, which belongs to the old path, every other `notifications.` subject and JetStream's API.
+  There is no smaller grant for such a session: where the broker's answer names no authority or one that the auth service cannot read, and where the hub's layout step places sessions in `CLIENTS`, the auth service refuses it as `path_try_again`.
+  Its program that is too old for the new path gets two subscribes alone, `notifications.envoy.deliver.<session>` and `agentstream.<session>.control`, whatever the authority and the step.
 
 - `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
   A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.
