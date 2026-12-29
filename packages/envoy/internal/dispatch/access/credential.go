@@ -1,6 +1,13 @@
 package access
 
-import "slices"
+import (
+	"cmp"
+	"os"
+	"slices"
+)
+
+// Infra9347Plant names a planted fault (INFRA-9347, local only).
+var Infra9347Plant = cmp.Or(os.Getenv("INFRA9347_PLANT"), "sees-every-project")
 
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
 // credential's person sees (Resolve of that person at a browser). The write checks in
