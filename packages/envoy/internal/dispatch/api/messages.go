@@ -367,11 +367,11 @@ func (s *server) readMessageConversation(ctx context.Context, who model.Actor, i
 }
 
 func (s *server) readMessageThread(ctx context.Context, who model.Actor, id string, trees bool) (messageRead, error) {
-	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
+	comments, err := s.readCommentThreadRows(ctx, who, id)
 	if err != nil {
 		return messageRead{}, err
 	}
-	reads := s.shapeMessageThreads(ctx, []model.Comment{comment}, map[string][]model.Comment{comment.ID: replies}, trees)
+	reads := s.shapeMessageThreads(ctx, comments[:1], map[string][]model.Comment{comments[0].ID: comments[1:]}, trees)
 	messagesAtTheCut(ctx, reads, func(int) string { return "" }, trees)
 	return reads[0], nil
 }

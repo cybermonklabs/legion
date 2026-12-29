@@ -506,7 +506,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	forms, err := readOtherForms(ctx, f.database.Pool, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}

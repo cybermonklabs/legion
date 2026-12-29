@@ -146,6 +146,49 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	return sees, nil
 }
 
+func asksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join asks a on a.id = `+store.CastableUUID("named.id")+`
+		where `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), ids, access.VisibilityArgument(reader))
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	for _, id := range found {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
+func seenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	keys, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	return seen, nil
+}
+
+func missesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (bool, error) {
+	if access.SeesEveryRow(reader) {
+		return false, nil
+	}
+	var every bool
+	if err := q.QueryRow(ctx, `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(reader)).Scan(&every); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return !every, nil
+}
+
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
 }

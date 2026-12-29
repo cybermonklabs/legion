@@ -44,6 +44,8 @@ func timedCommentAttempt(ctx context.Context, q queryer, attempt model.CommentDe
 // also ends "not sent:", but each failed try counts in attempt_count.
 const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_count = 0 then null else first_tried_at end`
 
+type failedAttemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
+
 // loadCommentAttemptTimes reads when each failed attempt was first tried and when Dispatch gave it
 // up from the intents that name it: its own, or a message's or a broadcast copy's of the release
 // before this one, or one of each, of which the first committed alone sent.
@@ -55,29 +57,71 @@ func loadCommentAttemptTimes(ctx context.Context, q queryer, failed []failedAtte
 	for index, attempt := range failed {
 		posts[index] = attempt.postID
 	}
-	rows, err := q.Query(ctx, `
-		select post_id::text, target, attempt, min(`+firstTryThatSentSQL+`), max(settled_at)
+	statement, arguments := failedAttemptTimesQuery(ctx, posts)
+	rows, err := q.Query(ctx, statement, arguments...)
+	if err != nil {
+		return fmt.Errorf("read when the failed delivery attempts were tried and stopped: %w", err)
+	}
+	ended, err := scanFailedAttemptTimes(rows)
+	if err != nil {
+		return err
+	}
+	applyFailedAttemptTimes(failed, ended)
+	return nil
+}
+
+func queueCommentAttemptTimes(ctx context.Context, b *pgx.Batch, comments []model.Comment) func() {
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+	}
+	statement, arguments := failedAttemptTimesQuery(ctx, ids)
+	var ended map[failedAttemptKey]failedAttemptTimes
+	b.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
+		var err error
+		ended, err = scanFailedAttemptTimes(rows)
+		return err
+	})
+	return func() { applyFailedAttemptTimes(failedCommentAttempts(comments), ended) }
+}
+
+func failedCommentAttempts(comments []model.Comment) []failedAttempt {
+	var failed []failedAttempt
+	for index := range comments {
+		failed = appendFailedCommentAttempts(failed, comments[index].Deliveries)
+	}
+	return failed
+}
+
+const failedAttemptTimesSQL = `
+		select post_id::text, target, attempt, min(` + firstTryThatSentSQL + `), max(settled_at)
 		from delivery_intents
 		where post_kind = any($1::text[]) and post_id = any($2::uuid[]) and state = any($3::text[])
 		  and ($4::timestamptz is null or settled_at <= $4)
 		group by post_id, target, attempt
-	`, model.IntentPostKinds, posts, []string{model.IntentFailed, model.IntentRefused}, mentionCut(ctx))
-	if err != nil {
-		return fmt.Errorf("read when the failed delivery attempts were tried and stopped: %w", err)
-	}
-	type times struct{ firstTriedAt, stoppedAt *time.Time }
-	ended := make(map[failedAttemptKey]times, len(failed))
+	`
+
+func failedAttemptTimesQuery(ctx context.Context, posts []string) (string, []any) {
+	return failedAttemptTimesSQL,
+		[]any{model.IntentPostKinds, posts, []string{model.IntentFailed, model.IntentRefused}, mentionCut(ctx)}
+}
+
+func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]failedAttemptTimes, error) {
+	ended := map[failedAttemptKey]failedAttemptTimes{}
 	var key failedAttemptKey
-	var read times
+	var read failedAttemptTimes
 	if _, err := pgx.ForEachRow(rows, []any{&key.postID, &key.target, &key.attempt, &read.firstTriedAt, &read.stoppedAt}, func() error {
 		ended[key] = read
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read when the failed delivery attempts were tried and stopped: %w", err)
+		return nil, fmt.Errorf("read when the failed delivery attempts were tried and stopped: %w", err)
 	}
+	return ended, nil
+}
+
+func applyFailedAttemptTimes(failed []failedAttempt, ended map[failedAttemptKey]failedAttemptTimes) {
 	for _, attempt := range failed {
 		found := ended[attempt.failedAttemptKey]
 		*attempt.firstTriedAt, *attempt.stoppedAt = found.firstTriedAt, found.stoppedAt
 	}
-	return nil
 }

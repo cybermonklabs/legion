@@ -6,15 +6,18 @@ body: |-
 
   What an agent on an older plugin gets, until its program starts again on a plugin that reads
   comments: a direct post is a card and not the agent's own turn, and the card names no way to
-  answer. The agent still answers a side question. A typed command does not run there and arrives as
-  a card. Of a post over about 32,000 characters the agent gets only the start. A still older plugin
-  can miss the post. Dispatch tells the person nothing of this. Plugins read
-  comments from pi-envoy 33.6.0 and claude-envoy 18.6.0 on, Codex's plugin from that same release on.
+  answer. The agent can answer with `dispatch message --in-reply-to <id> --body <text>`, with the
+  post's id from the card. It still answers a side question. On Oh My Pi and Codex a command that a
+  person types, such as `/model`, `/compact` or `/effort`, does not run: it arrives as a card, and
+  the person gets no outcome. Claude Code still runs `/compact` and `/effort`. Of a post over about
+  32,000 characters the agent gets only the start. A still older plugin can miss the post. Dispatch
+  tells the person nothing of this. Plugins read comments from pi-envoy 33.6.0, claude-envoy 18.6.0
+  and codex-envoy 18.6.0 on.
 
   What changes with an older Legion daemon, until it is replaced: a notice that the daemon tries again
-  after more than 24 hours can come twice. Its controller does not see a closing reason that is a
-  comment, so after a restart its list of closed requests says that there is none, or shows an
-  earlier message.
+  after more than 24 hours can come twice. Its controller sees no closing reason that is posted after
+  release 1 goes live, whichever command posts it. After a restart it can take an earlier message for
+  the outcome, or says that there is none. The issue itself shows each reason.
 
   While the release before runs, beside release 1 or after a rollback:
   - It shows each old message of an issue twice, as the message with its old text and as the comment.
@@ -27,9 +30,10 @@ body: |-
     claude-envoy 18.9.0 on, a plugin tells its agent of an answer that was not stored, or after a 503
     that it may have been stored and how to look first.
 
-  The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold the
-  posts that were messages, the posts to a recipient that came through a message route, and the
-  agent's direct posts. Every other comment is in the comment lists alone.
+  The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold each
+  thread whose first post was a message or came to a recipient through a message route, with its
+  replies, and the second one the agent's direct posts too. Every other comment is in the comment
+  lists alone, also a post that a message route wrote to nobody.
 time: 2026-12-29T03:17:00Z
 custom:
   Issue: INFRA-9373

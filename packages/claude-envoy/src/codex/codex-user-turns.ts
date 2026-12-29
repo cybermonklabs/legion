@@ -7,7 +7,6 @@ import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
   answerBtw,
-  postThenRecordTake,
   replyWarning,
   routerWrites,
   type TellSession,
@@ -68,7 +67,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                   options.reply(target, result, acceptingSessionId),
                 ),
               warn,
-              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+              writes,
+              acceptingSessionId,
             )
           },
         }
@@ -108,13 +108,15 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               const result = { body: said, command_outcome: "refused" } as const
-              void postThenRecordTake(
-                () => options.reply(delivery, result, acceptingSessionId),
-                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-              ).catch((error: unknown) => {
-                warn(replyWarning(delivery.id, error))
-                lost.tell(delivery, result, acceptingSessionId, error)
-              })
+              writes
+                .answer(() => options.reply(delivery, result, acceptingSessionId), {
+                  sessionId: acceptingSessionId,
+                  messageId: delivery.id,
+                })
+                .catch((error: unknown) => {
+                  warn(replyWarning(delivery.id, error))
+                  lost.tell(delivery, result, acceptingSessionId, error)
+                })
             }
           },
         }
@@ -140,6 +142,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
+    answersPosted: writes.answersPosted,
     idle: writes.idle,
     observe() {},
   }

@@ -12,6 +12,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+    "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
     "//packages/envoy/internal/prtext:reads_contracts",
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",

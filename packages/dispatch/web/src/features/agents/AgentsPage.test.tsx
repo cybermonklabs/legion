@@ -933,6 +933,43 @@ test("a bound session without a machine label shows its pod telemetry", async ()
   }
 });
 
+test("a pod whose disk use is not measured shows ? against its disk's limit", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: null,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: null,
+    logs_url: null,
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 0,
+    session_id: pod.session_id,
+    spend_read_at: null,
+    spend_usd: null,
+    state: "running",
+    turns_read_at: null,
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk ?/50.0 GiB");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("a failed pods read says so once for the page, and draws no pod line", async () => {
   const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
   const page = renderAgents({ listedAgents: [agents[0], pod] });

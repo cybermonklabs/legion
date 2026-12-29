@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,7 +40,7 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	return refs.ItemComment.ItemTable()
 }
 
-func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (docs.WriteStep, error) {
+func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (writequeue.Step, error) {
 	if _, _, err := postHistoryOwner(kind); err != nil {
 		return nil, err
 	}
@@ -56,12 +56,12 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}, nil
 }
 
-func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
+func queuePostBodyHistory(queue writeQueue, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
 	step, err := postBodyHistoryStep(kind, itemID, body, actor)
 	if err != nil {
 		return err
 	}
-	return ledger.Queue(step)
+	return queue.Queue(step)
 }
 
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
@@ -81,7 +81,7 @@ func (s *server) clearDeletedPostBody(
 	quoteIsBody bool,
 	author, actor model.Actor,
 	deletedAt time.Time,
-) (model.ReferenceChanges, docs.WriteStep, error) {
+) (model.ReferenceChanges, writequeue.Step, error) {
 	if kind != refs.ItemComment {
 		return model.ReferenceChanges{}, nil, fmt.Errorf("clear the body of a deleted %q: only a comment is deleted", string(kind))
 	}
