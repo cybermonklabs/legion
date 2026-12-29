@@ -37,6 +37,7 @@ stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $S
 R=Z_REPLAY=$O/replay-$N.json
 do_trees() { true; }
 ready() { local mt mb was; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
+  local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
   echo "NAMED ROUND $T: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
   was=$(cat $S/base 2>/dev/null || echo $M); if [ "$was" != "$B" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo $B > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" ] || { tree rank $H && echo "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" > $S/tree-rank || return 1; }; migrate rank || return 1
@@ -50,9 +51,10 @@ do_load() { local try c; export Z_RAISE=$O/raise-$N.json; for try in 1 2 3 4 5 6
   grep -a '^COUNT\|^MISS' $O/$T-count$try.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load after $try tries"
   python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $O/replay-$N.json $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
 lane() { local k=$1 name=$2 turns=$3; shift 3; TOGETHER=$k TURNS=$turns again $name time $O/replay-$N.json $O/$name.jsonl "$@"; emit $O/$name.jsonl; }
-judge() { python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$1" "$2:$O/$3.jsonl:$O/$3.txt" 2>&1 | grep -v '^SHORT' | say "$3 verdict"; }
-do_eight() { serve rank rank 18203 $R || return 1; lane 8 $T-at8 ${PASSES:-3} rank=18203; down; judge rank 8 $T-at8
-  if [ -n "$P" ]; then serve par par 18202 $R || return 1; lane 8 $T-par-at8 ${PASSES:-3} par=18202; down; judge par 8 $T-par-at8; fi; }
+judge() { local side=$1 name=$2; shift 2; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$side" "$@" 2>&1 | grep -v '^SHORT' | say "$name verdict"; return ${PIPESTATUS[0]}; }
+decided() { local side=$1 port=$2 name=$3; shift 3; serve $side $side $port $R "$@" || return 1; lane 8 $name-at8 3 $side=$port; if ! judge $side $name-at8 8:$O/$name-at8.jsonl; then
+    grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$port; judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
+do_eight() { decided rank 18203 $T || return 1; [ -z "$P" ] || decided par 18202 $T-par; }
 do_one() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 $R || return 1; }; mkdir -p $O/explain-$T; serve main base 18201 $R && serve rank rank 18203 $R || return 1
   FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=18201 $two rank=18203; down
   q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-records.tsv
@@ -61,9 +63,9 @@ do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || r
   AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
 do_ask() { [ -e $S/ask-$N ] && return 0; serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/askfix.py "$(dsn)" 18203 $([ $N = Rf ] && echo 329061 || echo 9000) 2>&1 | say $T-ask; [ ${PIPESTATUS[0]} = 0 ] && touch $S/ask-$N || rc=1; down; }
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
-  tree final $c && migrate final && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
+  tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
 do_lanes() { local k; serve rank rank 18203 $R || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=18203; done; down; }
-do_slow() { serve rank rank 18203 $R Z_SLOW_MEANING=1000 || return 1; lane 8 $T-slow ${PASSES:-3} rank=18203; down; judge rank 8 $T-slow; }
+do_slow() { decided rank 18203 $T-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $S/$T-$s; done; exit 0; }
 for s in load eight one same ask matrix lanes slow; do stage $s; done

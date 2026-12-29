@@ -78,6 +78,7 @@ slowest = {}
 def measure(kind, route, shape, size, at, cut, target, who='alice'):
     target += ('&' if '?' in target else '?') + 'as_of=' + q(stamp(cut)); line = []
     for name, port in servers:
+        if kind == 'list' and name == 'main': continue
         reads = [ask(name, port, target, who) for _ in range(4)][1:]; ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
         packed = len(get(port, target, who, DEADLINE, {'Z-Encoding': 'gzip'})[1]); counts[name] += 0; json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = json.loads(get(port, '/_count')[1])['count']
         out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who)) + '\n'); out.flush()
