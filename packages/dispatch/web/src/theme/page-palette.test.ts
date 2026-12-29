@@ -15,6 +15,7 @@ const STYLES_CSS = readFileSync(join(import.meta.dir, "../styles.css"), "utf8");
 
 const MARKED = '[data-palette="page"]';
 const STAYS_THE_APPS = ["focus"];
+const BY_SURFACE = ["inline-ink", "inline-link", "inline-link-hover", "inline-muted"];
 
 function packageSources(): Map<string, string> {
   const files = readdirSync(join(DESIGN_SRC, "ui")).filter((file) =>
@@ -48,14 +49,16 @@ function rolesSetBy(prelude: string): string[] {
   return ruleDeclarations(block.body).map(({ property }) => property.replace("--color-", ""));
 }
 
-test("every colour role that a part with the palette's mark reads has a colour of the issue page, or is named here as the app's", () => {
+test("every colour role that a part with the palette's mark reads has a colour of the issue page, or is named here as the app's or as one the part picks by its surface", () => {
   const sources = packageSources();
   const files = filesOfMarkedParts(sources);
   expect([...files]).toEqual(expect.arrayContaining(["Button.tsx", "control-size.ts"]));
   const roles = colorRoles(THEME_CSS);
   const read = new Set([...files].flatMap((file) => rolesReadIn(sources.get(file) ?? "", roles)));
   const mapped = rolesSetBy(MARKED);
-  expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(STAYS_THE_APPS);
+  expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(
+    [...STAYS_THE_APPS, ...BY_SURFACE].sort()
+  );
   expect(
     mapped.filter((role) => !read.has(role)),
     "roles mapped that no part reads"
@@ -64,4 +67,13 @@ test("every colour role that a part with the palette's mark reads has a colour o
 
 test("each role the palette sets goes back to the app's colour where the mark ends", () => {
   expect(rolesSetBy(`${MARKED} > :not(${MARKED})`)).toEqual(rolesSetBy(MARKED));
+});
+
+test("each role a marked part picks by its surface has its colour on the page's root", () => {
+  const rooted = topLevelBlocks(withoutComments(STYLES_CSS))
+    .filter((rule) => rule.prelude === ":root")
+    .flatMap((rule) =>
+      ruleDeclarations(rule.body).map(({ property }) => property.replace("--color-", ""))
+    );
+  expect(BY_SURFACE.filter((role) => !rooted.includes(role))).toEqual([]);
 });
