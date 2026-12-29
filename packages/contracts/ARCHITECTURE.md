@@ -27,7 +27,9 @@ The side that defines a shape holds its source; the other side is generated from
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
-- The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
+- The daemon's wire shapes are written in Go (`packages/daemon/internal/api`, `internal/record` and `internal/stateevent`).
+  Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy are in Dispatch.
+  `src/legion-api.ts` is a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
 
 - The Codex bridge writes the `hook-context` phase event and the native relay consumption receipt in Go (`packages/daemon/internal/codexbridge`).
   The Claude Envoy package reads them with hand-written TypeScript schemas, and the shared vectors in `fixtures/codex-phase/` exercise the Go producer and TypeScript consumer.
@@ -59,6 +61,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
   So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
+  A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
@@ -87,6 +90,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
 In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+The daemon-state models are the one output of `gen:go` that needs Go; the Envoy image's web stage has only Bun, so it runs `gen:go:envoy-web`, which leaves them as committed.
 
 ## Where to start
 
