@@ -628,14 +628,18 @@ func madeUpRoles(request, count int) map[string]uint64 {
 
 // TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName holds the memory that refused registrations can take.
 // Each states 100 roles that no claim, no stored registration and no copy of the listener names, and leaves a
-// record of 64 of them at most. The listener keeps 4,096 of these records, the newest, and they push out no record
-// of a role that a session holds.
+// record of 64 of them at most, and of none where the listener can store nothing under the session's id. The
+// listener keeps 4,096 of these records, the newest, and they push out no record of a role that a session holds.
 func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 	t.Parallel()
-	const stated, ofOneRequest, kept, requests = 100, 64, 4096, 4096/64 + 2
-	for _, row := range []struct{ name, session string }{
-		{"of a session with nothing stored", "ses_outage_nothing_stored"},
-		{"of a session whose entry is renewed, where no claim that a request states can be read", privIntruder},
+	const stated, requests = 100, 4096/64 + 2
+	for _, row := range []struct {
+		name, session      string
+		ofOneRequest, kept int
+	}{
+		{"of a session with nothing stored", "ses_outage_nothing_stored", 64, 4096},
+		{"of a session whose entry is renewed, where no claim that a request states can be read", privIntruder, 64, 4096},
+		{"of a session whose id is too long to store anything under", "ses_outage_" + strings.Repeat("x", 4096), 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -666,8 +670,8 @@ func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 					epochs[holder.own] = held[holder.own]
 				}
 				requirePrivateListOutage(t, holder.registerSession(t, row.session, holdingProcess, epochs, needsTheList), "a registration that states made-up roles")
-				if got := recorded(request); got != ofOneRequest && (request == 0 || request == requests-1) {
-					t.Errorf("request %d left a record of %d of the %d roles it made up, want %d", request, got, stated, ofOneRequest)
+				if got := recorded(request); got != row.ofOneRequest && (request == 0 || request == requests-1) {
+					t.Errorf("request %d left a record of %d of the %d roles it made up, want %d", request, got, stated, row.ofOneRequest)
 				}
 			}
 
@@ -675,8 +679,8 @@ func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 			for request := range requests {
 				total += recorded(request)
 			}
-			if total != kept || recorded(0) != 0 {
-				t.Errorf("%d requests left %d records, %d of them of the first, want the newest %d", requests, total, recorded(0), kept)
+			if total != row.kept || recorded(0) != 0 {
+				t.Errorf("%d requests left %d records, %d of them of the first, want the newest %d", requests, total, recorded(0), row.kept)
 			}
 			for _, role := range noKeys {
 				if _, failed := registry.RenewalFailedWithin(role, row.session, time.Hour); failed {

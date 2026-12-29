@@ -623,8 +623,9 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 //
 // It records cause against the roles of stated too, and answers those that neither the copies nor
 // topics name, for the caller to renew (HolderStatement.OnRecord). A request can state any name, so
-// these are 64 at most, only names that a claim can be stored under, and the registry keeps 4,096
-// of their records in all: a further one replaces the oldest.
+// these are 64 at most, only names that a claim can be stored under, and none where no interest
+// record can be stored under sessionID, which no caller limits either. The registry keeps 4,096 of
+// their records in all: a further one replaces the oldest.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error, stated HolderEpochs, topics ...string) []string {
 	if row, ok := r.Cached(sessionID); ok {
 		topics = slices.Concat(topics, row.Topics)
@@ -633,6 +634,9 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, stated H
 	for _, role := range roles {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+	}
+	if r.interests().RefusesWrite(sessionID) != nil {
+		return nil
 	}
 	var onlyStated []string
 	bucket := r.roles()
