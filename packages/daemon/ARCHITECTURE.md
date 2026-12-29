@@ -351,7 +351,9 @@ A fact passes through one pipeline:
 - Startup can continue when the listener's role store returns a fault after its credential check.
   `legion probe-credentials` refuses it, because a proxy can return the same HTTP 500 without checking the credential.
   The probe (`CredentialProbe`) prints only facts of its own: each line is a `ProbeFault` or a `CredentialProbeReport`, built from fixed sets, numbers, the Go types of its own decoding, and codes that Dispatch's API or an OAuth specification declares.
-  No text of an error, an answer or a library reaches its output, since a service can echo the credential it refuses and a Job's log keeps the output; a new failure in a shared client changes only which kind the probe prints (`faultOf`).
+  The probe records HTTP status at its own transport so a failure during decoding or validation still reports the answer that caused it.
+  The command supplies one time limit for all checks, independent of daemon startup's program deadline.
+  A service can echo the credential it refuses, so the candidate Job's log holds no text from an error, an answer or a library.
   The clients it runs log nothing, it installs no TLS-timeout recorder, and Go's process-wide loggers print nothing while it runs.
   Both of the command's streams pass `CredentialProbe.Printed`, which withholds every credential the probe presented, for a word of the probe's own that equals one.
   Startup's own logs still print the whole error.

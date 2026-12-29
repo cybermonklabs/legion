@@ -142,6 +142,9 @@ func checkDispatchCredential(ctx context.Context, cfg config.Config, daemonDispa
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
 		return stepped(StepWhoami, err)
 	}
+	if run := probeRunIn(ctx); run != nil {
+		run.whoamiStatus = run.statusOf(ServiceDispatch)
+	}
 	if err := bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		return stepped(StepProjectRead, daemonDispatch.CheckProjectRead(ctx, cfg.Project))
 	}, bootTimeoutOf(ctx), reportedTransient(ctx, unreachable))); err != nil {

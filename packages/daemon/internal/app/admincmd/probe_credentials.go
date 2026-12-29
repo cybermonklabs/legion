@@ -34,7 +34,7 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 	path := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer quietProcessLogs()()
-		probe := daemon.NewCredentialProbe(probeCredentialsClock)
+		probe := daemon.NewCredentialProbe(probeCredentialsClock, daemon.CredentialProbeBudget)
 		stdout, stderr := probe.Printed(stdout), probe.Printed(stderr)
 		cfg, err := config.LoadForValidation(*path, nil)
 		if err != nil {

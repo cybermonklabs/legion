@@ -327,7 +327,7 @@ func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
 			t.Fatalf("startup did not present the configured shared bearer to %s", r.path)
 		}
 	}
-	_, refused := NewCredentialProbe(nil).Run(t.Context(), cfg, getenv, "", io.Discard)
+	_, refused := NewCredentialProbe(nil, 30*time.Second).Run(t.Context(), cfg, getenv, "", io.Discard)
 	if want := (ProbeFault{Service: ServiceEnvoyListener, Step: StepConfig, Kind: KindSharedBearer, Setting: SettingEnvoyTokenFile}); refused == nil || *refused != want {
 		t.Errorf("probe refused with %+v, want %+v", refused, want)
 	}

@@ -67,11 +67,13 @@ All credential checks share one 30-second limit; a full daemon start can keep re
 A successful run prints two lines:
 
 ```text
-probe-credentials: passed service=dispatch credential=broker session=legion-daemon:EXAMPLE
-probe-credentials: passed service=envoy-listener credential=broker holder=held state=live
+probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE
+probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live
 ```
 
 - `credential=broker` names what the probe sent.
+- `status` is the HTTP status of Dispatch's `whoami` answer or the listener's role lookup answer.
+  An unclaimed role prints `status=404 holder=none`.
 - `session` is the daemon's own session for the configured project.
   The probe prints it only after Dispatch's `whoami` answered that session for the broker token.
   It prints `session=withheld` when that session shares 8 bytes with a credential the probe presented.
@@ -96,11 +98,16 @@ Each field comes from a fixed set or is a number:
 - `kind`:
   - for a setting: `unset`, `shared-bearer`, `unreadable` or `invalid`, with `setting=` the setting of legion.yaml or of the pod's environment;
   - for an answer: `refused`, `outage` or `unexpected-status`; `not-json`, with `offset=` the byte where Go's JSON decoder stopped; `wrong-shape`, with `wanted=` the Go type it wanted; `wrong-member`, with `member=` the member of the broker's token answer;
-  - for Dispatch: `session-mismatch`, `project-mismatch` or `owner-missing` (from `whoami`), and `stored-file`;
+  - Dispatch reports `session-mismatch` or `owner-missing` for `whoami`, `project-mismatch` for `whoami` or the project read, and `stored-file`.
   - for the listener: `no-holder`, `unexpected-reason` (a 404 whose reason is not `unclaimed`), `unexpected-answer`, or `unexpected-state` (a holder in a state the listener does not send);
-  - for a request: `redirected-elsewhere`, `location-unparsed`, `unread` (a status line, header, trailer or body that could not be read), or `unanswered`, with `network=` `canceled`, `timeout`, `dns`, `tls-certificate`, `connection-refused`, `dial` or `other`;
+  - Request failures include `redirected-elsewhere`, `location-unparsed`, `unread` for a body or trailer that could not be read, `header-unread` for a malformed or incomplete header, `answer-unread` for a response the HTTP client could not read, `answer-interrupted` for a network failure after a response started, and `unanswered` when no response arrived.
+    `answer-interrupted` and `unanswered` include `network=` with the value `dns`, `tls-certificate`, `connection-refused`, `dial` or `other`.
   - `timed-out` or `stopped`, and `other` for a failure of no kind above.
-- `status`: the answer's HTTP status, where the probe has it.
+- `status` is the HTTP status of the service's latest request in the failed attempt.
+  A new request clears the service's previous status, including on a redirect.
+  Setting faults have no status since the probe made no request to the service.
+  The HTTP client returns no response object for `unanswered`, `header-unread`, `answer-unread` or `answer-interrupted`, so these kinds have no status.
+  `timed-out`, `stopped` and `other` can also omit the status when the probe has no response for the failed attempt.
 - `code`: the broker's OAuth error where a specification registers it, or Dispatch's code where Dispatch's API declares it; `code=(not-printed)` says that the answer named another code.
 - `retries`: on a refusal at the probe's deadline, how many times the probe ran the failing step again; the other fields are those of its last failure.
 

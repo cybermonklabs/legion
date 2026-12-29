@@ -11,25 +11,18 @@ import (
 	"io"
 	"log"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/dispatchcode"
-	"github.com/sjawhar/envoy/listenerwire"
-
-	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -80,88 +73,6 @@ func printedForms(credential string, window bool) []string {
 	return forms
 }
 
-// probeLine is a line of the probe's output: its verb and its key=value fields.
-type probeLine struct {
-	verb   string
-	fields map[string]string
-}
-
-var (
-	reportLine  = regexp.MustCompile(`^` + regexp.QuoteMeta(daemon.ReportPrefix) + ` (passed)((?: [a-z]+=[A-Za-z0-9_.:()-]+)+)$`)
-	refusalLine = regexp.MustCompile(`^` + regexp.QuoteMeta(daemon.RefusalPrefix) + ` (refused|transient)((?: [a-z]+=[\x21-\x7e]+)+)$`)
-	plainValue  = regexp.MustCompile(`^[A-Za-z0-9_.:()-]+$`)
-)
-
-// probeLines is each line of out, each of which must be of form: one of the probe's own, whose
-// keys are each named once and whose values are plain words but for the decoder's wanted type.
-func probeLines(t *testing.T, stream, out string, form *regexp.Regexp) []probeLine {
-	t.Helper()
-	var lines []probeLine
-	for line := range strings.Lines(out) {
-		match := form.FindStringSubmatch(strings.TrimSuffix(line, "\n"))
-		if match == nil || !strings.HasSuffix(line, "\n") {
-			t.Errorf("%s holds %q, which is no line the probe writes", stream, line)
-			continue
-		}
-		parsed := probeLine{verb: match[1], fields: map[string]string{}}
-		for _, field := range strings.Fields(match[2]) {
-			key, value, _ := strings.Cut(field, "=")
-			if _, twice := parsed.fields[key]; twice || key != "wanted" && !plainValue.MatchString(value) {
-				t.Errorf("%s holds %q, whose field %q is named twice or is no plain word", stream, line, field)
-			}
-			parsed.fields[key] = value
-		}
-		lines = append(lines, parsed)
-	}
-	return lines
-}
-
-// faultFields are the fields a refusal or transient line carries for a fault of service at step
-// of kind, with facts as key=value.
-func faultFields(service daemon.ProbeService, step daemon.ProbeStep, kind daemon.FaultKind, facts ...string) map[string]string {
-	fields := map[string]string{"service": service.String(), "step": step.String(), "kind": kind.String()}
-	for _, fact := range facts {
-		key, value, _ := strings.Cut(fact, "=")
-		fields[key] = value
-	}
-	return fields
-}
-
-func statusFact(status int) string { return "status=" + strconv.Itoa(status) }
-
-// brokerCode and dispatchCode are the code fact of a refusal that names code: the code where its
-// owner declares it, and that it is not printed otherwise.
-func brokerCode(code string) string {
-	if cipherclient.RegisteredCode(code) {
-		return "code=" + code
-	}
-	return "code=(not-printed)"
-}
-
-func dispatchCode(code string) string {
-	if dispatchcode.Known(code) {
-		return "code=" + code
-	}
-	return "code=(not-printed)"
-}
-
-// decoderFact is the fact the probe prints of body, an answer its service reads into into: the byte
-// Go's JSON decoder stopped at, or the type it wanted.
-func decoderFact(t *testing.T, body string, into any) string {
-	t.Helper()
-	err := json.Unmarshal([]byte(body), into)
-	var syntax *json.SyntaxError
-	var shape *json.UnmarshalTypeError
-	switch {
-	case errors.As(err, &syntax):
-		return "offset=" + strconv.FormatInt(syntax.Offset, 10)
-	case errors.As(err, &shape):
-		return "wanted=" + strings.ReplaceAll(shape.Type.String(), " ", "")
-	}
-	t.Fatalf("the answer %q decodes (%v), so the row tests no decoder fact", body, err)
-	return ""
-}
-
 //nolint:paralleltest // The command reads the process environment, replaces Go's process-wide loggers and uses http.DefaultTransport.
 func TestProbeCredentialsCommand(t *testing.T) {
 	const (
@@ -179,7 +90,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		raw   = "{raw}"
 		soon  = "{soon}"
 	)
-	session := dispatch.DaemonSession("EXAMPLE")
+	const session = "legion-daemon:EXAMPLE"
 	type answer struct {
 		status int
 		body   string
@@ -195,209 +106,1015 @@ func TestProbeCredentialsCommand(t *testing.T) {
 	whoamiNaming := func(member string) string {
 		return `{"kind":"agent","owner":"operator@example.test","project":"EXAMPLE","scopes":[],"service":null,"session":"` + session + `","` + member + `":` + words + `}`
 	}
+	shortToken := refuse(200, `{"access_token":"`+probeBrokerToken+`","token_type":"DPoP","expires_in":11}`)
+	redirectElsewhere := written("HTTP/1.1 302 Found\r\nLocation: http://" + raw + ".example.test/\r\nContent-Length: 0\r\n\r\n")
+	redirectHere := written("HTTP/1.1 302 Found\r\nLocation: /api/v1/whoami\r\nContent-Length: 0\r\n\r\n")
+	badLocation := written("HTTP/1.1 302 Found\r\nLocation: http://[" + raw + "/\r\nContent-Length: 0\r\n\r\n")
+	badStatus := written("HTTP/1.1 2" + raw + " OK\r\nContent-Length: 0\r\n\r\n")
+	badHeader := written("HTTP/1.1 200 OK\r\n" + line + "\r\nContent-Length: 0\r\n\r\n")
+	shortBody := written("HTTP/1.1 200 " + line + "\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n{\"holder\":" + words)
+	extraBody := written(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(whole), whole, line))
+	badTrailer := chunked("200 OK", "", `{"holder":`+words+`}`)
+	noAnswer := written("")
+	storedFile := written("HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Length: 4\r\n\r\nnull")
 	type row struct {
-		name string
-		// answers are the stand-in's answers by request number; it answers each other request as a
-		// working service does.
+		name                                                    string
 		answers                                                 map[int]answer
 		dispatchBearer, listenerBearer, noIdentity, absentToken bool
-		noConfig                                                bool
+		noConfig, stopped, timedOut, dispatchDown               bool
 		issued                                                  string
-		late                                                    int
-		lateBy                                                  time.Duration
-		dialFails                                               int
+		late, dialFails, interruptedDial                        int
+		lateBy, clockElapsed                                    time.Duration
+		interruptedErr                                          error
 		exit                                                    int
-		// first and final are the fields of stderr's first and last lines, and later those of a line
-		// after its first; nil wants no such line.
-		first, final, later map[string]string
-		decodedAt           int
-		decodedAs           func() any
-		session             string
-		listener            map[string]string
-		requests            []string
-	}
-	held := map[string]string{"holder": "held", "state": "live"}
-	retradeWith := func(body string) map[int]answer {
-		return map[int]answer{2: refuse(401, inactive), 3: refuse(403, body)}
+		stdout, stderr                                          string
+		requests                                                []string
 	}
 	rows := []row{
-		{name: "every check passes", requests: []string{trade, whoami, project, listener}},
-		{name: "legion.yaml does not load", noConfig: true, exit: 1,
-			final: faultFields(daemon.ServiceLegionConfig, daemon.StepConfig, daemon.KindUnreadable), requests: []string{}},
-		{name: "the shared listener bearer", listenerBearer: true, exit: 1, requests: []string{},
-			final: faultFields(daemon.ServiceEnvoyListener, daemon.StepConfig, daemon.KindSharedBearer, "setting="+daemon.SettingEnvoyTokenFile.String())},
-		{name: "the shared Dispatch bearer", dispatchBearer: true, exit: 1, requests: []string{},
-			final: faultFields(daemon.ServiceDispatch, daemon.StepConfig, daemon.KindSharedBearer, "setting="+daemon.SettingDispatchTokenBroker.String())},
-		{name: "no local identity", noIdentity: true, exit: 1, requests: []string{},
-			final: faultFields(daemon.ServiceLocalIdentity, daemon.StepConfig, daemon.KindUnset, "setting="+daemon.SettingMachineIdentity.String())},
-		{name: "an unreadable pod token file", absentToken: true, exit: 1, requests: []string{},
-			final: faultFields(daemon.ServiceLocalIdentity, daemon.StepTrade, daemon.KindUnreadable, "setting="+daemon.SettingMachineTokenFile.String())},
-		{name: "the broker refuses a proof in words of its own, then trades", answers: map[int]answer{1: refuse(400, `{"error":"invalid_dpop_proof","error_description":`+words+`}`)},
-			first: faultFields(daemon.ServiceSecretsBroker, daemon.StepTrade, daemon.KindRefused, statusFact(400), brokerCode("invalid_dpop_proof"))},
-		{name: "the broker's token type is the token it issues, then it trades",
-			answers: map[int]answer{1: refuse(200, `{"access_token":"`+probeBrokerToken+`","token_type":"`+probeBrokerToken+`","expires_in":3600}`)},
-			first:   faultFields(daemon.ServiceSecretsBroker, daemon.StepTrade, daemon.KindWrongMember, "member="+daemon.MemberTokenType.String())},
-		{name: "Dispatch asks for a new token and takes it", answers: map[int]answer{2: refuse(401, inactive)},
-			first:    faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindRefused, statusFact(401), dispatchCode(cipherclient.TokenNotActiveCode)),
-			requests: []string{trade, whoami, trade, whoami, project, listener}},
-		{name: "Dispatch refuses the new token too", answers: map[int]answer{3: refuse(401, inactive), 5: refuse(401, inactive)}, exit: 1,
-			first:    faultFields(daemon.ServiceDispatch, daemon.StepProjectRead, daemon.KindRefused, statusFact(401), dispatchCode(cipherclient.TokenNotActiveCode)),
-			final:    faultFields(daemon.ServiceDispatch, daemon.StepProjectRead, daemon.KindRefused, statusFact(401), dispatchCode(cipherclient.TokenNotActiveCode)),
-			requests: []string{trade, whoami, project, trade, project}},
-		{name: "the broker refuses the trade Dispatch asked for in words of its own", exit: 1,
-			answers:  retradeWith(`{"error":"access_denied","error_description":` + words + `}`),
-			final:    faultFields(daemon.ServiceSecretsBroker, daemon.StepWhoami, daemon.KindRefused, statusFact(403), brokerCode("access_denied")),
-			requests: []string{trade, whoami, trade}},
-		{name: "the broker refuses the trade Dispatch asked for with a URL that holds the credential", exit: 1,
+		{
+			name: "every check passes", exit: 0,
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "whoami status survives the project read", exit: 0,
+			answers: map[int]answer{3: refuse(201, `null`)},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "the broker token equals the Dispatch session", exit: 0,
+			issued: session,
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=withheld\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "the listener names the credential as holder", exit: 0,
+			answers: map[int]answer{4: refuse(200, `{"holder":`+words+`,"holder_state":"live"}`)},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "unresponsive", exit: 0,
+			answers: map[int]answer{4: refuse(200, `{"holder":"controller-session","holder_state":"unresponsive"}`)},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=unresponsive\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "the role is unclaimed", exit: 0,
+			answers: map[int]answer{4: refuse(404, `{"error":"no holder","reason":"unclaimed"}`)},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=404 holder=none\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "legion.yaml does not load", exit: 1,
+			noConfig: true,
+			stderr:   "legion probe-credentials: refused service=legion-config step=config kind=unreadable\n",
+			requests: []string{},
+		},
+		{
+			name: "the shared listener bearer", exit: 1,
+			listenerBearer: true,
+			stderr:         "legion probe-credentials: refused service=envoy-listener step=config kind=shared-bearer setting=envoy_token_file\n",
+			requests:       []string{},
+		},
+		{
+			name: "the shared Dispatch bearer", exit: 1,
+			dispatchBearer: true,
+			stderr:         "legion probe-credentials: refused service=dispatch step=config kind=shared-bearer setting=dispatch_token_broker\n",
+			requests:       []string{},
+		},
+		{
+			name: "no local identity", exit: 1,
+			noIdentity: true,
+			stderr:     "legion probe-credentials: refused service=local-identity step=config kind=unset setting=AGENT_SECRETS_MACHINE_IDENTITY\n",
+			requests:   []string{},
+		},
+		{
+			name: "an unreadable pod token file", exit: 1,
+			absentToken: true,
+			stderr:      "legion probe-credentials: refused service=local-identity step=trade kind=unreadable setting=AGENT_SECRETS_MACHINE_TOKEN_FILE\n",
+			requests:    []string{},
+		},
+		{
+			name: "the caller stops before the request", exit: 1,
+			stopped:  true,
+			stderr:   "legion probe-credentials: refused service=unknown step=unknown kind=stopped\n",
+			requests: []string{},
+		},
+		{
+			name: "the caller deadline passed before the request", exit: 1,
+			timedOut: true,
+			stderr:   "legion probe-credentials: refused service=unknown step=unknown kind=timed-out\n",
+			requests: []string{},
+		},
+		{
+			name: "broker trade refused with a registered code", exit: 1,
+			answers:  map[int]answer{1: refuse(400, `{"error":"invalid_grant","error_description":"see https://user:`+raw+`@docs.example.test/p?token=`+raw+`#`+raw+`"}`)},
+			stderr:   "legion probe-credentials: refused service=secrets-broker step=trade kind=refused status=400 code=invalid_grant\n",
+			requests: []string{trade},
+		},
+		{
+			name: "broker trade refused with an undeclared code", exit: 1,
+			answers:  map[int]answer{1: refuse(400, `{"error":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=secrets-broker step=trade kind=refused status=400 code=(not-printed)\n",
+			requests: []string{trade},
+		},
+		{
+			name: "broker trade outage", exit: 0,
+			answers: map[int]answer{1: refuse(503, `{"error":"temporarily_unavailable","error_description":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503 code=temporarily_unavailable\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade unexpected status", exit: 0,
+			answers: map[int]answer{1: refuse(403, `{}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=unexpected-status status=403\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade not JSON", exit: 0,
+			answers: map[int]answer{1: refuse(200, `!`+words)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=not-json status=200 offset=1\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong shape", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":[`+words+`]}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-shape status=200 wanted=string\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong access_token", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"","token_type":"DPoP","expires_in":3600}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=access_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong token_type", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":`+words+`,"token_type":`+words+`,"expires_in":3600}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=token_type\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong refresh_token", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"refresh_token":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=refresh_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong expires_in", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":0}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=expires_in\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong credential_expires_at", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"credential_expires_at":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=credential_expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong approve_request.state", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":`+words+`}}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=approve_request.state\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade wrong approve_request.expires_at", exit: 0,
+			answers: map[int]answer{1: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":"pending","expires_at":`+words+`}}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=wrong-member status=200 member=approve_request.expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade redirected elsewhere", exit: 0,
+			answers: map[int]answer{1: redirectElsewhere},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=redirected-elsewhere status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade location unparsed", exit: 0,
+			answers: map[int]answer{1: badLocation},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=location-unparsed status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade answer unread", exit: 0,
+			answers: map[int]answer{1: badStatus},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=answer-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade header unread", exit: 0,
+			answers: map[int]answer{1: badHeader},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade unread trailer", exit: 0,
+			answers: map[int]answer{1: badTrailer},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=unread status=200\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker trade unanswered", exit: 0,
+			answers: map[int]answer{1: noAnswer},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami refused with a registered code", exit: 1,
 			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(400, `{"error":"invalid_grant","error_description":"see https://user:`+raw+`@docs.example.test/p?token=`+raw+`#`+raw+`"}`)},
-			final:   faultFields(daemon.ServiceSecretsBroker, daemon.StepWhoami, daemon.KindRefused, statusFact(400), brokerCode("invalid_grant"))},
-		{name: "the broker answers the trade Dispatch asked for with a 403 that names no error, then trades", answers: retradeWith(`{}`),
-			first: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindRefused, statusFact(401), dispatchCode(cipherclient.TokenNotActiveCode)),
-			later: faultFields(daemon.ServiceSecretsBroker, daemon.StepWhoami, daemon.KindUnexpectedStatus, statusFact(403))},
-		{name: "the broker refuses the trade the listener's lookup makes when the token ended", late: 3, lateBy: 20 * time.Second, exit: 1,
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: refused service=secrets-broker step=whoami kind=refused status=400 code=invalid_grant\n",
+			requests: []string{trade, whoami, trade},
+		},
+		{
+			name: "broker whoami refused with an undeclared code", exit: 1,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(400, `{"error":`+words+`}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: refused service=secrets-broker step=whoami kind=refused status=400 code=(not-printed)\n",
+			requests: []string{trade, whoami, trade},
+		},
+		{
+			name: "broker whoami outage", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(503, `{"error":"temporarily_unavailable","error_description":`+words+`}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=outage status=503 code=temporarily_unavailable\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami unexpected status", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(403, `{}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=unexpected-status status=403\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami not JSON", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `!`+words)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=not-json status=200 offset=1\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong shape", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":[`+words+`]}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-shape status=200 wanted=string\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong access_token", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"","token_type":"DPoP","expires_in":3600}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=access_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong token_type", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":`+words+`,"token_type":`+words+`,"expires_in":3600}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=token_type\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong refresh_token", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"refresh_token":`+words+`}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=refresh_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong expires_in", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":0}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=expires_in\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong credential_expires_at", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"credential_expires_at":`+words+`}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=credential_expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong approve_request.state", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":`+words+`}}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=approve_request.state\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami wrong approve_request.expires_at", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":"pending","expires_at":`+words+`}}`)},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=wrong-member status=200 member=approve_request.expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami redirected elsewhere", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: redirectElsewhere},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=redirected-elsewhere status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami location unparsed", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: badLocation},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=location-unparsed status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami answer unread", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: badStatus},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=answer-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami header unread", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: badHeader},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami unread trailer", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: badTrailer},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=unread status=200\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker whoami unanswered", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive), 3: noAnswer},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: transient service=secrets-broker step=whoami kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, trade, whoami, project, listener},
+		},
+		{
+			name: "broker role-lookup refused with a registered code", exit: 1,
+			late:     3,
+			lateBy:   20 * time.Second,
+			answers:  map[int]answer{1: shortToken, 4: refuse(400, `{"error":"invalid_grant","error_description":"see https://user:`+raw+`@docs.example.test/p?token=`+raw+`#`+raw+`"}`)},
+			stderr:   "legion probe-credentials: refused service=secrets-broker step=role-lookup kind=refused status=400 code=invalid_grant\n",
+			requests: []string{trade, whoami, project, trade},
+		},
+		{
+			name: "broker role-lookup refused with an undeclared code", exit: 1,
+			late:     3,
+			lateBy:   20 * time.Second,
+			answers:  map[int]answer{1: shortToken, 4: refuse(400, `{"error":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=secrets-broker step=role-lookup kind=refused status=400 code=(not-printed)\n",
+			requests: []string{trade, whoami, project, trade},
+		},
+		{
+			name: "broker role-lookup outage", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(503, `{"error":"temporarily_unavailable","error_description":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=outage status=503 code=temporarily_unavailable\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup unexpected status", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(403, `{}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=unexpected-status status=403\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup not JSON", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `!`+words)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=not-json status=200 offset=1\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong shape", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":[`+words+`]}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-shape status=200 wanted=string\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong access_token", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"","token_type":"DPoP","expires_in":3600}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=access_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong token_type", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":`+words+`,"token_type":`+words+`,"expires_in":3600}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=token_type\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong refresh_token", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"refresh_token":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=refresh_token\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong expires_in", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":0}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=expires_in\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong credential_expires_at", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"credential_expires_at":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=credential_expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong approve_request.state", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":`+words+`}}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=approve_request.state\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup wrong approve_request.expires_at", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: refuse(200, `{"access_token":"token","token_type":"DPoP","expires_in":3600,"approve_request":{"state":"pending","expires_at":`+words+`}}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=wrong-member status=200 member=approve_request.expires_at\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup redirected elsewhere", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: redirectElsewhere},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=redirected-elsewhere status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup location unparsed", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: badLocation},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=location-unparsed status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup answer unread", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: badStatus},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=answer-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup header unread", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: badHeader},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup unread trailer", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: badTrailer},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=unread status=200\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "broker role-lookup unanswered", exit: 0,
+			late:    3,
+			lateBy:  20 * time.Second,
+			answers: map[int]answer{1: shortToken, 4: noAnswer},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=role-lookup kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, trade, trade, listener},
+		},
+		{
+			name: "the broker refuses a proof then trades", exit: 0,
+			answers: map[int]answer{1: refuse(400, `{"error":"invalid_dpop_proof","error_description":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=secrets-broker step=trade kind=refused status=400 code=invalid_dpop_proof\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, trade, whoami, project, listener},
+		},
+		{
+			name: "the broker token is not renewed while it is live", exit: 0,
+			late: 2,
 			answers: map[int]answer{
-				1: refuse(200, `{"access_token":"`+probeBrokerToken+`","token_type":"DPoP","expires_in":11}`),
-				4: refuse(403, `{"error":"access_denied","error_description":`+words+`}`),
+				1: refuse(200, `{"access_token":"`+probeBrokerToken+`","token_type":"DPoP","expires_in":60,"credential_expires_at":"`+soon+`"}`),
 			},
-			final:    faultFields(daemon.ServiceSecretsBroker, daemon.StepRoleLookup, daemon.KindRefused, statusFact(403), brokerCode("access_denied")),
-			requests: []string{trade, whoami, project, trade}},
-		{name: "the broker refuses a renewal in words of its own while its token is live", late: 2,
-			answers: map[int]answer{
-				1: refuse(200, `{"access_token":"`+probeBrokerToken+`","token_type":"DPoP","expires_in":11,"credential_id":"`+probeMarker+`","credential_expires_at":"`+soon+`"}`),
-				3: refuse(400, `{"error":"invalid_dpop_proof","error_description":`+words+`}`),
-				5: refuse(400, `{"error":"invalid_dpop_proof","error_description":`+words+`}`),
-			}},
-		{name: "Dispatch refuses as Dispatch", answers: map[int]answer{2: refuse(403, `{"error":"Dispatch"}`)}, exit: 1,
-			final: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindRefused, statusFact(403))},
-		{name: "Dispatch refuses the credential with a code it declares", answers: map[int]answer{2: refuse(401, `{"error":`+words+`,"code":"UNAUTHORIZED"}`)}, exit: 1,
-			final: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindRefused, statusFact(401), dispatchCode("UNAUTHORIZED"))},
-		{name: "whoami names the credential as the session", answers: map[int]answer{2: refuse(200, whoamiNaming("session"))}, exit: 1,
-			final: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindSessionMismatch)},
-		{name: "whoami names the credential as the project", answers: map[int]answer{2: refuse(200, whoamiNaming("project"))}, exit: 1,
-			final: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindProjectMismatch)},
-		{name: "whoami names no owner", answers: map[int]answer{2: refuse(200, `{"kind":"agent","owner":null,"project":"EXAMPLE","scopes":[],"service":null,"session":"`+session+`"}`)}, exit: 1,
-			final: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindOwnerMissing)},
-		{name: "whoami names the credential as the owner of a project it cannot read", exit: 1,
-			answers: map[int]answer{2: refuse(200, whoamiNaming("owner")), 3: refuse(404, `{"error":`+words+`,"code":"PROJECT_NOT_FOUND"}`)},
-			final:   faultFields(daemon.ServiceDispatch, daemon.StepProjectRead, daemon.KindRefused, statusFact(404), dispatchCode(dispatch.ProjectNotFound))},
-		{name: "Dispatch redirects to a host the credential names, then answers",
-			answers: map[int]answer{2: written("HTTP/1.1 302 Found\r\nLocation: http://" + raw + ".example.test/api/v1/whoami\r\nContent-Length: 0\r\n\r\n")},
-			first:   faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindRedirectedElsewhere, statusFact(302))},
-		{name: "Dispatch sends the credential after its whole answer",
-			answers: map[int]answer{2: written(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(whole), whole, line))}},
-		{name: "Dispatch's refusal with a proof nonce ends in a trailer line that does not parse, then it answers",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "Dispatch asks for a new token and takes it", exit: 0,
+			answers: map[int]answer{2: refuse(401, inactive)},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, trade, whoami, project, listener},
+		},
+		{
+			name: "Dispatch refuses the new token too", exit: 1,
+			answers: map[int]answer{3: refuse(401, inactive), 5: refuse(401, inactive)},
+			stderr: "legion probe-credentials: transient service=dispatch step=project-read kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n" +
+				"legion probe-credentials: refused service=dispatch step=project-read kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE\n",
+			requests: []string{trade, whoami, project, trade, project},
+		},
+		{
+			name: "whoami refused 401 UNAUTHORIZED", exit: 1,
+			answers:  map[int]answer{2: refuse(401, `{"error":`+words+`,"code":"UNAUTHORIZED"}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=refused status=401 code=UNAUTHORIZED\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami refused 403", exit: 1,
+			answers:  map[int]answer{2: refuse(403, `{"error":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=refused status=403\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami refused with an undeclared code", exit: 1,
+			answers:  map[int]answer{2: refuse(403, `{"error":"refused","code":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=refused status=403 code=(not-printed)\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami outage", exit: 0,
+			answers: map[int]answer{2: refuse(503, `{"error":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami not JSON", exit: 1,
+			answers:  map[int]answer{2: refuse(200, `!`+words)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=not-json status=200 offset=1\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami wrong shape", exit: 1,
+			answers:  map[int]answer{2: refuse(200, `{"session":[`+words+`]}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=wrong-shape status=200 wanted=string\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami session mismatch", exit: 1,
+			answers:  map[int]answer{2: refuse(200, whoamiNaming("session"))},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=session-mismatch status=200\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami project mismatch", exit: 1,
+			answers:  map[int]answer{2: refuse(200, whoamiNaming("project"))},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=project-mismatch status=200\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami owner missing", exit: 1,
+			answers:  map[int]answer{2: refuse(200, `{"kind":"agent","project":"EXAMPLE","session":"legion-daemon:EXAMPLE"}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=owner-missing status=200\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami stored file", exit: 1,
+			answers:  map[int]answer{2: storedFile},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=stored-file status=200\n",
+			requests: []string{trade, whoami},
+		},
+		{
+			name: "whoami redirected elsewhere", exit: 0,
+			answers: map[int]answer{2: redirectElsewhere},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=redirected-elsewhere status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami location unparsed", exit: 0,
+			answers: map[int]answer{2: badLocation},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=location-unparsed status=302\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami answer unread", exit: 0,
+			answers: map[int]answer{2: badStatus},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=answer-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami header unread", exit: 0,
+			answers: map[int]answer{2: badHeader},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami header ends early", exit: 0,
+			answers: map[int]answer{2: written("HTTP/1.1 200 OK\r\nX-Example: partial")},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami unread body", exit: 0,
+			answers: map[int]answer{2: shortBody},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=unread status=200\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami unread trailer after a nonce", exit: 0,
 			answers: map[int]answer{2: chunked("400 Bad Request", "DPoP-Nonce: nonce\r\n", `{"error":"refused"}`)},
-			first:   faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindUnread, statusFact(400))},
-		{name: "the connection to Dispatch fails in words of the network's own, then it answers", dialFails: 1,
-			first: faultFields(daemon.ServiceDispatch, daemon.StepWhoami, daemon.KindUnanswered, "network="+daemon.NetworkDial.String())},
-		{name: "the broker's token is the Dispatch session", issued: session, session: "withheld"},
-		{name: "the listener names the credential as the holder", answers: map[int]answer{4: refuse(200, `{"holder":`+words+`,"holder_state":"live"}`)}},
-		{name: "the listener names a holder in a state of its own words", answers: map[int]answer{4: refuse(200, `{"holder":"controller-session","holder_state":`+words+`}`)}, exit: 1,
-			final: faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindUnexpectedState)},
-		{name: "the listener names a holder in a state outside its declared states", answers: map[int]answer{4: refuse(200, `{"holder":"controller-session","holder_state":"lapsed"}`)}, exit: 1,
-			final: faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindUnexpectedState)},
-		{name: "the role is unclaimed", answers: map[int]answer{4: refuse(404, `{"error":"no holder","reason":"unclaimed"}`)}, listener: map[string]string{"holder": "none"}},
-		{name: "the listener's 200 names no holder", answers: map[int]answer{4: refuse(200, `{"holder":""}`)}, exit: 1,
-			final: faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindNoHolder, statusFact(200))},
-		{name: "the listener's lookup fails", answers: map[int]answer{4: refuse(500, `{"error":`+words+`}`)}, exit: 1,
-			final: faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindRefused, statusFact(500))},
-		{name: "the listener's 404 is not JSON", answers: map[int]answer{4: refuse(404, `{"error":`+words)}, exit: 1, decodedAt: 4,
-			decodedAs: func() any { return &listenerwire.RoleRefusal{} },
-			final:     faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindNotJSON, statusFact(404))},
-		{name: "the listener's 404 is JSON of another shape", answers: map[int]answer{4: refuse(404, `{"error":404,"reason":`+words+`}`)}, exit: 1, decodedAt: 4,
-			decodedAs: func() any { return &listenerwire.RoleRefusal{} },
-			final:     faultFields(daemon.ServiceEnvoyListener, daemon.StepRoleLookup, daemon.KindWrongShape, statusFact(404))},
-	}
-	// Each malformed answer of this one table answers each service in turn: the broker's first
-	// trade, Dispatch's whoami and the listener's role lookup. Each path must say it by the same
-	// fields, and print no word of it. The probe refuses it, or says it and asks again.
-	for _, service := range []struct {
-		name      string
-		service   daemon.ProbeService
-		step      daemon.ProbeStep
-		request   int
-		decodedAs func() any
-		// decodeStatus says the service's failure to decode its answer carries the answer's status.
-		decodeStatus               bool
-		refusal, ownCode, outage   answer
-		refusalFacts, ownCodeFacts []string
-		ownCodeKind                daemon.FaultKind
-		outageFacts                []string
-	}{
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=unread status=400\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
 		{
-			name: "the broker's trade", service: daemon.ServiceSecretsBroker, step: daemon.StepTrade, request: 1,
-			decodedAs: func() any {
-				return &struct {
-					AccessToken string `json:"access_token"`
-				}{}
+			name: "whoami unanswered", exit: 0,
+			answers: map[int]answer{2: noAnswer},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "same origin redirect gives the last status", exit: 1,
+			answers:  map[int]answer{2: redirectHere, 3: refuse(200, `!`+words)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=not-json status=200 offset=1\n",
+			requests: []string{trade, whoami, whoami},
+		},
+		{
+			name: "unanswered redirect hop clears the prior 302", exit: 0,
+			answers: map[int]answer{2: redirectHere, 3: noAnswer},
+			stderr:  "legion probe-credentials: transient service=dispatch step=whoami kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami sends words after a complete answer", exit: 0,
+			answers: map[int]answer{2: extraBody},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "whoami dial fails then answers", exit: 0,
+			dialFails: 1,
+			stderr:    "legion probe-credentials: transient service=dispatch step=whoami kind=unanswered network=dial\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "whoami network interrupts a started answer", exit: 0,
+			interruptedDial: 1,
+			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
+			stderr:          "legion probe-credentials: transient service=dispatch step=whoami kind=answer-interrupted network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "project read refused 404 PROJECT_NOT_FOUND", exit: 1,
+			answers: map[int]answer{
+				2: refuse(200, whoamiNaming("owner")),
+				3: refuse(404, `{"error":`+words+`,"code":"PROJECT_NOT_FOUND"}`),
 			},
-			refusal: refuse(403, `{"error":"access_denied","error_description":`+words+`}`), refusalFacts: []string{statusFact(403), brokerCode("access_denied")},
-			ownCode: refuse(400, `{"error":`+words+`}`), ownCodeKind: daemon.KindRefused, ownCodeFacts: []string{statusFact(400), "code=(not-printed)"},
-			outage: refuse(503, `{"error":"temporarily_unavailable","error_description":`+words+`}`), outageFacts: []string{statusFact(503), brokerCode("temporarily_unavailable")},
+			stderr:   "legion probe-credentials: refused service=dispatch step=project-read kind=refused status=404 code=PROJECT_NOT_FOUND\n",
+			requests: []string{trade, whoami, project},
 		},
 		{
-			name: "Dispatch's whoami", service: daemon.ServiceDispatch, step: daemon.StepWhoami, request: 2,
-			decodedAs: func() any { return &dispatch.Caller{} },
-			refusal:   refuse(403, `{"error":`+words+`,"code":"FORBIDDEN"}`), refusalFacts: []string{statusFact(403), dispatchCode("FORBIDDEN")},
-			ownCode: refuse(403, `{"error":"refused","code":`+words+`}`), ownCodeKind: daemon.KindRefused, ownCodeFacts: []string{statusFact(403), "code=(not-printed)"},
-			outage: refuse(503, `{"error":`+words+`}`), outageFacts: []string{statusFact(503)},
+			name: "project read outage", exit: 0,
+			answers: map[int]answer{3: refuse(503, `{"error":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=dispatch step=project-read kind=outage status=503\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, project, listener},
 		},
 		{
-			name: "the listener's role lookup", service: daemon.ServiceEnvoyListener, step: daemon.StepRoleLookup, request: 4,
-			decodedAs: func() any { return &listenerwire.RoleHolder{} }, decodeStatus: true,
-			refusal: refuse(403, `{"error":`+words+`}`), refusalFacts: []string{statusFact(403)},
-			ownCode: refuse(404, `{"error":"refused","reason":`+words+`}`), ownCodeKind: daemon.KindUnexpectedReason, ownCodeFacts: []string{statusFact(404)},
-			outage: refuse(503, `{"error":`+words+`}`), outageFacts: []string{statusFact(503)},
+			name: "project read not JSON", exit: 1,
+			answers:  map[int]answer{3: refuse(200, `!`+words)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=project-read kind=not-json status=200 offset=1\n",
+			requests: []string{trade, whoami, project},
 		},
-	} {
-		var decodeFacts []string
-		if service.decodeStatus {
-			decodeFacts = append(decodeFacts, statusFact(200))
-		}
-		for _, malformed := range []struct {
-			name   string
-			answer answer
-			kind   daemon.FaultKind
-			facts  []string
-			decode bool
-		}{
-			{name: "is not JSON", answer: refuse(200, `{"access_token":`+words+`,"session":`+words+`,"holder":`+words+` `+probeMarker+`}`),
-				kind: daemon.KindNotJSON, facts: decodeFacts, decode: true},
-			{name: "is JSON of another shape", answer: refuse(200, `{"access_token":[`+words+`],"session":[`+words+`],"holder":[`+words+`]}`),
-				kind: daemon.KindWrongShape, facts: decodeFacts, decode: true},
-			{name: "redirects to a Location that holds the credential and does not parse",
-				answer: written("HTTP/1.1 302 Found\r\nLocation: http://[" + raw + "/\r\nContent-Length: 0\r\n\r\n"), kind: daemon.KindLocationUnparsed, facts: []string{statusFact(302)}},
-			{name: "has a status code that holds the credential", answer: written("HTTP/1.1 2" + raw + " OK\r\nContent-Length: 0\r\n\r\n"), kind: daemon.KindUnread},
-			{name: "has a header line of the service's words", answer: written("HTTP/1.1 200 OK\r\n" + line + "\r\nContent-Length: 0\r\n\r\n"), kind: daemon.KindUnread},
-			{name: "ends early under a reason phrase of the service's words",
-				answer: written("HTTP/1.1 200 " + line + "\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n{\"holder\":" + words),
-				kind:   daemon.KindUnread, facts: []string{statusFact(200)}},
-			{name: "ends in a trailer line that does not parse", answer: chunked("200 OK", "", `{"holder":`+words+`}`), kind: daemon.KindUnread, facts: []string{statusFact(200)}},
-			{name: "closes the connection before it answers", answer: written(""), kind: daemon.KindUnanswered, facts: []string{"network=" + daemon.NetworkOther.String()}},
-			{name: "refuses in words of its own", answer: service.refusal, kind: daemon.KindRefused, facts: service.refusalFacts},
-			{name: "refuses with a code of its own words", answer: service.ownCode, kind: service.ownCodeKind, facts: service.ownCodeFacts},
-			{name: "is out of service in words of its own", answer: service.outage, kind: daemon.KindOutage, facts: service.outageFacts},
-		} {
-			r := row{name: service.name + " " + malformed.name, answers: map[int]answer{service.request: malformed.answer},
-				first: faultFields(service.service, service.step, malformed.kind, malformed.facts...), exit: -1}
-			if malformed.decode {
-				r.decodedAt, r.decodedAs = service.request, service.decodedAs
-			}
-			rows = append(rows, r)
-		}
+		{
+			name: "project read wrong shape", exit: 1,
+			answers:  map[int]answer{3: refuse(200, `{"project":[`+words+`]}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=project-read kind=wrong-shape status=200 wanted=string\n",
+			requests: []string{trade, whoami, project},
+		},
+		{
+			name: "project read project mismatch", exit: 1,
+			answers:  map[int]answer{3: refuse(200, `{"project":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=dispatch step=project-read kind=project-mismatch status=200\n",
+			requests: []string{trade, whoami, project},
+		},
+		{
+			name: "project read stored file", exit: 1,
+			answers:  map[int]answer{3: storedFile},
+			stderr:   "legion probe-credentials: refused service=dispatch step=project-read kind=stored-file status=200\n",
+			requests: []string{trade, whoami, project},
+		},
+		{
+			name: "project read unanswered", exit: 0,
+			answers: map[int]answer{3: noAnswer},
+			stderr:  "legion probe-credentials: transient service=dispatch step=project-read kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, project, listener},
+		},
+		{
+			name: "listener refused 403", exit: 1,
+			answers:  map[int]answer{4: refuse(403, `{"error":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=refused status=403\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener refused 500", exit: 1,
+			answers:  map[int]answer{4: refuse(500, `{"error":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=refused status=500\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener outage", exit: 0,
+			answers: map[int]answer{4: refuse(503, `{"error":`+words+`}`)},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=outage status=503\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener, listener},
+		},
+		{
+			name: "listener no holder", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `{"holder":""}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=no-holder status=200\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 200 not JSON", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `!`+words)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=not-json status=200 offset=1\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 200 wrong shape", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `{"holder":[`+words+`]}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=wrong-shape status=200 wanted=string\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 404 not JSON", exit: 1,
+			answers:  map[int]answer{4: refuse(404, `!`+words)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=not-json status=404 offset=1\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 404 wrong shape", exit: 1,
+			answers:  map[int]answer{4: refuse(404, `{"error":[`+words+`]}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=wrong-shape status=404 wanted=string\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 404 unexpected reason", exit: 1,
+			answers:  map[int]answer{4: refuse(404, `{"error":"refused","reason":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-reason status=404\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 404 unexpected answer", exit: 1,
+			answers:  map[int]answer{4: refuse(404, `{"reason":"unclaimed"}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-answer status=404\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 200 unexpected state", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `{"holder":"controller-session","holder_state":`+words+`}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state status=200\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener 404 unexpected state", exit: 1,
+			answers:  map[int]answer{4: refuse(404, `{"error":"refused","holder":"controller-session"}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state status=404\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "listener answer unread", exit: 0,
+			answers: map[int]answer{4: badStatus},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=answer-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener, listener},
+		},
+		{
+			name: "listener header unread", exit: 0,
+			answers: map[int]answer{4: badHeader},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=header-unread\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener, listener},
+		},
+		{
+			name: "listener unread trailer", exit: 0,
+			answers: map[int]answer{4: badTrailer},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unread status=200\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener, listener},
+		},
+		{
+			name: "listener unanswered", exit: 0,
+			answers: map[int]answer{4: noAnswer},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unanswered network=other\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, project, listener, listener},
+		},
+		{
+			name: "whoami read is canceled after the first byte", exit: 0,
+			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
+			interruptedDial: 1, interruptedErr: context.Canceled,
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=stopped\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami read times out after the first byte", exit: 0,
+			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
+			interruptedDial: 1, interruptedErr: context.DeadlineExceeded,
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=timed-out\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "the listener answers after the probe deadline", exit: 1,
+			late: 4, lateBy: 31 * time.Second,
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=timed-out status=200\n",
+			requests: []string{trade, whoami, project, listener},
+		},
+		{
+			name: "Dispatch stays down until the probe deadline", exit: 1,
+			dispatchDown: true,
+			clockElapsed: 30 * time.Second,
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: transient service=dispatch step=whoami kind=outage status=503\n" +
+				"legion probe-credentials: refused service=dispatch step=whoami kind=outage status=503 retries=4\n",
+			requests: []string{trade, whoami, whoami, whoami, whoami, whoami},
+		},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Logf("want first=%v final=%v later=%v", tc.first, tc.final, tc.later)
 			var mu sync.Mutex
 			var requests []string
-			bodies := map[int]string{}
 			var dials int
 			token := cmp.Or(tc.issued, probeBrokerToken)
 			// The probe's clock, its broker client's time and what it waits on before it runs a check
 			// again, moves only when the probe waits on it or a late answer moves it, so no row depends
 			// on how fast the test runs, and no row waits in real time.
-			clock := &probeClock{now: time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)}
+			start := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+			clock := &probeClock{now: start}
 			priorClock := probeCredentialsClock
 			probeCredentialsClock = clock
 			t.Cleanup(func() { probeCredentialsClock = priorClock })
@@ -424,6 +1141,9 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				requests = append(requests, key)
 				request := len(requests)
 				given, found := tc.answers[request]
+				if tc.dispatchDown && key == whoami {
+					given, found = refuse(503, `{"error":`+words+`}`), true
+				}
 				if key == trade && request > 1 && !found {
 					token = probeReplacementToken
 				}
@@ -431,6 +1151,9 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				mu.Unlock()
 				if request == tc.late {
 					clock.advance(cmp.Or(tc.lateBy, 2500*time.Millisecond))
+				}
+				if key == trade && (credential != probePodToken || r.Header.Get("DPoP") == "") {
+					t.Error("the trade did not present the pod token and proof")
 				}
 				if key != trade && (credential != issued || r.Header.Get("DPoP") == "" || r.Header.Get(dispatch.DaemonContractHeader) != "") {
 					t.Errorf("%s did not present the broker's token with a proof, or declared the daemon contract", key)
@@ -442,9 +1165,6 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				}
 				if found {
 					body := echoing(given.body, credential)
-					mu.Lock()
-					bodies[request] = body
-					mu.Unlock()
 					w.WriteHeader(given.status)
 					_, _ = io.WriteString(w, body)
 					return
@@ -472,11 +1192,17 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				mu.Lock()
 				dials++
 				failed := dials == tc.dialFails
+				interrupted := dials == tc.interruptedDial
 				mu.Unlock()
 				if failed {
 					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New(serviceWords(probeBrokerToken))}
 				}
-				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+				conn, err := (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+				if err == nil && interrupted {
+					readErr := cmp.Or(tc.interruptedErr, error(&net.OpError{Op: "read", Err: syscall.ECONNRESET}))
+					return interruptedProbeConn{Conn: conn, err: readErr}, nil
+				}
+				return conn, err
 			}
 			prior := http.DefaultTransport
 			http.DefaultTransport = transport
@@ -539,8 +1265,17 @@ runtime:
 				configPath = filepath.Join(dir, "absent.yaml")
 			}
 
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-			defer cancel()
+			ctx := t.Context()
+			if tc.stopped {
+				stopped, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = stopped
+			}
+			if tc.timedOut {
+				expired, cancel := context.WithDeadline(ctx, time.Time{})
+				defer cancel()
+				ctx = expired
+			}
 			var stdout, stderr, logged, slogged bytes.Buffer
 			priorSlog, priorLog, priorFlags := slog.Default(), log.Writer(), log.Flags()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&slogged, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -575,75 +1310,26 @@ runtime:
 				t.Errorf("Go's process-wide loggers printed %q and %q while the probe ran, want nothing", logged.String(), slogged.String())
 			}
 
-			refusals := probeLines(t, "stderr", stderr.String(), refusalLine)
-			report := probeLines(t, "stdout", stdout.String(), reportLine)
-			// Each failure the probe says and runs again is one wait, on the probe's own clock.
-			if transient := len(slices.DeleteFunc(slices.Clone(refusals), func(line probeLine) bool { return line.verb != "transient" })); clock.waited() != transient {
-				t.Errorf("the probe waited %d times on its clock and said %d failures it ran again, want one wait for each:\n%s", clock.waited(), transient, stderr.String())
+			if got, want := stdout.String(), tc.stdout; got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
 			}
-			first, final := maps.Clone(tc.first), maps.Clone(tc.final)
-			if tc.decodedAs != nil {
-				mu.Lock()
-				body, sent := bodies[tc.decodedAt]
-				mu.Unlock()
-				if !sent {
-					t.Fatalf("the stand-in never sent request %d its answer, so there is no decoder fact to look for", tc.decodedAt)
-				}
-				key, value, _ := strings.Cut(decoderFact(t, body, tc.decodedAs()), "=")
-				for _, fields := range []map[string]string{first, final} {
-					if fields != nil {
-						fields[key] = value
-					}
-				}
+			if got, want := stderr.String(), tc.stderr; got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
 			}
-			switch {
-			case first != nil && (len(refusals) == 0 || !maps.Equal(refusals[0].fields, first)):
-				t.Errorf("stderr's first line is %+v, want the fields %v:\n%s", refusals, first, stderr.String())
-			case final != nil && (len(refusals) == 0 || refusals[len(refusals)-1].verb != "refused" || !maps.Equal(refusals[len(refusals)-1].fields, final)):
-				t.Errorf("stderr's last line is %+v, want a refusal with the fields %v:\n%s", refusals, final, stderr.String())
-			case tc.later != nil && !slices.ContainsFunc(refusals[min(1, len(refusals)):], func(line probeLine) bool { return maps.Equal(line.fields, tc.later) }):
-				t.Errorf("stderr is %+v, want a line after its first with the fields %v:\n%s", refusals, tc.later, stderr.String())
-			case first == nil && final == nil && len(refusals) != 0:
-				t.Errorf("stderr is %q, want no line", stderr.String())
+			if code != tc.exit {
+				t.Errorf("exit %d, want %d", code, tc.exit)
 			}
-			for i, line := range refusals {
-				if line.verb == "refused" && i != len(refusals)-1 {
-					t.Errorf("stderr holds a refusal before its last line:\n%s", stderr.String())
-				}
+			transients := strings.Count(stderr.String(), "legion probe-credentials: transient ")
+			if waits := clock.waited(); waits != transients {
+				t.Errorf("the probe waited %d times on its clock and printed %d transient lines", waits, transients)
 			}
-			exit := tc.exit
-			if exit == -1 {
-				// A malformed answer of the shared table is refused, or said and asked for again.
-				exit = map[bool]int{false: 0, true: 1}[len(refusals) > 0 && refusals[0].verb == "refused"]
-			}
-			if code != exit || ctx.Err() != nil {
-				t.Errorf("exit %d (context %v), want %d before the deadline; stderr:\n%s", code, ctx.Err(), exit, stderr.String())
-			}
-			if exit == 0 {
-				want := []map[string]string{
-					{"service": daemon.ServiceDispatch.String(), "credential": "broker", "session": cmp.Or(tc.session, session)},
-					{"service": daemon.ServiceEnvoyListener.String(), "credential": "broker"},
-				}
-				if tc.listener != nil {
-					maps.Copy(want[1], tc.listener)
-				} else {
-					maps.Copy(want[1], held)
-				}
-				if len(report) != 2 || !maps.Equal(report[0].fields, want[0]) || !maps.Equal(report[1].fields, want[1]) {
-					t.Errorf("stdout is %+v, want the fields %v:\n%s", report, want, stdout.String())
-				}
-			} else if stdout.Len() != 0 {
-				t.Errorf("stdout = %q, want no result on a refusal", stdout.String())
+			if got := clock.Now().Sub(start); tc.clockElapsed != 0 && got != tc.clockElapsed {
+				t.Errorf("the probe clock advanced %v, want %v", got, tc.clockElapsed)
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if tc.requests != nil && !slices.Equal(requests, tc.requests) {
+			if !slices.Equal(requests, tc.requests) {
 				t.Errorf("requests = %v, want %v", requests, tc.requests)
-			}
-			for request := range tc.answers {
-				if tc.requests == nil && len(requests) < request {
-					t.Errorf("requests = %v, so the probe never asked for the answer to request %d", requests, request)
-				}
 			}
 		})
 	}
@@ -699,4 +1385,17 @@ func rawAnswer(t *testing.T, w http.ResponseWriter, answer string) {
 	if _, err := io.WriteString(conn, answer); err != nil {
 		t.Errorf("write the answer: %v", err)
 	}
+}
+
+type interruptedProbeConn struct {
+	net.Conn
+	err error
+}
+
+func (c interruptedProbeConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = c.err
+	}
+	return n, err
 }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"reflect"
 	"slices"
@@ -37,14 +38,18 @@ import (
 // set or a number. The clients it runs log nothing. Printed, which withholds every credential the
 // probe presented, is a backstop for a probe-owned value that happens to equal one.
 type CredentialProbe struct {
-	sent  *presentedCredentials
-	clock bootprobe.Clock
+	sent   *presentedCredentials
+	clock  bootprobe.Clock
+	budget time.Duration
 }
 
-// NewCredentialProbe is a probe that reads the time from clock, as its broker client's clock, and
-// waits on clock before it runs a check again; a nil clock is the system's.
-func NewCredentialProbe(clock bootprobe.Clock) CredentialProbe {
-	return CredentialProbe{sent: &presentedCredentials{}, clock: clock}
+// CredentialProbeBudget bounds the command's credential checks as a group.
+const CredentialProbeBudget = 30 * time.Second
+
+// NewCredentialProbe gives the broker client and retry loop the same clock and bounds all checks
+// by budget. A nil clock uses the system clock.
+func NewCredentialProbe(clock bootprobe.Clock, budget time.Duration) CredentialProbe {
+	return CredentialProbe{sent: &presentedCredentials{}, clock: clock, budget: budget}
 }
 
 // Printed is w with each credential the probe holds withheld from what is written to it, in each
@@ -56,11 +61,26 @@ func (p CredentialProbe) Printed(w io.Writer) io.Writer { return withheldWriter{
 // of ProbeFault.WriteTransient; a nil fault means every check passed.
 func (p CredentialProbe) Run(ctx context.Context, cfg config.Config, getenv func(string) string, release string, warnings io.Writer) (CredentialProbeReport, *ProbeFault) {
 	run := &probeRun{sent: p.sent, clock: p.clock, warnings: warnings}
-	ctx = context.WithValue(ctx, probeRunKey{}, run)
+	if p.budget <= 0 {
+		return CredentialProbeReport{}, run.final(context.DeadlineExceeded)
+	}
+	if p.clock == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, p.budget)
+		defer cancel()
+	} else {
+		run.deadline = p.clock.Now().Add(p.budget)
+	}
+	ctx = context.WithValue(withBootTimeout(ctx, p.budget), probeRunKey{}, run)
 	report, err := probeCredentials(ctx, cfg, getenv, release)
 	if err != nil {
 		return CredentialProbeReport{}, run.final(err)
 	}
+	if run.clock != nil && !run.clock.Now().Before(run.deadline) {
+		return CredentialProbeReport{}, run.final(stepped(StepRoleLookup, context.DeadlineExceeded))
+	}
+	report.DispatchStatus = run.whoamiStatus
+	report.ListenerStatus = run.statusOf(ServiceEnvoyListener)
 	report.DispatchSessionWithheld = p.sent.overlaps(report.DispatchSession)
 	if report.DispatchSessionWithheld {
 		report.DispatchSession = ""
@@ -84,8 +104,6 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	case !cfg.ListenerPresentsBrokerToken():
 		return CredentialProbeReport{}, settingErr(ServiceEnvoyListener, KindUnset, SettingExchangeAudience, errors.New("the agent_secrets exchange audience is required"))
 	}
-	ctx, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
-	defer cancel()
 	brokerClient, _, err := tradeBrokerCredential(ctx, cfg, getenv, quiet)
 	if err != nil {
 		return CredentialProbeReport{}, err
@@ -144,6 +162,8 @@ func probeDispatchRetry() func(error) bool {
 type CredentialProbeReport struct {
 	DispatchSession         string
 	DispatchSessionWithheld bool
+	DispatchStatus          int
+	ListenerStatus          int
 	ListenerHeld            bool
 	ListenerHolderState     HolderState
 }
@@ -158,8 +178,8 @@ func (r CredentialProbeReport) WriteTo(w io.Writer) (int64, error) {
 	if r.ListenerHeld {
 		holder = "holder=held state=" + r.ListenerHolderState.String()
 	}
-	n, err := fmt.Fprintf(w, "%s passed service=%s credential=broker session=%s\n%s passed service=%s credential=broker %s\n",
-		ReportPrefix, ServiceDispatch, session, ReportPrefix, ServiceEnvoyListener, holder)
+	n, err := fmt.Fprintf(w, "%s passed service=%s credential=broker status=%d session=%s\n%s passed service=%s credential=broker status=%d %s\n",
+		ReportPrefix, ServiceDispatch, r.DispatchStatus, session, ReportPrefix, ServiceEnvoyListener, r.ListenerStatus, holder)
 	return int64(n), err
 }
 
@@ -345,8 +365,8 @@ const (
 	KindWrongShape
 	// KindWrongMember is a broker token answer with a member that is wrong (Member).
 	KindWrongMember
-	// KindSessionMismatch, KindProjectMismatch and KindOwnerMissing are a whoami answer that names
-	// another session or project than the daemon's, or no owner, for the broker token.
+	// KindSessionMismatch and KindOwnerMissing are invalid whoami identities.
+	// KindProjectMismatch also covers a project read that names a different project.
 	KindSessionMismatch
 	KindProjectMismatch
 	KindOwnerMissing
@@ -366,9 +386,14 @@ const (
 	KindRedirectedElsewhere
 	// KindLocationUnparsed is an answer that redirects to a Location that does not parse.
 	KindLocationUnparsed
-	// KindUnread is an answer that came and could not be read: its status line, a header or
-	// trailer line, or its body (Status where the status line was read).
+	// KindUnread is an HTTP response whose body or trailer could not be read.
 	KindUnread
+	// KindHeaderUnread is a response whose header could not be read.
+	KindHeaderUnread
+	// KindAnswerUnread is a response the HTTP client could not read.
+	KindAnswerUnread
+	// KindAnswerInterrupted is a network failure while reading a response before its body.
+	KindAnswerInterrupted
 	// KindUnanswered is a request that got no answer (Network).
 	KindUnanswered
 	// KindTimedOut is a check that did not end in time, and KindStopped one that was stopped.
@@ -383,7 +408,8 @@ var kinds = [...]string{
 	KindSessionMismatch: "session-mismatch", KindProjectMismatch: "project-mismatch", KindOwnerMissing: "owner-missing",
 	KindNoHolder: "no-holder", KindUnexpectedReason: "unexpected-reason", KindUnexpectedAnswer: "unexpected-answer", KindUnexpectedState: "unexpected-state",
 	KindStoredFile: "stored-file", KindRedirectedElsewhere: "redirected-elsewhere", KindLocationUnparsed: "location-unparsed",
-	KindUnread: "unread", KindUnanswered: "unanswered", KindTimedOut: "timed-out", KindStopped: "stopped",
+	KindUnread: "unread", KindHeaderUnread: "header-unread", KindAnswerUnread: "answer-unread",
+	KindAnswerInterrupted: "answer-interrupted", KindUnanswered: "unanswered", KindTimedOut: "timed-out", KindStopped: "stopped",
 }
 
 func (k FaultKind) String() string { return kinds[k] }
@@ -394,8 +420,6 @@ type NetworkKind int
 const (
 	NetworkNone NetworkKind = iota
 	NetworkOther
-	NetworkCanceled
-	NetworkTimeout
 	NetworkDNS
 	NetworkTLSCertificate
 	NetworkConnectionRefused
@@ -403,7 +427,7 @@ const (
 )
 
 var networks = [...]string{
-	NetworkNone: "none", NetworkOther: "other", NetworkCanceled: "canceled", NetworkTimeout: "timeout", NetworkDNS: "dns",
+	NetworkNone: "none", NetworkOther: "other", NetworkDNS: "dns",
 	NetworkTLSCertificate: "tls-certificate", NetworkConnectionRefused: "connection-refused", NetworkDial: "dial",
 }
 
@@ -413,12 +437,7 @@ func networkOf(err error) NetworkKind {
 	var dns *net.DNSError
 	var certificate *tls.CertificateVerificationError
 	var dial *net.OpError
-	var timeout interface{ Timeout() bool }
 	switch {
-	case errors.Is(err, context.Canceled):
-		return NetworkCanceled
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
-		return NetworkTimeout
 	case errors.As(err, &dns):
 		return NetworkDNS
 	case errors.As(err, &certificate):
@@ -492,13 +511,16 @@ func (s ProbeSetting) String() string { return settings[s] }
 // probeRun is one run of the probe, which the context of its checks carries: the credentials it
 // presented, its clock, where it writes the failures it retries, and the last of them.
 type probeRun struct {
-	sent     *presentedCredentials
-	clock    bootprobe.Clock
-	warnings io.Writer
+	sent         *presentedCredentials
+	clock        bootprobe.Clock
+	deadline     time.Time
+	warnings     io.Writer
+	whoamiStatus int
 
-	mu      sync.Mutex
-	last    *ProbeFault
-	retries int
+	mu       sync.Mutex
+	answered map[ProbeService]int
+	last     *ProbeFault
+	retries  int
 }
 
 type probeRunKey struct{}
@@ -506,6 +528,59 @@ type probeRunKey struct{}
 func probeRunIn(ctx context.Context) *probeRun {
 	run, _ := ctx.Value(probeRunKey{}).(*probeRun)
 	return run
+}
+
+func (r *probeRun) begin() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.answered)
+	if r.last != nil {
+		r.retries++
+	}
+}
+
+func (r *probeRun) succeeded() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.last = nil
+	r.retries = 0
+}
+
+func (r *probeRun) asked(service ProbeService) {
+	r.answer(service, 0)
+}
+
+func (r *probeRun) answer(service ProbeService, status int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered == nil {
+		r.answered = make(map[ProbeService]int)
+	}
+	r.answered[service] = status
+}
+
+func (r *probeRun) statusOf(service ProbeService) int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.answered[service]
+}
+
+func (r *probeRun) fault(err error) ProbeFault {
+	f := faultOf(err)
+	f.Status = r.statusOf(f.Service)
+	return f
 }
 
 // now is the broker client's clock in the probe: nil, the system's, outside it or for a nil clock.
@@ -522,7 +597,25 @@ func (r *probeRun) waits() bootprobe.Clock {
 	if r == nil || r.clock == nil {
 		return bootprobe.WallClock{}
 	}
-	return r.clock
+	return probeClockLimit{Clock: r.clock, deadline: r.deadline}
+}
+
+type probeClockLimit struct {
+	bootprobe.Clock
+	deadline time.Time
+}
+
+func (c probeClockLimit) Sleep(ctx context.Context, d time.Duration) error {
+	remaining := c.deadline.Sub(c.Now())
+	if remaining > 0 {
+		if err := c.Clock.Sleep(ctx, min(d, remaining)); err != nil {
+			return err
+		}
+	}
+	if !c.Now().Before(c.deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // presentedIn is the credentials the probe in ctx presented; nil, which records nothing, outside
@@ -545,12 +638,8 @@ func reportedTransient(ctx context.Context, transient func(error) bool) func(err
 		if !transient(err) {
 			return false
 		}
-		f := faultOf(err)
+		f := run.fault(err)
 		run.mu.Lock()
-		if run.last == nil || run.last.Step != f.Step {
-			run.retries = 0
-		}
-		run.retries++
 		run.last = &f
 		run.mu.Unlock()
 		_ = f.WriteTransient(run.warnings)
@@ -561,7 +650,7 @@ func reportedTransient(ctx context.Context, transient func(error) bool) func(err
 // final is the fault the probe refuses with for err: err's own, or, where the probe stopped at its
 // deadline while it ran a step again, the last failure of that step.
 func (r *probeRun) final(err error) *ProbeFault {
-	f := faultOf(err)
+	f := r.fault(err)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if (f.Kind == KindTimedOut || f.Kind == KindStopped) && r.last != nil && (f.Step == StepUnknown || f.Step == r.last.Step) {
@@ -624,7 +713,6 @@ func mismatched(kind FaultKind, format string, args ...any) error {
 type requestFailure struct {
 	service ProbeService
 	kind    FaultKind
-	status  int
 	err     error
 }
 
@@ -666,13 +754,13 @@ func faultOf(err error) ProbeFault {
 	case errors.As(err, &mismatch):
 		f.Service, f.Kind = ServiceDispatch, mismatch.kind
 	case errors.As(err, &refused):
-		f.Service, f.Kind, f.Status = ServiceSecretsBroker, KindRefused, refused.Status
+		f.Service, f.Kind = ServiceSecretsBroker, KindRefused
 		f.code(refused.Code, cipherclient.RegisteredCode)
 	case errors.As(err, &outage):
-		f.Service, f.Kind, f.Status = ServiceSecretsBroker, KindOutage, outage.Status
+		f.Service, f.Kind = ServiceSecretsBroker, KindOutage
 		f.code(outage.OAuthError, cipherclient.RegisteredCode)
 	case errors.As(err, &answer):
-		f.Service, f.Status = ServiceSecretsBroker, answer.Status
+		f.Service = ServiceSecretsBroker
 		switch {
 		case f.decoded(err):
 		case answer.Member != "":
@@ -681,20 +769,22 @@ func faultOf(err error) ProbeFault {
 			f.Kind = KindUnexpectedStatus
 		}
 	case errors.As(err, &failure):
-		f.Service, f.Kind, f.Status = failure.service, failure.kind, failure.status
-		if failure.kind == KindUnanswered {
+		f.Service, f.Kind = failure.service, failure.kind
+		if failure.kind == KindUnanswered || failure.kind == KindAnswerInterrupted {
 			f.Network = networkOf(failure.err)
 		}
 	case errors.As(err, &refusal):
-		f.Service, f.Kind, f.Status = ServiceDispatch, KindRefused, refusal.Status
+		f.Service, f.Kind = ServiceDispatch, KindRefused
 		if refusal.Status/100 == 5 {
 			f.Kind = KindOutage
 		}
 		f.code(refusal.Code, dispatchcode.Known)
 	case errors.Is(err, dispatch.ErrStoredFile):
 		f.Service, f.Kind = ServiceDispatch, KindStoredFile
+	case errors.Is(err, dispatch.ErrSettingNamesAnotherProject):
+		f.Service, f.Kind = ServiceDispatch, KindProjectMismatch
 	case errors.As(err, &lookup):
-		f.Service, f.Status = ServiceEnvoyListener, lookup.Status
+		f.Service = ServiceEnvoyListener
 		switch {
 		case f.decoded(lookup.Undecoded):
 		case lookup.Status == http.StatusOK:
@@ -705,12 +795,12 @@ func faultOf(err error) ProbeFault {
 			f.Kind = KindRefused
 		}
 	case errors.As(err, &unreadable):
-		f.Service, f.Status = ServiceEnvoyListener, unreadable.Status
+		f.Service = ServiceEnvoyListener
 		if !f.decoded(unreadable.Undecoded) {
 			f.Kind = KindUnexpectedAnswer
 		}
 	case errors.As(err, &lapse):
-		f.Service, f.Kind, f.Status = ServiceEnvoyListener, KindOutage, lapse.Status
+		f.Service, f.Kind = ServiceEnvoyListener, KindOutage
 	case errors.Is(err, errUnsentHolderState):
 		f.Service, f.Kind = ServiceEnvoyListener, KindUnexpectedState
 	case f.decoded(err):
@@ -825,12 +915,12 @@ func (p *presentedCredentials) client(service ProbeService, c *http.Client) *htt
 	return &recording
 }
 
-// presentingTransport records what each request presents, and fails where net/http would quote the
-// answer or the network with a requestFailure, which names its kind alone: it sends no redirect to
-// another origin, refuses a redirect whose Location does not parse, and says a request that got no
-// answer, an error after the answer's first byte, and a failed read of its body by kind. Each
-// connection closes after its answer, so that no byte a service sends after it reaches net/http's
-// log of an idle connection.
+// presentingTransport records what each request presents and the status of each answer before a
+// client reads its body, so a fault found later in decoding still names the answer's status. It fails
+// where net/http would quote the answer or the network, with a requestFailure that names its kind
+// alone: a redirect to another origin, a Location that does not parse, no answer, and an answer it
+// could not read. Each connection closes after its answer, so that no byte a service sends after it
+// reaches net/http's log of an idle connection.
 type presentingTransport struct {
 	base    http.RoundTripper
 	sent    *presentedCredentials
@@ -838,9 +928,8 @@ type presentingTransport struct {
 }
 
 func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Response != nil && (r.Response.Request == nil || !sameOrigin(r.URL, r.Response.Request.URL)) {
-		return nil, &requestFailure{service: t.service, kind: KindRedirectedElsewhere, status: r.Response.StatusCode}
-	}
+	run := probeRunIn(r.Context())
+	run.asked(t.service)
 	if _, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok {
 		t.sent.add(credential)
 	}
@@ -849,23 +938,46 @@ func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { answered.Store(true) }}))
 	traced.Close = true
 	response, err := t.base.RoundTrip(traced)
+	if response != nil {
+		run.answer(t.service, response.StatusCode)
+	}
 	if err != nil {
-		if answered.Load() {
-			return nil, &requestFailure{service: t.service, kind: KindUnread, err: err}
-		}
-		return nil, &requestFailure{service: t.service, kind: KindUnanswered, err: err}
+		return nil, &requestFailure{service: t.service, kind: responseFailureKind(err, answered.Load()), err: err}
 	}
 	switch response.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		if location := response.Header.Get("Location"); location != "" {
-			if _, err := r.URL.Parse(location); err != nil {
+			target, err := r.URL.Parse(location)
+			switch {
+			case err != nil:
 				_ = response.Body.Close()
-				return nil, &requestFailure{service: t.service, kind: KindLocationUnparsed, status: response.StatusCode}
+				return nil, &requestFailure{service: t.service, kind: KindLocationUnparsed}
+			case !sameOrigin(r.URL, target):
+				_ = response.Body.Close()
+				return nil, &requestFailure{service: t.service, kind: KindRedirectedElsewhere}
 			}
 		}
 	}
-	response.Body = answerBody{ReadCloser: response.Body, service: t.service, status: response.StatusCode}
+	response.Body = answerBody{ReadCloser: response.Body, service: t.service}
 	return response, nil
+}
+
+func responseFailureKind(err error, answered bool) FaultKind {
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return KindStopped
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return KindTimedOut
+	case !answered:
+		return KindUnanswered
+	case errors.As(err, new(textproto.ProtocolError)), errors.Is(err, io.ErrUnexpectedEOF):
+		return KindHeaderUnread
+	case network != nil:
+		return KindAnswerInterrupted
+	default:
+		return KindAnswerUnread
+	}
 }
 
 func sameOrigin(a, b *url.URL) bool {
@@ -876,13 +988,12 @@ func sameOrigin(a, b *url.URL) bool {
 type answerBody struct {
 	io.ReadCloser
 	service ProbeService
-	status  int
 }
 
 func (b answerBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		err = &requestFailure{service: b.service, kind: KindUnread, status: b.status, err: err}
+		err = &requestFailure{service: b.service, kind: KindUnread, err: err}
 	}
 	return n, err
 }

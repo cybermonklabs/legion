@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -32,47 +33,49 @@ func TestFaultOfReadsTypedFactsAndNoText(t *testing.T) {
 		want ProbeFault
 	}{
 		{"a broker refusal with a registered code", stepped(StepTrade, fmt.Errorf("trade: %w", &cipherclient.RefusedError{Status: 400, Code: "invalid_grant", Description: echoed})),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, Status: 400, Code: "invalid_grant"}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, Code: "invalid_grant"}},
 		{"a broker refusal with a code of its own", stepped(StepTrade, &cipherclient.RefusedError{Status: 400, Code: echoed}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, Status: 400, CodeWithheld: true}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindRefused, CodeWithheld: true}},
 		{"a broker refusal in a re-trade for Dispatch", stepped(StepWhoami, fmt.Errorf("whoami: %w", &cipherclient.RefusedError{Status: 403})),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepWhoami, Kind: KindRefused, Status: 403}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepWhoami, Kind: KindRefused}},
 		{"a broker outage", stepped(StepTrade, &cipherclient.UnavailableError{Status: 503, OAuthError: "temporarily_unavailable", Code: echoed}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindOutage, Status: 503, Code: "temporarily_unavailable"}},
-		{"a broker answer of an unexpected status", stepped(StepTrade, &cipherclient.AnswerError{Status: 302}),
-			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindUnexpectedStatus, Status: 302}},
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindOutage, Code: "temporarily_unavailable"}},
+		{"a broker answer of an unexpected status", stepped(StepTrade, &cipherclient.AnswerError{}),
+			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindUnexpectedStatus}},
 		{"a broker token answer with a wrong member", stepped(StepTrade, &cipherclient.AnswerError{Member: "token_type"}),
 			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember, Member: MemberTokenType}},
 		{"a broker token answer with a member the probe does not name", stepped(StepTrade, &cipherclient.AnswerError{Member: echoed}),
 			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember}},
 		{"a refused connection to Dispatch", stepped(StepWhoami, &requestFailure{service: ServiceDispatch, kind: KindUnanswered, err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}),
 			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindUnanswered, Network: NetworkConnectionRefused}},
-		{"an unread listener answer", stepped(StepRoleLookup, &requestFailure{service: ServiceEnvoyListener, kind: KindUnread, status: 200, err: errors.New(echoed)}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnread, Status: 200}},
+		{"an unread listener answer", stepped(StepRoleLookup, &requestFailure{service: ServiceEnvoyListener, kind: KindUnread, err: errors.New(echoed)}),
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnread}},
 		{"a Dispatch refusal with a declared code", stepped(StepProjectRead, &dispatch.Error{Status: 404, Code: dispatch.ProjectNotFound, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindRefused, Status: 404, Code: dispatch.ProjectNotFound}},
+			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindRefused, Code: "PROJECT_NOT_FOUND"}},
 		{"a Dispatch refusal with a code of its own", stepped(StepWhoami, &dispatch.Error{Status: 403, Code: echoed, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindRefused, Status: 403, CodeWithheld: true}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindRefused, CodeWithheld: true}},
 		{"a Dispatch outage", stepped(StepWhoami, &dispatch.Error{Status: 503, Message: echoed}),
-			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage, Status: 503}},
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage}},
 		{"a stored file in place of Dispatch's answer", stepped(StepWhoami, fmt.Errorf("read %s: %w", echoed, dispatch.ErrStoredFile)),
 			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindStoredFile}},
+		{"a project read that names another project", stepped(StepProjectRead, dispatch.ErrSettingNamesAnotherProject),
+			ProbeFault{Service: ServiceDispatch, Step: StepProjectRead, Kind: KindProjectMismatch}},
 		{"a whoami of another session", stepped(StepWhoami, checkDaemonCaller(dispatch.Caller{Session: &session}, "EXAMPLE")),
 			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindSessionMismatch}},
 		{"a listener refusal", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 403, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindRefused, Status: 403}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindRefused}},
 		{"a listener 200 that names no holder", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 200, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNoHolder, Status: 200}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNoHolder}},
 		{"a listener 200 that is not JSON", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 200, Reason: echoed, Undecoded: &json.SyntaxError{Offset: 3}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNotJSON, Status: 200, Offset: 3}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindNotJSON, Offset: 3}},
 		{"a listener 404 of another reason", stepped(StepRoleLookup, &notify.RoleLookupRefused{Status: 404, Reason: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedReason, Status: 404}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedReason}},
 		{"a listener 404 of another shape", stepped(StepRoleLookup, &notify.UnreadableRoleLookup{Status: 404, Err: &fault.Error{Err: errors.New(echoed)}, Undecoded: &json.UnmarshalTypeError{Value: echoed, Type: reflect.TypeFor[map[string]string]()}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindWrongShape, Status: 404, Wanted: reflect.TypeFor[map[string]string]()}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindWrongShape, Wanted: reflect.TypeFor[map[string]string]()}},
 		{"a listener 404 that names no error", stepped(StepRoleLookup, &notify.UnreadableRoleLookup{Status: 404, Err: &fault.Error{Err: errors.New(echoed)}}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedAnswer, Status: 404}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedAnswer}},
 		{"a listener outage", stepped(StepRoleLookup, &notify.RoleLookupOutage{Status: 503, Answer: echoed}),
-			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindOutage, Status: 503}},
+			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindOutage}},
 		{"a holder in a state the listener does not send", stepped(StepRoleLookup, errUnsentHolderState),
 			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnexpectedState}},
 		{"a setting", settingErr(ServiceDispatch, KindUnset, SettingDispatchURL, errors.New(echoed)),
@@ -101,7 +104,7 @@ func TestFaultOfReadsTypedFactsAndNoText(t *testing.T) {
 // fields is a line of the probe as its verb and its key=value fields.
 func fields(t *testing.T, line string) (string, map[string]string) {
 	t.Helper()
-	rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), RefusalPrefix+" ")
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "legion probe-credentials: ")
 	if !ok || strings.Contains(rest, "\n") {
 		t.Fatalf("%q is not one line of the probe's refusals", line)
 	}
@@ -129,9 +132,9 @@ func TestProbeFaultWritesEachFieldItHolds(t *testing.T) {
 	}
 	verb, got := fields(t, line.String())
 	want := map[string]string{
-		"service": full.Service.String(), "step": full.Step.String(), "kind": full.Kind.String(), "status": strconv.Itoa(full.Status),
-		"code": full.Code, "offset": "7", "wanted": strings.ReplaceAll(full.Wanted.String(), " ", ""), "network": full.Network.String(),
-		"member": full.Member.String(), "setting": full.Setting.String(), "retries": "2",
+		"service": "secrets-broker", "step": "trade", "kind": "not-json", "status": "400",
+		"code": "invalid_grant", "offset": "7", "wanted": "struct{Aint}", "network": "dns",
+		"member": "expires_in", "setting": "AGENT_SECRETS_URL", "retries": "2",
 	}
 	if verb != "transient" || !reflect.DeepEqual(got, want) {
 		t.Errorf("WriteTransient wrote %s %v, want transient %v", verb, got, want)
@@ -170,6 +173,8 @@ func TestTheProbeRefusesWithTheLastRetriedFaultAtItsDeadline(t *testing.T) {
 	transient := reportedTransient(ctx, func(error) bool { return true })
 	outage := stepped(StepWhoami, &dispatch.Error{Status: 503, Message: echoed})
 	for range 3 {
+		run.begin()
+		run.answer(ServiceDispatch, 503)
 		if !transient(outage) {
 			t.Fatal("the probe's rule answered false where the boot's answered true")
 		}
@@ -178,7 +183,7 @@ func TestTheProbeRefusesWithTheLastRetriedFaultAtItsDeadline(t *testing.T) {
 		t.Errorf("the probe wrote %q, want three transient lines and no word of the answer", warnings.String())
 	}
 	got := run.final(fmt.Errorf("the probe was abandoned: %w", context.DeadlineExceeded))
-	want := ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage, Status: 503, Retries: 3}
+	want := ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindOutage, Status: 503, Retries: 2}
 	if *got != want {
 		t.Errorf("final = %+v, want %+v", *got, want)
 	}
@@ -188,6 +193,37 @@ func TestTheProbeRefusesWithTheLastRetriedFaultAtItsDeadline(t *testing.T) {
 	}
 	if outside := reportedTransient(t.Context(), func(error) bool { return true }); !outside(outage) {
 		t.Error("the boot's rule changed outside the probe")
+	}
+}
+
+func TestProbeRunKeepsTheLastAnswerUntilAnotherRequestStarts(t *testing.T) {
+	t.Parallel()
+	run := &probeRun{}
+	run.begin()
+	run.asked(ServiceDispatch)
+	run.answer(ServiceDispatch, 401)
+	run.asked(ServiceSecretsBroker)
+	run.answer(ServiceSecretsBroker, 200)
+	err := stepped(StepWhoami, errors.New("failed before the Dispatch transport"))
+	write := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run.fault(err).WriteRefusal(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got, want := write(), "legion probe-credentials: refused service=dispatch step=whoami kind=other status=401\n"; got != want {
+		t.Errorf("after an error before the next request, got %q, want %q", got, want)
+	}
+	run.asked(ServiceDispatch)
+	if got, want := write(), "legion probe-credentials: refused service=dispatch step=whoami kind=other\n"; got != want {
+		t.Errorf("after a new request started, got %q, want %q", got, want)
+	}
+	run.answer(ServiceDispatch, 200)
+	run.begin()
+	if got, want := write(), "legion probe-credentials: refused service=dispatch step=whoami kind=other\n"; got != want {
+		t.Errorf("after a new attempt started, got %q, want %q", got, want)
 	}
 }
 
@@ -203,13 +239,14 @@ func TestTheReportWithholdsASessionThatOverlapsACredential(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	report := CredentialProbeReport{DispatchSessionWithheld: true, ListenerHeld: true, ListenerHolderState: HolderUnresponsive}
+	report := CredentialProbeReport{DispatchSessionWithheld: true, DispatchStatus: 200, ListenerStatus: 200, ListenerHeld: true, ListenerHolderState: HolderUnresponsive}
 	if _, err := report.WriteTo(&out); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != 2 || !strings.HasSuffix(lines[0], " session=withheld") || !strings.HasSuffix(lines[1], " holder=held state="+HolderUnresponsive.String()) {
-		t.Errorf("the report wrote %q, want the session withheld and the holder's state", out.String())
+	const want = "probe-credentials: passed service=dispatch credential=broker status=200 session=withheld\n" +
+		"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=unresponsive\n"
+	if out.String() != want {
+		t.Errorf("the report wrote %q, want %q", out.String(), want)
 	}
 }
 
@@ -236,7 +273,7 @@ func TestCredentialProbePrintedWithholdsEachFormOfAHeldCredential(t *testing.T) 
 		"Go-quoted": strconv.Quote(credential), "JSON-quoted": string(inJSON), "Go-quoted percent-encoded": strconv.Quote(upper.String()),
 		"Go-quoted \\u-escaped": strconv.Quote(escapedLower.String()),
 	}
-	probe := NewCredentialProbe(nil)
+	probe := NewCredentialProbe(nil, 30*time.Second)
 	probe.sent.add(credential)
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {

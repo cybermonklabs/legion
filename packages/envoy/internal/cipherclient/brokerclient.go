@@ -708,7 +708,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &AnswerError{Status: resp.StatusCode, text: sentence + " " + c.brokerURL.Words(answer.Error), unquoted: withCode(sentence, answer.Error)}
+		return nil, shown, &AnswerError{text: sentence + " " + c.brokerURL.Words(answer.Error), unquoted: withCode(sentence, answer.Error)}
 	}
 	return body, shown, nil
 }
@@ -731,14 +731,12 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 }
 
 // AnswerError is a broker answer the client could not use: one whose HTTP status is neither a
-// token, a refusal nor an outage (Status), one Go's decoder could not read (the decoder's error,
+// token, a refusal nor an outage, one Go's decoder could not read (the decoder's error,
 // which Unwrap gives), or a token answer whose member is wrong (Member). Its text quotes the answer
 // as the address lets it print (cipheraddr.Address.Words), and unquoted is the same failure with no
-// text the broker chose, as AirlockPlaceholder answers it (unquotedAnswer). Status, Member and the
-// decoder's error are facts of the client's own, which a caller that prints no word of the answer
-// reads in place of the text.
+// text the broker chose, as AirlockPlaceholder answers it (unquotedAnswer). A caller that prints no
+// word of the answer reads Member and the decoder's error in place of the text.
 type AnswerError struct {
-	Status         int
 	Member         string
 	text, unquoted string
 	err            error
