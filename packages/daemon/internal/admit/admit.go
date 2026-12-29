@@ -360,6 +360,9 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	if err := op.endPass(ctx, tx, released, tick, block); err != nil {
 		return intake.Result{}, err
 	}
+	if status, ok := fact.(intake.DispatchIssue); ok && status.Status == "backlog" {
+		op.fact.owes = false
+	}
 	op.endFact(ctx)
 	return intake.Result{Refusal: refusal}, nil
 }
