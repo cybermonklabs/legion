@@ -73,6 +73,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# The baselines are the picture of the product as it ships, so this server runs each setting at
+# the default the settings page gives it. run-server.sh starts the suite's servers with
+# DISPATCH_INBOX_MUTE_ENABLED on, for the mute rows of inbox-dismiss.e2e.ts; with it on, every
+# Inbox row holds a Mute control beside Dismiss, which narrows the row's title. Turn it back off
+# here until the setting ships on, and shoot the rows at the width the baselines hold.
+export DISPATCH_INBOX_MUTE_ENABLED=${DISPATCH_INBOX_MUTE_ENABLED:-off}
+
 mkfifo -m 600 "$exports_fifo"
 DISPATCH_E2E_REAL_BROKER=0 bun e2e/harness-up.ts > "$exports_fifo" &
 harness=$!
