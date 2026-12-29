@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const copyStepScrubIDs = "scrub-ids"
+const (
+	copyStepScrubIDs   = "scrub-ids"
+	copyStepScrubStage = "scrub-stage"
+)
 
 type copyScrubCheckpoint struct {
 	progress copyProgress
@@ -22,6 +25,42 @@ type copyScrubPending struct {
 	PrivateProjects []string `json:"private_projects"`
 	RenamedProjects []string `json:"renamed_projects"`
 	ReseedDocuments []string `json:"reseed_documents"`
+}
+
+func (c *copyScrubCheckpoint) stage(ctx context.Context, name string, out any) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	var raw []byte
+	err := c.progress.pool.QueryRow(ctx, `select record from public.loadtest_copy_progress
+		where copy_id = $1 and step = $2 and table_name = $3 and replica = 0`,
+		c.progress.copyID, copyStepScrubStage, name).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read private scrub stage %s: %w", name, err)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return false, fmt.Errorf("decode private scrub stage %s: %w", name, err)
+		}
+	}
+	return true, nil
+}
+
+func (c *copyScrubCheckpoint) commitStage(ctx context.Context, tx pgx.Tx, name string, record any) error {
+	if c != nil {
+		raw, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record)
+			values ($1, $2, $3, 0, $4::jsonb)`, c.progress.copyID, copyStepScrubStage, name, raw); err != nil {
+			return fmt.Errorf("write private scrub stage %s: %w", name, err)
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (c *copyScrubCheckpoint) pending(ctx context.Context) (*copyScrubPending, error) {
@@ -90,8 +129,9 @@ func (c *copyScrubCheckpoint) complete(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `delete from public.loadtest_copy_progress
-			where copy_id = $1 and step = $2 and table_name = '' and replica = 0`, c.progress.copyID, copyStepScrubIDs); err != nil {
-			return fmt.Errorf("clear pending private-rename state: %w", err)
+			where copy_id = $1 and step = any($2::text[]) and replica = 0`,
+			c.progress.copyID, []string{copyStepScrubIDs, copyStepScrubStage}); err != nil {
+			return fmt.Errorf("clear pending private scrub state: %w", err)
 		}
 		return nil
 	})
