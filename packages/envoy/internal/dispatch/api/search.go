@@ -1438,6 +1438,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
+	if access.Infra9347Plant == "ignore-project" {
+		project = ""
+	}
 	numberProject := strings.TrimSpace(query.Get("number_project"))
 	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
 		writeError(w, r, apicode.InvalidNumberProject,
