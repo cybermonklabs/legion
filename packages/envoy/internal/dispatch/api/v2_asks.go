@@ -166,6 +166,7 @@ func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []
 }
 
 type askV2Read struct {
+	with       string
 	conditions []string
 	arguments  []any
 	order      string
@@ -180,6 +181,11 @@ func (read *askV2Read) argument(value any) string {
 
 func (read *askV2Read) where(condition string) {
 	read.conditions = append(read.conditions, condition)
+}
+
+func (read *askV2Read) visibleTo(credential []byte) {
+	read.with = `with ask_visibility as materialized (select ` + access.ResolveArgumentSQL(read.argument(string(credential))) + ` as arg) `
+	read.where(inboxsql.InboxAskVisible(inboxViewer))
 }
 
 func (read askV2Read) clause() string {
@@ -208,7 +214,7 @@ func askV2RowsQuery(read askV2Read, page *pageQuery) (string, []any) {
 	if page != nil {
 		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	return `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + scope + `
+	return read.with + `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + scope + `
 		` + inboxsql.AskReadFrom + askScopeJoin + snoozeJoin + `
 		where ` + conditions + `
 		order by ` + read.order + paging, read.arguments
@@ -563,7 +569,7 @@ func askSource(source string) (kind, id string, err error) {
 const askSnapshotV2Query = `select statement_timestamp()`
 
 func (read askV2Read) countsQuery() string {
-	return `select count(*),
+	return read.with + `select count(*),
 				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + inboxsql.WaitingOnExpression + ` = 'human'),
 				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + inboxsql.WaitingOnExpression + ` = 'agent')
 			` + inboxsql.AskReadFrom + `
@@ -678,7 +684,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+			read.visibleTo(credential)
 			b.Queue(askSnapshotV2Query).QueryRow(readSnapshotTime)
 		}
 		var page *pageQuery
