@@ -227,6 +227,7 @@ runner(name = "runner", version = "1")
 # No registration names @payload, and a registered toolchain's implementation can read it.
 source = use_repo_rule("//bazel:source.bzl", "source")
 source(name = "payload", version = "one")
+source(name = "label", version = "Ã©")
 STARLARK
   cat > "$work/bazel/tools/tools.MODULE.bazel" <<'STARLARK'
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
@@ -257,8 +258,12 @@ narrowed "a comment deleted" '/^# No registration names/d'
 narrowed "a call laid out over more lines" 's/^sdk(name = "sdk", version = "1")$/sdk(\n    name = "sdk",\n    version = "1",\n)/'
 
 echo "case: MODULE.bazel edits that Python reads as no change and Bazel reads as one"
-# Bazel ends a comment at a line feed alone, and takes the bytes of a literal as they are written.
+# Bazel ends a comment at a line feed alone, and keeps the bytes that an escape names, where Python
+# decodes them: "\303\251" is c3 a9 to Bazel and the same two code points as "Ã©" to Python.
 whole "a comment that swallows a statement after a carriage return" '1s/^/# A comment.\r/'
+whole "the bytes of a literal written as escapes" 's/"Ã©"/"\\303\\251"/'
+
+echo "case: another spelling of a literal, which the comparison counts without decoding it"
 whole "a literal written with an escape" 's/version = "v1\.0\.0"/version = "v1.0.\\060"/'
 whole "a string in other quotes" "s/\"v1\\.0\\.0\"/'v1.0.0'/"
 
