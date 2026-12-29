@@ -33,6 +33,10 @@ func mayStart() LauncherStartTaskAnswer {
 		TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Task: "implement", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}}
 }
 
+func loggedIn() *AgentSecretsHello {
+	return &AgentSecretsHello{Thumbprint: "C5WQkXy3u2nFSfiNT7VQ0ZQ6nLhxr9Dv4KpYmJ1t8Ag", PodToken: "head.body.signature"}
+}
+
 func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 	launch := mayStart().Launch
 	retryable := true
@@ -46,6 +50,14 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"an acknowledgement of a daemon that takes agent runs", `{"type":"launcher_hello_ack","agentRuns":true}`, LauncherHelloAck{AgentRuns: true}},
 		{"a state with an open conversation", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17"}}}},
+		{"a state whose child has logged in", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agentSecrets":{"thumbprint":"C5WQkXy3u2nFSfiNT7VQ0ZQ6nLhxr9Dv4KpYmJ1t8Ag","podToken":"head.body.signature"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, AgentSecrets: loggedIn()}}},
+		{"an enrolment of one run", `{"type":"agent-secrets-enrollment","id":"enr-1","enrollmentId":"pod-7","generation":9}`,
+			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}},
+		{"an enrolment of a shim", `{"type":"agent-secrets-enrollment","id":"enr-1","enrollmentId":"pod-7"}`,
+			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}},
+		{"a token request of one run", `{"type":"agent-secrets-token","id":"tok-1","generation":9}`, AgentSecretsToken{ID: "tok-1", Generation: 9}},
+		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
@@ -109,6 +121,11 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		change(&frame)
 		return frame.Validate()
 	}
+	loggedInChild := func(change func(*AgentSecretsHello)) error {
+		id := loggedIn()
+		change(id)
+		return LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, AgentSecrets: id}}.Validate()
+	}
 	for name, err := range map[string]error{
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
@@ -117,9 +134,15 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
 			f.End.Reason, f.End.NextTry = launcherwire.EndReasonFailed, f.End.At
 		}),
-		"an answer with a launch":  answer(func(*LauncherStartTaskAnswer) {}),
-		"an answer without a task": (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}).Validate(),
-		"a question":               (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
+		"an answer with a launch":               answer(func(*LauncherStartTaskAnswer) {}),
+		"an answer without a task":              (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}).Validate(),
+		"a state without a child":               LauncherState{}.Validate(),
+		"a state whose child has not logged in": LauncherState{Child: &LauncherChild{Generation: 9, PID: 42}}.Validate(),
+		"a state whose child has logged in":     loggedInChild(func(*AgentSecretsHello) {}),
+		"an enrolment of one run":               (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}).Validate(),
+		"an enrolment of a shim":                (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}).Validate(),
+		"a token request of one run":            (AgentSecretsToken{ID: "tok-1", Generation: 9}).Validate(),
+		"a question":                            (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -158,6 +181,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"may start without a binding", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch.BindingID = "" })},
 		{"wait with a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.State, f.Reason = StartTaskWait, "Later." })},
 		{"wait without a reason", "reason", (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait}).Validate()},
+		{"a login without a thumbprint", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "" })},
+		{"a login whose thumbprint is no digest", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "C5WQkXy3" })},
+		{"a login without a token", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "" })},
+		{"a login whose token is no JWT", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "head.body" })},
 	} {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)

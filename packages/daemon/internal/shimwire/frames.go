@@ -98,9 +98,12 @@ type Hello2 struct {
 	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
+// AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
+// and a launcher refuses one that is not its present run. A daemon that speaks to a shim omits it.
 type AgentSecretsEnrollment struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
+	Generation   uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsEnrollmentResult struct {
@@ -109,8 +112,10 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// AgentSecretsToken asks for the pod's projected token. Generation reads as in AgentSecretsEnrollment.
 type AgentSecretsToken struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsTokenResult struct {
@@ -323,6 +328,10 @@ type LauncherChild struct {
 	PID        int    `json:"pid"`
 	// Agent is nil until the conversation of a run that a start with an Agent began is open.
 	Agent *LauncherAgent `json:"agent,omitempty"`
+	// AgentSecrets is the key and the pod's token of a run whose login the launcher gives, which a
+	// shim gives in its own hello2. It comes with the child, before a conversation is open, and
+	// again at each connection with the token read anew.
+	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 
 type LauncherExit struct {
@@ -1037,18 +1046,29 @@ func (f Hello2) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello2 carries no bootToken", ErrMalformedFrame)
 	}
-	if f.AgentSecrets == nil {
+	return validateAgentSecrets("hello2", f.AgentSecrets)
+}
+
+// Validate reads the login of a child, which the daemon acts on. The rest of a state is a report.
+func (f LauncherState) Validate() error {
+	if f.Child == nil {
 		return nil
 	}
-	switch id := f.AgentSecrets; {
+	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
+}
+
+func validateAgentSecrets(kind string, id *AgentSecretsHello) error {
+	switch {
+	case id == nil:
+		return nil
 	case id.Thumbprint == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no thumbprint", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no thumbprint", ErrMalformedFrame, kind)
 	case !thumbprintShape.MatchString(id.Thumbprint):
-		return fmt.Errorf("%w: hello2 agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame, kind)
 	case id.PodToken == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no podToken", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no podToken", ErrMalformedFrame, kind)
 	case strings.Count(id.PodToken, ".") != 2:
-		return fmt.Errorf("%w: hello2 agentSecrets podToken is not a JWT", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets podToken is not a JWT", ErrMalformedFrame, kind)
 	}
 	return nil
 }
