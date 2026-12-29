@@ -20,6 +20,7 @@
 //! By a third look a program says that the unit's own code begins now. Until then it only started, and the client can answer
 //! for what a program uses for that alone ([`Spans::ready`]).
 
+use crate::ends::{Ends, Now};
 use crate::mem;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -267,7 +268,14 @@ struct Line {
     /// A process in the chain asked for a program, and the kernel has not started it, or has refused it. So this line can be
     /// another one at the next look.
     is_open: bool,
+    /// It holds until a process in the chain ends or starts a program. Else it holds only until the next process is made.
+    lasts: bool,
+    /// How many processes had been made when it was read.
+    made: u64,
 }
+
+/// How many lines are kept at most. A program can make and end threads without end, and nobody says that they are gone.
+const LINES: usize = 8192;
 
 /// A list of uses that is new: whose it is, its name, and the uses.
 pub type New = (usize, String, Vec<Item>);
@@ -279,8 +287,12 @@ pub struct Spans {
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
-    /// Where each thread is. It is forgotten at each mark, because the kernel uses its numbers again.
+    /// Where each thread is, as far as that holds ([`Spans::holds`]). It is forgotten at each mark, because then what the
+    /// thread does counts for another unit.
     lines: HashMap<i32, Line>,
+    ends: Ends,
+    /// How many processes the work has made.
+    made: u64,
     units: HashMap<String, Unit>,
     /// The processes that said that the own code of a unit begins.
     ready: HashMap<i32, Ready>,
@@ -321,6 +333,8 @@ impl Spans {
             targets: vec![Target::default()],
             open: HashMap::new(),
             lines: HashMap::new(),
+            ends: Ends::new(),
+            made: 0,
             units: HashMap::new(),
             ready: HashMap::new(),
             first: 0,
@@ -351,7 +365,6 @@ impl Spans {
         let Some((unit, at)) = self.mark.as_ref().and_then(|mark| mark.read(path)) else {
             return;
         };
-        // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
         self.lines.clear();
         match at {
             At::Ready => self.ready(tid, &unit),
@@ -396,7 +409,7 @@ impl Spans {
             };
             let of = self.targets[target].root;
             let is_others = |orphan: i32| {
-                let line = self.new_line(orphan);
+                let line = self.new_line(mem::parents(orphan));
                 of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
             };
             lives_on = mem::started_below(by, self.first, at, &is_adopted, &is_others);
@@ -492,13 +505,13 @@ impl Spans {
             None
         };
         self.forks.entry(who.unwrap_or_else(|| mem::group(tid))).or_default().push(mem::now());
-        // The new process can get the number of one that is known here and has ended.
-        self.lines.clear();
+        self.made += 1;
     }
 
     /// A process says that it takes in the orphans below it.
     pub fn reaps(&mut self, tid: i32) {
         self.reapers.insert(mem::group(tid));
+        self.lines.clear();
     }
 
     /// A process is about to become another program. It keeps nothing of the memory that it had. Gives whose use the files of
@@ -540,9 +553,29 @@ impl Spans {
         self.known.iter().copied().collect()
     }
 
+    /// Whether what is kept of where a thread is holds still.
+    fn holds(&mut self, tid: i32) -> bool {
+        let ended = self.ends.ended();
+        if !ended.is_empty() {
+            self.lines.retain(|_, line| !line.chain.iter().any(|who| ended.contains(who)));
+        }
+        self.lines.get(&tid).is_some_and(|line| match line.chain.first() {
+            _ if line.is_open => false,
+            // The thread can have ended, and its number be that of another process or of a thread there.
+            Some(who) if line.lasts => mem::is_of(tid, *who),
+            _ => line.made == self.made,
+        })
+    }
+
     fn line(&mut self, tid: i32) -> &Line {
-        if self.lines.get(&tid).is_none_or(|line| line.is_open) {
-            let line = self.new_line(tid);
+        if !self.holds(tid) {
+            let programs = &self.programs;
+            let is_open = |who: i32, (began, stack): Now| {
+                stack == 0 || programs.get(&who).is_some_and(|one| (one.began, one.stack) == (began, stack))
+            };
+            let (all, holds) = self.ends.parents(tid, is_open);
+            let mut line = self.new_line(all);
+            line.lasts &= holds;
             self.known.extend(&line.chain);
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
@@ -552,6 +585,9 @@ impl Spans {
                         of.push((root, line.above.clone()));
                     }
                 }
+            }
+            if self.lines.len() >= LINES {
+                self.lines.clear();
             }
             self.lines.insert(tid, line);
         }
@@ -567,13 +603,14 @@ impl Spans {
         }
     }
 
-    fn new_line(&self, tid: i32) -> Line {
-        // One look for all of it. A second one could be of another program.
-        let mut all = mem::parents(tid);
+    /// Where a thread is that has these processes above it. All that is said of them has to come from one look: a second one
+    /// could be of another program.
+    fn new_line(&self, mut all: Vec<(i32, Option<Now>)>) -> Line {
         for (who, now) in &mut all {
             *now = now.map(|now| self.with_last(*who, now));
         }
-        let mut line = Line { chain: all.iter().map(|(who, _)| *who).collect(), ..Line::default() };
+        let chain = all.iter().map(|(who, _)| *who).collect();
+        let mut line = Line { chain, lasts: !self.by_family, made: self.made, ..Line::default() };
         (line.began, line.stack) = all.first().and_then(|(_, now)| *now).unwrap_or_default();
         if self.by_family && !all.is_empty() {
             // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the
@@ -584,6 +621,8 @@ impl Spans {
             };
             // Up to one that can be in the hands of another process than the one that made it.
             let end = (1..all.len()).find(|at| self.reapers.contains(&all[*at].0)).unwrap_or(all.len());
+            // Else it rests on [`Spans::images`], and what is said there can change with each new program.
+            line.lasts = is_program(&all[end - 1]).is_some();
             let mut roots: Vec<Root> = all[..end].iter().filter_map(is_program).collect();
             line.is_open |= all[..end]
                 .iter()
@@ -621,10 +660,11 @@ impl Spans {
         if let Some(target) = self.starting.get(&tid) {
             return *target;
         }
-        if let Some(target) = self.lines.get(&tid).filter(|line| !line.is_open).and_then(|line| line.target) {
+        let line = self.line(tid);
+        if let Some(target) = line.target {
             return target;
         }
-        let line = self.line(tid).clone();
+        let line = line.clone();
         let target = self.find_target(&line, tid);
         if let Some(line) = self.lines.get_mut(&tid) {
             line.target = Some(target);
@@ -781,6 +821,7 @@ impl Spans {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ends::Three;
 
     #[test]
     fn few_lists_hold_all_that_is_shared() {
@@ -799,6 +840,78 @@ mod tests {
         }
         assert!(handed < 20_000, "{handed} uses were handed over for 1000");
         assert!(spans.cut(SHARED).0.is_none(), "nothing is new");
+    }
+
+    /// Where a thread is now, until it is as it should be.
+    fn comes_to(spans: &mut Spans, tid: i32, chain: &[i32]) {
+        let start = std::time::Instant::now();
+        while spans.line(tid).chain != chain {
+            assert!(start.elapsed().as_secs() < 20, "{:?} instead of {chain:?}", spans.line(tid).chain);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn where_a_thread_is_holds_until_it_changes() {
+        for by_family in [false, true] {
+            let (three, mut spans) = (Three::new(), Spans::new(None, by_family, "process".to_owned()));
+            let [top, middle, last] = three.pids;
+            spans.begins(top);
+            assert_eq!(spans.line(last).chain, [last, middle, top]);
+            spans.fork(top);
+            assert!(spans.holds(last), "another new process changes nothing for this one");
+            assert_eq!(spans.line(middle).chain, [middle, top]);
+
+            // The number of a thread that has ended is that of another process now.
+            let old = spans.lines[&last].clone();
+            spans.lines.insert(middle, old);
+            assert_eq!(spans.line(middle).chain, [middle, top]);
+
+            three.end_middle();
+            comes_to(&mut spans, last, &mem::parents(last).iter().map(|(who, _)| *who).collect::<Vec<_>>());
+            assert!(!spans.lines[&last].chain.contains(&middle));
+        }
+    }
+
+    #[test]
+    fn what_the_kernel_would_not_say_the_end_of_holds_until_the_next_process() {
+        let (three, mut spans) = (Three::new(), Spans::new(None, false, "process".to_owned()));
+        spans.ends.keeps_at_most(0);
+        let last = three.pids[2];
+        spans.line(last);
+        assert!(spans.holds(last));
+        spans.fork(three.pids[0]);
+        assert!(!spans.holds(last));
+    }
+
+    #[test]
+    fn a_line_that_rests_on_other_programs_holds_until_the_next_process() {
+        let (three, mut spans) = (Three::new(), Spans::new(None, true, "process".to_owned()));
+        let [top, _, last] = three.pids;
+        // Nobody said how the first one began, as it is with an orphan.
+        assert!(spans.line(last).root.is_none());
+        spans.fork(top);
+        assert!(!spans.holds(last));
+        spans.begins(top);
+        assert!(spans.line(last).root.is_some());
+        // A process that takes in orphans is above it now.
+        spans.reaps(three.pids[1]);
+        assert!(!spans.holds(last));
+    }
+
+    #[test]
+    fn a_program_that_is_asked_for_is_looked_for_each_time() {
+        let (three, mut spans) = (Three::new(), Spans::new(None, true, "process".to_owned()));
+        let [top, middle, last] = three.pids;
+        spans.begins(top);
+        assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top));
+        spans.exec(middle);
+        assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top), "the kernel has not started it");
+        assert!(!spans.holds(last));
+        // The place where its stack began was another one before.
+        spans.programs.get_mut(&middle).unwrap().stack += 1;
+        assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(middle));
+        assert!(spans.holds(last));
     }
 
     #[test]
