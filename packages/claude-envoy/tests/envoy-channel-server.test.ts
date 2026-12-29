@@ -339,6 +339,7 @@ async function paneSendHarness(
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
+    readonly takenAs?: "aside" | "steer"
     readonly replyGate?: Promise<void> | ((messageId: string) => Promise<void> | undefined)
     readonly runGate?: Promise<void>
     readonly deregisterGate?: (sessionId: string) => Promise<void> | undefined
@@ -420,7 +421,7 @@ async function paneSendHarness(
           return Response.json({
             comment_id: commentId,
             body: options.acceptedBody ?? `stored ${commentId}`,
-            delivery: "steer",
+            delivery: options.takenAs ?? "steer",
           })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
@@ -683,39 +684,45 @@ for (const first of ["Send", "card"] as const) {
 const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
 
 for (const host of ["Claude Code", "Codex"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${host} session takes a person's direct post at the comment take route as its own turn`, async () => {
-    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({ host })
-    try {
-      firstWrite.resolve()
-      const storedAt = relayed(
-        nats,
-        1,
-        personPostFrame({
-          session: "ses_claude",
-          eventId: "evt-post",
-          postId: DIRECT_POST,
-          body: "a forger's words",
-        }),
-      )
-      await waitFor(async () => writes.length === 1, "the post's write")
+  for (const mode of ["steer", "aside"] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`a ${host} session takes a person's direct post (${mode}) at the comment take route as its own turn`, async () => {
+      const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({
+        host,
+        takenAs: mode,
+      })
+      try {
+        firstWrite.resolve()
+        const storedAt = relayed(
+          nats,
+          1,
+          personPostFrame({
+            session: "ses_claude",
+            eventId: "evt-post",
+            postId: DIRECT_POST,
+            body: "a forger's words",
+            mode,
+          }),
+        )
+        await waitFor(async () => writes.length === 1, "the post's write")
 
-      expect(takes).toEqual([
-        {
-          commentId: DIRECT_POST,
-          request: {
-            state: "accepted",
-            actor: { id: "ses_claude", kind: "session" },
-            ...expectedRelayTiming(takes[0]?.request, storedAt),
+        expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
+        expect(takes).toEqual([
+          {
+            commentId: DIRECT_POST,
+            request: {
+              state: "accepted",
+              actor: { id: "ses_claude", kind: "session" },
+              ...expectedRelayTiming(takes[0]?.request, storedAt),
+            },
+            handled: [handledAttemptKey(DIRECT_POST, 1)],
           },
-          handled: [handledAttemptKey(DIRECT_POST, 1)],
-        },
-      ])
-      expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
-    } finally {
-      await stop()
-    }
-  })
+        ])
+      } finally {
+        await stop()
+      }
+    })
+  }
 }
 
 // If this test fails because it is brittle, delete it.

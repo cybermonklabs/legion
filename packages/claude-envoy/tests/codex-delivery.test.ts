@@ -10,6 +10,8 @@ import {
   writeSync,
 } from "node:fs"
 import { join } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
@@ -27,7 +29,13 @@ import {
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
-import { settled } from "./channel-session-harness"
+import { codexCardNotifier } from "../src/codex/codex-server"
+import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { createChannelDelivery } from "../src/envoy-channel-server"
+import { SessionIdentity } from "../src/session-identity"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import { openDelivery, settled } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
 
@@ -458,6 +466,75 @@ describe("createCodexDelivery", () => {
     expect(queued).toEqual([])
     delivery.stop()
   })
+
+  for (const mode of ["steer", "aside"] as const) {
+    test(`a person's direct post (${mode}) is their own words in codex queue, and in the hook's context during a turn`, async () => {
+      const session = "session/1"
+      const idlePost = "11111111-1111-4111-8111-111111111111"
+      const midTurnPost = "22222222-2222-4222-8222-222222222222"
+      const directory = inbox()
+      const { delivery, queued } = harness(directory)
+      const stateFile = userTurnStateFile(directory, session)
+      const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+      const reply = async () => undefined
+      const router = createCodexUserTurnRouter({
+        ask: async (question) => question,
+        deliver: delivery.deliver,
+        dispatch: async () =>
+          ({
+            acceptCommentDelivery: async (id: string) => ({
+              body: `the stored words of ${id}`,
+              comment_id: id,
+              delivery: mode,
+            }),
+          }) as unknown as DispatchClient,
+        reply,
+        sessionId: () => session,
+        state,
+        taken: async () => undefined,
+        tell: () => undefined,
+        warn: () => undefined,
+      })
+      const channel = createChannelDelivery({
+        identity: new SessionIdentity(session, root),
+        notifier: codexCardNotifier(delivery.deliver),
+        reply,
+        routing: () => ({ router, state }),
+        stderr: () => undefined,
+      })
+      const send = (postId: string) =>
+        channel.enqueue(
+          {
+            subject: legacyAgentSubject(session),
+            raw: personPostFrame({
+              session,
+              eventId: `evt-${postId}`,
+              postId,
+              body: "the frame's words",
+              mode,
+            }),
+          },
+          openDelivery,
+        )
+      try {
+        expect(await send(idlePost)).toBe(true)
+        expect(queued).toEqual([`the stored words of ${idlePost}`])
+
+        delivery.turnStarted()
+        const written = send(midTurnPost)
+        written.catch(() => undefined)
+        await untilWaiting(directory)
+        const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
+        expect(inboxContext(taken)).toBe(
+          `Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch (message ${midTurnPost}, attempt 1):\nthe stored words of ${midTurnPost}`,
+        )
+        expect(await written).toBe(true)
+        expect(queued).toHaveLength(1)
+      } finally {
+        await delivery.stop()
+      }
+    })
+  }
 
   test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
     const directory = inbox()
