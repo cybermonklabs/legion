@@ -494,9 +494,7 @@ Dispatch appends one `check.state_changed` whenever the settled state, the suppo
 references or the failed CI runs to report of a `before_merge` check at a head change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
-to send a worker that notice once for a failure of one task and head. The CI settlement notice
-that follows lists the failed run again where the settlement gives its run details, since the
-first names the check alone.
+to avoid sending the same failure to the same worker twice for one task and head.
 
 A failed read of continuous integration (CI) leaves that check's last published state in place.
 If a check has no published state, a failed read leaves it without one. Events for other checks
