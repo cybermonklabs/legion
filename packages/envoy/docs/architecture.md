@@ -1246,7 +1246,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `registry_unavailable` (`subscribeHandler`): the write of the session's entry failed, answered 503; fault-only
 
-- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect among them, answered with the store's error; fault-only
+- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect and a full selection bucket among them, answered with the store's error; fault-only
 
 - `interest_plan_conflict` (`registerSession`): another writer stored the session's interest row under each of the registration's three plans, answered 503; fault-only
 

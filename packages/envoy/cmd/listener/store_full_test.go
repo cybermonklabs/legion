@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -306,6 +307,37 @@ func TestARoleClaimAFullBucketRefusesIsAnsweredFullAndNotWritten(t *testing.T) {
 	}
 	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
 		t.Fatalf("after the claim %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+}
+
+func TestARegistrationAFullSelectionBucketRefusesIsAnsweredFull(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	uri := testnats.URL(t)
+	client := setupPublishTestClientOn(t, uri, bus.WithConsumerNames(consumernames.ModeFresh))
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), client.Conn, bus.ConnRequester{Conn: client.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("make the selection bucket: %v", err)
+	}
+	fresh := bus.WithConsumerNames(consumernames.ModeFresh)
+	rig := newSessionConsumerRigWithConnections(t, client, uri, uri, []bus.ConnectOption{fresh},
+		[]bus.ConnectOption{fresh, bus.WithStoreFullRefusals(bus.RegisterStoreFullRefusals(met))})
+	rig.subscribe(t, consumerRegistration("ses_selection_with_room", "epoch-1"))
+	stream := fillBucket(t, client, consumernames.SessionBucket)
+
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration("ses_selection_full", "epoch-1"))))
+
+	var answer listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the registration's answer %s: %v", recorder.Body.String(), err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+		!strings.HasPrefix(answer.Error, streamFullPrefix) || !strings.Contains(answer.Error, "bucket "+consumernames.SessionBucket+" is full") {
+		t.Fatalf("a registration into the full selection bucket = %d (Retry-After %q) %+v, want 503 with Retry-After: 1 and an error that opens with %q and names the full bucket",
+			recorder.Code, recorder.Header().Get("Retry-After"), answer, streamFullPrefix)
+	}
+	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
+		t.Fatalf("after the registration %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
 	}
 }
 
