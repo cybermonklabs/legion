@@ -836,3 +836,46 @@ func waitingOnAnEnd(t *testing.T, f *signInFixture, b oauthstore.ActorBinding, p
 	}
 	return got.status, got.body
 }
+
+func TestReviewAnEndedPilotsHoldNeedsANewReservationPass(t *testing.T) {
+	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: otherProject, Person: otherPerson}})
+	ctx := t.Context()
+	binding := registerPilot(t, f, newKey(t), 1)
+	adjust := func(c *oauth.Config) { listsPaneRegistrars(c, otherAccount) }
+	replica := f.withoutPilot(t, adjust)
+	exchange := func(replica *fixture) {
+		t.Helper()
+		status, _, body := replica.post(t, "/token", exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), newKey(t))
+		if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Fatalf("exchange reaching the reservation pass = %d %v, want 400 invalid_grant", status, body)
+		}
+	}
+	unfixed := holdAsAnEarlierConfiguration(t, f)
+	exchange(replica)
+	expectReleased(t, f, unfixed, "before ending the actor")
+	pilotHasFixedHold(t, f, "before ending the actor")
+	if err := f.provider.EndActorBinding(ctx, registrar, binding); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ActorBindingForSession(ctx, pilotSession); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("read the actor binding after end: %v, want unavailable", err)
+	}
+	exchange(replica)
+	if err := f.store.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pilotHasFixedHold(t, f, "after end, another exchange on the same replica, and sweep")
+	other := kubernetes.Principal(otherAccount)
+	key := thumbprint(t, newKey(t))
+	var held *oauthstore.PaneSessionHeldError
+	if stored, err := replica.provider.RegisterPaneSession(ctx, other, pilotSession, key, 1); !errors.As(err, &held) || !held.Bound || held.Person != "" {
+		t.Fatalf("before a fresh pass: pane registration = %+v, %v, want unresolved holder refusal", stored, err)
+	}
+	fresh := f.withoutPilot(t, adjust)
+	exchange(fresh)
+	expectReleased(t, f, pilotSession, "after a fresh replica performs a pass")
+	if stored, err := replica.provider.RegisterPaneSession(ctx, other, pilotSession, key, 1); err != nil || !stored.Applied {
+		t.Fatalf("after a fresh pass: pane registration on original replica = %+v, %v, want an applied write", stored, err)
+	}
+	t.Log("ended binding: original replica still refused the pane after an exchange and sweep; a fresh replica's pass set a finite expiry and the original replica accepted the pane")
+}
