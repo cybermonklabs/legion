@@ -28,6 +28,13 @@ revision:
 | `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within`, no longer than the retirer's own `Config.CreateBound` |
 | `restore` | a rollback in progress |
 
+- **Where records live, and their keys.** A store reads and writes only its own family's
+  sentinel and records:
+  - The session family keeps its records in the KV bucket `envoy_session_consumers`
+    (`SessionBucket`, `NewKVStore(request)`): one key per session id, the listener durables under
+    `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). Each read takes the key's
+    last message from the stream's leader, so a delete or purge marker is seen as one.
+
 ## The protocol (`Names`)
 
 - **Step 0, first in every call:** an open operation is settled. A published replace of the key's

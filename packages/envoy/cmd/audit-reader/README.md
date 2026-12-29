@@ -59,7 +59,6 @@ No line reaches 16 KiB, at which containerd splits one.
 ### `write`
 
 One for each audit event that answers a stream's create, update, delete or restore, from any client.
-
 The hub also answers for itself, when it moves a stream to another server or when a user of its system account purges the account.
 Such an answer names the stream's last writer, with that client's `client.start`, or nobody, with an empty `client.user` and no `client.start`.
 It names nobody once the hub's meta layer has restarted from a snapshot.
@@ -120,6 +119,7 @@ These show in no such line:
 ### `heartbeat`
 
 One for each clock minute, from the first that the reader reads whole, also for a minute without a connection.
+A minute that would count as read is omitted if the reader cannot establish its connection's progress as described below.
 
 | Key | Value |
 | --- | --- |
@@ -133,6 +133,7 @@ An event is counted in the oldest minute not yet decided when the reader takes i
 The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
 An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
 An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
+The reader reads its buffer's count of drops several times a second.
 This includes a subscription whose confirmation or adoption is pending: its available events and drops are accounted before a minute is decided or the subscription is closed, even when confirmation fails.
 Its first drop interval starts before local subscription delivery can begin, not at confirmation.
 The reader uses the pinned, unmodified NATS client.
@@ -158,6 +159,7 @@ One that becomes current because the other connection closed on its own owes non
 
 Overlapping connections share event-ID protection until each surviving connection proves and accounts for its duplicate-bearing prefix, or closes and has its remaining prefix accounted.
 Failed fences and later overlaps do not release that protection, and later unique IDs do not join the completed overlap's frozen set.
+
 If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
 Only a heartbeat that would claim positive, zero-drop coverage is withheld.
 The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
@@ -187,6 +189,7 @@ Once the type is readable, the request subject decides whether it is a stream wr
 Of any other answer the reader reads the type and the error's code alone.
 An error whose code it cannot read counts as an undecoded event too, but not in an answer to `STREAM.MSG.GET` or in one with no subject.
 An error with no code is no such event and gives no line.
+
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
 It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
@@ -199,6 +202,12 @@ Where a gap starts in an earlier minute than the one in which the reader notices
 An already-known backdated loss still precedes its affected heartbeat when the connection's promotion epoch is waiting for a later minute.
 So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
 Lines of cause `disconnect` whose spans overlap are one gap too: a new connection's own gap can start before the time from which it counted as reading.
+
+A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
+
+The reader takes the time of a stop once, between two steps of its work: a stop asked for while a write waits is at least as late as the end of that write, and the reader can first handle events that already wait.
+Shutdown takes that cutoff before accounting for closed connections.
+It applies no reading epoch after the cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
 
 ### Losses that no line shows
 
