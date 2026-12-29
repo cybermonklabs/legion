@@ -30,6 +30,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
+	intakeGitHub := state.deliveryGitHubReader()
 	waitIntakes = func() {}
 	returned := false
 	defer func() {
@@ -80,16 +81,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				Connect:      connectIntake,
 				Pool:         database.Pool,
 				Leases:       leases.deliveryIntakes,
-				GitHub:       appCtx.GitHub(),
+				GitHub:       intakeGitHub,
 				Broker:       broker,
 				SettingsWake: settingsWake,
 				Pushes:       appCtx.Architecture(),
 				Attributor:   attributor,
-				WindowRepos:  boot.MergeWindowRepos,
+				WindowRepos:  state.mergeWindow,
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
-			}, append(testHookIntakeOptions(boot), takeDeadline)...)
+			}, append(testHookIntakeOptions(boot), takeDeadline, delivery.WithIntakeRepository(boot.ResultsGitHubRepository))...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -97,7 +98,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				state.exitBoot()
 			}
 			stopIntakes = stop
-			if appCtx.GitHub() != nil {
+			if intakeGitHub != nil {
 				runner.recordJob(jobDeliveryIntakes)
 			}
 		}
@@ -150,6 +151,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 func (state *startupState) startsIntakes() bool {
 	runner := &state.runner
 	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))
+}
+
+func (state *startupState) deliveryGitHubReader() *githubapp.Client {
+	if app := state.appCtx.GitHub(); app != nil {
+		return app
+	}
+	if len(state.mergeWindow) != 0 {
+		return state.appCtx.APIDeps().ResultsGitHub
+	}
+	return nil
 }
 
 func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
