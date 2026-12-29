@@ -165,6 +165,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
+		project: created.Project,
 	}, nil, nil
 }
 
@@ -179,6 +180,12 @@ func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnsw
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
 		outcome.failure = answer.ResolveError
+	}
+	if outcome.takenByRoleService() {
+		answered.resolveError = nil
+		if outcome.queued {
+			answered.sessionID = nil
+		}
 	}
 	if outcome.reached != "" {
 		answered.sessionID = &outcome.reached
