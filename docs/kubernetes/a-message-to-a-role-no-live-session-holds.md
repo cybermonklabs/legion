@@ -64,7 +64,4 @@ What the daemon's own messages do on a stack whose listener serves the roles:
 
 - the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
-With `role_service: true`, the role service keeps a message for a suspended agent (`stored`), whatever the message is, and starts the agent for it.
-The daemon's row then ends, and no record says that the agent has the message.
-For a role that nobody holds, the service keeps nothing, and the daemon does what the list above says.
-The hour of a hook prompt, a phase-ended message and a kept prompt then ends the row only on an answer that refuses the message, so a service that does not answer drops none ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).
+With `role_service: true`, the role service keeps nothing for a role that nobody holds, and the daemon does what the list above says ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).
