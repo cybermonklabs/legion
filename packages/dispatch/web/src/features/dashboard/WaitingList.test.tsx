@@ -337,8 +337,8 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
   }
 });
 
-test("Show the next five keeps the focus while items are left, and gives it to the first new item when none is", async () => {
-  const items = Array.from({ length: WAITING_STEP * 2 + 1 }, (_, index): WaitingItem => {
+function questions(count: number): readonly WaitingItem[] {
+  return Array.from({ length: count }, (_, index): WaitingItem => {
     const ask = {
       ...(asksOpenBody[0] as unknown as IssueAskRow),
       id: `ask-${index}`,
@@ -346,6 +346,10 @@ test("Show the next five keeps the focus while items are left, and gives it to t
     } satisfies IssueAskRow;
     return { ask, at: ask.created_at, id: ask.id, kind: "question" };
   });
+}
+
+test("Show the next five keeps the focus while items are left, and gives it to the first new item when none is", async () => {
+  const items = questions(WAITING_STEP * 2 + 1);
   const view = drawList(items, "new");
   try {
     const user = userEvent.setup();
@@ -358,6 +362,20 @@ test("Show the next five keeps the focus while items are left, and gives it to t
     await afterFrameAndTasks();
     expect(more.isConnected).toBe(false);
     expect(screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP * 2}`)).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Show the next five gives its focus to the last item itself when the items left go away and none comes", () => {
+  const items = questions(WAITING_STEP + 1);
+  const view = drawList(items, "new");
+  try {
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    act(() => more.focus());
+    view.redraw(items.slice(0, WAITING_STEP));
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP - 1}`)).toHaveFocus();
   } finally {
     view.unmount();
   }

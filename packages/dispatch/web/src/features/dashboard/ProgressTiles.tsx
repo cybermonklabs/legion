@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
@@ -133,11 +133,25 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   );
 }
 
-function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
+function TileList({
+  id,
+  name,
+  tile,
+  toggle,
+}: {
+  id: string;
+  name: string;
+  tile: TileView;
+  toggle: RefObject<HTMLButtonElement | null>;
+}): ReactNode {
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
-  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(shown.length, linkOrRow);
+  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(
+    shown.map((entry) => entry.ref),
+    linkOrRow,
+    () => toggle.current
+  );
   return (
     <div className="mt-2 space-y-2">
       <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
@@ -183,6 +197,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
 function Tile({ tile }: { tile: TileView }): ReactNode {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
     <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
@@ -191,6 +206,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         aria-expanded={open}
         className="flex w-full flex-col items-start gap-2 text-left"
         onClick={() => setOpen((shown) => !shown)}
+        ref={toggle}
         type="button"
       >
         <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
@@ -210,7 +226,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         </span>
         <Bar name={name} tile={tile} />
       </button>
-      {open ? <TileList id={listId} name={name} tile={tile} /> : null}
+      {open ? <TileList id={listId} name={name} tile={tile} toggle={toggle} /> : null}
     </div>
   );
 }

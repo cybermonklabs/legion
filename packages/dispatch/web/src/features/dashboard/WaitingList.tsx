@@ -18,7 +18,7 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { useFirstNewRow } from "../issue-page/first-new-row";
+import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { PageButton } from "../issue-page/PageButton";
@@ -244,7 +244,11 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(shown.length, ownStopOf);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+    shown.map((item) => `${item.kind}-${item.id}`),
+    ownStopOf,
+    lastRowOf
+  );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -80,7 +81,7 @@ test("an open question whose words have not projected reads the word for an ask,
   );
 });
 
-function drawChildren(count: number) {
+function childrenDrawn(client: QueryClient, count: number): ReactNode {
   const [child] = ISSUE.children ?? [];
   if (child === undefined) throw new Error("the fixture has no child");
   const children = Array.from({ length: count }, (_, index) => ({
@@ -88,8 +89,7 @@ function drawChildren(count: number) {
     key: `ACME-${index + 100}`,
     status: "done" as const,
   }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  return (
     <MemoryRouter>
       <AppProviders client={client}>
         <main>
@@ -104,6 +104,12 @@ function drawChildren(count: number) {
       </AppProviders>
     </MemoryRouter>
   );
+}
+
+function drawChildren(count: number) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(childrenDrawn(client, count));
+  return { ...view, redraw: (left: number) => view.rerender(childrenDrawn(client, left)) };
 }
 
 test("a tile with more than 20 entries says how many are left, as a value in the page's own button, and a press shows them", async () => {
@@ -144,6 +150,25 @@ test("a tile's button pressed by key for the last entries gives its focus to the
     const entries = within(screen.getByRole("list", { name })).getAllByRole("listitem");
     expect(entries).toHaveLength(23);
     expect(within(entries[20] as HTMLElement).getByRole("link")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a tile whose entries left go away gives the focus of its button for more to the tile's own button", async () => {
+  const view = drawChildren(21);
+  try {
+    const tile = screen.getByRole("button", {
+      name: new RegExp(`^${DASHBOARD_WORDS.tiles.children}`, "u"),
+    });
+    await userEvent.setup().click(tile);
+    const more = screen.getByRole("button", {
+      name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`),
+    });
+    act(() => more.focus());
+    view.redraw(20);
+    expect(more.isConnected).toBe(false);
+    expect(tile).toHaveFocus();
   } finally {
     view.unmount();
   }

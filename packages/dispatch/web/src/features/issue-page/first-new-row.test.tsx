@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusOnMount } from "../../components/focus-place";
 import { linkOrRow, useFirstNewRow } from "./first-new-row";
 import { ShowNext } from "./threads/ShowNext";
 
@@ -11,15 +12,18 @@ function Pages({
   links = true,
   pages,
   read,
+  takesFocus,
 }: {
   readonly links?: boolean;
   readonly pages: readonly (readonly string[])[];
   readonly read?: Promise<void>;
+  readonly takesFocus?: string;
 }): ReactNode {
   const [shown, setShown] = useState(1);
   const [reading, setReading] = useState(false);
   const rows = pages.slice(0, shown).flat();
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(rows.length, linkOrRow);
+  const stays = useRef<HTMLButtonElement>(null);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(rows, linkOrRow, () => stays.current);
   const next = () => {
     setReading(false);
     setShown((before) => before + 1);
@@ -29,7 +33,13 @@ function Pages({
       <ol ref={list}>
         {rows.map((row) => (
           <li data-testid={row} key={row}>
-            {links ? <a href={`#${row}`}>{row}</a> : row}
+            {row === takesFocus ? (
+              <input aria-label={row} ref={focusOnMount} />
+            ) : links ? (
+              <a href={`#${row}`}>{row}</a>
+            ) : (
+              row
+            )}
           </li>
         ))}
       </ol>
@@ -43,14 +53,19 @@ function Pages({
         }}
         ref={moreLeft}
       />
+      <button ref={stays} type="button">
+        Stays
+      </button>
     </>
   );
 }
 
 const PAGES = [["One", "Two"], ["Three", "Four"], ["Five"]] as const;
 
+const moreButton = () => screen.getByRole("button", { name: /left$/ });
+
 async function pressMore(): Promise<HTMLElement> {
-  const more = screen.getByRole("button");
+  const more = moreButton();
   act(() => more.focus());
   await userEvent.setup().keyboard("{Enter}");
   await afterFrameAndTasks();
@@ -83,12 +98,56 @@ test("a first new row that holds no link takes the focus itself", async () => {
   expect(screen.getByTestId("Three")).toHaveFocus();
 });
 
-test("when the rows left go away and none comes, the last row has the focus", async () => {
+test("when the rows left go away and none comes, the control that stays has the focus, not an old row", async () => {
   const { rerender } = render(<Pages pages={PAGES} />);
-  act(() => screen.getByRole("button").focus());
+  act(() => moreButton().focus());
   rerender(<Pages pages={PAGES.slice(0, 1)} />);
   await afterFrameAndTasks();
-  expect(screen.getByRole("link", { name: "Two" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Stays" })).toHaveFocus();
+});
+
+test.each([
+  ["an old row left as they came", ["Two", "Three", "Four"]],
+  ["they were put before the old rows", ["Three", "Four", "One", "Two"]],
+])("the first of the last rows has the focus when %s", async (_, changed) => {
+  const { rerender } = render(<Pages pages={PAGES} />);
+  act(() => moreButton().focus());
+  rerender(<Pages pages={[changed]} />);
+  await afterFrameAndTasks();
+  expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
+});
+
+test("a control that takes the focus as the last rows come keeps it", async () => {
+  render(<Pages pages={PAGES.slice(0, 2)} takesFocus="Four" />);
+  await pressMore();
+  expect(screen.getByRole("textbox", { name: "Four" })).toHaveFocus();
+});
+
+test.each([
+  ["turned the wheel and moved the page", true, 300, "body"],
+  ["turned the wheel and moved nothing", true, 0, "Three"],
+  ["did nothing while the page moved by itself", false, 300, "Three"],
+] as const)("a reader who %s while the last rows were read", async (_, wheel, top, lands) => {
+  const answer = Promise.withResolvers<void>();
+  const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrollBy = spyOn(window, "scrollBy");
+  try {
+    render(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
+    const more = await pressMore();
+    if (wheel) window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
+    Object.defineProperty(window, "scrollY", { configurable: true, value: top });
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    if (lands === "body") {
+      expect(document.activeElement).toBe(document.body);
+      expect(scrollBy).not.toHaveBeenCalled();
+    } else expect(screen.getByRole("link", { name: lands })).toHaveFocus();
+  } finally {
+    scrollBy.mockRestore();
+    if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
+    else Object.defineProperty(window, "scrollY", scrolled);
+  }
 });
 
 test("a reader who left the button keeps the focus where it is when the last rows arrive", async () => {
