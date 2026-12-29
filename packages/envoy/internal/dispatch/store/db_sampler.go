@@ -78,11 +78,15 @@ type ciReceiptsSample struct {
 //
 // DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric and DBSampledAtMetric are one group, written
 // from one read (metrics.Registry.NewGaugeGroupFunc), so a scrape never pairs one read's id
-// with another's time. CIOldestUnreadHeadMetric and CIUnreadUndatedHeadsMetric serve the newest CI
+// with another's time. While event-fed CI serves, CIOldestUnreadHeadMetric is the age of the oldest
+// receipt that Dispatch still awaits, 0 where it awaits none, and CIReceiptsSetAsideMetric counts
+// those that nothing will cover, both from the last read of CIReceipts. Otherwise
+// CIReceiptsSetAsideMetric is not served, and CIOldestUnreadHeadMetric comes from the newest CI
 // reconcile pass that read its heads in the ciOwedFresh before the read: the read's time less the
 // oldest dated head it owed, 0 where it owed none, and nothing where it owed only undated heads,
-// whose age is not known, beside the count of those undated heads. None of the six is served
-// before the first read, nor once the last is older than dbSampleStale.
+// whose age is not known. CIUnreadUndatedHeadsMetric counts that pass's undated heads. None of the
+// seven is served before the first read it comes from, nor once the last is older than
+// dbSampleStale.
 type DBSampler struct {
 	pool     *Pool
 	interval time.Duration
@@ -97,7 +101,7 @@ type DBSampler struct {
 	CIReceipts func(context.Context, *Pool) (CIReceipts, error)
 }
 
-// NewDBSampler registers the sampler's six series on registry and answers the sampler, which
+// NewDBSampler registers the sampler's seven series on registry and answers the sampler, which
 // reads nothing until Run.
 func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration) *DBSampler {
 	s := &DBSampler{pool: pool, interval: interval, clock: clock.Real()}
@@ -108,10 +112,10 @@ func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration
 		{Name: DBSampledAtMetric, Help: "The Unix time of the sampler's read on the database's clock, which the other database series were read at"},
 	}, s.database)
 	registry.NewOptionalGaugeFunc(CIOldestUnreadHeadMetric,
-		"Seconds since the event of the oldest pull request head the last CI reconcile pass that read its heads owed a CI read, 0 where it owed none",
+		"While event-fed CI serves, seconds since Dispatch stored the oldest receipt of a CI message that it still awaits, 0 where it awaits none; otherwise, seconds since the event of the oldest pull request head the last CI reconcile pass that read its heads owed a CI read, 0 where it owed none",
 		s.oldestUnreadHead)
 	registry.NewOptionalGaugeFunc(CIUnreadUndatedHeadsMetric,
-		"Pull request heads with no event time the last CI reconcile pass that read its heads owed a CI read",
+		"Pull request heads with no event time the last CI reconcile pass that read its heads owed a CI read; no sample once that pass is more than 15 minutes old, as while event-fed CI serves, when no pass runs",
 		s.unreadUndatedHeads)
 	registry.NewOptionalGaugeFunc(CIReceiptsSetAsideMetric,
 		"Receipts of CI messages that the event-fed record lacks and that no delivery and no repair will bring: the oldest unread head leaves them out",
