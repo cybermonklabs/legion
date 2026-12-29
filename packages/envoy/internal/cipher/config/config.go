@@ -1129,9 +1129,19 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
+	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
+	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
+	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
+	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
+	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
+	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
+	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
+	// user of its kind's name;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1177,7 +1187,7 @@ type Config struct {
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
 	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
-	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
+	// whichever comes first (natsgrant.CalloutUserLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set

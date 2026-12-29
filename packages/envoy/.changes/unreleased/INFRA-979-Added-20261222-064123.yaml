@@ -14,7 +14,7 @@ body: |-
   day's query and a week's agree. A pull-request run's trigger is read from the pull request's
   deliveries, a push of its head winning over an edit sent with it; a run an edit started counts in
   no head's wait and is given apart (`edit_runs`, `edit_run_seconds`). Runner-minutes are priced
-  by agent-infra's price list (`spend/github-actions/runner_prices.json` at `9c136260ae77`). The
+  by the deployment's runner price list. The
   merge queue's moves are timed by when Envoy received the delivery, since the pull request's
   `updated_at` does not move when the queue takes or drops it. REFERENCE.md, "Repository CI", names
   the record each figure the store cannot give yet would need: ci-route's Job parts, the daily

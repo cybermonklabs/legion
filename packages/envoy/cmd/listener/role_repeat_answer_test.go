@@ -230,6 +230,9 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+roleA, map[string]any{"idempotency_key": key, "message": words})).
 				requireHeld(t, "Alice's publish to role A", heldForward(t, rig.harness.client, bob), false)
 			stored := heldForward(t, rig.harness.client, bob)
+			if stored.HolderEpoch == nil {
+				t.Fatalf("UNKNOWN: the forward stored for %s carries no holder_epoch, so an answer without one tests nothing", bob)
+			}
 			second, role, who := alice, roleB, "Alice's request to role B"
 			if row.other {
 				second, role, who = "ses_role_echo_recorded_mallory_"+id.New(), roleA, "Mallory's request to role A"
@@ -241,9 +244,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 					return
 				}
 				want := stored
-				if role != roleA {
-					want.HolderEpoch = nil
-				}
+				want.HolderEpoch = nil
 				answer.requireHeld(t, what, want, true)
 			}
 			if row.forward {

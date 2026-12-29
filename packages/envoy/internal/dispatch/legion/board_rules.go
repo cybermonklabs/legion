@@ -331,14 +331,16 @@ type Waiting struct {
 // WaitingInput is what CardWaiting reads of one issue: the daemon's phase, the column the issue
 // is on, its place in the daemon's waiting line from 1 (nil for an issue the line does not name),
 // the issues that hold it, which both readers take from the admission block's blocked list
-// (WaitingLine.BlockedBy), when it entered its phase, and the wait the daemon recorded of it.
+// (WaitingLine.BlockedBy), whether that list lacks one the reader may not see, when it entered
+// its phase, and the wait the daemon recorded of it.
 type WaitingInput struct {
-	Phase        string
-	Column       string
-	WaitingPlace *int
-	BlockedBy    []string
-	PhaseSince   *time.Time
-	WaitingOn    *Wait
+	Phase           string
+	Column          string
+	WaitingPlace    *int
+	BlockedBy       []string
+	BlockerWithheld bool
+	PhaseSince      *time.Time
+	WaitingOn       *Wait
 }
 
 // CardWaiting is why the issue waits, and nil for an issue that waits for nothing. It is the one
@@ -349,7 +351,8 @@ type WaitingInput struct {
 // parent waits on its children and on no slot, so it is blocked, since it entered the phase, on
 // the open children the daemon lists it as blocked on (dispatch://INFRA-3320, R11); after its
 // last child closed no list names it, and it is blocked on none until the pass that returns it.
-// Of the others, a blocker link holds the ones it names; an issue the line names that is on a
+// Of the others, a blocker link holds the ones it names, also where the reader may not see the
+// blocker; an issue the line names that is on a
 // column of its own has started its work and waits for a slot to come back; an issue whose wait
 // on a person no answer has ended waits for the person; and the rest are ready for the daemon to
 // start them.
@@ -367,7 +370,7 @@ func CardWaiting(in WaitingInput) *Waiting {
 	onPerson := !placed || (in.WaitingOn != nil && in.WaitingOn.AnsweredAt == nil)
 	waiting := Waiting{Reason: WaitingReady, BlockedBy: in.BlockedBy}
 	switch {
-	case placed && len(in.BlockedBy) > 0:
+	case placed && (len(in.BlockedBy) > 0 || in.BlockerWithheld):
 		waiting.Reason = WaitingBlocked
 	case placed && in.Column != ColumnQueue && in.Phase != PhaseAwaitingPerson:
 		waiting.Reason = WaitingSlot
