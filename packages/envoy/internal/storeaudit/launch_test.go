@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -283,7 +284,7 @@ func (c *cluster) execute(t testing.TB, p process, r run) record {
 	c.StopCallout(t)
 	if l.api != nil {
 		if exited, output := l.api.stop(t); exited {
-			got.Faults = append(got.Faults, "the API process beside "+p.name+" ended by itself; its last lines:\n"+lastLines(output, 20))
+			got.Faults = append(got.Faults, "the API process beside "+p.name+" ended by itself; its last lines:\n"+processhub.LastLines(output, 20))
 		}
 	}
 	got.Fill, got.Took = c.fill, span(time.Since(began))
@@ -374,6 +375,9 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	if !served.IsZero() {
 		got.Served, got.ServedAfter, got.RanOn = true, span(served.Sub(s.began)), span(time.Since(served))
 	}
+	for _, fault := range faults {
+		t.Logf("%s: %s", name, fault)
+	}
 	exited, output := s.stop(t)
 	got.Exited, got.ExitCode = exited, s.Cmd.ProcessState.ExitCode()
 	if !got.Served {
@@ -381,8 +385,8 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	}
 	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
-	keepOutput(t, name+".log", []byte(s.Output.String()))
-	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
+	processhub.KeepOutput(t, name+".log", []byte(s.Output.String()))
+	t.Logf("%s, its output's last lines:\n%s", name, processhub.LastLines(s.Output.String(), 60))
 	return got, events, faults
 }
 

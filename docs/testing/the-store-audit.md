@@ -20,7 +20,7 @@ Once every deployment sets it, delete the process `dispatch-listener-consumer-ca
 
 ## At a merge
 
-`ci` runs a target when a change reaches its program or the audit.
+`ci` runs all four targets when a change reaches the audit or any program that it starts, since the targets share the programs.
 Each target starts two hubs.
 
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
@@ -28,7 +28,7 @@ Each target starts two hubs.
 
 - **The start hub** holds only the seven stores that may hold up a start.
   There the process must serve and do its work, also with a grant that names no other store.
-  The webhook listener also runs without `ENVOY_CI_EVENTS`, where it must stop and name the stream.
+  The webhook listener also runs without `ENVOY_CI_EVENTS`, where it must make nothing, and must name the stream if it stops or does not serve.
 
 Run one target on the build cluster, at a pushed commit:
 
@@ -50,7 +50,10 @@ go -C packages/envoy test ./internal/storeaudit -run '^TestA'
 | wrote a store | Open the store and make nothing while `ENVOY_STREAMS_OPERATOR_MADE=1` is set (`packages/envoy/ARCHITECTURE.md`). |
 | named a store as missing on the full hub | Give the store a maker: a row of `topology.Declared()` makes it in production and on this hub. |
 | never served, or failed a readiness read, on the start hub | Open the new store in a wait that does not hold up the start. Add no name to `startStores`: a new name there means that a release needs its store before it starts. |
-| asked for fewer stores than its floor, had no subscriber on a durable, or did not log a message | Where the change meant that, change the value in `processes_test.go`. |
+| asked for fewer stores than its floor, had no subscriber on a durable, or did not log a message | Where the change meant that, change the value in `processes_test.go`. The message of a reconnect, `envoy nats reconnected`, is in `events_test.go`. |
+
+The test prints the last lines of each server and of each start.
+Bazel keeps every output whole in the target's `test.outputs` directory, which `ci` does not upload.
 
 A new store that has a maker and holds up no start needs no change of the audit.
 
@@ -59,8 +62,13 @@ A new store that has a maker and holds up no start needs no change of the audit.
 Run it at the release that a deployment pins when it sets `ENVOY_STREAMS_OPERATOR_MADE=1`, and before a deployment gives a process [a value that the audit has not run](#a-new-value-of-a-setting).
 Later pins do not wait for it.
 
-It watches each start for 75 or 120 seconds, starts most processes twice, removes each store that the process uses in a run of its own, and runs the process once with the variable unset, where it must make a store.
+It watches each start for 75 or 120 seconds and removes each store that the process uses in a run of its own.
+Each process but Dispatch with the roles `api,rooms` also has a run with the variable unset, where it must make a store.
 Those runs pass Bazel's cap for one test case, so the check runs with `go test` behind the build tag `storerelease`.
+
+`worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
+One full run and one run on the start hub use production's build with none of them.
+On the full hub, production's build must ask for no store that the other build did not ask for, since no run without one store would cover it.
 
 1. Take the nats-server that the deployment's hub runs out of its image.
    The one that `go.mod` gives is another build, and the version number does not show the difference.
@@ -104,7 +112,14 @@ Those runs pass Bazel's cap for one test case, so the check runs with `go test` 
 The check passes where the test ends in `--- PASS`.
 Where it fails, each fault of the process is a line of the test's output that names the run, and the report holds it under `problems`.
 [The table for a merge](#when-a-target-fails) says what most of them ask for.
-Two more faults come from the runs that lack one store: the process never served or stopped and named the store in no line, or it went on, named the store, and then did not ask for it or name it again.
+Three more faults come from this check alone:
+
+- Without one store, the process never served or stopped, and named the store in no line.
+
+- Without one store, the process went on and named the store, and then did not ask for it or name it again.
+
+- Production's build of `worker` asked for a store that the build with `testhooks` did not.
+  Give `worker` the setting or the event in `processes_test.go` that makes the build with `testhooks` ask for it.
 
 A store is unnamed where the process asked for it, the hub lacked it and no line said so.
 That fails no run, because a process may ask for a store that it does not need, so a person judges it.
@@ -154,9 +169,6 @@ A store that the process needs and does not name fails the check.
    sed -n 's/.*storeaudit report //p' "$log" | jq -r '.runs[] | "\(.program_sha256) \(.program_build_tags)"' | sort -u
    ```
 
-`worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
-One full run and one run on the start hub use production's build with none of them.
-
 ## A new value of a setting
 
 Each process runs with the values of its `settings` in `packages/envoy/internal/storeaudit/processes_test.go`, a map of environment variables, so no run covers another value or a setting that the table lacks.
@@ -181,6 +193,9 @@ Before a deployment gives a process such a value:
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
   `envoy-infra topology check` against the deployment's hub shows it.
+
+- A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
+  The full hub can lack it, since its fill waits for that list and for the listener to serve.
 
 - At a merge, a store that nothing makes and that the process names in words of its own, or in no line.
   A merge test knows a missing store only by the message that `internal/bus` makes for it, so such a process passes.

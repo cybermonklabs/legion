@@ -164,7 +164,7 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 		t.Fatal(err)
 	}
 	conn := c.connect(t, 0)
-	if !testwait.Holds(eventSettle, eventPoll, func() bool { return follows(t, conn, session, reference.Topic) }) {
+	if !testwait.Holds(eventSettle, eventPoll, func() bool { return c.follows(t, conn, session, reference.Topic) }) {
 		return steps, fmt.Errorf("no durable of the session followed %s within %s", reference.Topic, eventSettle)
 	}
 	seen := len(s.Output.String())
@@ -180,13 +180,13 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 	return append(steps, "the relay logged what it did with the reference"), nil
 }
 
-func follows(t testing.TB, conn *nats.Conn, session, subject string) bool {
+func (c *cluster) follows(t testing.TB, conn *nats.Conn, session, subject string) bool {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(session)
 	if !ok {
 		t.Fatalf("the session %s has no consumer name", session)
 	}
-	return slices.ContainsFunc(listAll[nats.ConsumerInfo](t, conn, consumerRequests+"LIST."+bus.Stream), func(info nats.ConsumerInfo) bool {
+	return slices.ContainsFunc(listAll[nats.ConsumerInfo](t, c, conn, consumerRequests+"LIST."+bus.Stream), func(info nats.ConsumerInfo) bool {
 		filters := append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...)
 		return (info.Name == name || info.Config.Metadata[consumernames.SessionIDMetadataKey] == session) &&
 			slices.ContainsFunc(filters, func(filter string) bool { return filter != "" && server.SubjectsCollide(filter, subject) })
@@ -240,7 +240,7 @@ func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, er
 	last := error(nats.ErrMsgNotFound)
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
 		var message *nats.RawStreamMsg
-		if message, last = js.GetLastMsg(bus.Stream, subject); last == nil && message.Time.Before(queued) {
+		if message, last = js.GetLastMsg(bus.Stream, subject, nats.MaxWait(time.Second)); last == nil && message.Time.Before(queued) {
 			last = fmt.Errorf("the last one is of %s, before the issue", message.Time.Format(time.RFC3339Nano))
 		}
 		return last == nil
@@ -252,10 +252,7 @@ func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, er
 
 func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
-	claimed, steps, err := c.claimRole(t)
-	if err != nil {
-		return steps, err
-	}
+	claimed, steps := c.claimRole(t)
 	l.listener.claimed.Store(claimed)
 	key, created, err := newIssue(t, s, "ROUTED", `"title":"An issue of a role","spec":"Its events go to a role."`)
 	steps = append(steps, created...)
@@ -291,10 +288,7 @@ func namesHolder(recipients json.RawMessage) bool {
 func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	before := l.listener.taken.Load()
-	claimed, steps, err := c.claimRole(t)
-	if err != nil {
-		return steps, err
-	}
+	claimed, steps := c.claimRole(t)
 	l.listener.claimed.Store(claimed)
 	s = l.front(s)
 	key, created, err := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
@@ -315,21 +309,13 @@ func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]strin
 	return steps, err
 }
 
-func (c *cluster) claimRole(t testing.TB) (claimed bool, steps []string, err error) {
+func (c *cluster) claimRole(t testing.TB) (claimed bool, steps []string) {
 	t.Helper()
-	conn := c.connect(t, 0)
-	if store := "KV_" + bus.RoleClaimBucket; !slices.Contains(c.stores(t, conn), store) {
-		return false, []string{"no claim of " + auditRole + ", as the hub holds no " + store}, nil
+	if store := "KV_" + bus.RoleClaimBucket; !slices.Contains(c.stores(t, c.connect(t, 0)), store) {
+		return false, []string{"no claim of " + auditRole + ", as the hub holds no " + store}
 	}
-	claim := fmt.Sprintf(`{"holder_session_id":%q,"claimed_at":%d}`, auditHolder, time.Now().UnixMilli())
-	js, err := conn.JetStream(nats.MaxWait(apiWait))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.Publish("$KV."+bus.RoleClaimBucket+"."+auditRole, []byte(claim)); err != nil {
-		return false, nil, fmt.Errorf("claim the role %s: %w", auditRole, err)
-	}
-	return true, []string{"the admin claimed the role " + auditRole}, nil
+	c.put(t, bus.RoleClaimBucket, auditRole, fmt.Sprintf(`{"holder_session_id":%q,"claimed_at":%d}`, auditHolder, time.Now().UnixMilli()))
+	return true, []string{"the admin claimed the role " + auditRole}
 }
 
 func outboxSettled(t testing.TB, database, issue string) (string, error) {

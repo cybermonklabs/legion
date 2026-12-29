@@ -100,13 +100,35 @@ func Start(t testing.TB, config Config) *Hub {
 			return
 		}
 		for i, p := range h.Members {
-			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
+			output := p.Output.String()
+			KeepOutput(t, fmt.Sprintf("n%d.log", i+1), []byte(output))
+			t.Logf("member n%d's last lines (Bazel keeps the whole output with the test's undeclared outputs):\n%s", i+1, LastLines(output, 20))
 		}
 	})
 	h.startMembers(t, config)
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", h.metaLeader)
 	h.awaitCluster(t)
 	return h
+}
+
+// KeepOutput writes content to a file of the test's undeclared outputs, whose name is the test's
+// and then name. It does nothing where Bazel gave the test no directory for them.
+func KeepOutput(t testing.TB, name string, content []byte) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return
+	}
+	name = strings.NewReplacer("/", "_", " ", "-").Replace(t.Name() + "." + name)
+	if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+		t.Errorf("keep %s: %v", name, err)
+	}
+}
+
+// LastLines are the last n lines of output.
+func LastLines(output string, n int) string {
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
 const (

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -410,24 +409,7 @@ func printJSON(t testing.TB, title string, value any) {
 		t.Fatalf("encode the %s: %v", title, err)
 	}
 	t.Logf("%s %s", title, raw)
-	keepOutput(t, strings.ReplaceAll(title, " ", "-")+".json", append(raw, '\n'))
-}
-
-func keepOutput(t testing.TB, name string, content []byte) {
-	t.Helper()
-	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
-	if dir == "" {
-		return
-	}
-	name = strings.NewReplacer("/", "_", " ", "-").Replace(t.Name() + "." + name)
-	if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
-		t.Errorf("keep %s: %v", name, err)
-	}
-}
-
-func lastLines(out string, n int) string {
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+	processhub.KeepOutput(t, strings.ReplaceAll(title, " ", "-")+".json", append(raw, '\n'))
 }
 
 func TestAnAPISubjectNamesItsRequestAndStore(t *testing.T) {
@@ -459,6 +441,33 @@ func TestAnAPISubjectNamesItsRequestAndStore(t *testing.T) {
 		if known != row.known || known && (got.String() != row.want || got.writes() != row.writes) {
 			t.Errorf("%s reads as %q (known %t, a write %t), want %q (%t, %t)", row.subject, got, known, got.writes(), row.want, row.known, row.writes)
 		}
+	}
+}
+
+func TestARequestIsHeardByItsSource(t *testing.T) {
+	for _, row := range []struct {
+		name, source, subject string
+		asked                 map[string]int
+		writes, faults        int
+	}{
+		{"a read in the trace", sourceTrace, streamRequests + "INFO.KV_a", map[string]int{"KV_a": 1}, 0, 0},
+		{"the same read in the audit events", sourceAuditEvents, streamRequests + "INFO.KV_a", nil, 0, 0},
+		{"the same read at the subscriber", sourceSubscriber, streamRequests + "INFO.KV_a", nil, 0, 0},
+		{"a create in the trace", sourceTrace, streamRequests + "CREATE.KV_a", map[string]int{"KV_a": 1}, 1, 0},
+		{"a create in the audit events", sourceAuditEvents, streamRequests + "CREATE.KV_a", nil, 1, 0},
+		{"a create at the subscriber", sourceSubscriber, streamRequests + "CREATE.KV_a", nil, 1, 0},
+		{"a create that the servers refused", sourceViolations, streamRequests + "CREATE.KV_a", nil, 1, 0},
+		{"a list, which names no store", sourceTrace, streamRequests + "NAMES", nil, 0, 0},
+		{"a stream request that the rig cannot read", sourceTrace, streamRequests + "LEADER.STEPDOWN.KV_a", nil, 0, 1},
+		{"a consumer request that the rig does not count", sourceTrace, consumerRequests + "MSG.NEXT.KV_a.d", nil, 0, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := heard{asked: map[string]int{}}
+			h.request(row.source, row.subject, "")
+			if !maps.Equal(h.asked, row.asked) || len(h.writes) != row.writes || len(h.faults) != row.faults {
+				t.Fatalf("%s in the %s: asked %v, wrote %v, faults %q; want %v, %d and %d", row.subject, row.source, h.asked, h.writes, h.faults, row.asked, row.writes, row.faults)
+			}
+		})
 	}
 }
 

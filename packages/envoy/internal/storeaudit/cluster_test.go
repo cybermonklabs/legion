@@ -1,6 +1,7 @@
 package storeaudit_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -39,6 +40,7 @@ type user struct{ seed, public string }
 
 type cluster struct {
 	*processhub.Hub
+	ctx           context.Context
 	account       string
 	server        string
 	admin, system user
@@ -91,9 +93,9 @@ authorization {
 		AdminSeed: clusters[0].admin.seed,
 		FileStore: testnats.FileStoreLimit(runs) * testnats.LargeFileStoreLimit,
 	})
-	server := sha256Of(t, binaries.Server)
+	ctx, server := testwait.ReadingContext(t), sha256Of(t, binaries.Server)
 	for _, c := range clusters {
-		c.Hub, c.server = hub, server
+		c.Hub, c.ctx, c.server = hub, ctx, server
 	}
 	return clusters
 }
@@ -112,11 +114,20 @@ func (c *cluster) connect(t testing.TB, i int) *nats.Conn {
 
 func (c *cluster) jetStream(t testing.TB) nats.JetStreamContext {
 	t.Helper()
-	js, err := c.connect(t, 0).JetStream(nats.MaxWait(apiWait))
+	js, err := c.connect(t, 0).JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return js
+}
+
+func ask[T any](t testing.TB, c *cluster, what string, send func(context.Context) (T, error)) T {
+	t.Helper()
+	answer, err := testnats.ReadAgain(c.ctx, testnats.NewReadLimit(), send)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return answer
 }
 
 func (c *cluster) readConnections(t testing.TB, i int, query string) []connection {
@@ -286,27 +297,27 @@ func (r *recorder) drain(t testing.TB) {
 	})
 }
 
-func listAll[T any](t testing.TB, conn *nats.Conn, subject string) []T {
+func listAll[T any](t testing.TB, c *cluster, conn *nats.Conn, subject string) []T {
 	t.Helper()
+	type listed struct {
+		Total     int            `json:"total"`
+		Error     *nats.APIError `json:"error"`
+		Streams   []T            `json:"streams"`
+		Consumers []T            `json:"consumers"`
+		Missing   []string       `json:"missing"`
+	}
 	var all []T
 	for offset := 0; ; {
-		var page struct {
-			Total     int            `json:"total"`
-			Error     *nats.APIError `json:"error"`
-			Streams   []T            `json:"streams"`
-			Consumers []T            `json:"consumers"`
-			Missing   []string       `json:"missing"`
-		}
-		msg, err := conn.Request(subject, fmt.Appendf(nil, `{"offset":%d}`, offset), apiWait)
-		if err == nil {
-			err = json.Unmarshal(msg.Data, &page)
-		}
-		if err == nil && page.Error != nil {
-			err = page.Error
-		}
-		if err != nil {
-			t.Fatalf("read %s from offset %d: %v", subject, offset, err)
-		}
+		page := ask(t, c, fmt.Sprintf("read %s from offset %d", subject, offset), func(ctx context.Context) (page listed, err error) {
+			msg, err := conn.RequestWithContext(ctx, subject, fmt.Appendf(nil, `{"offset":%d}`, offset))
+			if err == nil {
+				err = json.Unmarshal(msg.Data, &page)
+			}
+			if err == nil && page.Error != nil {
+				err = page.Error
+			}
+			return page, err
+		})
 		items := append(page.Streams, page.Consumers...)
 		all = append(all, items...)
 		answered := len(items) + len(page.Missing)
@@ -322,7 +333,7 @@ func listAll[T any](t testing.TB, conn *nats.Conn, subject string) []T {
 
 func (c *cluster) stores(t testing.TB, conn *nats.Conn) []string {
 	t.Helper()
-	return slices.Sorted(slices.Values(listAll[string](t, conn, streamRequests+"NAMES")))
+	return slices.Sorted(slices.Values(listAll[string](t, c, conn, streamRequests+"NAMES")))
 }
 
 func (c *cluster) hasSubscriber(t testing.TB, conn *nats.Conn, d durable) bool {
@@ -339,7 +350,7 @@ func (c *cluster) subscribed(t testing.TB, conn *nats.Conn, streams []string) []
 	t.Helper()
 	var durables []string
 	for _, stream := range streams {
-		for _, info := range listAll[nats.ConsumerInfo](t, conn, consumerRequests+"LIST."+stream) {
+		for _, info := range listAll[nats.ConsumerInfo](t, c, conn, consumerRequests+"LIST."+stream) {
 			if info.Config.Durable != "" && (info.PushBound || info.NumWaiting > 0) {
 				durables = append(durables, durable{stream, info.Name}.String())
 			}

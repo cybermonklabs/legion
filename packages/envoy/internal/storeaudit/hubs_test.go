@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -75,7 +77,7 @@ func (c *cluster) runSessionListener(t testing.TB) {
 		}
 		held := c.stores(t, admin)
 		lacks := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return slices.Contains(held, "KV_"+bucket) })
-		return fmt.Sprintf("the hub lacks %v; its output ends:\n%s", lacks, lastLines(s.Output.String(), 20)), len(lacks) == 0 && l.serves(t, s)
+		return fmt.Sprintf("the hub lacks %v; its output ends:\n%s", lacks, processhub.LastLines(s.Output.String(), 20)), len(lacks) == 0 && l.serves(t, s)
 	})
 	s.stop(t)
 	c.StopCallout(t)
@@ -87,15 +89,17 @@ func (c *cluster) runSessionListener(t testing.TB) {
 	c.did("a start of the session listener with %v", l.process.settings)
 }
 
+func (c *cluster) put(t testing.TB, bucket, key, value string) {
+	t.Helper()
+	js := c.jetStream(t)
+	ask(t, c, "put "+key+" in "+bucket, func(ctx context.Context) (*nats.PubAck, error) {
+		return js.Publish("$KV."+bucket+"."+key, []byte(value), nats.Context(ctx))
+	})
+}
+
 func (c *cluster) markPrivateProjectsSynced(t testing.TB) {
 	t.Helper()
-	bucket, err := c.jetStream(t).KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.PrivateProjectsBucket, err)
-	}
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
-		t.Fatalf("mark %s synced: %v", bus.PrivateProjectsBucket, err)
-	}
+	c.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, time.Now().UTC().Format(time.RFC3339Nano))
 	c.did("the admin put %s in %s", bus.PrivateProjectsSyncedKey, bus.PrivateProjectsBucket)
 }
 
@@ -103,10 +107,9 @@ func (c *cluster) lowerSettings(t testing.TB) {
 	t.Helper()
 	js := c.jetStream(t)
 	for _, store := range c.stores(t, c.connect(t, 0)) {
-		info, err := js.StreamInfo(store)
-		if err != nil {
-			t.Fatalf("read %s: %v", store, err)
-		}
+		info := ask(t, c, "read "+store, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return js.StreamInfo(store, nats.Context(ctx))
+		})
 		config := info.Config
 		config.Replicas = min(config.Replicas, 2)
 		if age, lowered := loweredAges[store]; lowered {
@@ -115,9 +118,9 @@ func (c *cluster) lowerSettings(t testing.TB) {
 		if config.Replicas == info.Config.Replicas && config.MaxAge == info.Config.MaxAge {
 			continue
 		}
-		if _, err := js.UpdateStream(&config); err != nil {
-			t.Fatalf("lower the settings of %s: %v", store, err)
-		}
+		ask(t, c, "lower the settings of "+store, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return js.UpdateStream(&config, nats.Context(ctx))
+		})
 		c.did("the admin set %s to %d copies and a maximum age of %s", store, config.Replicas, config.MaxAge)
 	}
 }
@@ -152,9 +155,13 @@ func (c *cluster) remove(t testing.TB, stores ...string) {
 	t.Helper()
 	js, conn := c.jetStream(t), c.connect(t, 0)
 	for _, store := range stores {
-		if err := js.DeleteStream(store); err != nil {
-			t.Fatalf("delete %s: %v", store, err)
-		}
+		ask(t, c, "delete "+store, func(ctx context.Context) (string, error) {
+			err := js.DeleteStream(store, nats.Context(ctx))
+			if errors.Is(err, nats.ErrStreamNotFound) {
+				err = nil
+			}
+			return store, err
+		})
 	}
 	testwait.UntilPolling(t, poll, fmt.Sprintf("%v gone", stores), func() ([]string, bool) {
 		held := c.stores(t, conn)
@@ -197,11 +204,16 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 
 func storeOf(subject string) string {
 	tokens := strings.Split(subject, ".")
-	if tokens[0] == "$KV" && len(tokens) > 1 {
-		return "KV_" + tokens[1]
+	if len(tokens) > 1 {
+		switch tokens[0] {
+		case "$KV":
+			return "KV_" + tokens[1]
+		case "$O":
+			return "OBJ_" + tokens[1]
+		}
 	}
 	for _, token := range tokens {
-		if strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "ENVOY_") {
+		if strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "OBJ_") || strings.HasPrefix(token, "ENVOY_") {
 			return token
 		}
 	}
@@ -239,14 +251,17 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		return []string{
 			streamRequests + "INFO." + store, streamRequests + "CREATE." + store, streamRequests + "MSG.GET." + store,
 			consumerRequests + "CREATE." + store + ".d", "$JS.API.DIRECT.GET." + store + ".k", "$KV." + strings.TrimPrefix(store, "KV_") + ".k",
+			"$O." + strings.TrimPrefix(store, "OBJ_") + ".k",
 		}
 	}
 	admits := func(subjects []string, subject string) bool {
 		return slices.ContainsFunc(subjects, func(allowed string) bool { return server.SubjectsCollide(allowed, subject) })
 	}
-	lost := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "KV_envoy_known_sessions", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents"}
+	lost := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "KV_envoy_known_sessions", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents", "OBJ_storeaudit"}
 	for _, p := range processes() {
 		grant := grantOf(t, p)
+		grant.Publish = slices.Concat(grant.Publish, calls("OBJ_storeaudit"))
+		grant.Subscribe = slices.Concat(grant.Subscribe, calls("OBJ_storeaudit"))
 		reduced := less(grant, startStores)
 		taken := 0
 		for _, store := range lost {
@@ -254,7 +269,7 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 				if admits(grant.Publish, subject) {
 					taken++
 				}
-				if admits(reduced.Publish, subject) {
+				if admits(reduced.Publish, subject) || admits(reduced.Subscribe, subject) {
 					t.Errorf("%s: the reduced grant still admits %s", p.name, subject)
 				}
 			}

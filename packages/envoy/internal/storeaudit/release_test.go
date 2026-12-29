@@ -123,6 +123,17 @@ func releaseCheck(t *testing.T, name string) {
 	if left := len(first) + len(missing); left > 0 || len(outcomes) == 0 {
 		t.Errorf("%d runs of %s ended with an outcome and %d never started", len(outcomes), name, left)
 	}
+	if p.buildTags != "" {
+		full, watched := outcomes[0]
+		shipped, ran := outcomes[len(runs)-1]
+		if watched && ran {
+			for _, problem := range hiddenStores(full.record, shipped.record) {
+				t.Errorf("%s, %s: %s", name, shipped.label(), problem)
+				shipped.Problems = append(shipped.Problems, problem)
+			}
+			outcomes[len(runs)-1] = shipped
+		}
+	}
 	var ordered []outcome
 	for _, place := range slices.Sorted(maps.Keys(outcomes)) {
 		ordered = append(ordered, outcomes[place])

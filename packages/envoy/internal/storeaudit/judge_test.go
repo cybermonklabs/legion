@@ -82,6 +82,20 @@ func (p process) unnamed(r run, got record) []string {
 	})
 }
 
+func hiddenStores(with, without record) []string {
+	asked, seen := without.asked(), with.asked()
+	if len(asked) == 0 {
+		return []string{"production's build asked for no store"}
+	}
+	var problems []string
+	for _, store := range asked {
+		if !slices.Contains(seen, store) {
+			problems = append(problems, fmt.Sprintf("production's build asked for %s and the build with %s did not, so no run without one store covers it", store, with.BuildTags))
+		}
+	}
+	return problems
+}
+
 func (s start) wentOn() bool { return s.Served && !s.Exited }
 
 type report func(format string, args ...any)
@@ -337,14 +351,14 @@ func waited(got *record) { got.Events, got.Starts[0].Served = nil, false }
 
 func last(got *record) *start { return &got.Starts[len(got.Starts)-1] }
 
-func wrote(source, verb string) func(*record) {
-	return func(got *record) {
-		last(got).Writes = append(last(got).Writes, write{Source: source, Request: request{verb, "KV_b"}})
+func wrote(source, verb string) func(*record, *start) {
+	return func(_ *record, at *start) {
+		at.Writes = append(at.Writes, write{Source: source, Request: request{verb, "KV_b"}})
 	}
 }
 
-func createsUnseenBy(source string) func(*record) {
-	return func(got *record) {
+func createsUnseenBy(source string) func(*record, *start) {
+	return func(got *record, _ *start) {
 		for i, w := range got.FillWrites {
 			if w.Source == source {
 				got.FillWrites[i].Request.verb = "UPDATE"
@@ -367,12 +381,12 @@ func TestARunIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		on    []situation
-		fault func(*record)
+		fault func(got *record, at *start)
 		want  string
 	}{
-		{"a fault of the rig", every, func(got *record) { got.Faults = []string{"an unparseable request"} }, "an unparseable request"},
-		{"a start too many", every, func(got *record) { got.Starts = append(got.Starts, *last(got)) }, "starts, and the run has"},
-		{"a start too few", driven, func(got *record) { got.Starts = got.Starts[:1] }, "holds 1 starts, and the run has 2"},
+		{"a fault of the rig", every, func(got *record, _ *start) { got.Faults = []string{"an unparseable request"} }, "an unparseable request"},
+		{"a start too many", every, func(got *record, _ *start) { got.Starts = append(got.Starts, *last(got)) }, "starts, and the run has"},
+		{"a start too few", driven, func(got *record, _ *start) { got.Starts = got.Starts[:1] }, "holds 1 starts, and the run has 2"},
 		{"a fill whose creates the trace lacks", filled, createsUnseenBy(sourceTrace), "the request trace holds no create"},
 		{"a fill whose creates the audit events lack", filled, createsUnseenBy(sourceAuditEvents), "the audit events holds no create"},
 		{"a fill whose creates the subscriber lacks", filled, createsUnseenBy(sourceSubscriber), "the request subscriber holds no create"},
@@ -380,49 +394,85 @@ func TestARunIsRefused(t *testing.T) {
 		{"an update in the audit events", set, wrote(sourceAuditEvents, "UPDATE"), "seen by the audit events: UPDATE KV_b"},
 		{"a delete that the subscriber got", set, wrote(sourceSubscriber, "DELETE"), "seen by the request subscriber: DELETE KV_b"},
 		{"a restore that the servers refused", set, wrote(sourceViolations, "RESTORE"), "seen by the permissions violations: RESTORE KV_b"},
-		{"a start that never serves", set, func(got *record) { last(got).Served = false }, "never served"},
-		{"a start that ends by itself", set, func(got *record) { last(got).Exited, last(got).ExitCode = true, 7 }, "ended by itself with code 7"},
-		{"a failed readiness read", set, func(got *record) { last(got).Unready = []string{"2s after the serving point: 503"} }, "after the serving point: 503"},
-		{"a start with no connection", set, func(got *record) { last(got).Connections = nil }, "opened no connection"},
-		{"a connection in another account", set, func(got *record) {
-			last(got).Connections = append(last(got).Connections, connection{CID: 9, Account: "RUN2"})
+		{"a start that never serves", set, func(_ *record, at *start) { at.Served = false }, "never served"},
+		{"a start that ends by itself", set, func(_ *record, at *start) { at.Exited, at.ExitCode = true, 7 }, "ended by itself with code 7"},
+		{"a failed readiness read", set, func(_ *record, at *start) { at.Unready = []string{"2s after the serving point: 503"} }, "after the serving point: 503"},
+		{"a start with no connection", set, func(_ *record, at *start) { at.Connections = nil }, "opened no connection"},
+		{"a connection in another account", set, func(_ *record, at *start) {
+			at.Connections = append(at.Connections, connection{CID: 9, Account: "RUN2"})
 		}, "connection 9 in the account RUN2, not RUN1"},
-		{"an event with no entry", set, func(got *record) { got.Events = got.Events[1:] }, "did not send the event reconnect"},
-		{"an event whose entry has no step", set, func(got *record) { got.Events[len(got.Events)-1] = sent{Event: "request"} }, "did not send the event request"},
-		{"an event with no answer", driven, func(got *record) { got.Events[0].Failed = "no reconnect logged" }, "the event reconnect got no answer: no reconnect logged"},
-		{"a durable with no subscriber", driven, func(got *record) {
-			last(got).Subscribed = slices.DeleteFunc(last(got).Subscribed, func(durable string) bool { return durable == "ENVOY_NOTIFICATIONS/reader" })
-		}, "start 2 had no subscriber on ENVOY_NOTIFICATIONS/reader"},
-		{"too few stores", full, func(got *record) {
+		{"an event with no entry", set, func(got *record, _ *start) { got.Events = got.Events[1:] }, "did not send the event reconnect"},
+		{"an event whose entry has no step", set, func(got *record, _ *start) { got.Events[len(got.Events)-1] = sent{Event: "request"} }, "did not send the event request"},
+		{"an event with no answer", driven, func(got *record, _ *start) { got.Events[0].Failed = "no reconnect logged" }, "the event reconnect got no answer: no reconnect logged"},
+		{"a durable with no subscriber", driven, func(_ *record, at *start) {
+			at.Subscribed = slices.DeleteFunc(at.Subscribed, func(durable string) bool { return durable == "ENVOY_NOTIFICATIONS/reader" })
+		}, "start N had no subscriber on ENVOY_NOTIFICATIONS/reader"},
+		{"too few stores", full, func(got *record, _ *start) {
 			for _, start := range got.Starts {
 				delete(start.Asked, "KV_a")
 			}
 		}, "asked for 1 stores that the hub holds, fewer than its floor of 2: [ENVOY_NOTIFICATIONS]"},
-		{"a store named as missing", full, func(got *record) { last(got).Named = []naming{{Store: "KV_a", Lines: 1}} }, "start 2 named KV_a as missing"},
-		{"a needed message that is absent", full, func(got *record) { last(got).Logged = nil }, `start 2 logged no "opened"`},
-		{"a refused message", full, func(got *record) { last(got).Logged["sweep failed"] = 3 }, `start 2 logged "sweep failed" 3 times`},
-		{"a store that it never asks for", []situation{silent}, func(got *record) { delete(last(got).Asked, "KV_a") }, "asked for KV_a 0 times, fewer than 1"},
-		{"a store that it names and asks for once", []situation{goesOn}, func(got *record) { last(got).Asked["KV_a"] = 1 }, "asked for KV_a 1 times, fewer than 2"},
-		{"a wait that asks once", []situation{waits}, func(got *record) { last(got).Asked["KV_envoy_sessions"] = 1 }, "asked for KV_envoy_sessions 1 times, fewer than 2"},
-		{"a stop that names nothing", []situation{stops}, func(got *record) { last(got).Named = nil }, "start 1 did not go on, and named ENVOY_CI_EVENTS in no line"},
-		{"a wait that names nothing", []situation{waits}, func(got *record) { last(got).Named = nil }, "start 1 did not go on, and named KV_envoy_sessions in no line"},
-		{"one line where two are needed", []situation{goesOn}, func(got *record) { last(got).Named[0].Lines = 1 }, "start 1 went on, and named KV_a in 1 lines, 1 of them after"},
-		{"no line after the serving point", []situation{goesOn}, func(got *record) { last(got).Named[0].AfterServing = 0 }, "start 1 went on, and named KV_a in 2 lines, 0 of them after"},
-		{"no service with the variable unset", unset, func(got *record) { last(got).Served = false }, "start 2 never served"},
-		{"no write with the variable unset", unset, func(got *record) { got.Starts[0].Writes = nil }, "start 1 updated no store"},
-		{"a create alone with the variable unset", unset, func(got *record) { got.Starts[0].Writes[0].Request.verb = "CREATE" }, "start 1 updated no store"},
-		{"no create of the deleted store with the variable unset", unset, func(got *record) {
-			last(got).Writes = []write{{Source: sourceTrace, Request: request{"CREATE", "KV_a"}}, {Source: sourceTrace, Request: request{"UPDATE", "KV_made"}}}
+		{"a store named as missing", full, func(_ *record, at *start) { at.Named = []naming{{Store: "KV_a", Lines: 1}} }, "start N named KV_a as missing"},
+		{"a needed message that is absent", full, func(_ *record, at *start) { at.Logged = nil }, `start N logged no "opened"`},
+		{"a refused message", full, func(_ *record, at *start) { at.Logged["sweep failed"] = 1 }, `start N logged "sweep failed" 1 times`},
+		{"a store that it never asks for", []situation{silent}, func(_ *record, at *start) { delete(at.Asked, "KV_a") }, "asked for KV_a 0 times, fewer than 1"},
+		{"a store that it names and asks for once", []situation{goesOn}, func(_ *record, at *start) { at.Asked["KV_a"] = 1 }, "asked for KV_a 1 times, fewer than 2"},
+		{"a wait that asks once", []situation{waits}, func(_ *record, at *start) { at.Asked["KV_envoy_sessions"] = 1 }, "asked for KV_envoy_sessions 1 times, fewer than 2"},
+		{"a stop that names nothing", []situation{stops}, func(_ *record, at *start) { at.Named = nil }, "start N did not go on, and named ENVOY_CI_EVENTS in no line"},
+		{"a wait that names nothing", []situation{waits}, func(_ *record, at *start) { at.Named = nil }, "start N did not go on, and named KV_envoy_sessions in no line"},
+		{"one line where two are needed", []situation{goesOn}, func(_ *record, at *start) { at.Named[0].Lines = 1 }, "start N went on, and named KV_a in 1 lines, 1 of them after"},
+		{"no line after the serving point", []situation{goesOn}, func(_ *record, at *start) { at.Named[0].AfterServing = 0 }, "start N went on, and named KV_a in 2 lines, 0 of them after"},
+		{"no service with the variable unset", unset, func(_ *record, at *start) { at.Served = false }, "start N never served"},
+		{"no write at the first start with the variable unset", unset, func(got *record, _ *start) {
+			got.Starts[0].Writes, got.Starts[1].Writes = nil, slices.Concat(got.Starts[1].Writes, got.Starts[0].Writes)
+		}, "start 1 updated no store"},
+		{"a create alone with the variable unset", unset, func(got *record, _ *start) { got.Starts[0].Writes[0].Request.verb = "CREATE" }, "start 1 updated no store"},
+		{"no create of the deleted store with the variable unset", unset, func(got *record, _ *start) {
+			got.Starts[0].Writes = slices.Concat(got.Starts[0].Writes, got.Starts[1].Writes)
+			got.Starts[1].Writes = []write{{Source: sourceTrace, Request: request{"CREATE", "KV_a"}}, {Source: sourceTrace, Request: request{"UPDATE", "KV_made"}}}
 		}, "start 2 did not create KV_made"},
 	} {
 		for _, given := range row.on {
-			r, got := given.but(row.fault)()
-			t.Run(row.name+" on "+outcome{Hub: r.hub, Lacks: r.lacks, Unset: r.unset}.label(), func(t *testing.T) {
-				if problems := judged.problems(r, got); len(problems) != 1 || !strings.Contains(problems[0], row.want) {
-					t.Fatalf("the problems are %q, want one that contains %q", problems, row.want)
-				}
-			})
+			_, sound := given()
+			for i := range sound.Starts {
+				r, got := given.but(func(got *record) { row.fault(got, &got.Starts[i]) })()
+				want := strings.ReplaceAll(row.want, "start N ", fmt.Sprintf("start %d ", i+1))
+				t.Run(fmt.Sprintf("%s on %s, start %d", row.name, outcome{Hub: r.hub, Lacks: r.lacks, Unset: r.unset}.label(), i+1), func(t *testing.T) {
+					if problems := judged.problems(r, got); len(problems) != 1 || !strings.Contains(problems[0], want) {
+						t.Fatalf("the problems are %q, want one that contains %q", problems, want)
+					}
+				})
+			}
 		}
+	}
+}
+
+func TestAStoreThatTheTestBuildHidesIsRefused(t *testing.T) {
+	t.Parallel()
+	asked := func(tags string, stores ...string) record {
+		s := start{Asked: map[string]int{}}
+		for _, store := range stores {
+			s.Asked[store] = 1
+		}
+		return record{BuildTags: tags, Held: []string{"KV_a"}, Starts: []start{s}}
+	}
+	for _, row := range []struct {
+		name          string
+		with, without []string
+		want          []string
+	}{
+		{"the same stores", []string{"KV_a", "KV_b"}, []string{"KV_a", "KV_b"}, nil},
+		{"a store that only the test build asks for", []string{"KV_a", "KV_b"}, []string{"KV_a"}, nil},
+		{"a store that the hub holds", []string{"KV_b"}, []string{"KV_a", "KV_b"}, []string{"production's build asked for KV_a and the build with testhooks did not"}},
+		{"a store that the hub lacks", []string{"KV_a"}, []string{"KV_a", "KV_b"}, []string{"production's build asked for KV_b and the build with testhooks did not"}},
+		{"no store on production's build", []string{"KV_a"}, nil, []string{"production's build asked for no store"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			problems := hiddenStores(asked("testhooks", row.with...), asked("", row.without...))
+			if !slices.EqualFunc(problems, row.want, strings.Contains) {
+				t.Fatalf("the problems are %q, want %q", problems, row.want)
+			}
+		})
 	}
 }
 
