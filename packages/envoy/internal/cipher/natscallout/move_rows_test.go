@@ -146,17 +146,23 @@ func storeOperatorGrant(layout natslayout.Layout, declared natslayout.Account) n
 
 // closedStoreGrant is the grant the operator user of the store account declared is answered with on a
 // closed hub at layout's step, written by hand apart from natsgrant.OperatorClosedIn: its grant under a
-// hold (storeOperatorGrant), the create and the update of each stream the account holds and, for the
-// account's mirrored stream (mirroredStreams), the reads of its consumers and the create, the reset
-// and the delete of every one, each once.
+// hold (storeOperatorGrant), the create and the update of each stream the account holds, the snapshot of
+// each store that a move brings into it and, for the account's mirrored stream (mirroredStreams), the
+// stored-message get, the reads of its consumers and the create, the reset and the delete of every one,
+// each once.
 func closedStoreGrant(layout natslayout.Layout, declared natslayout.Account) natsgrant.Permissions {
 	grant := storeOperatorGrant(layout, declared)
 	var rows []string
 	for _, stream := range declared.JetStream.Streams {
 		rows = append(rows, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
 	}
+	for _, m := range layout.Moves {
+		if m.To == declared.Name {
+			rows = append(rows, "$JS.API.STREAM.SNAPSHOT."+m.Store, "$JS.SNAPSHOT.ACK."+m.Store+".>")
+		}
+	}
 	if stream, ok := mirroredStreams[declared.Name]; ok {
-		rows = append(rows, "$JS.API.STREAM.INFO."+stream, "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.LIST."+stream,
+		rows = append(rows, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.STREAM.INFO."+stream, "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.LIST."+stream,
 			"$JS.API.CONSUMER.INFO."+stream+".*", "$JS.API.CONSUMER.CREATE."+stream+".>", "$JS.API.CONSUMER.RESET."+stream+".*",
 			"$JS.API.CONSUMER.DELETE."+stream+".*")
 	}

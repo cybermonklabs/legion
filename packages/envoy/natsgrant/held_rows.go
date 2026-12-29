@@ -90,8 +90,9 @@ func OperatorHeldIn(streams []string) Permissions {
 
 // OperatorClosedIn is what the operator user of a store account holds on a new hub that is closed
 // until its stores have moved in: OperatorHeldIn of streams, the streams the account stores, with the
-// create and the update of each, and for each of mirrored, the ones among them that a mirror copies,
-// the reads of its consumers (MoveReaderRows) and the create, the reset and the delete of every one.
+// create and the update of each. For each of mirrored, the ones among them that a mirror copies, it
+// holds the stored-message get, by which a move finds the last message for each consumer, the reads of
+// its consumers (MoveReaderRows) and the create, the reset and the delete of every one.
 // A session's consumer gets its name while the old hub runs and NATS grants no beginning of a name,
 // so these rows name the stream alone. No pull, acknowledgement or pause is among them.
 func OperatorClosedIn(streams, mirrored []string) Permissions {
@@ -102,6 +103,7 @@ func OperatorClosedIn(streams, mirrored []string) Permissions {
 	grant.Publish = union(grant.Publish, MoveReaderRows(mirrored))
 	for _, stream := range mirrored {
 		grant.Publish = union(grant.Publish, []string{
+			jsAPI + "STREAM.MSG.GET." + stream,
 			jsAPI + "CONSUMER.CREATE." + stream + ".>",
 			jsAPI + "CONSUMER.RESET." + stream + ".*",
 			jsAPI + "CONSUMER.DELETE." + stream + ".*",

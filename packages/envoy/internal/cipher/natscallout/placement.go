@@ -76,6 +76,20 @@ func moveRows(layout natslayout.Layout, account string) []string {
 	return rows
 }
 
+// comparedRows are the rows by which the operator user of account reads, on a closed hub, each store that
+// a move of layout's step brings into account, to compare the copy with the store that it left: the
+// snapshot and its acknowledgements (natsgrant.MoveSourceRows). The server sends a snapshot to the
+// address that the request names, and the user subscribes under its own prefix alone.
+func comparedRows(layout natslayout.Layout, account string) []string {
+	var rows []string
+	for _, m := range layout.Moves {
+		if m.To == account {
+			rows = append(rows, natsgrant.MoveSourceRows(m.Store)...)
+		}
+	}
+	return rows
+}
+
 // withPublish is grant with each of rows its publish allow lacks added after its entries. No row
 // it is given overlaps a flow-control form or a role-lease key, so the grant keeps its denies.
 func withPublish(grant natsgrant.Permissions, rows []string) natsgrant.Permissions {

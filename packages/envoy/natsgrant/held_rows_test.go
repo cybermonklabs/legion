@@ -193,7 +193,8 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 
 // On a closed hub the operator user of each store account holds the held rows of its streams and,
 // after them, exactly the create and the update of each of its streams and, for the stream of it that
-// a mirror copies, the reads of its consumers and the create, the reset and the delete of every one.
+// a mirror copies, the stored-message get, the reads of its consumers and the create, the reset and the
+// delete of every one.
 // No added row names a stream of another account, and the denies stay.
 func TestClosedOperatorRowsStayInTheirStoreAccount(t *testing.T) {
 	t.Parallel()
@@ -211,7 +212,7 @@ func TestClosedOperatorRowsStayInTheirStoreAccount(t *testing.T) {
 		if stream, ok := mirrors[account.Name]; ok {
 			require.Contains(t, streams, stream)
 			mirrored = []string{stream}
-			rows = append(rows,
+			rows = append(rows, "$JS.API.STREAM.MSG.GET."+stream,
 				"$JS.API.STREAM.INFO."+stream, "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.LIST."+stream, "$JS.API.CONSUMER.INFO."+stream+".*",
 				"$JS.API.CONSUMER.CREATE."+stream+".>", "$JS.API.CONSUMER.RESET."+stream+".*", "$JS.API.CONSUMER.DELETE."+stream+".*")
 		}

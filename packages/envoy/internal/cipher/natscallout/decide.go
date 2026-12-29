@@ -310,6 +310,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 		if closed {
 			mirrored := layout.MirroredStreams(store.Name)
 			grant, owner = natsgrant.OperatorClosedIn(store.JetStream.Streams, mirrored), natsgrant.ClosedOperatorOwner(mirrored)
+			grant = withPublish(grant, comparedRows(layout, store.Name))
 		} else {
 			grant, owner = natsgrant.OperatorHeldIn(store.JetStream.Streams), natsgrant.OperatorOwner(phase)
 		}
