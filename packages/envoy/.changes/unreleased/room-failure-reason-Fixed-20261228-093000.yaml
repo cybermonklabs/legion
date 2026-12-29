@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  When a document's room fails while a repair of the document is open, its sockets now
+  close for the reason the room failed. A room that failed, a settlement and a backfill
+  of block ids each let the open repair go before they recorded their reason, so a send
+  that waited for the repair could record a dropped edit first and log
+  `dispatch: closed a document room's sockets: an edit they were to receive is not
+  stored`. The close code is the same as before.
+time: 2026-12-28T09:30:00Z
+custom:
+  Issue: room-failure-reason

@@ -249,6 +249,7 @@ merge_window_base_moves_owed server repositories
 merge_window_code_owners owned repositories
 merge_window_current_file_lists open repositories
 merge_window_decision_inputs server repositories
+merge_window_decision_passes open repositories
 merge_window_decisions server repositories
 merge_window_dispatch_changes server repositories
 merge_window_event_gaps server repositories
@@ -260,6 +261,7 @@ merge_window_file_failures server repositories
 merge_window_label_writes link repositories
 merge_window_merge_groups owned repositories
 merge_window_mergeable_attempts server repositories
+merge_window_pass_decisions open repositories
 merge_window_passes server repositories
 merge_window_post_attempts server repositories
 merge_window_queues server repositories
@@ -283,6 +285,7 @@ outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 owner_lock_legacy_mark none issues
 people none issues
+person_answers project content
 podview_metric_cache server content
 podview_metric_refreshes none content
 post_body_history owned content

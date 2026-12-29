@@ -2,6 +2,7 @@ import {
   type BrowserContext,
   expect,
   type Frame,
+  type Locator,
   type Page,
   type Request,
   test,
@@ -288,4 +289,43 @@ export async function expectNothingLater(
       }
     }
   });
+}
+
+export function watchTableChunk(page: Page) {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (/^\/assets\/DataTable-[\w-]+\.js$/.test(new URL(request.url()).pathname)) {
+      requests.push(request.url());
+    }
+  });
+  return {
+    requests,
+    async clickList(list: Locator) {
+      await list.evaluate((button) => {
+        button.addEventListener("click", () => performance.mark("activate-list"), {
+          capture: true,
+          once: true,
+        });
+      });
+      await list.click();
+    },
+    async expectAfterListClick() {
+      expect(requests, "requests for the table chunk").toHaveLength(1);
+      const [request] = requests;
+      if (request === undefined) throw new Error("The table chunk was not requested");
+      const { click, start } = await page.evaluate(
+        (url) => ({
+          click: performance.getEntriesByName("activate-list", "mark")[0]?.startTime,
+          start: performance.getEntriesByName(url, "resource")[0]?.startTime,
+        }),
+        request
+      );
+      if (click === undefined || start === undefined) {
+        throw new Error(`Missing click or request timing: click=${click}, request=${start}`);
+      }
+      expect(start, "the table request started after List was clicked").toBeGreaterThanOrEqual(
+        click
+      );
+    },
+  };
 }
