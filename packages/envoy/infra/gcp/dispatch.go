@@ -1784,6 +1784,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}

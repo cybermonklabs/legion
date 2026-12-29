@@ -193,7 +193,8 @@ hyphens starting with a letter or digit, or that is repeated, `database` or `htt
 HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
-password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; an
+password the bootstrap would replace, or a role that Dispatch's migrations use (`dispatch_app`,
+`dispatch_row_limited` or `dispatch_reader`); `secretAdministrators` without `secretDeployers`; an
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
