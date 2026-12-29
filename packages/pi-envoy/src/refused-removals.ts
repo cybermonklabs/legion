@@ -29,11 +29,13 @@ export function recordRefusedRemovals(
   env: NodeJS.ProcessEnv,
   sessionID: string,
   refused: RefusedRemovals
-): void {
+): string {
   const directory = refusedRemovalsDirectory(env, sessionID);
   const record = `${JSON.stringify({ topics: refused.topics, short_keys: refused.shortKeys })}\n`;
+  const name = randomUUID();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  writeAtomically(join(directory, randomUUID()), record);
+  writeAtomically(join(directory, name), record);
+  return name;
 }
 
 export function readRefusedRemovals(
@@ -72,7 +74,7 @@ export function readRefusedRemovals(
 export function forgetRefusedRemovals(
   env: NodeJS.ProcessEnv,
   sessionID: string,
-  read: RecordedRefusedRemovals
+  read: Pick<RecordedRefusedRemovals, "records">
 ): void {
   const directory = refusedRemovalsDirectory(env, sessionID);
   for (const name of read.records) rmSync(join(directory, name), { force: true });

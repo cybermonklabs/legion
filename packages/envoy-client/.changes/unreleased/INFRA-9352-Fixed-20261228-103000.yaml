@@ -30,8 +30,10 @@ body: |-
   way. The delivery ledger's state keeps a removal the listener refused in an optional
   `refusedRemovals` list, which `released(topics, shortKeys, refused)` records and a follow or a
   new owed removal of the topic clears; `released` now answers whether the host wrote the state.
-  `releasedOnResume` never releases such a topic, and the host records' follow lists carry the
-  same list.
+  `owed(topics, shortKeys)` records removals and exact short keys as owed without taking the
+  host's followed subjects, so a host that has not followed its restored topics again keeps them,
+  and answers whether the host wrote the state. `releasedOnResume` never releases a refused topic,
+  and the host records' follow lists carry the same list.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

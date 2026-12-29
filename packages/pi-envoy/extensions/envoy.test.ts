@@ -8035,6 +8035,218 @@ describe("envoy OMP extension", () => {
     }
   );
 
+  test.each([
+    "a tool removal during the return's read",
+    "a tool removal, then a restart during the return's read",
+    "a Dispatch removal behind the old turn",
+    "no newer removal",
+  ] as const)(
+    "a newer removal after the origin returns survives its older refusal settlement (%s)",
+    async (schedule) => {
+      const origin = "ses_newer_origin";
+      const away = "ses_newer_away";
+      const topic = "notifications.team.newer-origin";
+      const registered = new Set([`notifications.agent.${origin}`, topic]);
+      const removals: string[][] = [];
+      const oldAnswer = Promise.withResolvers<void>();
+      const readAnswer = Promise.withResolvers<void>();
+      let oldReached = false;
+      let holdRead = false;
+      let readReached = false;
+      let failNew = true;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        const body = JSON.parse(init?.body?.toString() ?? "{}");
+        if (path === `/v1/interests/${origin}`) {
+          if (holdRead) {
+            holdRead = false;
+            readReached = true;
+            await readAnswer.promise;
+          }
+          return response({
+            session_id: origin,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [...registered],
+          });
+        }
+        if (path === "/v1/interests/subscribe" && body.session_id === origin) {
+          for (const followed of body.topics) registered.add(followed);
+        }
+        if (
+          path === "/v1/interests/unsubscribe" &&
+          body.session_id === origin &&
+          body.topics.includes(topic)
+        ) {
+          removals.push(body.topics);
+          if (!oldReached) {
+            oldReached = true;
+            await oldAnswer.promise;
+            return Response.json(
+              {
+                error: "envoy: this session's interest record stores a newer interest order",
+                reason: "interest_order_superseded",
+              },
+              { status: 409 }
+            );
+          }
+          if (failNew) {
+            return Response.json({ error: "new removal failed before writing" }, { status: 400 });
+          }
+          for (const removed of body.topics) registered.delete(removed);
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const originEntries: unknown[] = [
+        { type: "custom", customType: "envoy-replay-state", data: { topics: [topic] } },
+      ];
+      const awayEntries: unknown[] = [];
+      let written = originEntries;
+      const contextFor = (id: string, entries: unknown[]) => {
+        const base = sessionContext(id);
+        return {
+          ...base,
+          sessionManager: {
+            ...base.sessionManager,
+            getBranch: () => entries,
+            getEntries: () => entries,
+          },
+        };
+      };
+      const originContext = contextFor(origin, originEntries);
+      const awayContext = contextFor(away, awayEntries);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?newer-origin-${schedule.replaceAll(" ", "-")}`
+      );
+      const fixture = createPi();
+      await envoyExtension({
+        ...fixture.pi,
+        appendEntry: (customType, data) => written.push({ type: "custom", customType, data }),
+      });
+      await fixture.handlers.get("session_start")?.({}, originContext);
+      let restarted: PiFixture | undefined;
+      let returning: unknown;
+      let following: unknown;
+      try {
+        const unsubscribe = fixture.tools.find(({ name }) => name === "envoy_unsubscribe");
+        const subscribe = fixture.tools.find(({ name }) => name === "envoy_subscribe");
+        if (unsubscribe === undefined || subscribe === undefined) throw new Error("missing tools");
+        const old = unsubscribe.execute("", { topics: [topic] });
+        await until("the origin's older removal", () => oldReached);
+        written = awayEntries;
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, awayContext);
+        if (schedule !== "a Dispatch removal behind the old turn") {
+          oldAnswer.resolve();
+          await old;
+          holdRead = true;
+        }
+        written = originEntries;
+        returning = fixture.handlers.get("session_switch")?.({ reason: "resume" }, originContext);
+        if (schedule !== "a Dispatch removal behind the old turn") {
+          await until("the origin's held recovery read", () => readReached);
+        } else {
+          await until("the origin's reopened relay", () =>
+            natsState.controls.has(`notifications.envoy.deliver.${origin}`)
+          );
+          await settle();
+        }
+        if (schedule !== "no newer removal") {
+          following = subscribe.execute(
+            "",
+            { topics: [topic] },
+            undefined,
+            undefined,
+            originContext
+          );
+          await settle();
+          if (schedule !== "a Dispatch removal behind the old turn") {
+            const failed = await unsubscribe.execute(
+              "",
+              { topics: [topic] },
+              undefined,
+              undefined,
+              originContext
+            );
+            expect(failed.details.registrationError).toContain("new removal failed");
+          } else {
+            const relay = natsState.controls.get(`notifications.envoy.deliver.${origin}`);
+            if (relay === undefined) throw new Error("the origin session has no relay");
+            const label = "newer-origin-removal";
+            const by = { kind: "user", id: "alice" };
+            relay.push(
+              JSON.stringify({
+                event_id: label,
+                source: "dispatch",
+                source_event_id: label,
+                topic: `notifications.agent.${origin}`,
+                dedupe_key: `dispatch-${label}`,
+                issued_at: 1,
+                payload_summary: label,
+                trace_id: `trace-${label}`,
+                payload: JSON.stringify({
+                  issue_key: "INFRA-9",
+                  type: "subscription.removed",
+                  actor: by,
+                  notify: true,
+                  payload: { session_id: origin, by, topics: [topic] },
+                }),
+              }),
+              `_INBOX.${label}`,
+              {
+                [RelayHeader.subject]: `notifications.agent.${origin}`,
+                [RelayHeader.streamSeq]: "9",
+                [RelayHeader.streamID]: TEST_STREAM_ID,
+                [RelayHeader.delivered]: "1",
+                [RelayHeader.storedAt]: new Date().toISOString(),
+              }
+            );
+            await until(
+              "the newer frame's local removal",
+              async () => !(await followedTopics(fixture.tools, originContext)).includes(topic)
+            );
+            oldAnswer.resolve();
+            await old;
+            await until("the newer removal's listener request", () => removals.length >= 2);
+          }
+        }
+        if (schedule !== "a tool removal, then a restart during the return's read") {
+          readAnswer.resolve();
+          await returning;
+          await following;
+          await settle();
+        }
+        const atRestart = removals.length;
+        failNew = false;
+        const replayed = [...originEntries];
+        restarted = createPi();
+        await envoyExtension({
+          ...restarted.pi,
+          appendEntry: (customType, data) =>
+            originEntries.push({ type: "custom", customType, data }),
+        });
+        await restarted.handlers.get("session_start")?.({}, contextFor(origin, originEntries));
+        expect({
+          newerDebt: newestReplayState(replayed)?.unfollowed?.includes(topic) ?? false,
+          retriedAtRestart: removals.slice(atRestart).some((topics) => topics.includes(topic)),
+          followed: (await followedTopics(restarted.tools, originContext)).includes(topic),
+          registered: registered.has(topic),
+        }).toEqual({
+          newerDebt: schedule !== "no newer removal",
+          retriedAtRestart: schedule !== "no newer removal",
+          followed: false,
+          registered: schedule === "no newer removal",
+        });
+      } finally {
+        oldAnswer.resolve();
+        readAnswer.resolve();
+        await returning;
+        await following;
+        await restarted?.handlers.get("session_shutdown")?.({}, originContext);
+        await fixture.handlers.get("session_shutdown")?.({}, originContext);
+      }
+    }
+  );
+
   test.each(["held", "followed again while held"] as const)(
     "an unsubscribe the listener refuses as superseded while a task subagent of the session follows another topic keeps delivering the parent's topic from its original follow (%s)",
     async (variant) => {

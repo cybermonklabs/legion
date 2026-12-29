@@ -316,6 +316,40 @@ describe("the person's unfollows the ledger persists", () => {
     expect(ledger.state()).toEqual({ topics: [AGENT] });
   });
 
+  test("record opening removal debt without replacing restored follows", async () => {
+    const short = "team.deploys";
+    ledger.restore({
+      state: { topics: [AGENT, ISSUE, TEAM], refusedRemovals: [TEAM] },
+      ledger: [],
+    });
+    host.followed = [AGENT];
+    const pending = ledger.owed([TEAM], [short]);
+    const state = {
+      topics: [AGENT, ISSUE],
+      unfollowed: [TEAM],
+      unreleasedShortKeys: [short],
+    };
+    expect(ledger.state()).toEqual(state);
+    expect(await pending).toBe(true);
+    const written = host.writes.at(-1);
+    expect(written?.state).toEqual(state);
+    if (written === undefined) throw new Error("the owed removal was not written");
+    const restarted = createDeliveryLedger({ host, now: () => clock.now });
+    restarted.restore(written.snapshot());
+    expect(releasedOnResume([TEAM], restarted.state())).toEqual([TEAM]);
+
+    host.writeWith = () => {
+      throw new Error("the session file is not writable");
+    };
+    expect(await ledger.owed([ISSUE])).toBe(false);
+    expect(ledger.state().unfollowed).toEqual([ISSUE, TEAM]);
+    host.writeWith = () => undefined;
+    expect(await ledger.owed([])).toBe(true);
+    expect(host.writes.at(-1)?.state?.unfollowed).toEqual([ISSUE, TEAM]);
+    host.session = undefined;
+    expect(await ledger.owed([TEAM])).toBe(false);
+  });
+
   test("keep a removal the listener refused apart from what is owed, until it is owed or followed again", async () => {
     host.followed = [AGENT];
     await ledger.followedChanged([ISSUE, TEAM]);

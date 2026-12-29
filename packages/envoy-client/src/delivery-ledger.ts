@@ -110,6 +110,7 @@ export interface DeliveryLedgerOptions {
 
 export interface DeliveryLedger {
   followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
+  owed(topics: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   released(
     topics: readonly string[],
     shortKeys?: readonly string[],
@@ -274,6 +275,18 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       } catch (error) {
         log("delivery ledger: could not take the followed subjects", error);
       }
+    },
+    async owed(removed, shortKeys = []) {
+      const alive = bind()?.alive;
+      if (alive === undefined) return false;
+      const owed = new Set(rememberedTopics(removed).map(normalizeSubscriptionTopic));
+      topics = topics.filter((topic) => !owed.has(normalizeSubscriptionTopic(topic)));
+      for (const topic of owed) {
+        unfollowed.add(topic);
+        refusedRemovals.delete(topic);
+      }
+      for (const key of shortKeys) unreleasedShortKeys.add(key);
+      return await flush(alive);
     },
     async released(topics, shortKeys = [], refused = []) {
       const alive = bind()?.alive;

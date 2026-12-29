@@ -26,7 +26,13 @@ body: |-
   answer, and a subagent's removal until its refusal is settled, the relay keeps each topic it
   followed, so no message stored since the original follow is dropped. A refusal that arrives
   after the session moved to another session restores nothing there, and the session it came from
-  sends that removal again on no later return or restart. A task subagent's topic kept after a
+  sends that removal again on no later return or restart. That refusal is applied when the host
+  comes back to its session, before anything newer runs there, and its record is deleted only once
+  that session's ledger has written it; a refusal answered after a newer removal of the same topic
+  by that session leaves the newer removal owed. A removal made while a session's return is still
+  opening is written as owed before it is sent, without dropping the topics that session follows,
+  so a restart before the opening finishes sends it again.
+  A task subagent's topic kept after a
   refused removal is neither released nor followed by the parent's next resume, nor retired by a
   controller's, and a later unsubscribe of it is recorded as owed before it is sent, so a restart
   after it fails releases the topic. A role move whose hand-back of the old role is

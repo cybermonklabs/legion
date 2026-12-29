@@ -426,6 +426,7 @@ test.each(["superseded", "ordinary failure"] as const)(
     const wire: string[][] = []
     let secondAnswered = false
     let registrations = 0
+    let afterSecond = 0
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: async (url, init) => {
@@ -435,6 +436,7 @@ test.each(["superseded", "ordinary failure"] as const)(
         wire.push(body.topics)
         if (!secondAnswered && body.topics.join() === exact.join()) {
           secondAnswered = true
+          afterSecond = wire.length
           return outcome === "superseded"
             ? Response.json(
                 {
@@ -469,7 +471,6 @@ test.each(["superseded", "ordinary failure"] as const)(
         }),
       )
     const first = await start()
-    let afterSecond = 0
     let refused: unknown
     let followed: readonly string[] = []
     try {
@@ -480,7 +481,6 @@ test.each(["superseded", "ordinary failure"] as const)(
       })
       expect(failed).toMatchObject({ removed: canonical, registrationError: expect.any(String) })
       refused = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [`${FULL_PR}.>`] })
-      afterSecond = wire.length
       followed = first.topics()
       const before = registrations
       await waitFor(

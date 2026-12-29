@@ -1059,6 +1059,7 @@ interface EnvoyExtensionLater {
   disconnected: WeakSet<SessionInbound>;
   transcriptSessionID: () => string | undefined;
   ledger: DeliveryLedger | undefined;
+  restoreLedger: (entries: readonly unknown[]) => void;
   relayOpen: (owner: Relay) => boolean;
   closedRelayRefusal: () => CloseRefusal;
   renewRelayEpoch: () => void;
@@ -1739,7 +1740,7 @@ function installSessionRestore(
       branch,
       entries,
     });
-    later.ledger?.restore(replaySnapshot(entries));
+    later.restoreLedger(entries);
     later.unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
     if (previousSessionID !== vars.sessionID) {
@@ -4843,7 +4844,7 @@ function installDelivery(
                     }
                     await ledgerFollowedChanged();
                   } else if (superseded) {
-                    await settleRefusedRemoval(id, removed);
+                    await settleRefusedRemoval(id, removed, [], marks);
                   }
                   logger.warn(
                     superseded
@@ -4878,6 +4879,43 @@ function installDelivery(
   const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
     return sendNotice(gapNoticeText(notice));
+  };
+
+  let refusalBinding = 0;
+  let unwrittenRefusals: { readonly session: string; readonly records: Set<string> } | undefined;
+  const keepRefusalsUntilWritten = (session: string, records: readonly string[]): void => {
+    const kept =
+      unwrittenRefusals?.session === session
+        ? unwrittenRefusals
+        : { session, records: new Set<string>() };
+    for (const record of records) kept.records.add(record);
+    unwrittenRefusals = kept;
+  };
+  const forgetWrittenRefusals = (records: Iterable<string>): void => {
+    const kept = unwrittenRefusals;
+    if (kept === undefined || transcriptSessionID() !== kept.session) return;
+    const written = [...records].filter((record) => kept.records.has(record));
+    if (written.length === 0) return;
+    try {
+      forgetRefusedRemovals(process.env, kept.session, { records: written });
+      for (const record of written) kept.records.delete(record);
+    } catch (error) {
+      logger.warn("envoy: could not delete the refusal records this session's ledger wrote", {
+        sessionID: kept.session,
+        error: messageFor(error),
+      });
+    }
+  };
+  const readRefusals = (session: string): RecordedRefusedRemovals | undefined => {
+    try {
+      return readRefusedRemovals(process.env, session);
+    } catch (error) {
+      logger.warn(
+        "envoy: could not read the removals the listener refused after the host left this session",
+        { sessionID: session, error: messageFor(error) }
+      );
+      return undefined;
+    }
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -4916,11 +4954,30 @@ function installDelivery(
               ),
             write: (change) => {
               for (const entry of change.delivered) pi.appendEntry(REPLAY_DELIVERED_ENTRY, entry);
-              if (change.state !== undefined) pi.appendEntry(REPLAY_STATE_ENTRY, change.state);
+              if (change.state === undefined) return;
+              pi.appendEntry(REPLAY_STATE_ENTRY, change.state);
+              if (unwrittenRefusals !== undefined) forgetWrittenRefusals(unwrittenRefusals.records);
             },
           },
         });
   later.ledger = ledger;
+  later.restoreLedger = (entries) => {
+    refusalBinding += 1;
+    const binding = refusalBinding;
+    unwrittenRefusals = undefined;
+    if (ledger === undefined) return;
+    ledger.restore(replaySnapshot(entries));
+    const session = vars.sessionID;
+    if (vars.shuttingDown || transcriptSessionID() !== session) return;
+    const read = readRefusals(session);
+    if (read === undefined) return;
+    keepRefusalsUntilWritten(session, read.records);
+    const own = new Set(ledger.state().topics);
+    const refused = read.topics.filter((topic) => !own.has(normalizeSubscriptionTopic(topic)));
+    void ledger.released(read.topics, read.shortKeys, refused).then((written) => {
+      if (written && binding === refusalBinding) forgetWrittenRefusals(read.records);
+    });
+  };
 
   const ledgerOpen = (): boolean =>
     !vars.shuttingDown &&
@@ -4930,7 +4987,12 @@ function installDelivery(
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
   ): Promise<void> => {
-    if (ledger === undefined || !ledgerOpen()) return;
+    if (ledger === undefined) return;
+    if (!ledgerOpen()) {
+      if ((unfollowed?.length ?? 0) > 0 || (exactShortKeys?.length ?? 0) > 0)
+        await ledger.owed(unfollowed ?? [], exactShortKeys);
+      return;
+    }
     if (subagentTargets.size === 0 && directSubagents.size === 0) {
       await ledger.followedChanged(unfollowed, exactShortKeys);
       return;
@@ -4946,27 +5008,35 @@ function installDelivery(
   };
   const settleRefusedRemoval = async (
     origin: string,
-    topics: readonly string[],
-    shortKeys: readonly string[] = []
+    refused: readonly string[],
+    refusedKeys: readonly string[] = [],
+    marks?: ReadonlyMap<string, RemovalMark>
   ): Promise<void> => {
-    if (
-      !vars.shuttingDown &&
-      sessionOpen(origin) &&
-      (await ledger?.released(
-        topics,
-        shortKeys,
-        topics.filter((topic) => !parentTopicHeld(topic))
-      )) === true
-    ) {
-      return;
-    }
+    const settles = (topic: string): boolean => {
+      const latest = unansweredRemovals.get(topic);
+      return (
+        latest === undefined || latest === marks?.get(topic) || latest.visit.session !== origin
+      );
+    };
+    const topics = refused.filter(settles);
+    const shortKeys = refusedKeys.filter((key) => settles(normalizeSubscriptionTopic(key)));
+    if (topics.length === 0 && shortKeys.length === 0) return;
+    const binding = refusalBinding;
+    const settling = !vars.shuttingDown && sessionOpen(origin) ? ledger : undefined;
+    const unheld = topics.filter((topic) => !parentTopicHeld(topic));
+    if ((await settling?.released(topics, shortKeys, unheld)) === true) return;
+    let record: string;
     try {
-      recordRefusedRemovals(process.env, origin, { topics, shortKeys });
+      record = recordRefusedRemovals(process.env, origin, { topics, shortKeys });
     } catch (error) {
       logger.warn(
         "envoy: a removal the listener refused could not be recorded for the session that made it; its next resume sends the removal again",
         { sessionID: origin, topics, error: messageFor(error) }
       );
+      return;
+    }
+    if (settling !== undefined && binding === refusalBinding) {
+      keepRefusalsUntilWritten(origin, [record]);
     }
   };
 
@@ -7540,21 +7610,12 @@ function installReconcile(
       vars.shortRegistry =
         shortKeys === undefined ? undefined : { sessionID: vars.sessionID, keys: shortKeys };
     }
-    const state = newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
+    const state =
+      ledger?.state() ??
+      newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
-    let away: RecordedRefusedRemovals | undefined;
-    try {
-      away = readRefusedRemovals(process.env, vars.sessionID);
-    } catch (error) {
-      logger.warn(
-        "envoy: could not read the removals the listener refused after the host left this session",
-        { sessionID: vars.sessionID, error: messageFor(error) }
-      );
-    }
-    const refused = new Set(
-      [...(state?.refusedRemovals ?? []), ...(away?.topics ?? [])].map(normalizeSubscriptionTopic)
-    );
+    const refused = new Set((state?.refusedRemovals ?? []).map(normalizeSubscriptionTopic));
     const agentSubject = legacyAgentSubject(vars.sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "refused" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
@@ -7612,9 +7673,7 @@ function installReconcile(
         !childTopicHeld(topic) &&
         !refused.has(topic)
     );
-    const pendingShortKeys = registry.known
-      ? state?.unreleasedShortKeys?.filter((key) => away?.shortKeys.includes(key) !== true)
-      : undefined;
+    const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
     const refusedRelease: string[] = [];
     if (released.length > 0 || (pendingShortKeys?.length ?? 0) > 0) {
       const id = vars.sessionID;
@@ -7659,15 +7718,6 @@ function installReconcile(
         },
         later.sharedInterestTurns
       );
-    }
-    if (away !== undefined && ledger !== undefined) {
-      const applied = await ledger.released(
-        away.topics,
-        away.shortKeys,
-        away.topics.filter((topic) => !own.has(normalizeSubscriptionTopic(topic)))
-      );
-      handle.check();
-      if (applied) forgetRefusedRemovals(process.env, vars.sessionID, away);
     }
     for (const topic of refusedRelease) {
       await handle.subscribe(topic);
@@ -8662,7 +8712,7 @@ function installSubagentRelays(
               for (const topic of topics) pendingSubagentRemovals.delete(topic);
             }
             removal.restore?.(release);
-            await settleRefusedRemoval(parentID, release);
+            await settleRefusedRemoval(parentID, release, [], removal.marks);
           }
           throw error;
         }
@@ -9914,7 +9964,7 @@ function installEnvoyToolExecute(
                   await ledgerFollowedChanged();
                   if (exactShortKeys.length > 0) await ledger?.released([], exactShortKeys);
                 } else {
-                  await settleRefusedRemoval(target, refused, exactShortKeys);
+                  await settleRefusedRemoval(target, refused, exactShortKeys, marks);
                 }
               }
               settleRemovals(marks);

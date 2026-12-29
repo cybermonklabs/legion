@@ -386,6 +386,10 @@ The state holds the topics the session follows, so a host can follow them again 
 listener reaped its interests, and the person's unfollows whose release the listener has not
 confirmed: `followedChanged(unfollowed)` records them, and `released(topics)` or a follow again
 forgets them.
+`owed(topics, shortKeys)` records only those removals and exact keys without taking the host's
+followed subjects. It preserves unrelated restored topics while a host is still opening, removes
+the named topics from its own follows and refused removals, and answers whether the bound state
+write succeeded.
 A removal the listener refused as `interest_order_superseded` is kept apart, in
 `refusedRemovals`: `released(topics, shortKeys, refused)` settles `topics` and records `refused`
 there, and answers whether the host wrote that state, so a caller keeps its own record of the

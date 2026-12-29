@@ -31,7 +31,10 @@ claude-envoy is the same design for Claude Code.
   Each restore puts back exactly what the refused call sent, and only in the visit that made the call: the canonical topic of each short registry key it named, the follow time the relay and the parent's delivery held, and a task subagent's topic, without making that topic resume debt.
   The relay keeps the follow time of each topic it followed when the removal began until the removal is settled, and a heartbeat that waits for a subagent's removal waits for that settlement.
   The session's ledger records a refused topic that no visit follows again in `refusedRemovals`, so a resume neither follows, releases nor retires it; a later explicit removal records the topic as owed again before it is sent.
-  A refusal answered after the host left its visit restores nothing: it marks the topic in that session's own ledger when that session is open again and the ledger's write succeeds, and otherwise in a record in that session's Dispatch state directory; the next resume applies the record and deletes it only once its ledger has written the marks.
+  A refusal answered after the host left its visit restores nothing: it marks the topic in that session's own ledger when that session is open again and the ledger's write succeeds, and otherwise in a record in that session's Dispatch state directory.
+  The next restore applies those records before anything of that visit runs, and a record is deleted only once a state write of the same ledger binding has carried it.
+  An older refusal never settles a newer unanswered removal of the same session and topic.
+  A removal during visit opening writes its debt before its request without replacing unrelated restored follows, even while recovery's registry read waits.
   An ordinary role hand-back stays in the ledger while queued or unanswered, and the stop names every hold not handed back.
   A superseded hand-back stays separate from abandoned holds: settlement does not resend it, and the stop still names it.
 
