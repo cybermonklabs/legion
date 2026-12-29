@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useId } from "react";
 
 import {
   badgeMed,
@@ -16,6 +16,12 @@ import { drawnRows, rowPlace } from "./plan-places";
 const NO_EDITS = {};
 
 const NO_ROWS: readonly PlanRow[] = [];
+
+const Drawing = createContext(false);
+
+export function PlanDrawingPage({ children }: { readonly children: ReactNode }): ReactNode {
+  return <Drawing.Provider value={true}>{children}</Drawing.Provider>;
+}
 
 const BADGE = `inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold ${badgeMed.bg} ${badgeMed.text}`;
 
@@ -113,14 +119,20 @@ function Drawn({
   );
 }
 
-export function PlannedChanges({ item }: { readonly item: string }): ReactNode {
+export function PlannedChanges({
+  item,
+  newIssues = true,
+}: {
+  readonly item: string;
+  readonly newIssues?: boolean;
+}): ReactNode {
   const page = usePagePlan();
-  const { plan, rows } = rowsHere(page, (row) => {
+  const drawing = useContext(Drawing);
+  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
     if (place === undefined) return false;
-    return place.kind === "item"
-      ? place.item === item
-      : place.kind === "new" && place.under === item;
+    if (place.kind === "item") return place.item === item;
+    return newIssues && place.kind === "new" && place.under === item;
   });
   useDrawn(rows);
   if (plan === undefined || rows.length === 0) return null;
@@ -137,11 +149,20 @@ export function PlannedChanges({ item }: { readonly item: string }): ReactNode {
   );
 }
 
-export function PlannedNewIssues({ project }: { readonly project: string }): ReactNode {
+export function PlannedNewIssues({
+  parent,
+  project,
+}: {
+  readonly parent?: string;
+  readonly project?: string;
+}): ReactNode {
   const page = usePagePlan();
-  const { plan, rows } = rowsHere(page, (row) => {
+  const drawing = useContext(Drawing);
+  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
-    return place !== undefined && place.kind === "project" && place.project === project;
+    if (place === undefined) return false;
+    if (place.kind === "project") return project !== undefined && place.project === project;
+    return place.kind === "new" && parent !== undefined && place.under === parent;
   });
   useDrawn(rows);
   if (plan === undefined || rows.length === 0) return null;
@@ -167,7 +188,8 @@ function DiffRows({ lines }: { readonly lines: readonly DiffLine[] }): ReactNode
 
 export function PlannedDocument({ artifact }: { readonly artifact: string }): ReactNode {
   const page = usePagePlan();
-  const { plan, rows } = rowsHere(page, (row) => {
+  const drawing = useContext(Drawing);
+  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
     return place !== undefined && place.kind === "document" && place.artifact === artifact;
   });
