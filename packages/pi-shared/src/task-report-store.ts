@@ -3,12 +3,16 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type {
-  WorkflowRunReportInput,
-  WorkflowRunReportReceipt,
+import {
+  type NativeJsonSource,
+  readNativeJson,
+  type WorkflowRunReportInput,
+  type WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
+import { DispatchWriteCaller } from "@legion/envoy-client/bearer";
 import {
   type DispatchClient,
+  DispatchGatewayError,
   DispatchServiceError,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
@@ -16,18 +20,19 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 
+const nonzeroUuid = z.uuid().refine((value) => value !== "00000000-0000-0000-0000-000000000000");
 const reportIdentity = z.tuple([
-  z.string(),
-  z.string(),
-  z.string(),
+  z.string().min(1),
+  z.string().min(1),
+  nonzeroUuid,
   z.number().int().positive(),
-  z.string(),
-  z.string().nullable(),
+  nonzeroUuid,
+  nonzeroUuid.nullable(),
 ]);
 
 const pendingSubmission = z.object({
   report_write_route: z.literal("reports"),
-  request_key: z.uuid(),
+  request_key: nonzeroUuid,
   caller_input: z.string().optional(),
   submission: z.custom<WorkflowRunReportInput>(
     (value) => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -36,6 +41,36 @@ const pendingSubmission = z.object({
 
 export const TASK_REPORT_CONFIRMATION_REQUIRED =
   "The task report outcome needs confirmation. Ask the architect to check for its receipt in Dispatch.";
+
+const PAIRED_PULL_IDS =
+  "The task report requires repository_id and pull_id together. Supply both positive IDs or omit both.";
+
+function reportHadAnotherSender(error: DispatchServiceError): DispatchGatewayError {
+  const answer = "An earlier send of the task report may have reached Dispatch.";
+  const advice = "Send the same handoff_complete call again to get its receipt.";
+  return new DispatchGatewayError(
+    error.status,
+    answer,
+    advice,
+    `${answer} ${advice}`,
+    true,
+    error.code
+  );
+}
+
+function hasLonePullId(pull: WorkflowRunReportInput["pull_request"]): boolean {
+  const repositoryId = pull?.repository_id ?? 0;
+  const pullId = pull?.pull_id ?? 0;
+  if (
+    !Number.isInteger(repositoryId) ||
+    !Number.isInteger(pullId) ||
+    repositoryId < 0 ||
+    pullId < 0
+  ) {
+    throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+  }
+  return (repositoryId === 0) !== (pullId === 0);
+}
 
 export type TaskReportIdentity = readonly [
   session: string,
@@ -49,7 +84,7 @@ export type TaskReportIdentity = readonly [
 interface SavedReport {
   readonly identity: string;
   readonly submission: string;
-  readonly settled: 0 | 1;
+  readonly state: "new" | "pending" | "settled" | "refused";
 }
 
 function withStore<T>(file: string, use: (store: Database) => T): T {
@@ -65,6 +100,9 @@ function withStore<T>(file: string, use: (store: Database) => T): T {
       identity TEXT NOT NULL, caller_input TEXT NOT NULL, submission TEXT NOT NULL,
       PRIMARY KEY (identity, caller_input)
     )`);
+    store.run(`CREATE TABLE IF NOT EXISTS pending_report_sends (
+      identity TEXT PRIMARY KEY, request_key TEXT NOT NULL, sends INTEGER NOT NULL
+    )`);
     return use(store);
   } finally {
     store.close();
@@ -78,13 +116,13 @@ function savedReportFor(
 ): SavedReport | undefined {
   const report = store
     .query<SavedReport, [string, string]>(
-      `SELECT identity, submission, 1 AS settled, 0 AS preference FROM refused_reports
+      `SELECT identity, submission, 'refused' AS state, 0 AS preference FROM refused_reports
          WHERE identity = ?1 AND caller_input = ?2
        UNION ALL
-       SELECT identity, submission, 1 AS settled, 1 AS preference FROM settled_reports
+       SELECT identity, submission, 'settled' AS state, 1 AS preference FROM settled_reports
          WHERE identity = ?1
        UNION ALL
-       SELECT identity, submission, 0 AS settled, 2 AS preference FROM pending_reports
+       SELECT identity, submission, 'pending' AS state, 2 AS preference FROM pending_reports
          WHERE identity = ?1
        ORDER BY preference LIMIT 1`
     )
@@ -126,6 +164,7 @@ export class TaskReportStore {
       const keep = store.transaction(() => {
         const existing = savedReportFor(store, key, callerInput);
         if (existing !== undefined) return existing;
+        if (hasLonePullId(submission.pull_request)) throw new Error(PAIRED_PULL_IDS);
         const pending: SavedReport = {
           identity: key,
           submission: JSON.stringify({
@@ -134,9 +173,12 @@ export class TaskReportStore {
             caller_input: callerInput,
             submission,
           }),
-          settled: 0,
+          state: "new",
         };
-        store.run("INSERT INTO pending_reports VALUES (?, ?)", [pending.identity, pending.submission]);
+        store.run("INSERT INTO pending_reports VALUES (?, ?)", [
+          pending.identity,
+          pending.submission,
+        ]);
         return pending;
       });
       return keep.immediate();
@@ -149,75 +191,155 @@ export class TaskReportStore {
     freshDispatch: (() => Promise<DispatchClient | undefined>) | undefined,
     signal: AbortSignal | undefined
   ): Promise<WorkflowRunReportReceipt | undefined> {
-    const { identity, submission: saved, settled } = report;
+    const { identity, submission: saved, state } = report;
+    const sources = new WeakMap<object, NativeJsonSource>();
     let savedReport: z.output<typeof pendingSubmission>;
+    let bound: z.output<typeof reportIdentity>;
     try {
-      savedReport = pendingSubmission.parse(JSON.parse(saved));
+      const envelope = readNativeJson(saved, sources);
+      if (
+        typeof envelope !== "object" ||
+        envelope === null ||
+        sources.get(envelope)?.doubled !== false
+      ) {
+        throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+      }
+      savedReport = pendingSubmission.parse(envelope);
+      bound = reportIdentity.parse(JSON.parse(identity));
     } catch {
       throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
     }
-    const [session, issue, run, launch, binding, afterReceipt] = reportIdentity.parse(
-      JSON.parse(identity)
-    );
+    const [session, issue, run, launch, binding, afterReceipt] = bound;
     const { submission, request_key: key } = savedReport;
+    const source = sources.get(submission);
+    const pull = submission.pull_request;
     if (
       session !== this.#session ||
       submission.launch !== launch ||
       submission.binding_id !== binding ||
-      (submission.after_receipt ?? null) !== afterReceipt
+      (submission.after_receipt ?? null) !== afterReceipt ||
+      source?.doubled !== false ||
+      Object.hasOwn(submission, "session") ||
+      Object.keys(submission).some((field) => !/^[a-z_]+$/.test(field)) ||
+      (pull != null &&
+        (typeof pull !== "object" ||
+          sources.get(pull)?.doubled !== false ||
+          Object.keys(pull).some((field) => !/^[a-z_]+$/.test(field))))
     ) {
-      throw new Error("The saved task report does not match its identity.");
+      throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+    }
+    if (hasLonePullId(pull)) {
+      if (state !== "refused" && state !== "settled") {
+        this.#settle(report, savedReport.caller_input ?? "");
+      }
+      throw new Error(PAIRED_PULL_IDS);
     }
     let dispatch = await getDispatch?.();
     if (dispatch === undefined) return undefined;
+    const pending = state === "new" || state === "pending";
+    const firstSender = pending && this.#claimSend(report, key);
+    const caller = new DispatchWriteCaller();
+    let refused: DispatchServiceError | undefined;
     let retryDelay = 1_000;
     for (;;) {
       signal?.throwIfAborted();
+      if (refused !== undefined && !this.#onlySender(report, key)) {
+        throw reportHadAnotherSender(refused);
+      }
       let receipt: WorkflowRunReportReceipt;
       try {
-        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key);
+        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key, {
+          session,
+          recovering: state !== "new" || !firstSender,
+          body: source.text,
+          caller,
+        });
       } catch (error) {
-        if (error instanceof DispatchServiceError && error.fromDispatch) {
-          if (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE) {
-            await wait(retryDelay, undefined, { signal });
-            const refreshed = await freshDispatch?.();
-            if (refreshed === undefined) {
-              throw new Error(
-                "Dispatch is not configured for this session. The task report is saved for replay."
-              );
-            }
-            dispatch = refreshed;
-            retryDelay = Math.min(retryDelay * 2, 30_000);
-            continue;
+        if (
+          error instanceof DispatchServiceError &&
+          error.fromDispatch &&
+          error.status === 503 &&
+          error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+        ) {
+          if (state !== "new" || !this.#onlySender(report, key)) {
+            throw reportHadAnotherSender(error);
           }
-          if (
-            settled === 0 &&
-            error.status === 400 &&
-            (error.code === "RUN_REPORT_INPUT" ||
-              error.code === "DECISION_BLOCK_IN_BODY" ||
-              error.code === "CAP_EXCEEDED")
-          ) {
-            this.#settle(report, savedReport.caller_input ?? "");
+          refused = error;
+          await wait(retryDelay, undefined, { signal });
+          const refreshed = await freshDispatch?.();
+          if (refreshed === undefined) {
+            throw new Error(
+              "Dispatch is not configured for this session. The task report is saved for replay."
+            );
           }
+          dispatch = refreshed;
+          retryDelay = Math.min(retryDelay * 2, 30_000);
+          continue;
         }
         throw error;
       }
-      if (
-        receipt.issue !== issue ||
-        receipt.run !== run.toLowerCase() ||
-        receipt.launch !== launch ||
-        receipt.session !== session
-      ) {
-        throw new Error("Dispatch did not return a receipt for this task report.");
-      }
-      if (settled === 0) this.#settle(report);
+      if (pending) this.#settle(report);
       return receipt;
     }
+  }
+
+  #claimSend(report: SavedReport, key: string): boolean {
+    return withStore(this.#file, (store) => {
+      const claim = store
+        .query<{ sends: number }, [string, string, string]>(
+          `INSERT INTO pending_report_sends (identity, request_key, sends)
+             SELECT identity, ?3, 1 FROM pending_reports WHERE identity = ?1 AND submission = ?2
+           ON CONFLICT (identity) DO UPDATE SET
+             sends = CASE WHEN pending_report_sends.request_key = excluded.request_key THEN 2 ELSE 1 END,
+             request_key = excluded.request_key
+           RETURNING sends`
+        )
+        .get(report.identity, report.submission, key);
+      if (claim !== null) return claim.sends === 1;
+      const settled = store
+        .query("SELECT 1 FROM settled_reports WHERE identity = ? AND submission = ?")
+        .get(report.identity, report.submission);
+      if (settled === null) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+      return false;
+    });
+  }
+
+  #onlySender(report: SavedReport, key: string): boolean {
+    return withStore(
+      this.#file,
+      (store) =>
+        store
+          .query(
+            `SELECT 1 FROM pending_reports JOIN pending_report_sends USING (identity)
+         WHERE identity = ? AND submission = ? AND request_key = ? AND sends = 1`
+          )
+          .get(report.identity, report.submission, key) !== null
+    );
   }
 
   #settle(report: SavedReport, refusedInput?: string): void {
     withStore(this.#file, (store) => {
       const settle = store.transaction(() => {
+        const { changes } = store.run(
+          `DELETE FROM pending_reports WHERE identity = ?1 AND submission = ?2
+           AND NOT EXISTS (SELECT 1 FROM settled_reports WHERE identity = ?1)`,
+          [report.identity, report.submission]
+        );
+        if (changes === 0) {
+          const prior =
+            refusedInput === undefined
+              ? store
+                  .query("SELECT 1 FROM settled_reports WHERE identity = ? AND submission = ?")
+                  .get(report.identity, report.submission)
+              : store
+                  .query(
+                    "SELECT 1 FROM refused_reports WHERE identity = ? AND caller_input = ? AND submission = ?"
+                  )
+                  .get(report.identity, refusedInput, report.submission);
+          if (prior === null) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+          return;
+        }
+        store.run("DELETE FROM pending_report_sends WHERE identity = ?", [report.identity]);
         if (refusedInput === undefined) {
           store.run("INSERT OR IGNORE INTO settled_reports VALUES (?, ?)", [
             report.identity,
@@ -230,10 +352,6 @@ export class TaskReportStore {
             report.submission,
           ]);
         }
-        store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-          report.identity,
-          report.submission,
-        ]);
       });
       settle.immediate();
     });
@@ -250,7 +368,7 @@ export class TaskReportStore {
     const pending = withStore(this.#file, (store) =>
       store
         .query<SavedReport, []>(
-          `SELECT identity, submission, 0 AS settled FROM pending_reports
+          `SELECT identity, submission, 'pending' AS state FROM pending_reports
            WHERE NOT EXISTS (
              SELECT 1 FROM settled_reports WHERE identity = pending_reports.identity
            )

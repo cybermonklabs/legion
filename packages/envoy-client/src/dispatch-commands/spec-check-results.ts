@@ -8,16 +8,21 @@ import { withWriteRecipients } from "./results";
 
 export async function specCheckResultCommand(
   client: DispatchClient,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  requestKey?: string
 ): Promise<DispatchToolResult> {
   const project = stringArg(args, "project");
   const observed = optionalString(args, "observed");
-  const stored = await client.recordSpecCheckResult(project, {
-    commit: stringArg(args, "commit"),
-    check: stringArg(args, "check"),
-    verdict: stringArg(args, "verdict"),
-    ...(observed === undefined ? {} : { observed: observedAsKept(observed) }),
-  });
+  const stored = await client.recordSpecCheckResult(
+    project,
+    {
+      commit: stringArg(args, "commit"),
+      check: stringArg(args, "check"),
+      verdict: stringArg(args, "verdict"),
+      ...(observed === undefined ? {} : { observed: observedAsKept(observed) }),
+    },
+    requestKey
+  );
   const { predicate } = stored.attestation;
   return withWriteRecipients(
     {

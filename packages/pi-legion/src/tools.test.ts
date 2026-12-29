@@ -279,6 +279,7 @@ test.each(["pushed", "merged"] as const)(
       launch: 1,
       session: "ses_208",
       summary: "Implemented.",
+      commit: "a".repeat(40),
       body: report,
       status: "accepted",
     };
@@ -289,7 +290,9 @@ test.each(["pushed", "merged"] as const)(
         new URL(input.toString()).pathname,
         typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
       ]);
-      return Response.json(receipt);
+      const key = new Headers(init?.headers).get("Idempotency-Key");
+      if (key === null) throw new Error("The report request needs a key.");
+      return Response.json(receipt, { headers: { "Idempotency-Key": key } });
     }) as typeof fetch;
     const tool = createLegionTool({
       pi,
@@ -403,7 +406,9 @@ test("Oh My Pi completes a bound retro through Dispatch with its plan rating", a
   const posted: unknown[] = [];
   const fetchReport = (async (input, init) => {
     posted.push([init?.method, new URL(input.toString()).pathname, JSON.parse(String(init?.body))]);
-    return Response.json(receipt);
+    const key = new Headers(init?.headers).get("Idempotency-Key");
+    if (key === null) throw new Error("The report request needs a key.");
+    return Response.json(receipt, { headers: { "Idempotency-Key": key } });
   }) as typeof fetch;
   const tool = createLegionTool({
     pi,

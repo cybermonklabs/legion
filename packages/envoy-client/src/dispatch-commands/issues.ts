@@ -400,7 +400,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       }
       throw refusalWithCode(error, taken, revisionClause);
     }
-    const landed = closeAccount(error, closingNote);
+    const landed = closeAccount(error, before.key, closingNote);
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, revisionClause, landed);
     }

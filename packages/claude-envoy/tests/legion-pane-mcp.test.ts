@@ -374,7 +374,10 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
         request.socket.destroy()
         return
       }
-      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(receipt))
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Idempotency-Key": key,
+      }).end(JSON.stringify(receipt))
       answered.push(body)
     })
   })
@@ -472,7 +475,7 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
   const issue = "LEGION-208"
   const reportPath = `/api/v2/issues/${issue}/runs/${run}/reports`
   const refusal = { code: "RUN_REPORT_INPUT", error: "Correct the report input." }
-  const refusalMessage = `${refusal.code}: ${refusal.error}`
+  let gatewayRefuses = outcome === "refused"
   const receipt = {
     id: "00000000-0000-4000-8000-000000000203",
     issue,
@@ -503,9 +506,12 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
       if (original?.key !== key || original.body !== body) {
         return Response.json({ code: "RUN_REPORT_CONFLICT", error: "report changed" }, { status: 409 })
       }
-      return outcome === "accepted"
-        ? Response.json(receipt)
-        : Response.json(refusal, { status: 400 })
+      return gatewayRefuses
+        ? Response.json(refusal, {
+            status: 400,
+            headers: { "Idempotency-Key": key, "Idempotency-Replayed": "?1" },
+          })
+        : Response.json(receipt, { headers: { "Idempotency-Key": key } })
     },
   })
   try {
@@ -564,7 +570,7 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
     expect(droppedReply).toEqual(
       outcome === "accepted"
         ? { content }
-        : expect.objectContaining({ message: expect.stringContaining(refusalMessage) }),
+        : expect.objectContaining({ message: expect.stringContaining(`${refusal.code}: Dispatch did not confirm`) }),
     )
     expect(await unanswered).toEqual({ error: expect.stringContaining("Connection closed") })
     expect(sent).toHaveLength(1)
@@ -578,11 +584,13 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
 
     const reopened = await pane.connect(env)
     await waitFor(async () => ready().length === 2, "the replacement to register", reopened.output)
+    if (outcome === "refused") {
+      await waitFor(async () => sent.length === 2, "startup to retry the pending report", reopened.output)
+      gatewayRefuses = false
+    }
     const repeated = toolAnswer(reopened.client, "the repeated completion's tool reply", call)
-    if (outcome === "accepted") await expect(repeated).resolves.toMatchObject({ content })
-    else await expect(repeated).rejects.toThrow(refusalMessage)
-    expect(sent).toHaveLength(2)
-    expect(sent[1]).toEqual(sent[0])
+    await expect(repeated).resolves.toMatchObject({ content })
+    expect(sent).toEqual(Array(outcome === "accepted" ? 2 : 3).fill(sent[0]))
     expect(await readFile(join(pane.root, "checkout-reads"), "utf8")).toBe("read\n")
     expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
   } finally {

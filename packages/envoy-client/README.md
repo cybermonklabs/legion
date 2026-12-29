@@ -1698,7 +1698,8 @@ is unreachable: …"): a read prints it as it stands, and an unsettled write quo
 failure.
 Unkeyed PUT, DELETE and `dispatch api` writes carry no key.
 An ordinary 429 leaves their write outcome uncertain.
-The raw document edit route can retry after `Retry-After` when the request carries a whole-document precondition.
+The raw document edit route can retry after `Retry-After` when the request names one whole-document token.
+The token must be unambiguous, with no block conditions or duplicate members at its boundary.
 The client can still refresh a credential once after `401 BROKER_TOKEN_NOT_ACTIVE`.
 An unkeyed PUT or DELETE can also retry an old build's no-route response.
 These writes also end as uncertain when transport fails after sending, the response body breaks off after the status arrives, the deadline ends an in-flight request, or Dispatch answers with its own 5xx (`#send` reads the
@@ -1718,7 +1719,9 @@ settings routes. During a rolling release, a newer server can accept the first c
 server can return `NO_ROUTE` on the resend. Only `400 PRECONDITION_REQUIRED` settles a conditional
 comment edit's 400 response, since the first copy can remove a carried block that the resend needs.
 Other listed uncertainty cases include a 429, an airlock proxy response and a gateway page on a typed
-write. Raw `dispatch api` still prints a successful response body, including an HTML 200.
+write.
+Raw `dispatch api` prints the first successful response body, including HTML.
+A retry of a guarded document edit must return the edit result to clear an earlier 429.
 The unsettled write's message says to check whether it took
 effect before retrying it, with no words of a key; for a PUT or a DELETE, it also says that Bun may
 have sent an earlier copy on a kept-alive connection that then closed, and it does not say what one
@@ -2592,7 +2595,7 @@ would send percent-encoded, and one with a `.` or `..` segment, plain or percent
 URL parser would resolve any of those out of `/api/v1`.
 Each refusal identifies the path before sending a credential.
 A GET retries `429 OVERLOADED`, `429 EDIT_QUEUE_FULL`, `503 DATABASE_BUSY` and `503 REQUEST_TIMEOUT`.
-A raw document edit with a whole-document precondition can retry a 429.
+A raw document edit with an unambiguous whole-document precondition can retry a 429.
 Both kinds of retries use `Retry-After`, default to one second, and make at most three sends within the deadline.
 An unconditional write that receives a 429 exits with uncertainty and tells the caller to check the result before retrying.
 The command can refresh an inactive credential once.

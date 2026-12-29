@@ -9,6 +9,7 @@ import {
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -23,6 +24,7 @@ import {
   closeAccount,
   dispatchAnswered,
   refusalWithCode,
+  unsettledWithAccount,
   withAccount,
 } from "./failures";
 import { notSubscribed, withWriteRecipients } from "./results";
@@ -108,14 +110,19 @@ export async function statusChangeCommand(
     answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
-    const committed = error instanceof DispatchServiceError ? (error.changed ?? []) : [];
+    const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
+    const committed = answered instanceof DispatchServiceError ? (answered.changed ?? []) : [];
     const changed =
       committed.length === 0
         ? ""
         : `the steps before the refusal changed ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
     if (closingNote === undefined) throw refusalWithCode(error, changed);
-    const landed = closeAccount(error, closingNote);
+    const option = options.includes("include_children") ? "include_children" : "unlink_children";
+    const landed = closeAccount(error, before.key, closingNote, option);
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, changed, landed);
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(error, changed, landed);
+    }
     throw withAccount(error, landed);
   }
   const suffix = await notSubscribed(issueTopic(before.key), input.subscriptions);

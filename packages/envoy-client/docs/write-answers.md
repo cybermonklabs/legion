@@ -212,7 +212,9 @@ That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlie
 A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
 An ordinary 429 leaves the write uncertain even when its JSON names a refusal code.
 The client keeps the HTTP status and code for the diagnostic.
-Only a keyed write or a raw document edit with a whole-document precondition can retry that 429.
+Only a route that stores keyed outcomes or a raw document edit with an unambiguous whole-document precondition can retry that 429.
+The retry sends the original body and key or document token.
+A raw document retry keeps the first 429 if the later answer does not confirm the edit.
 A 5xx can also leave the write uncertain, including `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` after a possible earlier copy.
 It holds for a non-2xx answer that did not come from Dispatch: a page in Dispatch's place, a redirect, or an answer of the airlock proxy.
 The write ends as a `DispatchWriteUnsettledError` with that answer as `last`.
@@ -226,10 +228,19 @@ Every answer that the table does not settle on leaves the write in "may have lan
 A no-route answer still allows the same-key retry.
 If no later answer settles the write, it ends as a `DispatchWriteUnsettledError`.
 See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
-For a workflow report, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` reaches the host as a typed refusal so it can retry the stored submission with its original key.
-An ordinary 429 from a workflow report leaves the report uncertain and keeps the status and redacted code until a retry echoes the request key and returns a matching receipt.
-A correction must return a different receipt from the one it replaces.
-Send the same `handoff_complete` call again to get its receipt under the original key.
+For a saved workflow report, the host settles the pending submission when a reply echoes its request key and returns a receipt for the same issue, run, launch and worker session.
+The receipt must describe the submitted report facts and have a new ID when the report corrects an earlier receipt.
+The `historical` disposition confirms storage without applying the task decision.
+A single direct send without a saved row can accept a matching receipt without an echo when the client can establish that it sent one copy over a fresh connection.
+A lost or unconfirmed reply leaves the report pending.
+Repeat the same `handoff_complete` call to send the saved key and bytes again.
+A gateway 400 leaves the submission pending even when the response echoes the key and claims to be a replay.
+The host can refuse a lone pull request ID locally from the saved submission.
+Supply both `repository_id` and `pull_id` or omit both.
+After a single native send on a fresh connection, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` can retry with a fresh client for the same caller.
+If a proxy, a prior send, or another local sender could have delivered an earlier copy, the report stays pending and the wait ends.
+An earlier ordinary 429 keeps its status and safe code unless a later reply confirms the report.
+The job result command also preserves the first ordinary 429 when a later attempt stops during token verification.
 
 A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
 The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.

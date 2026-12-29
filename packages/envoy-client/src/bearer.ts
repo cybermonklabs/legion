@@ -40,6 +40,20 @@ export interface RequestCredential {
   secret(): string;
 }
 
+export class DispatchWriteCaller {
+  #first?: { identity: string | undefined; authorization: string | null };
+
+  confirm(credential: RequestCredential, presented: Readonly<Record<string, string>>): void {
+    const identity = credential.identity?.(presented);
+    const authorization =
+      identity === undefined ? new Headers(presented).get("Authorization") : null;
+    this.#first ??= { identity, authorization };
+    if (this.#first.identity !== identity || this.#first.authorization !== authorization) {
+      throw new Error("The retry would use a different Dispatch caller.");
+    }
+  }
+}
+
 export interface ApproveRoute {
   readonly placeholder: string;
   readonly proxyPassword: string;

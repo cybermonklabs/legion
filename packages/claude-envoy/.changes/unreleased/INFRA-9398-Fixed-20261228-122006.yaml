@@ -8,6 +8,10 @@ body: |-
 
   If a gateway returns 429 after a write, `dispatch` keeps the status and tells you to check whether the write took effect, even if the response says the gateway did not forward it.
 
+  When a close has an uncertain outcome, `dispatch issue-update` keeps the posted reason link and tells you to read the issue before making a sequence-checked status change.
+
+  A saved `handoff_complete` report stays pending until Dispatch returns a matching receipt and echoes the original request key. Repeat the same call to reuse the saved request. Supply both GitHub pull request IDs or omit both.
+
   When Dispatch answers a direct post take with 429, the client retries under the same key. If the take succeeds while the receiving session is closing, that session learns that it took the post.
 
   When the connection or proxy tunnel for `dispatch_api` `POST /api/v2/session-moves` is refused before sending, the tool reports that no reservation was made. When every `envoy_send` attempt fails certificate verification or meets a refused proxy tunnel before sending, the tool reports a refusal because nothing reached the listener.

@@ -30,6 +30,7 @@ export {
   VerifiedCloseStateSchema,
 } from "./dispatch-verified-close";
 export { type WorkflowSnapshot, WorkflowSnapshotFactsSchema } from "./dispatch-workflow-snapshot";
+export { type NativeJsonSource, readNativeJson } from "./envoy-native-text";
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 

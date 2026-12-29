@@ -375,6 +375,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     launch: 2,
     session: "ses_reviewer",
     summary: "Reviewed.",
+    commit: "a".repeat(40),
     body: report,
     status: "accepted",
   }
@@ -385,7 +386,9 @@ test("Claude sends a bound review using the head in the report, not the review c
       path: new URL(input.toString()).pathname,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     })
-    return Response.json(receipt)
+    const key = new Headers(init?.headers).get("Idempotency-Key")
+    if (key === null) throw new Error("The report request needs a key.")
+    return Response.json(receipt, { headers: { "Idempotency-Key": key } })
   }) as typeof fetch
   const answer = await executeLegionTool(
     {
@@ -451,12 +454,14 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
       path: new URL(input.toString()).pathname,
       body,
     })
+    const key = new Headers(init?.headers).get("Idempotency-Key")
+    if (key === null) throw new Error("The report request needs a key.")
     return Response.json({
       ...receipt,
       launch: body.launch,
       rating: body.rating,
       rating_reason: body.rating_reason,
-    })
+    }, { headers: { "Idempotency-Key": key } })
   }) as typeof fetch
   const adapter = {
     daemon: client,

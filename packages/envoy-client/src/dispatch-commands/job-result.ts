@@ -46,6 +46,31 @@ function airlockRefused(status: number, code: string | undefined, said: string):
   );
 }
 
+type JobResultRecovery =
+  | { readonly kind: "unknown"; readonly code: string }
+  | {
+      readonly kind: "token-refusal";
+      readonly stage: "token-verification";
+      readonly handlerRan: false;
+      readonly action: "stop-at-bound";
+      readonly status: number;
+      readonly code: string;
+      readonly boundMs: number;
+      readonly message: string;
+    };
+
+export const jobResultRecoveryAdvice = {
+  render(recovery: JobResultRecovery): string {
+    if (recovery.kind === "unknown") {
+      return printableJson(JSON.stringify({ write_outcome_unknown: recovery.code }));
+    }
+    return printableLine(
+      "Dispatch refused this attempt while verifying the job token, before the result handler ran. " +
+        `No further attempt fits within this command's ${recovery.boundMs / 1_000} s limit. ${recovery.message}`
+    );
+  },
+};
+
 export async function jobResultCommand(
   parsed: Extract<ParsedCommand, { readonly kind: "call" }>,
   env: Readonly<Record<string, string>>,
@@ -93,9 +118,10 @@ export async function jobResultCommand(
     },
     userAgent: io.userAgent,
   });
+  const requestKey = crypto.randomUUID();
   for (;;) {
     try {
-      print(printableJson((await specCheckResultCommand(client, checked.args)).text));
+      print(printableJson((await specCheckResultCommand(client, checked.args, requestKey)).text));
       return OK;
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -104,7 +130,7 @@ export async function jobResultCommand(
       }
       if (writeOutcomeUnknown(error)) {
         return refuse(
-          printableJson(JSON.stringify({ write_outcome_unknown: outcomeCode(error) })),
+          jobResultRecoveryAdvice.render({ kind: "unknown", code: outcomeCode(error) }),
           REFUSED,
           parsed.tool
         );
@@ -127,11 +153,11 @@ export async function jobResultCommand(
           parsed.tool
         );
       }
-      const turnedAway = notNow(error);
-      if (turnedAway !== undefined) {
+      if (tokenNotChecked(error)) {
+        const waitMs = error.retryAfterMs ?? NOT_NOW_STEP_MS;
         if (
-          performance.now() + turnedAway.waitMs <= lastRound &&
-          (await sleep(turnedAway.waitMs, ended).then(
+          performance.now() + waitMs <= lastRound &&
+          (await sleep(waitMs, ended).then(
             () => true,
             () => false
           )) &&
@@ -140,9 +166,16 @@ export async function jobResultCommand(
           continue;
         }
         return refuse(
-          printableLine(
-            `${turnedAway.why}, and the ${bound.totalMs / 1_000} s this command may take leave no time to ask again: ${messageFor(error)}`
-          ),
+          jobResultRecoveryAdvice.render({
+            kind: "token-refusal",
+            stage: "token-verification",
+            handlerRan: false,
+            action: "stop-at-bound",
+            status: error.status,
+            code: error.code,
+            boundMs: bound.totalMs,
+            message: messageFor(error),
+          }),
           REFUSED,
           parsed.tool
         );
@@ -150,16 +183,6 @@ export async function jobResultCommand(
       return refuse(printableLine(messageFor(error)), REFUSED, parsed.tool);
     }
   }
-}
-
-function notNow(error: unknown): { readonly why: string; readonly waitMs: number } | undefined {
-  if (tokenNotChecked(error)) {
-    return {
-      why: "Dispatch's check of the job's token turned the write away",
-      waitMs: error.retryAfterMs ?? NOT_NOW_STEP_MS,
-    };
-  }
-  return undefined;
 }
 
 const NOT_NOW_STEP_MS = 1_000;

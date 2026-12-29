@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
@@ -38,8 +38,8 @@ import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keye
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
-import { cliRefusals } from "../dispatch-cli";
-import { closeAccount } from "../dispatch-commands/failures";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
+import { closeAccount, closeRecoveryAdvice } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
@@ -6758,8 +6758,7 @@ describe("executeDispatchTool", () => {
     expect(refusal).toContain("ISSUE_CLAIMED");
     expect(refusal).toContain("claimed by session other");
     expect(refusal).toContain("dispatch://ACME-175/message/message-7");
-    expect(refusal).toContain("issue did not close");
-    expect(refusal).toMatch(/retry.*reason.*message-7/i);
+    expect(refusal).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
 
     const gateway = closingServer({
@@ -6769,9 +6768,7 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(gateway.fetchImpl).catch((error: Error) => error.message);
     expect(failure).toContain("answered 404");
     expect(failure).toContain("dispatch://ACME-175/message/message-7");
-    expect(failure).toMatch(
-      /close may or may not have taken effect.*read the issue's status before retrying/i
-    );
+    expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(gateway.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
   });
 
@@ -6785,9 +6782,7 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
     expect(failure).toContain("answered 429");
     expect(failure).toContain("dispatch://ACME-175/message/message-7");
-    expect(failure).toMatch(
-      /close may or may not have taken effect.*read the issue's status before retrying/i
-    );
+    expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual([
       "GET",
       "POST",
@@ -6833,7 +6828,7 @@ describe("executeDispatchTool", () => {
       const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
       expect(close).toContain(cause);
       expect(close).toContain("dispatch://ACME-175/message/message-7");
-      expect(close).toContain("issue did not close");
+      expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
       expect(closeDenied.requests.map(({ method }) => method)).toEqual([
         "GET",
         "POST",
@@ -6865,7 +6860,7 @@ describe("executeDispatchTool", () => {
     const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
     expect(close).toContain("HTTP_403");
     expect(close).toContain("dispatch://ACME-175/message/message-7");
-    expect(close).toMatch(/close may or may not have taken effect.*read the issue's status/i);
+    expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
   });
 
@@ -6884,44 +6879,26 @@ describe("executeDispatchTool", () => {
     const close = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
     expect(close).toContain("403");
     expect(close).toContain("dispatch://ACME-175/message/message-7");
-    expect(close).toMatch(/close may or may not have taken effect.*read the issue's status/i);
+    expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH", "PATCH"]);
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
-    const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
     for (const [patch, expected, attempts] of [
       ...unanswered.map(
         ([fail, told, tries]) =>
-          [
-            fail,
-            told("PATCH http://dispatch.test/api/v1/issues/ACME-175", unknown, unknownSentence),
-            tries,
-          ] as const
+          [fail, told("PATCH http://dispatch.test/api/v1/issues/ACME-175", "", ""), tries] as const
       ),
-      [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), `HTTP_502: Bad Gateway${unknown}`, 5],
+      [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), "HTTP_502: Bad Gateway", 5],
       [
         () => gatewayPage(502, "Bad Gateway"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 502 Bad Gateway " +
-          'with a body that is not Dispatch\'s error JSON ("502 Bad Gateway"), which looks like a ' +
-          `proxy or gateway page rather than Dispatch's own answer${unknown}`,
+        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 502 Bad Gateway",
         5,
       ],
       [
         () => gatewayPage(408, "Request Timeout"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 408 Request Timeout " +
-          'with a body that is not Dispatch\'s error JSON ("408 Request Timeout"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
+        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 408 Request Timeout",
         5,
       ],
     ] as const) {
@@ -6933,9 +6910,8 @@ describe("executeDispatchTool", () => {
       const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
       if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
-      expect(failure.message).toBe(expected);
-      expect(failure.message).not.toContain("did not close");
-      expect(failure.message).not.toContain("a retry may succeed");
+      expect(failure.message).toStartWith(expected);
+      expect(failure.message).toContain("dispatch://ACME-175/message/message-7");
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         "POST",
@@ -7003,23 +6979,372 @@ describe("executeDispatchTool", () => {
 
       expect(failure).toMatch(expected);
       expect(failure).toContain("dispatch://ACME-175/message/message-7");
-      expect(failure).toMatch(/close may or may not have taken effect/i);
-      expect(failure).toMatch(/read.*status.*before retry/i);
-      const recovery = failure.match(/\bdone\b([^;.!?]*)[;.!?]\s*otherwise\b([^,;.!?]*)/i);
-      expect(recovery?.[1]).toMatch(/\bclosed\b/i);
-      expect(recovery?.[1]).not.toMatch(/\b(?:not|retry\w*)\b/i);
-      expect(recovery?.[2]).toMatch(
-        /^\s*retry\b.*\bwith\b.*\breason\b.*\b(?:points?|links?|refers?)\b.*\bmessage-7\b/i
-      );
-      expect(recovery?.[2]).not.toMatch(/\b(?:without|whole)\b/i);
-      expect(failure).toMatch(/retrying.*\bposts?\b.*\breason\b.*\bagain\b/i);
-      expect(failure).not.toContain("did not close");
+      expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
       asked(patches);
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         "POST",
         ...Array<string>(patches).fill("PATCH"),
       ]);
+    }
+  });
+
+  type CloseReadBack = "done" | "open" | "unavailable" | "missing-sequence" | "stale";
+
+  async function closeRecoveryFixture(state: CloseReadBack) {
+    const path = "/api/v1/issues/ACME-175";
+    const reasonLink = "dispatch://ACME-175/message/message-7";
+    const methods: string[] = [];
+    const messages: unknown[] = [];
+    const recoveryPatches: unknown[] = [];
+    let seq = 31;
+    let status = "in_progress";
+    let reads = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input)).pathname;
+      const method = init?.method ?? "GET";
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+      methods.push(`${method} ${pathname}`);
+      if (method === "POST" && pathname === `${path}/messages`) {
+        messages.push(body.body);
+        return response({ id: "message-7", issue_key: "ACME-175" });
+      }
+      if (pathname !== path) throw new Error(`unexpected path ${pathname}`);
+      if (method === "GET") {
+        reads++;
+        if (reads > 1 && state === "unavailable")
+          return errorAnswer(403, "FORBIDDEN", "cannot read this issue");
+        return response({
+          key: "ACME-175",
+          status,
+          ...(reads > 1 && state === "missing-sequence" ? {} : { last_seq: seq }),
+          labels: [],
+          external_links: [],
+        });
+      }
+      if (method !== "PATCH") throw new Error(`unexpected method ${method}`);
+      if (reads === 1) {
+        if (state === "done") status = "done";
+        seq = state === "open" ? 52 : 37;
+        return gatewayPage(404, "Not Found");
+      }
+      recoveryPatches.push(body);
+      if (body.expected_sequence !== seq)
+        return errorAnswer(409, "ISSUE_CHANGED", "the issue changed after the read");
+      status = body.status;
+      seq++;
+      return response({ key: "ACME-175", status, last_seq: seq });
+    }) as typeof fetch;
+    const failure = await closeCall(fetchImpl).catch((error: unknown) => error);
+    if (!(failure instanceof Error)) throw new Error("expected the close to fail");
+    expect(methods).toEqual([`GET ${path}`, `POST ${path}/messages`, `PATCH ${path}`]);
+    expect(messages).toEqual(["Shipped in owner/repo#7."]);
+    expect(status).toBe(state === "done" ? "done" : "in_progress");
+
+    const cwd = makeDirectory();
+    const run = async (command: string) => {
+      const argv = Array.from(
+        command.matchAll(/'([^']*)'|(\S+)/g),
+        (match) => match[1] ?? match[2] ?? ""
+      );
+      expect(argv.shift()).toBe("dispatch");
+      let stdout = "";
+      const code = await runDispatchCli(
+        argv,
+        { DISPATCH_URL: "http://dispatch.test", DISPATCH_TOKEN: "test-dispatch-token" },
+        {
+          cwd,
+          fetchImpl,
+          nearestAncestorNamed: () => undefined,
+          readText: (file) => readFileSync(file, "utf8"),
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: () => {},
+        }
+      );
+      return { code, stdout };
+    };
+    return {
+      failure,
+      methods,
+      messages,
+      reasonLink,
+      recoveryPatches,
+      run,
+      bumpIssueSequence: () => ++seq,
+      status: () => status,
+    };
+  }
+
+  const closeCommands = (text: string): string[] =>
+    Array.from(text.matchAll(/`(dispatch api [^`]+)`/g), (match) => match[1] ?? "");
+
+  const closeCommandPair = (text: string): [string, string] => {
+    const [read, patch, extra] = closeCommands(text);
+    if (read === undefined || patch === undefined || extra !== undefined) {
+      throw new Error("Expected one read command and one PATCH command in the close advice.");
+    }
+    return [read, patch];
+  };
+
+  test.each(["done", "open", "unavailable", "missing-sequence", "stale"] as const)(
+    "v3 close recovery follows the raw CLI advice when the read is %s",
+    async (state) => {
+      const freshSequence = state === "open" ? 52 : 37;
+      const render = spyOn(closeRecoveryAdvice, "render");
+      try {
+        const fixture = await closeRecoveryFixture(state);
+        expect(render.mock.calls).toEqual([
+          [
+            {
+              reason: { id: "message-7", ref: fixture.reasonLink },
+              outcome: "unknown",
+              path: "/api/v1/issues/ACME-175",
+              afterRead: {
+                kind: "ordinary",
+                done: "stop",
+                unavailable: "keep-unresolved",
+                open: { status: "done", expectedSequence: "last_seq" },
+              },
+            },
+          ],
+        ]);
+        expect(fixture.failure.message).toContain(fixture.reasonLink);
+        const [readCommand, patchCommand] = closeCommandPair(fixture.failure.message);
+        const read = await fixture.run(readCommand);
+        expect(fixture.methods.slice(3)).toEqual(["GET /api/v1/issues/ACME-175"]);
+        if (state === "unavailable") {
+          expect(read.code).toBe(1);
+        } else {
+          expect(read.code).toBe(0);
+          const issue = JSON.parse(read.stdout);
+          expect(issue.status).toBe(state === "done" ? "done" : "in_progress");
+          expect(issue.last_seq).toBe(state === "missing-sequence" ? undefined : freshSequence);
+          if (state === "open" || state === "stale") {
+            if (state === "stale") fixture.bumpIssueSequence();
+            const patched = await fixture.run(
+              patchCommand.replace("<last_seq>", String(issue.last_seq))
+            );
+            expect(patched.code).toBe(state === "stale" ? 1 : 0);
+            if (state === "stale") expect(patched.stdout).toContain("ISSUE_CHANGED");
+            const readAgain = await fixture.run(readCommand);
+            expect(JSON.parse(readAgain.stdout)).toMatchObject({
+              status: state === "stale" ? "in_progress" : "done",
+              last_seq: freshSequence + 1,
+            });
+          }
+        }
+        expect(fixture.recoveryPatches).toEqual(
+          state === "open" || state === "stale"
+            ? [{ status: "done", expected_sequence: freshSequence }]
+            : []
+        );
+        expect(fixture.status()).toBe(
+          state === "done" || state === "open" ? "done" : "in_progress"
+        );
+        expect(fixture.messages).toEqual(["Shipped in owner/repo#7."]);
+      } finally {
+        render.mockRestore();
+      }
+    }
+  );
+
+  test.each(["include_children", "unlink_children"] as const)(
+    "v3 close recovery retains the %s status-change effect",
+    async (option) => {
+      const path = "/api/v1/issues/ACME-175";
+      const made: { method: string; path: string; body: unknown }[] = [];
+      const issue = {
+        key: "ACME-175",
+        title: "Parent",
+        project: "ACME",
+        status: "in_progress",
+        last_seq: 31,
+        children: [{ key: "ACME-176", status: "in_progress" }],
+      };
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const pathname = new URL(String(input)).pathname;
+        const method = init?.method ?? "GET";
+        const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+        made.push({ method, path: pathname, body });
+        if (method === "GET" && pathname === path) return response(issue);
+        if (method === "GET" && pathname === "/api/v1/issues") return response([issue]);
+        if (method === "POST" && pathname === `${path}/messages`) {
+          return response({ id: "message-7", issue_key: issue.key });
+        }
+        if (method !== "POST" || pathname !== `${path}/status-change`) {
+          throw new Error(`unexpected ${method} ${pathname}`);
+        }
+        if (body.dry_run === true) return response({});
+        return response(
+          {
+            code: "ISSUE_CHANGED",
+            error: "issue changed during status change",
+            changed: [
+              option === "include_children"
+                ? { key: "ACME-176", status: "done", parent: issue.key }
+                : { key: "ACME-176", status: "in_progress", parent: null },
+            ],
+          },
+          409
+        );
+      }) as typeof fetch;
+      const render = spyOn(closeRecoveryAdvice, "render");
+      try {
+        const failure = await executeDispatchTool({
+          tool: "dispatch_issue_update",
+          args: { issue: issue.key, status: "done", reason: "Finished.", [option]: true },
+          cwd: "/workspace",
+          host: "omp",
+          sessionId: "session-42",
+          config,
+          env: {},
+          exec: repoExec("owner/repo"),
+          fetchImpl,
+          writeRetry,
+        }).catch((error: unknown) => error);
+        expect(failure).toMatchObject({ status: 409, code: "ISSUE_CHANGED" });
+        if (!(failure instanceof Error)) throw new Error("expected a status-change failure");
+        expect(failure.message).toContain("dispatch://ACME-175/message/message-7");
+        expect(failure.message).toContain("ACME-176");
+        expect(closeCommands(failure.message)).toEqual([`dispatch api --path ${path}`]);
+        expect(render.mock.calls).toEqual([
+          [
+            {
+              reason: { id: "message-7", ref: "dispatch://ACME-175/message/message-7" },
+              outcome: "refused",
+              path,
+              afterRead: { kind: "children", option },
+            },
+          ],
+        ]);
+        const writes = made.filter(({ method }) => method !== "GET");
+        expect(writes.map(({ method, path }) => `${method} ${path}`)).toEqual([
+          `POST ${path}/status-change`,
+          `POST ${path}/messages`,
+          `POST ${path}/status-change`,
+        ]);
+        expect(writes[0]?.body).toMatchObject({ [option]: true, dry_run: true });
+        expect(writes[2]?.body).toMatchObject({ [option]: true, status: "done" });
+      } finally {
+        render.mockRestore();
+      }
+    }
+  );
+
+  test("v3 close recovery emits isolated renderer controls for review", async () => {
+    const renderAdvice = closeRecoveryAdvice.render;
+    const link = "dispatch://ACME-175/message/message-7";
+    const posted = `the reason already landed as message message-7 (${link}).`;
+    const uncertain = "The close may have taken effect.";
+    const done = "If the issue is done or the read confirms closure, stop.";
+    const unavailable = "If the read fails or neither branch applies, leave the close unresolved.";
+    const controls: [string, (text: string) => string][] = [
+      ["wrong reason link", (text) => text.replace(link, "dispatch://ACME-175/message/other")],
+      ["reason did not land", (text) => text.replace(posted, `no reason was posted at ${link}.`)],
+      ["certain close", (text) => text.replace(uncertain, "The close definitely took effect.")],
+      [
+        "certain refusal",
+        (text) => text.replace(uncertain, "The close definitely did not take effect."),
+      ],
+      [
+        "write before read",
+        (text) => text.replace("before making another write", "after retrying the PATCH below"),
+      ],
+      [
+        "done means open",
+        (text) => text.replace(done, "If the issue is done, it is still open and must be closed."),
+      ],
+      [
+        "close again",
+        (text) => text.replace(done, "If the issue is already done, run the PATCH again."),
+      ],
+      [
+        "omit open close",
+        (text) => text.replace("and run it.", "but leave the open issue as it is."),
+      ],
+      ["omit reason link", (text) => text.replace(` (${link})`, "")],
+      [
+        "send reason in PATCH",
+        (text) => text.replace('"status":"done"', '"status":"done","reason":"Shipped"'),
+      ],
+      [
+        "repeat compound close",
+        (text) =>
+          text.replace("and run it.", "but run the original issue-update with its reason instead."),
+      ],
+      [
+        "write when read is unavailable",
+        (text) =>
+          text.replace(
+            unavailable,
+            "If the read fails or provides no current sequence, close the issue without a sequence."
+          ),
+      ],
+      [
+        "saved whole-call retry",
+        (text) =>
+          text.replace(
+            "and run it.",
+            "but otherwise retry the whole call without reusing the reason from message message-7."
+          ),
+      ],
+      [
+        "reviewer's wrong open clause",
+        (text) =>
+          text.replace(
+            "Leave the reason in its existing message.",
+            "When you close the open issue, use a reason that never points at message message-7."
+          ),
+      ],
+      [
+        "correct paraphrase",
+        (text) => {
+          const [read, patch] = closeCommands(text);
+          return [
+            `Your reason is in ${link}. The issue may already be closed. Run \`${read}\` first.`,
+            "Stop if it is closed.",
+            `If it is still open and the read gives its current sequence, put that number in place of \`<last_seq>\` in \`${patch}\` and send that command alone.`,
+            "Keep the original reason.",
+            "Leave the close unresolved if the read fails or its state or sequence is unclear.",
+            "Read it again if the PATCH conflicts or its outcome is unclear.",
+          ].join(" ");
+        },
+      ],
+    ];
+    const baseline = await closeRecoveryFixture("open");
+    const emitted = [baseline.failure.message];
+    for (const [name, substitute] of controls) {
+      let replaced = "";
+      const render = spyOn(closeRecoveryAdvice, "render").mockImplementation((decision) => {
+        const original = renderAdvice(decision);
+        replaced = substitute(original);
+        expect(replaced, name).not.toBe(original);
+        return replaced;
+      });
+      try {
+        const fixture = await closeRecoveryFixture("open");
+        expect(render.mock.calls).toHaveLength(1);
+        expect(fixture.failure.message, name).toContain(replaced);
+        emitted.push(fixture.failure.message);
+        if (name === "correct paraphrase") {
+          const [read, patch] = closeCommandPair(fixture.failure.message);
+          const fresh = await fixture.run(read);
+          expect(fresh.code).toBe(0);
+          const seq = JSON.parse(fresh.stdout).last_seq;
+          const closed = await fixture.run(patch.replace("<last_seq>", String(seq)));
+          expect(closed.code).toBe(0);
+          expect(fixture.recoveryPatches).toEqual([{ status: "done", expected_sequence: 52 }]);
+          expect(fixture.status()).toBe("done");
+          expect(fixture.messages).toEqual(["Shipped in owner/repo#7."]);
+        }
+      } finally {
+        render.mockRestore();
+      }
+    }
+    if (process.env.DISPATCH_ADVICE_REVIEW === "1") {
+      for (const text of emitted) console.log(JSON.stringify({ close_advice: text }));
     }
   });
 
@@ -24463,7 +24788,7 @@ describe("write recipients", () => {
   });
 
   test("a failed close keeps the closing reason's known recipients", () => {
-    const text = closeAccount(new Error("connection lost"), {
+    const text = closeAccount(new Error("connection lost"), "DSP-1", {
       id: "closing-reason",
       ref: "dispatch://DSP-1/message/closing-reason",
       answer: {
@@ -24480,7 +24805,7 @@ describe("write recipients", () => {
   });
 
   test("an uncertain close never reports nobody from its empty closing reason", () => {
-    const text = closeAccount(new Error("connection lost"), {
+    const text = closeAccount(new Error("connection lost"), "DSP-1", {
       id: "closing-reason",
       ref: "dispatch://DSP-1/message/closing-reason",
       answer: { write_recipients: { known: true, event_ids: [30], items: [] } },

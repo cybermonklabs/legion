@@ -1,10 +1,16 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import {
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+  DispatchServiceError,
+  RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+  writeOutcomeUnknown,
+} from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
@@ -22,9 +28,16 @@ import {
   phaseOpParameters,
   replayPendingTaskReports,
 } from "./legion-phase-ops";
+import { TaskReportStore } from "./task-report-store";
 
 const CONTRACT = 60;
 const reportState = temporaryDirectories("legion-task-report");
+
+function echoedReport(receipt: unknown, init?: RequestInit): Response {
+  const key = new Headers(init?.headers).get("Idempotency-Key");
+  if (key === null) throw new Error("The report request needs a key.");
+  return Response.json(receipt, { headers: { "Idempotency-Key": key } });
+}
 
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
@@ -174,6 +187,8 @@ test("a reused session reports local and outside runs to their original issues w
       launch: 2,
       session: "ses_reused",
       summary: "Tests passed",
+      commit: REPORT.commit,
+      verdict: "pass",
       body: IMPLEMENTED,
       status: "accepted",
     },
@@ -184,6 +199,10 @@ test("a reused session reports local and outside runs to their original issues w
       launch: 5,
       session: "ses_reused",
       summary: "Tests failed",
+      commit: REPORT.commit,
+      verdict: "fail",
+      return_to: 1,
+      failed_tasks: ["input-a"],
       body: IMPLEMENTED,
       status: "accepted",
     },
@@ -196,7 +215,7 @@ test("a reused session reports local and outside runs to their original issues w
       authorization: new Headers(init?.headers).get("authorization"),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   const daemonFetch = Object.assign(
     async (input: Parameters<typeof fetch>[0]) => {
@@ -300,6 +319,7 @@ test("a bound producer submits the pull request it opened as a report fact", asy
     launch: 4,
     session: implementer.sessionID,
     summary: "Implemented.",
+    commit: REPORT.commit,
     body,
     pull_request: pull,
     status: "accepted",
@@ -315,7 +335,7 @@ test("a bound producer submits the pull request it opened as a report fact", asy
       credential: new Headers(init?.headers).get("authorization"),
       submission: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   await expect(
     executePhaseOp(
@@ -323,7 +343,11 @@ test("a bound producer submits the pull request it opened as a report fact", asy
         ...ops,
         env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
         dispatch: async () =>
-          new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+          new DispatchClient(
+            "http://dispatch.test",
+            bearerCredential("session-token"),
+            dispatchFetch
+          ),
       },
       {
         op: "handoff_complete",
@@ -358,13 +382,13 @@ test("a bound producer submits the pull request it opened as a report fact", asy
 });
 
 const queuedRun = "00000000-0000-4000-8000-000000000191";
-const queuedBinding = "00000000-0000-4000-8000-000000000192";
+const restartReportBinding = "00000000-0000-4000-8000-000000000192";
 const queuedInput = {
   op: "handoff_complete",
   summary: "Tested before restart.",
   verdict: "pass",
   report: IMPLEMENTED,
-  task_report: { run: queuedRun, launch: 3, binding_id: queuedBinding, phase: "testing" },
+  task_report: { run: queuedRun, launch: 3, binding_id: restartReportBinding, phase: "testing" },
 };
 
 function queuedReportFixture(legacy = false, status: "accepted" | "historical" = "accepted") {
@@ -374,10 +398,10 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
   const directory = sessionDirectory(env, session);
   const database = path.join(directory, "legion-task-reports.sqlite");
   const row = {
-    identity: JSON.stringify([session, ops.claim.issue, queuedRun, 3, queuedBinding, null]),
+    identity: JSON.stringify([session, ops.claim.issue, queuedRun, 3, restartReportBinding, null]),
     submission: JSON.stringify({
       launch: 3,
-      binding_id: queuedBinding,
+      binding_id: restartReportBinding,
       summary: queuedInput.summary,
       verdict: "pass",
       commit: "a".repeat(40),
@@ -403,6 +427,8 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
     launch: 3,
     session,
     summary: queuedInput.summary,
+    commit: "a".repeat(40),
+    verdict: "pass",
     body: IMPLEMENTED,
     status,
   };
@@ -415,9 +441,13 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
         body: String(init?.body),
       });
       if (loseReply) throw new Error("lost response");
-      return Response.json(response);
+      return echoedReport(response, init);
     }) as typeof fetch;
-    return new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport);
+    return new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      fetchReport
+    );
   };
   return {
     ops: { ...ops, env, dispatch },
@@ -427,6 +457,7 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
     lookups,
     row,
     database,
+    response,
     pending() {
       const db = new Database(database, { readonly: true });
       try {
@@ -436,9 +467,88 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
       }
     },
     replay: () =>
-      replayPendingTaskReports({ session, env, dispatch, warn: (warning) => warnings.push(warning) }),
+      replayPendingTaskReports({
+        session,
+        env,
+        dispatch,
+        warn: (warning) => warnings.push(warning),
+      }),
   };
 }
+
+test.each(["repository_id", "pull_id"] as const)(
+  "a new report with only %s sends nothing",
+  async (id) => {
+    const pull = { repository: "acme/widgets", number: 91, [id]: 123 };
+    const body = JSON.stringify({ head: REPORT.commit, pull_request: pull });
+    const { ops } = runtime(implementer, undefined, {
+      report: { commit: REPORT.commit, report: body },
+    });
+    let sends = 0;
+    const request = Object.assign(
+      async () => {
+        sends++;
+        return Response.json(
+          { code: "RUN_REPORT_INPUT", error: "Refused fixture" },
+          { status: 400 }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    );
+    const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+    const result = executePhaseOp(
+      {
+        ...ops,
+        env,
+        dispatch: async () =>
+          new DispatchClient("http://dispatch.test", bearerCredential("session-token"), request),
+      },
+      {
+        op: "handoff_complete",
+        summary: "Implemented.",
+        report: body,
+        task_report: {
+          run: queuedRun,
+          launch: 3,
+          binding_id: restartReportBinding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
+      }
+    ).catch((error: unknown) => error);
+    expect(await result).toBeInstanceOf(Error);
+    expect(sends).toBe(0);
+    expect(String(await result)).toContain("repository_id and pull_id");
+  }
+);
+
+test.each(["repository_id", "pull_id"] as const)(
+  "startup refuses a saved report with only %s from its immutable input",
+  async (id) => {
+    const fixture = queuedReportFixture(true);
+    const serialized = JSON.stringify({
+      report_write_route: "reports",
+      request_key: "00000000-0000-4000-8000-000000000194",
+      submission: {
+        ...JSON.parse(fixture.row.submission),
+        pull_request: { repository: "acme/widgets", number: 91, [id]: 123 },
+      },
+    });
+    const db = new Database(fixture.database);
+    try {
+      db.run("UPDATE pending_reports SET submission = ?", [serialized]);
+      await fixture.replay();
+      expect(fixture.requests).toEqual([]);
+      expect(fixture.pending()).toEqual([]);
+      expect(db.query("SELECT caller_input, submission FROM refused_reports").all()).toEqual([
+        { caller_input: "", submission: serialized },
+      ]);
+      expect(db.query("SELECT identity FROM settled_reports").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  }
+);
 
 test("an unmarked task identity cannot start a report write", async () => {
   const fixture = queuedReportFixture();
@@ -504,6 +614,324 @@ test("startup replays the original marked report with the same plural PUT key an
   expect(fixture.warnings).toEqual([]);
 });
 
+test.each(["first send", "first startup", "lost reply", "lost insert race"] as const)(
+  "a persisted report with a missing echo stays pending on %s",
+  async (history) => {
+    const fixture = queuedReportFixture();
+    const input = {
+      ...queuedInput,
+      task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+    };
+    const sends: Array<{ key: string | null; body: string }> = [];
+    let echoed = false;
+    const request = (async (_url, init) => {
+      sends.push({
+        key: new Headers(init?.headers).get("Idempotency-Key"),
+        body: String(init?.body),
+      });
+      if (history === "lost reply" && sends.length === 1) throw new Error("Lost report response.");
+      return echoed ? echoedReport(fixture.response, init) : Response.json(fixture.response);
+    }) as typeof fetch;
+    const dispatch = async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), request);
+    const ops = { ...fixture.ops, dispatch };
+    const invoke = (runtime = ops) =>
+      executePhaseOp(runtime, input).catch((error: unknown) => error);
+    if (history === "first startup") {
+      await expect(
+        executePhaseOp({ ...ops, dispatch: async () => undefined }, input)
+      ).rejects.toThrow("saved for replay");
+      await replayPendingTaskReports({
+        ...ops,
+        session: ops.claim.sessionID,
+        env: ops.env,
+        warn: () => {},
+      });
+    } else if (history === "lost insert race") {
+      const handoffReady = Promise.withResolvers<void>();
+      const handoffResume = Promise.withResolvers<void>();
+      const lost = invoke({
+        ...ops,
+        handoffReport: async (...args) => {
+          handoffReady.resolve();
+          await handoffResume.promise;
+          return ops.handoffReport(...args);
+        },
+      });
+      try {
+        await handoffReady.promise;
+        expect(writeOutcomeUnknown(await invoke())).toBe(true);
+      } finally {
+        handoffResume.resolve();
+      }
+      expect(writeOutcomeUnknown(await lost)).toBe(true);
+    } else {
+      expect(writeOutcomeUnknown(await invoke())).toBe(true);
+      if (history === "lost reply") expect(writeOutcomeUnknown(await invoke())).toBe(true);
+    }
+    const pending = fixture.pending();
+    expect(pending).toHaveLength(1);
+    echoed = true;
+    await expect(executePhaseOp(ops, input)).resolves.toEqual(fixture.response);
+    expect(fixture.pending()).toEqual([]);
+    expect(sends[0]).toEqual({ key: expect.any(String), body: fixture.row.submission });
+    expect(sends).toEqual(
+      Array(history === "lost reply" || history === "lost insert race" ? 3 : 2).fill(sends[0])
+    );
+  }
+);
+
+test.each(["another call", "startup"] as const)(
+  "a winning insert still needs an echo after %s sends its saved row",
+  async (sender) => {
+    const fixture = queuedReportFixture();
+    const input = {
+      ...queuedInput,
+      task_report: {
+        ...queuedInput.task_report,
+        report_write_route: "reports",
+        after_receipt: "00000000-0000-4000-8000-000000000189",
+      },
+    };
+    const winnerReady = Promise.withResolvers<void>();
+    const winnerResume = Promise.withResolvers<void>();
+    const sends: Array<{ key: string | null; body: string }> = [];
+    const stored = new Map<string | null, string>();
+    let echoed = false;
+    const request = (async (_url, init) => {
+      const wire = {
+        key: new Headers(init?.headers).get("Idempotency-Key"),
+        body: String(init?.body),
+      };
+      sends.push(wire);
+      const previous = stored.get(wire.key);
+      if (previous === undefined) stored.set(wire.key, wire.body);
+      else expect(wire.body).toBe(previous);
+      if (sends.length === 1) throw new Error("The first response was unavailable.");
+      return echoed ? echoedReport(fixture.response, init) : Response.json(fixture.response);
+    }) as typeof fetch;
+    const dispatch = async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), request);
+    const ops = { ...fixture.ops, dispatch };
+    const winner = executePhaseOp(
+      {
+        ...ops,
+        dispatch: async () => {
+          winnerReady.resolve();
+          await winnerResume.promise;
+          return dispatch();
+        },
+      },
+      input
+    ).catch((error: unknown) => error);
+    let original: unknown[];
+    try {
+      await winnerReady.promise;
+      original = fixture.pending();
+      expect(original).toHaveLength(1);
+      if (sender === "startup") {
+        const warnings: string[] = [];
+        await replayPendingTaskReports({
+          session: ops.claim.sessionID,
+          env: ops.env,
+          dispatch,
+          warn: (message) => warnings.push(message),
+        });
+        expect(warnings).toHaveLength(1);
+      } else {
+        const later = await executePhaseOp(ops, input).catch((error: unknown) => error);
+        expect(writeOutcomeUnknown(later)).toBe(true);
+      }
+      expect(fixture.pending()).toEqual(original);
+    } finally {
+      winnerResume.resolve();
+    }
+    expect(writeOutcomeUnknown(await winner)).toBe(true);
+    expect(fixture.pending()).toEqual(original);
+    echoed = true;
+    await expect(executePhaseOp(ops, input)).resolves.toEqual(fixture.response);
+    expect(fixture.pending()).toEqual([]);
+    expect(sends).toEqual(Array(3).fill(sends[0]));
+    expect(JSON.parse(sends[0]?.body ?? "")).toHaveProperty(
+      "after_receipt",
+      input.task_report.after_receipt
+    );
+    expect(stored.size).toBe(1);
+    const db = new Database(fixture.database, { readonly: true });
+    try {
+      expect(db.query("SELECT identity, submission FROM settled_reports").all()).toEqual(original);
+      expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  }
+);
+
+test("a fresh typed 503 keeps an earlier startup send uncertain", async () => {
+  const fixture = queuedReportFixture();
+  const session = fixture.ops.claim.sessionID;
+  const identity = [
+    session,
+    fixture.ops.claim.issue,
+    queuedRun,
+    3,
+    restartReportBinding,
+    null,
+  ] as const;
+  const local = new TaskReportStore(fixture.ops.env, session);
+  const report = local.save(identity, "reports", "new report", JSON.parse(fixture.row.submission));
+  let refreshes = 0;
+  const client = (send: DispatchClient["reportWorkflowRun"]) =>
+    Object.assign(new DispatchClient("http://dispatch.test", bearerCredential("session-token")), {
+      reportWorkflowRun: send,
+    });
+  const warnings: string[] = [];
+  await local.replay({
+    dispatch: async () =>
+      client(async () => {
+        throw new Error("The first reply went missing.");
+      }),
+    warn: (message) => warnings.push(message),
+  });
+  expect(warnings).toHaveLength(1);
+  const error = await local
+    .send(
+      report,
+      async () =>
+        client(async () => {
+          throw new DispatchServiceError(RUN_REPORT_PULL_IDENTITY_UNAVAILABLE, 503, "Try again.");
+        }),
+      async () => {
+        refreshes++;
+        return undefined;
+      },
+      undefined
+    )
+    .catch((cause: unknown) => cause);
+  expect(refreshes).toBe(0);
+  expect(writeOutcomeUnknown(error)).toBe(true);
+  expect(fixture.pending()).toEqual([{ identity: report.identity, submission: report.submission }]);
+});
+
+test("startup keeps a saved worker session member with a lone pull ID pending", async () => {
+  const fixture = queuedReportFixture(true);
+  const session = fixture.ops.claim.sessionID;
+  const local = new TaskReportStore(fixture.ops.env, session);
+  const envelope = {
+    report_write_route: "reports",
+    request_key: "00000000-0000-4000-8000-000000000194",
+    submission: {
+      ...JSON.parse(fixture.row.submission),
+      session: "ses_other",
+      pull_request: { repository: "acme/widgets", number: 91, pull_id: 123 },
+    },
+  };
+  const submission = JSON.stringify(envelope);
+  using db = new Database(fixture.database);
+  db.run("UPDATE pending_reports SET submission = ?", [submission]);
+  const warnings: string[] = [];
+  let clients = 0;
+  await local.replay({
+    dispatch: async () => {
+      clients++;
+      return undefined;
+    },
+    warn: (message) => warnings.push(message),
+  });
+  expect(warnings.join("\n")).toContain("outcome needs confirmation");
+  expect(clients).toBe(0);
+  expect(fixture.pending()).toEqual([{ identity: fixture.row.identity, submission }]);
+  expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
+});
+
+test("a stale paired-ID recovery leaves the corrected pending row and historical refusal intact", async () => {
+  const fixture = queuedReportFixture(true);
+  const session = fixture.ops.claim.sessionID;
+  const identity = [
+    session,
+    fixture.ops.claim.issue,
+    queuedRun,
+    3,
+    restartReportBinding,
+    null,
+  ] as const;
+  const local = new TaskReportStore(fixture.ops.env, session);
+  const submission = JSON.parse(fixture.row.submission);
+  const old = JSON.stringify({
+    report_write_route: "reports",
+    request_key: "00000000-0000-4000-8000-000000000194",
+    caller_input: "original lone ID",
+    submission: {
+      ...submission,
+      pull_request: { repository: "acme/widgets", number: 91, pull_id: 123 },
+    },
+  });
+  const db = new Database(fixture.database);
+  try {
+    db.run("UPDATE pending_reports SET submission = ?", [old]);
+    const first = local.find(identity, "original lone ID");
+    const stale = local.find(identity, "original lone ID");
+    if (first === undefined || stale === undefined) {
+      throw new Error("Expected two reads of the old row.");
+    }
+    let clients = 0;
+    const dispatch = async () => {
+      clients++;
+      return undefined;
+    };
+    await expect(local.send(first, dispatch, dispatch, undefined)).rejects.toThrow(
+      "repository_id and pull_id"
+    );
+    const corrected = local.save(identity, "reports", "corrected IDs", {
+      ...submission,
+      pull_request: { repository: "acme/widgets", number: 91, repository_id: 10, pull_id: 123 },
+    });
+    await expect(local.send(stale, dispatch, dispatch, undefined)).rejects.toThrow(
+      "repository_id and pull_id"
+    );
+    expect(clients).toBe(0);
+    expect(fixture.pending()).toEqual([
+      { identity: fixture.row.identity, submission: corrected.submission },
+    ]);
+    expect(db.query("SELECT caller_input, submission FROM refused_reports").all()).toEqual([
+      { caller_input: "original lone ID", submission: old },
+    ]);
+    expect(db.query("SELECT identity FROM settled_reports").all()).toEqual([]);
+    expect(JSON.parse(corrected.submission).request_key).not.toBe(JSON.parse(old).request_key);
+  } finally {
+    db.close();
+  }
+});
+
+test("startup requires the submitted verdict and commit even when the receipt echoes the key", async () => {
+  const fixture = queuedReportFixture();
+  const input = {
+    ...queuedInput,
+    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+  };
+  await expect(
+    executePhaseOp({ ...fixture.ops, dispatch: async () => undefined }, input)
+  ).rejects.toThrow("saved for replay");
+  const original = fixture.pending();
+  for (const field of ["commit", "verdict"] as const) {
+    const fetchReport = (async (_url, init) =>
+      echoedReport({ ...fixture.response, [field]: undefined }, init)) as typeof fetch;
+    const warnings: string[] = [];
+    await replayPendingTaskReports({
+      session: fixture.ops.claim.sessionID,
+      env: fixture.ops.env,
+      dispatch: async () =>
+        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+      warn: (message) => warnings.push(message),
+    });
+    expect(warnings).toHaveLength(1);
+    expect(fixture.pending()).toEqual(original);
+  }
+  await fixture.replay();
+  expect(fixture.pending()).toEqual([]);
+  expect(fixture.warnings).toEqual([]);
+});
+
 test.each(["accepted", "historical"] as const)(
   "a settled %s report stays out of startup replay and repeats with its original evidence",
   async (status) => {
@@ -537,10 +965,7 @@ test.each(["accepted", "historical"] as const)(
 
 test("replay keeps each offline launch until Dispatch answers for that session and launch", async () => {
   const run = "00000000-0000-4000-8000-000000000121";
-  const bindings = [
-    "00000000-0000-4000-8000-000000000122",
-    "00000000-0000-4000-8000-000000000123",
-  ];
+  const bindings = ["00000000-0000-4000-8000-000000000122", "00000000-0000-4000-8000-000000000123"];
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
   for (const [index, binding] of bindings.entries()) {
@@ -571,16 +996,21 @@ test("replay keeps each offline launch until Dispatch answers for that session a
     const path = new URL(input.toString()).pathname;
     const body = JSON.parse(String(init?.body));
     received.push({ path, body });
-    return Response.json({
-      id: "00000000-0000-4000-8000-000000000124",
-      issue: "LEGION-208",
-      run,
-      launch: body.launch,
-      session: body.launch === 1 ? firstSession : ops.claim.sessionID,
-      summary: body.summary,
-      body: IMPLEMENTED,
-      status: "accepted",
-    });
+    return echoedReport(
+      {
+        id: "00000000-0000-4000-8000-000000000124",
+        issue: "LEGION-208",
+        run,
+        launch: body.launch,
+        session: body.launch === 1 ? firstSession : ops.claim.sessionID,
+        summary: body.summary,
+        commit: REPORT.commit,
+        verdict: "pass",
+        body: IMPLEMENTED,
+        status: "accepted",
+      },
+      init
+    );
   }) as typeof fetch;
   const replay = {
     env,
@@ -612,7 +1042,7 @@ test("replay keeps each offline launch until Dispatch answers for that session a
     },
   ]);
   expect(warnings).toEqual([
-    "Could not replay a task report: Dispatch did not return a receipt for this task report.",
+    expect.stringContaining("Dispatch did not return a receipt for this task report."),
   ]);
 
   firstSession = ops.claim.sessionID;
@@ -640,31 +1070,39 @@ test.each([false, true])(
     const keys: Array<string | null> = [];
     let available = false;
     let handoffs = 0;
-    const fetchReceipt = (async (_input, init) => {
-      init?.signal?.throwIfAborted();
-      sent.push(String(init?.body));
-      keys.push(new Headers(init?.headers).get("Idempotency-Key"));
-      markSent();
-      if (!available) {
-        return Response.json(
-          { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "Still pending" },
-          { status: 503 }
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        sent.push(await request.text());
+        keys.push(request.headers.get("Idempotency-Key"));
+        markSent();
+        if (!available) {
+          return Response.json(
+            { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "Still pending" },
+            { status: 503 }
+          );
+        }
+        return echoedReport(
+          {
+            id: "00000000-0000-4000-8000-000000000133",
+            issue: "LEGION-208",
+            run,
+            launch: 1,
+            session: ops.claim.sessionID,
+            summary: "Implemented.",
+            commit: REPORT.commit,
+            body,
+            pull_request: pull,
+            status: "accepted",
+          },
+          { headers: request.headers }
         );
-      }
-      return Response.json({
-        id: "00000000-0000-4000-8000-000000000133",
-        issue: "LEGION-208",
-        run,
-        launch: 1,
-        session: ops.claim.sessionID,
-        summary: "Implemented.",
-        body,
-        pull_request: pull,
-        status: "accepted",
-      });
-    }) as typeof fetch;
+      },
+    });
+    onTestFinished(() => server.stop(true));
     const dispatch = async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReceipt, {
+      new DispatchClient(server.url.origin, bearerCredential("session-token"), fetch, {
         deadlineMs: 500,
       });
     const result = executePhaseOp(
@@ -682,7 +1120,13 @@ test.each([false, true])(
         op: "handoff_complete",
         summary: "Implemented.",
         report: body,
-        task_report: { run, launch: 1, binding_id: binding, phase: "implementing", report_write_route: "reports" },
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: binding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
       }
     ).then(
       (receipt) => receipt.status,
@@ -711,7 +1155,7 @@ test.each([false, true])(
       });
     }
     expect(sent).toHaveLength(2);
-    expect(JSON.parse(sent[0]!)).toMatchObject({ body, pull_request: pull });
+    expect(JSON.parse(sent[0] ?? "null")).toMatchObject({ body, pull_request: pull });
     expect(sent[1]).toBe(sent[0]);
     expect(keys[0]).toEqual(expect.any(String));
     expect(keys[1]).toBe(keys[0]);
@@ -719,237 +1163,152 @@ test.each([false, true])(
   }
 );
 
-test("a bound report can be corrected after Dispatch rejects its input", async () => {
-  const { ops, routes } = runtime({ ...implementer, role: "tester" });
-  const run = "00000000-0000-4000-8000-000000000141";
-  const binding = "00000000-0000-4000-8000-000000000142";
-  const input = {
-    op: "handoff_complete",
-    summary: "An input failed.",
-    verdict: "fail",
-    report: IMPLEMENTED,
-    task_report: {
-      run,
-      launch: 2,
-      binding_id: binding,
-      phase: "testing",
-      report_write_route: "reports",
-    },
-  };
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000143",
-    issue: "LEGION-208",
-    run,
-    launch: 2,
-    session: ops.claim.sessionID,
-    summary: "An input failed.",
-    body: IMPLEMENTED,
-    failed_tasks: ["input-a"],
-    status: "accepted",
-  };
-  const sent: Array<{ body: unknown; key: string | null }> = [];
-  const fetchReport = (async (_input, init) => {
-    const submission = JSON.parse(String(init?.body));
-    sent.push({ body: submission, key: new Headers(init?.headers).get("Idempotency-Key") });
-    if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
-    return Response.json(
-      { code: "RUN_REPORT_INPUT", error: "the failing task must name the attested tasks it failed" },
-      { status: 400 }
-    );
-  }) as typeof fetch;
-  const bound = {
-    ...ops,
-    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
-  } satisfies PhaseOpRuntime;
-
-  await expect(executePhaseOp(bound, input)).rejects.toThrow(
-    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
-  );
-  await expect(
-    executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })
-  ).resolves.toEqual(receipt);
-  const original = {
-    launch: 2,
-    binding_id: binding,
-    summary: "An input failed.",
-    verdict: "fail",
-    commit: REPORT.commit,
-    body: IMPLEMENTED,
-  };
-  await expect(executePhaseOp(bound, input)).rejects.toThrow(
-    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
-  );
-  expect(sent.map(({ body }) => body)).toEqual([
-    original,
-    { ...original, failed_tasks: ["input-a"] },
-    original,
-  ]);
-  expect(sent.map(({ key }) => key)).toEqual([expect.any(String), expect.any(String), sent[0]?.key]);
-  expect(sent[0]?.key).not.toBe(sent[1]?.key);
-  expect(routes).toEqual([]);
-});
-
 test.each([
-  ["RUN_REPORT_INPUT", "reviewer", "reviewing"],
-  ["DECISION_BLOCK_IN_BODY", "tester", "testing"],
-  ["CAP_EXCEEDED", "tester", "testing"],
-] as const)("a bound report can be corrected after %s", async (code, role, phase) => {
-  const { ops, routes } = runtime({ ...implementer, role });
-  const run = "00000000-0000-4000-8000-000000000145";
-  const binding = "00000000-0000-4000-8000-000000000146";
-  const rejectCommit = role === "reviewer";
-  const wrongCommit = "f".repeat(40);
-  const wrongBody = JSON.stringify(
-    rejectCommit
-      ? { head: wrongCommit, note: "Reviewed the wrong commit." }
-      : { note: "Report rejected by Dispatch." }
-  );
-  let reviewedCommit = rejectCommit ? wrongCommit : REPORT.commit;
-  const input = {
-    op: "handoff_complete",
-    summary: "Checks passed.",
-    verdict: "pass",
-    report: wrongBody,
-    task_report: { run, launch: 2, binding_id: binding, phase, report_write_route: "reports" },
-  };
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000147",
-    issue: ops.claim.issue,
-    run,
-    launch: 2,
-    session: ops.claim.sessionID,
-    summary: input.summary,
-    commit: REPORT.commit,
-    body: IMPLEMENTED,
-    status: "accepted",
-  };
-  const sent: unknown[] = [];
-  const fetchReport = (async (_input, init) => {
-    const submission = JSON.parse(String(init?.body));
-    sent.push(submission);
-    return submission.commit === REPORT.commit && submission.body === IMPLEMENTED
-      ? Response.json(receipt)
-      : Response.json({ code, error: "Correct the report input" }, { status: 400 });
-  }) as typeof fetch;
-  const bound = {
-    ...ops,
-    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
-    handoffReport: async (_issue, _role, body) => ({ commit: reviewedCommit, report: body ?? "" }),
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
-  } satisfies PhaseOpRuntime;
+  ["RUN_REPORT_INPUT", false],
+  ["DECISION_BLOCK_IN_BODY", false],
+  ["CAP_EXCEEDED", false],
+  ["RUN_REPORT_INPUT", true],
+] as const)(
+  "a gateway %s keeps the original report pending (earlier 429: %s)",
+  async (code, throttled) => {
+    const fixture = queuedReportFixture();
+    const input = {
+      ...queuedInput,
+      task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+    };
+    const sent: Array<{ key: string | null; body: string }> = [];
+    let available = false;
+    const fetchReport = (async (_url, init) => {
+      const key = new Headers(init?.headers).get("Idempotency-Key");
+      sent.push({ key, body: String(init?.body) });
+      if (available) return echoedReport(fixture.response, init);
+      if (throttled && sent.length === 1) {
+        return Response.json({ code: "UPSTREAM_QUOTA" }, { status: 429 });
+      }
+      return Response.json(
+        { code, error: "The gateway supplied an input refusal." },
+        { status: 400, headers: { "Idempotency-Key": key ?? "", "Idempotency-Replayed": "?1" } }
+      );
+    }) as typeof fetch;
+    const dispatch = async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport, {
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} },
+      });
+    const ops = { ...fixture.ops, dispatch };
 
-  await expect(executePhaseOp(bound, input)).rejects.toThrow(code);
-  reviewedCommit = REPORT.commit;
-  await expect(executePhaseOp(bound, { ...input, report: IMPLEMENTED })).resolves.toEqual(receipt);
-  const corrected = {
-    launch: 2,
-    binding_id: binding,
-    summary: input.summary,
-    verdict: "pass",
-    commit: REPORT.commit,
-    body: IMPLEMENTED,
-  };
-  expect(sent).toEqual([
-    { ...corrected, commit: rejectCommit ? wrongCommit : REPORT.commit, body: input.report },
-    corrected,
-  ]);
-  expect(routes).toEqual([]);
-});
-
-test("an offline restart skips an input refusal and a repeat sends the refused bytes and key", async () => {
-  const fixture = queuedReportFixture();
-  const input = {
-    ...queuedInput,
-    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
-  };
-  const wire: Array<{ key: string | null; body: string; auth: string | null }> = [];
-  const refusedFetch = (async (_url, init) => {
-    const headers = new Headers(init?.headers);
-    wire.push({
-      key: headers.get("Idempotency-Key"),
-      body: String(init?.body),
-      auth: headers.get("Authorization"),
+    const first = await executePhaseOp(ops, input).catch((error: unknown) => error);
+    expect(first).toMatchObject({
+      status: throttled ? 429 : 400,
+      code: throttled ? "UPSTREAM_QUOTA" : code,
     });
-    return Response.json(
-      { code: "RUN_REPORT_INPUT", error: "Correct the report input." },
-      { status: 400 }
-    );
-  }) as typeof fetch;
-  const createDispatch = async () =>
-    new DispatchClient("http://dispatch.test", bearerCredential("session-token"), refusedFetch);
-  await expect(executePhaseOp({ ...fixture.ops, dispatch: createDispatch }, input)).rejects.toThrow(
-    "RUN_REPORT_INPUT: Correct the report input."
-  );
-  expect(fixture.pending()).toEqual([]);
-  await fixture.replay();
-  expect(fixture.requests).toEqual([]);
-  expect(fixture.warnings).toEqual([]);
+    expect(writeOutcomeUnknown(first)).toBe(true);
+    expect(sent).toHaveLength(throttled ? 2 : 1);
+    const standing = fixture.pending();
+    expect(standing).toHaveLength(1);
+    const db = new Database(fixture.database, { readonly: true });
+    try {
+      expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
+      expect(db.query("SELECT identity FROM settled_reports").all()).toEqual([]);
+      const second = await executePhaseOp(ops, { ...input, summary: "Proposed change." }).catch(
+        (error: unknown) => error
+      );
+      expect(second).toMatchObject({ status: 400, code });
+      expect(writeOutcomeUnknown(second)).toBe(true);
+      expect(fixture.pending()).toEqual(standing);
+      expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
 
-  await expect(
-    executePhaseOp(
-      {
-        ...fixture.ops,
-        dispatch: createDispatch,
-        handoffReport: async () => {
-          throw new Error("This checkout now stands on a different commit.");
-        },
-      },
-      input
-    )
-  ).rejects.toThrow("RUN_REPORT_INPUT: Correct the report input.");
-  expect(wire[0]).toEqual({
-    key: expect.any(String),
-    body: fixture.row.submission,
-    auth: "Bearer session-token",
-  });
-  expect(wire).toEqual([wire[0], wire[0]]);
-});
-
-test("a refusal recorded without the original caller input requires confirmation before a correction", async () => {
-  const fixture = queuedReportFixture(true);
-  const key = "00000000-0000-4000-8000-000000000194";
-  const db = new Database(fixture.database);
-  try {
-    db.run("UPDATE pending_reports SET submission = ? WHERE identity = ?", [
-      JSON.stringify({
-        report_write_route: "reports",
-        request_key: key,
-        submission: JSON.parse(fixture.row.submission),
-      }),
-      fixture.row.identity,
-    ]);
-  } finally {
-    db.close();
+      available = true;
+      await expect(executePhaseOp(ops, input)).resolves.toEqual(fixture.response);
+      expect(fixture.pending()).toEqual([]);
+      expect(db.query("SELECT identity, submission FROM settled_reports").all()).toEqual(standing);
+      expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+    expect(sent[0]).toEqual({ key: expect.any(String), body: fixture.row.submission });
+    expect(sent).toEqual(Array(throttled ? 4 : 3).fill(sent[0]));
   }
-  const keys: (string | null)[] = [];
-  const refusedFetch = (async (_url, init) => {
-    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
-    return Response.json(
-      { code: "RUN_REPORT_INPUT", error: "Correct the report input." },
-      { status: 400 }
-    );
-  }) as typeof fetch;
-  const ops = {
-    ...fixture.ops,
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), refusedFetch),
-  };
-  const input = {
-    ...queuedInput,
-    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
-  };
-  await expect(executePhaseOp(ops, input)).rejects.toThrow("RUN_REPORT_INPUT");
-  await expect(
-    executePhaseOp(ops, { ...input, summary: "Proposed correction." })
-  ).rejects.toThrow("The task report outcome needs confirmation.");
-  await fixture.replay();
-  expect(keys).toEqual([key]);
-  expect(fixture.requests).toEqual([]);
-  expect(fixture.lookups).toEqual([]);
-});
+);
+
+test.each([true, false])(
+  "startup skips a historical refusal with known caller input %s",
+  async (knownInput) => {
+    const fixture = queuedReportFixture(true);
+    const input = {
+      ...queuedInput,
+      task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+    };
+    const callerInput = JSON.stringify({
+      summary: queuedInput.summary,
+      verdict: queuedInput.verdict,
+      report: queuedInput.report,
+    });
+    const key = "00000000-0000-4000-8000-000000000194";
+    const saved = JSON.stringify({
+      report_write_route: "reports",
+      request_key: key,
+      ...(knownInput ? { caller_input: callerInput } : {}),
+      submission: JSON.parse(fixture.row.submission),
+    });
+    const db = new Database(fixture.database);
+    try {
+      db.run(`CREATE TABLE refused_reports (
+        identity TEXT NOT NULL, caller_input TEXT NOT NULL, submission TEXT NOT NULL,
+        PRIMARY KEY (identity, caller_input)
+      )`);
+      db.run("DELETE FROM pending_reports");
+      db.run("INSERT INTO refused_reports VALUES (?, ?, ?)", [
+        fixture.row.identity,
+        knownInput ? callerInput : "",
+        saved,
+      ]);
+      await fixture.replay();
+      expect(fixture.requests).toEqual([]);
+      expect(fixture.warnings).toEqual([]);
+      const refused = fixture.response;
+      const sends: Array<{ key: string | null; body: string }> = [];
+      const fetchReport = (async (_url, init) => {
+        const sentKey = new Headers(init?.headers).get("Idempotency-Key");
+        sends.push({ key: sentKey, body: String(init?.body) });
+        return sentKey === key
+          ? Response.json(
+              { code: "RUN_REPORT_INPUT", error: "Historically refused." },
+              { status: 400 }
+            )
+          : echoedReport({ ...refused, summary: "Corrected report." }, init);
+      }) as typeof fetch;
+      const ops = {
+        ...fixture.ops,
+        dispatch: async () =>
+          new DispatchClient(
+            "http://dispatch.test",
+            bearerCredential("session-token"),
+            fetchReport
+          ),
+      };
+      const revised = { ...input, summary: "Corrected report." };
+      if (knownInput) {
+        await expect(executePhaseOp(ops, input)).rejects.toThrow("RUN_REPORT_INPUT");
+        expect(sends).toEqual([{ key, body: fixture.row.submission }]);
+        await expect(executePhaseOp(ops, revised)).resolves.toMatchObject({
+          summary: revised.summary,
+        });
+        expect(sends).toHaveLength(2);
+        expect(sends[1]?.key).not.toBe(key);
+      } else {
+        await expect(executePhaseOp(ops, revised)).rejects.toThrow(
+          "The task report outcome needs confirmation."
+        );
+        expect(sends).toEqual([]);
+      }
+      expect(db.query("SELECT submission FROM refused_reports").all()).toEqual([
+        { submission: saved },
+      ]);
+    } finally {
+      db.close();
+    }
+  }
+);
 
 test.each([
   ["BAD_REQUEST", 400],
@@ -966,6 +1325,8 @@ test.each([
     launch: 3,
     session: ops.claim.sessionID,
     summary: "Tests passed.",
+    commit: REPORT.commit,
+    verdict: "pass",
     body: IMPLEMENTED,
     status: "accepted",
   };
@@ -975,7 +1336,7 @@ test.each([
     if (sent.length === 1) {
       return Response.json({ code, error: "RUN_REPORT_INPUT is only text here." }, { status });
     }
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   const bound = {
     ...ops,
@@ -1018,6 +1379,8 @@ test("a bound report can be repeated unchanged after a lost answer without conta
     launch: 1,
     session: ops.claim.sessionID,
     summary: "Tests passed",
+    commit: REPORT.commit,
+    verdict: "pass",
     body: IMPLEMENTED,
   };
   const sent: (string | undefined)[] = [];
@@ -1027,25 +1390,31 @@ test("a bound report can be repeated unchanged after a lost answer without conta
       case 1:
         throw new Error("connection lost");
       case 2:
-        return Response.json({
-          ...receipt,
-          binding_id: binding,
-          status: "historical",
-          write_recipients: {
-            known: true,
-            items: [{ kind: "role", id: `check-${binding}`, state: "routed" }],
-            event_ids: [42],
+        return echoedReport(
+          {
+            ...receipt,
+            binding_id: binding,
+            status: "historical",
+            write_recipients: {
+              known: true,
+              items: [{ kind: "role", id: `check-${binding}`, state: "routed" }],
+              event_ids: [42],
+            },
+            reason: `Run ${binding} needs a current test head.`,
           },
-          reason: `Run ${binding} needs a current test head.`,
-        });
+          init
+        );
       case 3:
-        return Response.json({ ...receipt, status: "unrecognized" });
+        return echoedReport({ ...receipt, status: "unrecognized" }, init);
       case 5:
-        return Response.json({
-          ...receipt,
-          id: "00000000-0000-4000-8000-000000000010",
-          status: "accepted",
-        });
+        return echoedReport(
+          {
+            ...receipt,
+            id: "00000000-0000-4000-8000-000000000010",
+            status: "accepted",
+          },
+          init
+        );
       default:
         return Response.json(
           { code: "REPORT_STALE", error: `Run ${binding} is no longer current.` },
@@ -1090,9 +1459,10 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "Dispatch did not return a receipt for this task report."
   );
-  await expect(executePhaseOp(bound, input)).rejects.toThrow(
-    "REPORT_STALE: Run [redacted] is no longer current."
-  );
+  const stale = await executePhaseOp(bound, input).catch((error: unknown) => error);
+  expect(stale).toMatchObject({ code: "REPORT_STALE", status: 409 });
+  expect(writeOutcomeUnknown(stale)).toBe(true);
+  expect(JSON.stringify(stale)).not.toContain(binding);
   expect(sent).toHaveLength(4);
   expect(new Set(sent).size).toBe(1);
   await expect(
@@ -1110,11 +1480,21 @@ test("a bound report can be repeated unchanged after a lost answer without conta
 });
 
 test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
-  const { ops, routes, lookups } = runtime({ ...implementer, role: "retro", sessionID: "ses_retro" });
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "retro",
+    sessionID: "ses_retro",
+  });
   const run = "00000000-0000-4000-8000-000000000081";
   const binding = "00000000-0000-4000-8000-000000000082";
   const reason = "The review caught a missing case.";
-  const task = { run, launch: 3, binding_id: binding, phase: "step", report_write_route: "reports" };
+  const task = {
+    run,
+    launch: 3,
+    binding_id: binding,
+    phase: "step",
+    report_write_route: "reports",
+  };
   const input = {
     op: "handoff_complete",
     summary: "Reviewed the plan.",
@@ -1142,7 +1522,7 @@ test("a bound retro retries the same rating after Dispatch loses the reply", asy
     );
     sent.push(String(init?.body));
     if (sent.length === 1) throw new Error("lost response");
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   const rated = {
     ...ops,
@@ -1225,7 +1605,7 @@ async function assertProtectedMergerReplay(length: number) {
       throw new Error("lost response");
     }
     expect(sent.at(-1)).toBe(applied[0]);
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   const bound = {
     ...ops,
@@ -1254,8 +1634,7 @@ async function assertProtectedMergerReplay(length: number) {
 }
 
 test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", () =>
-  assertProtectedMergerReplay(40)
-);
+  assertProtectedMergerReplay(40));
 
 test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
 
@@ -1699,10 +2078,16 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     reads.push(new URL(url.toString()).pathname);
     return Response.json({
       issue: implementer.issue,
-      pull_requests: [{
-        repository: pull.repository, number: pull.number + 1, state: "merged", head,
-        head_repository: pull.repository, original_branch: pull.branch,
-      }],
+      pull_requests: [
+        {
+          repository: pull.repository,
+          number: pull.number + 1,
+          state: "merged",
+          head,
+          head_repository: pull.repository,
+          original_branch: pull.branch,
+        },
+      ],
       legacy_merged_pulls: pulls,
     });
   }) as typeof fetch;
@@ -1782,7 +2167,7 @@ test("handoff_complete posts the merged head from task_report.pull_request after
       `/api/v2/issues/${implementer.issue}/runs/${run}/reports`
     );
     sent.push(JSON.parse(String(init?.body)));
-    return Response.json(receipt);
+    return echoedReport(receipt, init);
   }) as typeof fetch;
   const native: PhaseOpRuntime = {
     ...ops,

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -22,7 +22,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
 import { runDispatchCli } from "../dispatch-cli";
-import type { ResultBound } from "../dispatch-commands/job-result";
+import { jobResultRecoveryAdvice, type ResultBound } from "../dispatch-commands/job-result";
 import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 
 const makeDirectory = temporaryDirectories("dispatch-job-result");
@@ -966,6 +966,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   const sameResultRequest = (): void => {
     const attempts = written.filter((seen) => seen.method === "POST");
     expect(attempts.length).toBeGreaterThan(1);
+    expect(attempts.every(({ path }) => path === "/api/v1/projects/ACME/results")).toBe(true);
     expect(attempts[0]?.key).toBeTruthy();
     expect(new Set(attempts.map(({ key }) => key)).size).toBe(1);
     expect(new Set(attempts.map(({ text }) => text)).size).toBe(1);
@@ -1024,7 +1025,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         name
       ).toEqual({ code: 0, stderr: "", waited: true, stored });
       expect(posts(), name).toBe(3);
-      if (name === "BROKER_TOKEN_RATE_LIMITED") sameResultRequest();
+      sameResultRequest();
     }
   }, 30_000);
 
@@ -1054,9 +1055,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
         withinTheBound: true,
       });
       expect(stdout, name).toContain(name);
-      expect(stdout, name).toMatch(/token.*turned.*away/i);
       expect(stdout, name).toContain("3 s");
       expect(stdout, name).not.toContain("write_outcome_unknown");
+      expect(posts()).toBe(3);
+      sameResultRequest();
     }
   }, 30_000);
 
@@ -1094,37 +1096,169 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   for (const [code, answer] of turnedAway) {
     test(`repeated typed ${code} refusals end at the command bound naming their code`, async () => {
-      useRowGuard(90_000);
-      dispatchAnswer = answer;
-      const ran = await onFakeClock(record, jobEnvironment(), shortBound(8_000, 1_000), eachWait);
-      expect(
-        {
-          code: ran.code,
-          stderr: ran.stderr,
-          lines: ran.stdout.split("\n").length,
-          namesTheCause:
-            /\b(?:check|verification)\b[^,;.!?]*\btoken\b\s+(?:turned\b[^,;.!?]*\baway\b|(?:blocked|refused|stopped)\b[^,;.!?]*\b(?:attempt|write)\b)/i.test(
-              ran.stdout
-            ),
-          namesTheCode: ran.stdout.includes(code),
-          outcomeUnknown: ran.stdout.includes("write_outcome_unknown"),
-          askedAgain: posts() > 2,
-          withinTheBound: ran.ms !== undefined && ran.ms < 8_000,
-        },
-        ran.stdout
-      ).toEqual({
-        code: 1,
-        stderr: "",
-        lines: 2,
-        namesTheCause: true,
-        namesTheCode: true,
-        outcomeUnknown: false,
-        askedAgain: true,
-        withinTheBound: true,
-      });
-      sameResultRequest();
-    }, 90_000);
+      useRowGuard(30_000);
+      const render = spyOn(jobResultRecoveryAdvice, "render");
+      try {
+        const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(8_000, 1_000), answer);
+        expect(render.mock.calls).toEqual([
+          [
+            {
+              kind: "token-refusal",
+              stage: "token-verification",
+              handlerRan: false,
+              action: "stop-at-bound",
+              status: 503,
+              code,
+              boundMs: 8_000,
+              message: expect.stringContaining(code),
+            },
+          ],
+        ]);
+        expect(ran.code).toBe(1);
+        expect(ran.stderr).toBe("");
+        expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
+        expect(ran.stdout).toContain(code);
+        expect(ran.ms).toBeLessThan(8_000);
+        expect(askedAt.length).toBeGreaterThan(2);
+        expect(askedAt.filter((at) => at > lastAsk)).toEqual([]);
+        sameResultRequest();
+      } finally {
+        render.mockRestore();
+      }
+    }, 30_000);
+
+    test(`v3 result recovery keeps an earlier ordinary 429 before ${code}`, async () => {
+      useRowGuard(30_000);
+      const render = spyOn(jobResultRecoveryAdvice, "render");
+      const storedResults: unknown[] = [];
+      try {
+        const { ran, askedAt, lastAsk } = await askedOnFakeClock(
+          shortBound(3_000, 1_500),
+          (asks) => {
+            if (asks > 1) return answer();
+            storedResults.push(written[0]?.body);
+            return limited();
+          }
+        );
+        expect(askedAt).toEqual([0, 1_000]);
+        expect(askedAt.filter((at) => at > lastAsk)).toEqual([]);
+        expect(storedResults).toEqual([{ commit: SPEC_COMMIT, check: "p-1", verdict: "pass" }]);
+        expect(render.mock.calls).toEqual([
+          [{ kind: "unknown", code: "BROKER_TOKEN_RATE_LIMITED" }],
+        ]);
+        expect(ran.code).toBe(1);
+        expect(ran.stderr).toBe("");
+        expect(JSON.parse(ran.stdout)).toEqual({
+          write_outcome_unknown: "BROKER_TOKEN_RATE_LIMITED",
+        });
+        if (process.env.DISPATCH_ADVICE_REVIEW === "1") {
+          console.log(JSON.stringify({ result_advice: ran.stdout }));
+        }
+        sameResultRequest();
+      } finally {
+        render.mockRestore();
+      }
+    }, 30_000);
   }
+
+  test("v3 result recovery emits isolated renderer controls for review", async () => {
+    useRowGuard(30_000);
+    const renderAdvice = jobResultRecoveryAdvice.render;
+    const stage = "while verifying the job token";
+    const handler = "before the result handler ran";
+    const refused = `Dispatch refused this attempt ${stage}, ${handler}.`;
+    const limit = "No further attempt fits within this command's 3 s limit.";
+    const controls: [string, (text: string) => string][] = [
+      ["baseline", (text) => text],
+      ["wrong stage", (text) => text.replace(stage, "after verifying the job token")],
+      ["handler entered", (text) => text.replace(handler, "after entering the result handler")],
+      [
+        "handler stored",
+        (text) => text.replace(handler, "and the result handler stored the result"),
+      ],
+      ["wrong next action", (text) => text.replace(limit, "Treat the command as a success.")],
+      [
+        "retry beyond bound",
+        (text) => text.replace(limit, `${limit} Keep retrying past that limit.`),
+      ],
+      [
+        "saved verification-success claim",
+        (text) =>
+          text.replace(refused, "The token check succeeded and the write was refused afterwards."),
+      ],
+      [
+        "reviewer's wrong cause",
+        (text) =>
+          text.replace(
+            refused,
+            "Dispatch's check of the job's token stopped nothing and the handler stored the write."
+          ),
+      ],
+      [
+        "correct paraphrase",
+        (text) =>
+          text.replace(
+            refused,
+            `While Dispatch was verifying the job token, it refused this attempt ${handler}.`
+          ),
+      ],
+    ];
+    const emitted: string[] = [];
+    for (const [code, answer] of turnedAway) {
+      for (const [name, substitute] of controls) {
+        written.length = 0;
+        let replaced = "";
+        const render = spyOn(jobResultRecoveryAdvice, "render").mockImplementation((decision) => {
+          const original = renderAdvice(decision);
+          replaced = substitute(original);
+          if (name !== "baseline") expect(replaced, name).not.toBe(original);
+          return replaced;
+        });
+        try {
+          const { ran, askedAt } = await askedOnFakeClock(shortBound(3_000, 1_500), answer);
+          expect(render.mock.calls).toHaveLength(1);
+          expect(render.mock.calls[0]?.[0]).toMatchObject({
+            kind: "token-refusal",
+            code,
+            status: 503,
+          });
+          expect(askedAt).toEqual([0, 1_000]);
+          expect(ran).toMatchObject({ code: 1, stderr: "", stdout: `${replaced}\n` });
+          sameResultRequest();
+          emitted.push(ran.stdout);
+        } finally {
+          render.mockRestore();
+        }
+      }
+
+      for (const outcome of ["The result may already have been stored.", "No result was stored."]) {
+        written.length = 0;
+        const storedResults: unknown[] = [];
+        const told = `The later attempt received ${code} during job token verification, before its result handler ran. ${outcome}`;
+        const render = spyOn(jobResultRecoveryAdvice, "render").mockReturnValue(told);
+        try {
+          const { ran, askedAt } = await askedOnFakeClock(shortBound(3_000, 1_500), (asks) => {
+            if (asks > 1) return answer();
+            storedResults.push(written[0]?.body);
+            return limited();
+          });
+          expect(render.mock.calls).toEqual([
+            [{ kind: "unknown", code: "BROKER_TOKEN_RATE_LIMITED" }],
+          ]);
+          expect(askedAt).toEqual([0, 1_000]);
+          expect(storedResults).toHaveLength(1);
+          expect(ran).toMatchObject({ code: 1, stderr: "", stdout: `${told}\n` });
+          sameResultRequest();
+          emitted.push(ran.stdout);
+        } finally {
+          render.mockRestore();
+        }
+      }
+    }
+    if (process.env.DISPATCH_ADVICE_REVIEW === "1") {
+      for (const text of emitted) console.log(JSON.stringify({ result_advice: text }));
+    }
+  }, 30_000);
 
   test("a Dispatch that never answers ends the call at the one bound as an outcome unknown", async () => {
     useRowGuard(90_000);

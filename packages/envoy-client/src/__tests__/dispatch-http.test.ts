@@ -2596,61 +2596,138 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(requests.map(requestBody)).toEqual([input, input]);
   });
 
-  test.each(["predecessor", "different key", "missing key", "correction"] as const)(
-    "a task report correction answered 429 receives a %s on retry",
-    async (reply) => {
+  test("a direct task report retains uncertainty for a substitutable 400", async () => {
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const { fetchImpl } = fakeFetch([
+      jsonResponse({ code: "RUN_REPORT_INPUT", error: "Correct the report." }, 400),
+    ]);
+    const error = await new DispatchClient(
+      "http://d.test",
+      bearerCredential(fixtureSecret("dsp")),
+      fetchImpl
+    )
+      .reportWorkflowRun(
+        "DSP-1",
+        "00000000-0000-4000-8000-000000000abc",
+        input,
+        undefined,
+        "bound-report"
+      )
+      .catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ status: 400, code: "RUN_REPORT_INPUT" });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+  });
+
+  test.each(["ACME/Kit.GIT", "ACME / Kit.GIT", "ACME/Kİt.GIT"])(
+    "a task report matches Go’s normalized repository for %s",
+    async (repository) => {
       const run = "00000000-0000-4000-8000-000000000abc";
-      const predecessor = "00000000-0000-4000-8000-000000000def";
+      const key = "repo-report";
       const input = {
         launch: 2,
         binding_id: "00000000-0000-4000-8000-000000000002",
-        after_receipt: predecessor.toUpperCase(),
         summary: "Checked the integration.",
+        pull_request: { repository, number: 47 },
       };
-      const correctionId = "00000000-0000-4000-8000-000000000fed";
-      const response = jsonResponse({
-        id: reply === "predecessor" ? predecessor : correctionId,
+      const receipt = {
+        id: "00000000-0000-4000-8000-000000000fed",
         issue: "DSP-1",
         run,
-        launch: input.launch,
+        launch: 2,
         session: "ses_checker",
         summary: input.summary,
         body: "",
-        status: "accepted",
-      });
-      const key = "correct-report";
-      const quotedKey = `"${key}"`;
-      if (reply !== "missing key") {
-        response.headers.set("Idempotency-Key", reply === "different key" ? "another-report" : key);
-      }
-      const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), response], {
-        namesNoKey: true,
-      });
-      const { state, writeRetry } = fakeClock();
-      const report = retryClient(fetchImpl, writeRetry).reportWorkflowRun(
-        "DSP-1",
-        run,
-        input,
-        undefined,
-        quotedKey
+        status: "accepted" as const,
+        pull_request: { repository: "acme/kit", number: 47 },
+      };
+      const answer = jsonResponse(receipt);
+      answer.headers.set("Idempotency-Key", key);
+      const { fetchImpl, requests } = fakeFetch([answer]);
+      const client = new DispatchClient(
+        "http://d.test",
+        bearerCredential(fixtureSecret("dsp")),
+        fetchImpl
       );
-
-      if (reply === "correction") {
-        await expect(report).resolves.toMatchObject({ id: correctionId });
-      } else {
-        const error = await report.catch((caught: unknown) => caught);
-        expect(error).toBeInstanceOf(DispatchGatewayError);
-        expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
-        expect(writeOutcomeUnknown(error)).toBe(true);
-      }
-      expect(state.waits).toHaveLength(1);
-      expect(keysOf(requests)).toEqual([quotedKey, quotedKey]);
-      expect(requests.map(({ init }) => init.body)).toEqual([
-        JSON.stringify(input),
-        JSON.stringify(input),
-      ]);
+      await expect(client.reportWorkflowRun("DSP-1", run, input, undefined, key)).resolves.toEqual(
+        receipt
+      );
+      expect(requests.map(requestBody)).toEqual([input]);
     }
   );
+
+  test.each([
+    "predecessor",
+    "compact predecessor",
+    "changed summary",
+    "changed body",
+    "rounded launch",
+    "different key",
+    "missing key",
+    "correction",
+  ] as const)("a task report correction answered 429 receives a %s on retry", async (reply) => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const predecessor = "00000000-0000-4000-8000-000000000def";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      after_receipt:
+        reply === "compact predecessor"
+          ? predecessor.replaceAll("-", "")
+          : predecessor.toUpperCase(),
+      summary: "Checked the integration.",
+      body: '{"note":"Validated the current head."}',
+    };
+    const correctionId = "00000000-0000-4000-8000-000000000fed";
+    const body = JSON.stringify({
+      id: reply === "predecessor" || reply === "compact predecessor" ? predecessor : correctionId,
+      issue: "DSP-1",
+      run,
+      launch: input.launch,
+      session: "ses_checker",
+      summary: reply === "changed summary" ? "Checked another release." : input.summary,
+      body: reply === "changed body" ? '{"note":"Validated an older head."}' : input.body,
+      status: "accepted",
+    });
+    const response = new Response(
+      reply === "rounded launch" ? body.replace('"launch":2', '"launch":2.0000000000000001') : body,
+      { headers: { "Content-Type": "application/json" } }
+    );
+    const key = "correct-report";
+    const quotedKey = `"${key}"`;
+    if (reply !== "missing key") {
+      response.headers.set("Idempotency-Key", reply === "different key" ? "another-report" : key);
+    }
+    const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), response], {
+      namesNoKey: true,
+    });
+    const { state, writeRetry } = fakeClock();
+    const report = retryClient(fetchImpl, writeRetry).reportWorkflowRun(
+      "DSP-1",
+      run,
+      input,
+      undefined,
+      quotedKey
+    );
+
+    if (reply === "correction") {
+      await expect(report).resolves.toMatchObject({ id: correctionId });
+    } else {
+      const error = await report.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+    }
+    expect(state.waits).toHaveLength(1);
+    expect(keysOf(requests)).toEqual([quotedKey, quotedKey]);
+    expect(requests.map(({ init }) => init.body)).toEqual([
+      JSON.stringify(input),
+      JSON.stringify(input),
+    ]);
+  });
 
   test.each([
     ["the last retry", [429, 429, 429]],

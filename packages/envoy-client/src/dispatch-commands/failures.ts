@@ -1,4 +1,4 @@
-import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
+import { type ISSUE_STATUS_OPTIONS, ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
@@ -214,16 +214,83 @@ export interface ClosingNote {
   readonly answer?: unknown;
 }
 
-export function closeAccount(error: unknown, closingNote: ClosingNote): string {
-  const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
-  const fix =
-    error instanceof DispatchGatewayError && error.transient
-      ? ""
-      : "fix what refused the close, then ";
+type ChildStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
+
+interface CloseRecovery {
+  readonly reason: Pick<ClosingNote, "id" | "ref">;
+  readonly outcome: "unknown" | "refused";
+  readonly path: string;
+  readonly afterRead:
+    | {
+        readonly kind: "ordinary";
+        readonly done: "stop";
+        readonly unavailable: "keep-unresolved";
+        readonly open: { readonly status: "done"; readonly expectedSequence: "last_seq" };
+      }
+    | { readonly kind: "children"; readonly option: ChildStatusOption };
+}
+
+const CLOSE_STOP = {
+  stop: "stop",
+  "keep-unresolved": "leave the close unresolved",
+} as const;
+
+export const closeRecoveryAdvice = {
+  render({ reason, outcome, path, afterRead }: CloseRecovery): string {
+    const posted = `the reason already landed as message ${reason.id} (${reason.ref}).`;
+    const close =
+      outcome === "unknown"
+        ? "The close may have taken effect."
+        : "This attempt did not close the issue.";
+    const read = `Read the issue's current status with \`${commandLine("dispatch_api", { path })}\` before making another write.`;
+    if (afterRead.kind === "children") {
+      const scope =
+        afterRead.option === "include_children"
+          ? "the current status of the descendants"
+          : "the current parent links of the direct children";
+      return `${posted} ${close} ${read} Check ${scope} before deciding what remains of the status change. Leave the reason in its existing message.`;
+    }
+    const { status, expectedSequence } = afterRead.open;
+    const patch = commandLine("dispatch_api", {
+      path,
+      method: "PATCH",
+      body: `{"status":"${status}","expected_sequence":<${expectedSequence}>}`,
+    });
+    return [
+      posted,
+      close,
+      ...(outcome === "refused" ? ["Resolve the refusal before attempting another close."] : []),
+      read,
+      `If the issue is done or the read confirms closure, ${CLOSE_STOP[afterRead.done]}.`,
+      `If the read confirms the issue is open and gives a positive integer \`${expectedSequence}\`, replace \`<${expectedSequence}>\` with that number in \`${patch}\` and run it.`,
+      "Leave the reason in its existing message.",
+      `If the read fails or neither branch applies, ${CLOSE_STOP[afterRead.unavailable]}.`,
+      "If the PATCH answers ISSUE_CHANGED or its outcome is uncertain, read the issue again before deciding whether to close it.",
+    ].join(" ");
+  },
+};
+
+export function closeAccount(
+  error: unknown,
+  issueKey: string,
+  closingNote: ClosingNote,
+  childOption?: ChildStatusOption
+): string {
   const uncertain = writeMayHaveLanded(error);
-  const account = uncertain
-    ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`
-    : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  const account = closeRecoveryAdvice.render({
+    reason: { id: closingNote.id, ref: closingNote.ref },
+    outcome: uncertain ? "unknown" : "refused",
+    path: `/api/v1/issues/${encodeURIComponent(issueKey)}`,
+    afterRead:
+      childOption === undefined
+        ? {
+            kind: "ordinary",
+            done: "stop",
+            unavailable: "keep-unresolved",
+            open: { status: "done", expectedSequence: "last_seq" },
+          }
+        : { kind: "children", option: childOption },
+  });
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
     additional: uncertain ? [undefined] : [],
   }).text;

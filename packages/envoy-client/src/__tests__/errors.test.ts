@@ -359,8 +359,46 @@ test.each([
   }
 );
 
+const wholeDocumentToken = `sha256:${"17".repeat(32)}`;
+
+test("a guarded edit retains the first 429 if the caller changes before retry", async () => {
+  let caller = "first";
+  const sent: Array<string | null> = [];
+  const fetchEdit = (async (_url, init) => {
+    sent.push(new Headers(init?.headers).get("Authorization"));
+    return Response.json({ code: "UPSTREAM_QUOTA", error: "Wait." }, { status: 429 });
+  }) as typeof fetch;
+  const client = new DispatchClient(
+    "http://dispatch.test",
+    {
+      ...bearerCredential("fixture-token"),
+      headers: () => ({ Authorization: `Bearer ${caller}` }),
+      identity: (headers) => new Headers(headers).get("Authorization") ?? undefined,
+    },
+    fetchEdit,
+    {
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {
+          caller = "changed";
+        },
+      },
+    }
+  );
+  const error = await client
+    .sendRoute(
+      "POST",
+      "/api/v1/artifacts/example-doc/edits",
+      JSON.stringify({ ops: [], precondition: { document: wholeDocumentToken } })
+    )
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
+  expect(writeOutcomeUnknown(error)).toBe(true);
+  expect(sent).toEqual(["Bearer first"]);
+});
+
 test.each([
-  { name: "protected before storage", guarded: true, forwardFirst: false, sends: 2, status: 201 },
+  { name: "protected before storage", guarded: true, forwardFirst: false, sends: 2, status: 200 },
   { name: "protected after storage", guarded: true, forwardFirst: true, sends: 2, status: 429 },
   {
     name: "protected after storage with a failed credential refresh",
@@ -377,13 +415,82 @@ test.each([
     sends: 1,
     status: 429,
   },
+  ...["text/html", "application/json"].map((substitute) => ({
+    name: `protected with a later substituted ${substitute} response`,
+    guarded: true,
+    forwardFirst: true,
+    sends: 2,
+    status: 429,
+    substitute,
+  })),
+  ...["lost_ops", "version"].map((missing) => ({
+    name: `protected with a later response missing ${missing}`,
+    guarded: true,
+    forwardFirst: false,
+    sends: 2,
+    status: 429,
+    missing,
+  })),
+  ...[
+    ["malformed token", '"precondition":{"document":"initial-document-token"}'],
+    ["block condition", '"precondition":{"blocks":[{"id":"example","token":"block-token"}]}'],
+    [
+      "duplicate root condition",
+      `"precondition":null,"precondition":{"document":"${wholeDocumentToken}"}`,
+    ],
+    [
+      "duplicate document token",
+      `"precondition":{"document":null,"document":"${wholeDocumentToken}"}`,
+    ],
+    [
+      "case alias of root condition",
+      `"precondition":{"document":"${wholeDocumentToken}"},"Precondition":null`,
+    ],
+    [
+      "case alias of document token",
+      `"precondition":{"document":"${wholeDocumentToken}","Document":null}`,
+    ],
+    [
+      "mixed document and block conditions",
+      `"precondition":{"document":"${wholeDocumentToken}","blocks":[{"id":"example","token":"block-token"}]}`,
+    ],
+  ].map(([name, condition]) => ({
+    name,
+    condition,
+    guarded: false,
+    forwardFirst: true,
+    sends: 1,
+    status: 429,
+  })),
 ])("raw document edit retries an ordinary 429 only when $name", async (row) => {
   const path = "/api/v1/artifacts/example-doc/edits";
-  const body = JSON.stringify({
-    ops: [{ op: "insert", into: "last", markdown: "A fixture paragraph." }],
-    ...(row.guarded ? { precondition: { document: "initial-document-token" } } : {}),
-  });
+  const operations = JSON.stringify([
+    { op: "insert", into: "last", markdown: "A fixture paragraph." },
+  ]);
+  const condition =
+    "condition" in row
+      ? row.condition
+      : row.guarded
+        ? `"precondition":{"document":"${wholeDocumentToken}"}`
+        : undefined;
+  const body = `{"ops":${operations}${condition === undefined ? "" : `,${condition}`}}`;
   const sent: string[] = [];
+  const edited = {
+    applied: 1,
+    changed: true,
+    token: `sha256:${"8a".repeat(32)}`,
+    lost_ops: [],
+    unchanged_ops: [],
+    version: {
+      number: 2,
+      named: false,
+      summary: null,
+      authors: [{ kind: "user", id: "fixture-author", proven: true }],
+      created_at: "2026-12-29T15:36:37.720442Z",
+      size: 17,
+    },
+    written: "A fixture paragraph.",
+  };
   const saved: string[] = [];
   const replies: number[] = [];
   const origin = Bun.serve({
@@ -392,7 +499,7 @@ test.each([
     async fetch(request) {
       if (request.method === "GET") return Response.json(saved);
       const bytes = await request.text();
-      const hasBase = JSON.parse(bytes).precondition?.document === "initial-document-token";
+      const hasBase = JSON.parse(bytes).precondition?.document === wholeDocumentToken;
       if (saved.length !== 0 && hasBase) {
         return Response.json(
           { code: "PRECONDITION_FAILED", error: "document changed" },
@@ -400,7 +507,7 @@ test.each([
         );
       }
       saved.push(bytes);
-      return Response.json({ changed: true }, { status: 201 });
+      return Response.json(edited);
     },
   });
   const gateway = Bun.serve({
@@ -408,8 +515,13 @@ test.each([
     port: 0,
     async fetch(request) {
       sent.push(await request.text());
-      if (row.refreshFailure && sent.length === 2) {
+      if ("refreshFailure" in row && row.refreshFailure && sent.length === 2) {
         return Response.json({ code: "BROKER_TOKEN_NOT_ACTIVE" }, { status: 401 });
+      }
+      if ("substitute" in row && sent.length === 2) {
+        return new Response(row.substitute === "text/html" ? "<p>OK</p>" : "{}", {
+          headers: { "Content-Type": row.substitute },
+        });
       }
       if (sent.length === 1 && !row.forwardFirst) return new Response("slow down", { status: 429 });
       const response = await fetch(new URL(path, origin.url), {
@@ -417,13 +529,17 @@ test.each([
         body: sent.at(-1),
       });
       replies.push(response.status);
+      if ("missing" in row) {
+        const captured = (await response.json()) as Record<string, unknown>;
+        return Response.json({ ...captured, [row.missing]: undefined });
+      }
       if (sent.length !== 1) return response;
       await response.body?.cancel();
       return new Response("slow down", { status: 429 });
     },
   });
   try {
-    if (row.refreshFailure) {
+    if ("refreshFailure" in row && row.refreshFailure) {
       let stale = false;
       let refreshes = 0;
       const token = fixtureSecret("edit");
@@ -451,7 +567,7 @@ test.each([
       expect(readBack.status).toBe(200);
       expect(await readBack.json()).toEqual([body]);
       expect(sent).toEqual([body, body]);
-      expect(replies).toEqual([201]);
+      expect(replies).toEqual([200]);
       expect(error).toBeInstanceOf(DispatchGatewayError);
       expect(error).toMatchObject({ status: 429, code: "HTTP_429" });
       expect(writeOutcomeUnknown(error)).toBe(true);
@@ -462,10 +578,12 @@ test.each([
     expect(readBack.status).toBe(200);
     expect(await readBack.json()).toEqual([body]);
     expect(sent).toEqual(Array(row.sends).fill(body));
-    expect(replies).toEqual(row.guarded && row.forwardFirst ? [201, 409] : [201]);
-    if (row.status === 201) {
+    expect(replies).toEqual(
+      row.guarded && row.forwardFirst && !("substitute" in row) ? [200, 409] : [200]
+    );
+    if (row.status === 200) {
       expect(result.exit).toBe(0);
-      expect(JSON.parse(result.stdout)).toEqual({ changed: true });
+      expect(JSON.parse(result.stdout)).toEqual(edited);
     } else {
       expect(result.exit).toBe(1);
       expect(result.stderr.trim().split("\n")).toContain("dispatch: status: 429");

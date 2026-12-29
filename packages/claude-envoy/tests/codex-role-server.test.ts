@@ -458,7 +458,9 @@ test.each(["pod", "pane"] as const)(
               return new Response(null, { status: 403 })
             }
             submitted = await request.json()
-            return Response.json(receipt)
+            const key = request.headers.get("Idempotency-Key")
+            if (key === null) return new Response(null, { status: 400 })
+            return Response.json(receipt, { headers: { "Idempotency-Key": key } })
           default:
             return new Response(null, { status: 404 })
         }
