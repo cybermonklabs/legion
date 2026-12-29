@@ -8,6 +8,8 @@ body: |-
   option.
   Empty lines that a keeper adds on a takeover no longer lose the list's known sources or make a
   whole list incomplete. An empty-only list and an incomplete source entry still prove no whole list.
+  Each start waits for the source file's data sync, including a start that reuses an entry
+  another hook just appended, before the host can write transcript words.
 time: 2026-12-29T03:00:00Z
 custom:
   Issue: INFRA-10021
