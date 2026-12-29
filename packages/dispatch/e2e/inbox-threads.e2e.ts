@@ -195,7 +195,7 @@ test("an issue thread's Inbox drawer card can change its issue priority @phone",
     await route.fulfill({ status: 422, json: { error: "Priority unavailable" } });
   });
   await pickFromList(picker, "P2");
-  const retry = head.getByRole("button", { name: "Retry" });
+  const retry = card.locator("[data-ask-head-refusal]").getByRole("button", { name: "Retry" });
   await expect(retry).toBeVisible();
   expect(refused).toBe(true);
   expect((await getIssue(issue.key)).priority).toBe(0);
@@ -370,8 +370,11 @@ async function expectCopyFallbackFits(failure: Locator): Promise<void> {
   const fallback = failure.locator("code");
   await expect(fallback).toBeVisible();
   const visibleReference = await fallback.evaluate((element) => {
-    const frame = element.closest("[data-ask-card-head]")?.getBoundingClientRect();
-    if (frame === undefined) throw new Error("Copy feedback is outside the card head");
+    const frame = element
+      .closest("[data-ask-card-head], [data-ask-head-refusal]")
+      ?.getBoundingClientRect();
+    if (frame === undefined)
+      throw new Error("Copy feedback is outside the card head and its refusal row");
     const text = document.createRange();
     text.selectNodeContents(element);
     const lines = [...text.getClientRects()];
