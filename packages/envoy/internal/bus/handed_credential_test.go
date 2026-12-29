@@ -1,26 +1,20 @@
 package bus_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-// A credential the caller read once and hands through WithCredential keeps the rule the
-// environment's credential takes, since natscred's Option is that one rule: a service variable
-// beside a seed or beside the other service variable is refused naming both (using the seed's
-// variable name), an invalid or non-user seed is refused naming its variable alone with no file
-// path, the service token file's path is read as it is set, as the environment's is, so an empty
-// one is set but empty and one of white space alone a file that could not be read, a handed empty
-// credential beside env NATS_NKEY_SEED_FILE reads none of the four credential variables and
-// connects with no credential, and a handed user seed connects as that nkey user through Connect,
-// ConnectOwningStream and Dial.
 func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 	t.Parallel()
 	userSeed, userPublic := testnats.User(t)
@@ -40,7 +34,7 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		return func(name string) (string, bool) {
 			switch name {
 			case natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar:
-				t.Errorf("bus read %s from the environment even though WithCredential was given", name)
+				t.Errorf("bus read %s from the environment even though WithProcessCredential was given", name)
 				return "unexpected", true
 			}
 			return "", false
@@ -49,11 +43,11 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 
 	handed := func(t *testing.T, c natscred.Credential) bus.DialOption {
 		t.Helper()
-		option, keeper, err := c.Option()
+		option, err := bus.WithProcessCredential(c)
 		if err != nil {
 			t.Fatalf("read the handed credential: %v", err)
 		}
-		return bus.WithCredential(option, keeper)
+		return option
 	}
 
 	refusalRows := []struct {
@@ -193,8 +187,8 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 					}
 				}
 			}
-			_, _, err := row.cred.Option()
-			checkErr("Option", err)
+			_, err := bus.WithProcessCredential(row.cred)
+			checkErr("WithProcessCredential", err)
 		})
 	}
 
@@ -209,6 +203,13 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		}
 		t.Cleanup(client.Close)
 		publishOnce(t, client, "handed-empty-owning")
+
+		reader, err := bus.Connect([]string{openURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, natscred.Credential{}))...)
+		if err != nil {
+			t.Fatalf("Connect with handed empty credential: %v", err)
+		}
+		t.Cleanup(reader.Close)
+		publishOnce(t, reader, "handed-empty-connect")
 
 		nc, err := bus.Dial("handed-empty-dial", []string{openURL}, env, handed(t, natscred.Credential{}))
 		if err != nil {
@@ -251,6 +252,39 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		t.Cleanup(dialled.Close)
 		if !dialled.IsConnected() {
 			t.Fatal("Dial with handed user seed did not connect")
+		}
+	})
+
+	t.Run("handed service token connects without reading the environment", func(t *testing.T) {
+		t.Parallel()
+		const account = "system:serviceaccount:example-ns:example-listener"
+		issued := time.Now().Truncate(time.Second)
+		token, file := testnatscallout.ServiceToken(t, account, issued)
+		_, natsURL := testnats.StartConfig(t, fmt.Sprintf("authorization { users = [{ user: %q, password: %q }] }\n", natscred.ServiceUser, token), []string{"-js"}, false)
+		env := panicOnCredentialEnv(t)
+		cred := natscred.Credential{ServiceTokenFile: file, ServiceTokenFileSet: true}
+
+		owning, err := bus.ConnectOwningStream([]string{natsURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, cred))...)
+		if err != nil {
+			t.Fatalf("ConnectOwningStream with handed service token: %v", err)
+		}
+		t.Cleanup(owning.Close)
+		publishOnce(t, owning, "handed-service-owning")
+
+		reader, err := bus.Connect([]string{natsURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, cred))...)
+		if err != nil {
+			t.Fatalf("Connect with handed service token: %v", err)
+		}
+		t.Cleanup(reader.Close)
+		publishOnce(t, reader, "handed-service-connect")
+
+		dialled, err := bus.Dial("handed-service-dial", []string{natsURL}, env, handed(t, cred))
+		if err != nil {
+			t.Fatalf("Dial with handed service token: %v", err)
+		}
+		t.Cleanup(dialled.Close)
+		if err := dialled.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush with handed service token: %v", err)
 		}
 	})
 }

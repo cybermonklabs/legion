@@ -1,13 +1,20 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -15,17 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Dispatch resolves NATS_NKEY_SEED_FILE once at start through its settings table and hands that
-// credential to three NATS connection paths (publisher, agent relay Dial, and intakes):
-//   - a file holding user A's seed connects all three paths to a server admitting user A alone;
-//   - a file holding user B's seed is refused by that server;
-//   - rewriting the file from user A to user B after resolveBootConfig still connects all three
-//     paths as user A (none re-reads the file);
-//   - a FIFO written once with user A's seed and closed connects all three paths without blocking
-//     on a second read.
 func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	t.Parallel()
 	seedA, pubA := testnats.User(t)
@@ -186,52 +187,97 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	})
 }
 
-// TestTheServerStartHandsEveryConnectionTheSeedItReadOnce: the built server, given
-// NATS_NKEY_SEED_FILE as a FIFO that is written once with user A's seed and closed, connects each
-// of its NATS clients to a server that admits user A alone: the publisher, the agent relay, the CI
-// intake, and, through the intakes' options, the CI record watch and the Legion state intake (with
-// no GitHub App key the two delivery intakes stay idle). A client that opened the file again
-// would block on the FIFO, and one started without the credential the start read would be
-// refused, so a start that left bus.WithCredential out of one connect fails here.
+// A second read of the seed FIFO would block because its only writer has closed it.
 func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 	t.Parallel()
-	seedA, pubA := testnats.User(t)
-	natsURL := testnats.StartNkeyAuthorized(t, pubA)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
-	fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
-	writeErr := make(chan error, 1)
-	go func() {
-		f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-		if err != nil {
+	t.Run("seed read once", func(t *testing.T) {
+		seedA, pubA := testnats.User(t)
+		natsURL := testnats.StartNkeyAuthorized(t, pubA)
+		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		writeErr := make(chan error, 1)
+		go func() {
+			f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
+			if err != nil {
+				writeErr <- err
+				return
+			}
+			_, err = f.WriteString(seedA + "\n")
+			closeErr := f.Close()
+			if err == nil {
+				err = closeErr
+			}
 			writeErr <- err
-			return
+		}()
+		t.Cleanup(func() {
+			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = r.Close()
+			}
+		})
+		database := storetest.Open(t)
+		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+			NATSURL:       natsURL,
+			SkipProvision: true,
+			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+		})
+		if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
+			t.Fatalf("write the seed to the FIFO: %v", err)
 		}
-		_, err = f.WriteString(seedA + "\n")
-		closeErr := f.Close()
-		if err == nil {
-			err = closeErr
+		for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
-		writeErr <- err
-	}()
-	t.Cleanup(func() {
-		if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			_ = r.Close()
-		}
+		process.awaitLoggedLine(t, logLine("dispatch: listening"))
 	})
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL:       natsURL,
-		SkipProvision: true,
-		Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+	t.Run("service token", func(t *testing.T) {
+		const account = "system:serviceaccount:example-ns:example-dispatch"
+		issued := time.Now().Truncate(time.Second)
+		token, file := testnatscallout.ServiceToken(t, account, issued)
+		hub := testnatscallout.Start(t, "dispatch/example-dispatch/*="+account,
+			func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+				if raw != token {
+					return "", false, time.Time{}, time.Time{}, errors.New("unknown test service token")
+				}
+				return account, false, issued, issued.Add(50 * time.Minute), nil
+			})
+		admin := hub.Admin(t)
+		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
+		js, err := admin.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+			t.Fatal(err)
+		}
+		github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+		}))
+		t.Cleanup(github.Close)
+		environment := githubAppEnv(t, github.URL)
+		environment[natscred.ServiceTokenFileEnvVar] = file
+		database := storetest.Open(t)
+		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+			NATSURL:       hub.URL(),
+			SkipProvision: true,
+			Env:           environment,
+		})
+		for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
+			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
+		}
+		process.waitHealthy(t)
+		bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the private-projects writer to store its completion marker", func() (string, bool) {
+			_, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+			return fmt.Sprintf("completion marker: %v", err), err == nil
+		})
 	})
-	if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
-		t.Fatalf("write the seed to the FIFO: %v", err)
-	}
-	for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
-		process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
-	}
-	process.awaitLoggedLine(t, logLine("dispatch: listening"))
 }
