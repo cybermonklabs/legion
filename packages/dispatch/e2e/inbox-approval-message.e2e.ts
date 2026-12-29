@@ -261,6 +261,52 @@ test("an approval whose document cannot be read falls back to the card, which dr
   }
 });
 
+// SLOW(>=2s): the document read is refused through the client's own retries before the failure is drawn.
+test("an approval whose document cannot be read says so with Retry, keeps no room for the unread document, and Retry draws it", async ({
+  browser,
+}) => {
+  const seed = await seedApproval(FALLBACK_SUMMARY);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    const refusedRead = `**/api/v1/artifacts/${seed.artifactId}`;
+    await page.route(refusedRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "DOC_SERVICE_UNAVAILABLE",
+          error: "document service is unavailable",
+        }),
+        contentType: "application/json",
+        status: 500,
+      })
+    );
+    await page.goto(inboxAt(seed.askId));
+
+    const card = pane.getByTestId(`ask-${seed.askId}`);
+    const failure = card
+      .getByRole("alert")
+      .filter({ hasText: "Could not open that version of the document." });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    const held = await card.locator("[data-approval-held]").boundingBox();
+    const failed = await failure.boundingBox();
+    expect(held, "the card draws the box the document stands in").not.toBeNull();
+    expect(failed, "the card draws the failure").not.toBeNull();
+    expect(
+      (held?.height ?? 0) - (failed?.height ?? 0),
+      "the box under the question keeps no room for the document it could not read"
+    ).toBeLessThan(40);
+
+    await page.unroute(refusedRead);
+    await retry.click();
+    await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
+    await expect(failure).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a request naming the spec and the Verification document names both above the marked document", async ({
   browser,
 }) => {

@@ -236,10 +236,8 @@ export function SessionAgentName({
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
-        attribution
-      ) : (
-        <span {...page?.authorText}>{attribution}</span>
+      ) : attribution === "" ? null : (
+        <span {...(fallbackMark === undefined ? undefined : page?.authorText)}>{attribution}</span>
       )}
       {liveLink}
     </span>
