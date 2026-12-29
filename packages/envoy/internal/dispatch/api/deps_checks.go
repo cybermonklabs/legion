@@ -11,7 +11,7 @@ type checksDeps struct {
 	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
-	CIEvidence cievents.Reader
+	CIEvidence cievents.HeadsReader
 	StagedCI   bool
 	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
 	// settler, the results routes and the merge bot gate before cutover or after rollback.
@@ -28,7 +28,7 @@ type checksDeps struct {
 type ChecksDepsInput struct {
 	CIStamps CIStamps
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
-	CIEvidence cievents.Reader
+	CIEvidence cievents.HeadsReader
 	StagedCI   bool
 	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords                    delivery.CIRecords
@@ -39,7 +39,7 @@ type ChecksDepsInput struct {
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
 // record in deps' database.
-func (d Deps) ciEvidence() cievents.Reader {
+func (d Deps) ciEvidence() cievents.HeadsReader {
 	if d.CIEvidence != nil || d.Store == nil {
 		return d.CIEvidence
 	}
