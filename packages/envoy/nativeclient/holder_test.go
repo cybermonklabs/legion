@@ -60,7 +60,11 @@ func TestNewRightsAreSeenOnlyOnceEveryRowStands(t *testing.T) {
 				defer close(set)
 				s.SetRights(Rights{Context: "another"})
 			}()
-			for held := 0; held < 10_000; runtime.Gosched() {
+			for held, until := 0, time.Now().Add(10*time.Second); held < 10_000; runtime.Gosched() {
+				if time.Now().After(until) {
+					t.Error("SetRights does not wait for the row that is busy")
+					break
+				}
 				if !s.mu.TryLock() {
 					held++
 					continue
@@ -168,8 +172,17 @@ func TestGapsBehindAMessageKeepTheirOrderHoweverManyThereAre(t *testing.T) {
 				t.Errorf("while the host has the later gap, the earlier one that it put off is due in %v", rest)
 			}
 			later(Handled)
-			if _, e, _, rest := r.next(); e != nil || rest <= 0 {
-				t.Errorf("once the host has answered both gaps, the earlier one is due in %v, want a pause", rest)
+			_, e, _, rest := r.next()
+			if e != nil || rest <= 0 {
+				t.Fatalf("once the host has answered both gaps, the earlier one is due in %v, want a pause", rest)
+			}
+			r.lastAnswer = r.lastAnswer.Add(-rest)
+			gives(gap(gaps - 2).String())(Handled)
+			if through == 4 {
+				gives("message 4")(Handled)
+			}
+			if _, e, _, _ := r.next(); e != nil {
+				t.Errorf("the host gets %q again", e.id)
 			}
 		})
 	}
@@ -352,7 +365,9 @@ func TestTheNextPageWaitsUntilTheHostHasTheLastCopy(t *testing.T) {
 func TestACopyOfAnOlderReadingHoldsUpNoNewOne(t *testing.T) {
 	t.Parallel()
 	h := loneHolder()
-	one := func() []*entry { return []*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}} }
+	one := func() []*entry {
+		return []*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}
+	}
 	h.held, h.epoch, h.readWanted = true, 7, true
 	h.row.flow()
 	h.row.add(one(), 1, false)
@@ -412,6 +427,53 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 	old.react(verdict{do: settled})
 	if !h.releasing || !h.held || h.epoch != 8 {
 		t.Errorf("after the answer for epoch 7 a release is owed %t, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
+	}
+}
+
+func TestALeaseThatIsFoundAgainGivesTheHostNoMoreTime(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.finds(7, now)
+	by := h.releaseBy
+	if !h.releasing || !by.After(now) {
+		t.Fatalf("the lease that the host does not want is released %t, by %s", h.releasing, by)
+	}
+	for _, run := range []struct {
+		epoch uint64
+		want  time.Time
+	}{{7, by}, {8, by.Add(time.Second)}} {
+		if h.finds(run.epoch, now.Add(time.Second)); !h.releaseBy.Equal(run.want) {
+			t.Errorf("a second later the lease is found under epoch %d, and its release waits until %s, want %s", run.epoch, h.releaseBy, run.want)
+		}
+	}
+}
+
+func TestTheReceiptsOfADeadEpochLookOnce(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	l, sent := loneLink(h.s)
+	h.link, h.s.ctx = l, t.Context()
+	h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+	superseded, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: native.RoleEndResultSuperseded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipts []*call
+	for i, id := range []string{"one", "two"} {
+		h.end(id, uint64(i+1), nil, now)
+		h.ends[id].open, h.ends[id].went = uint64(i+1), now
+		receipts = append(receipts, h.ends[id])
+	}
+	h.answered(receipts[0], 1, superseded, nil)
+	h.step()
+	by := h.lossBy
+	if !slices.Equal(*sent, []string{native.RoleCallVerbRead}) || by.IsZero() {
+		t.Fatalf("after the first receipt is superseded %v go out, and the loss is told by %s, want one look", *sent, by)
+	}
+	h.answered(receipts[1], 2, superseded, nil)
+	h.step()
+	if !slices.Equal(*sent, []string{native.RoleCallVerbRead}) || !h.lossBy.Equal(by) {
+		t.Errorf("after the second receipt of the same epoch %v have gone out, and the loss is told by %s, want the one look and %s", *sent, h.lossBy, by)
 	}
 }
 
@@ -845,6 +907,14 @@ func TestALookGoesBesideAReleaseThatWaits(t *testing.T) {
 		"it has had no answer for long": {func(h *holder, now time.Time) { h.unheard[h.asking.key] = now.Add(-h.s.times.Repeat) }, true},
 		"it went out a moment ago":      {func(h *holder, now time.Time) { h.unheard[h.asking.key] = now }, false},
 		"it goes again now":             {func(h *holder, now time.Time) { h.asking.paused, h.asking.at = true, now }, false},
+		"a look after a loss has had no answer": {func(h *holder, _ time.Time) {
+			h.asking.paused = true
+			h.looks = []*call{h.newAsk(afterLoss)}
+		}, true},
+		"a look goes beside it already": {func(h *holder, _ time.Time) {
+			h.asking.paused = true
+			h.looks = []*call{h.newAsk(beside)}
+		}, false},
 	} {
 		h, now := loneHolder(), time.Now()
 		h.link = &link{s: h.s}

@@ -49,7 +49,7 @@ type call struct {
 	cancel context.CancelFunc
 }
 
-type pause struct{ asked, since, until time.Time }
+type pause struct{ since, until time.Time }
 
 func (c *call) stop() {
 	if c.cancel != nil {
@@ -97,7 +97,7 @@ func (h *holder) begin(c *call, now time.Time) *call {
 func (h *holder) pause(c *call, until, now time.Time) {
 	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
 	if !h.pauses[c.key].until.After(until) {
-		h.pauses[c.key] = pause{asked: c.went, since: c.since, until: until}
+		h.pauses[c.key] = pause{since: c.since, until: until}
 	}
 }
 

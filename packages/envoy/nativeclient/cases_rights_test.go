@@ -519,6 +519,29 @@ func TestCase_A3_NothingThatWaitsGoesOutWhileTheOldConnectionCloses(t *testing.T
 	}
 }
 
+func TestCase_A3_TheStatusNamesALostConnectionWhileItCloses(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		dial := r.config.Dial
+		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+			c, err := dial(ctx, rights, events)
+			if err != nil {
+				return nil, err
+			}
+			return slowClose{c, 3 * time.Second}, nil
+		}
+		r.start(t)
+		after(20 * time.Second)
+		broke := time.Now()
+		r.svc.lose(nil)
+		after(time.Second)
+		if s := r.Status()[0]; s.Reason != nativeclient.ReasonNoAnswer || !s.Since.Equal(broke) {
+			t.Errorf("a second after the connection is lost, while it still closes, the status is %+v, want no answer since %s", s, broke)
+		}
+	})
+}
+
 func TestCase_A3_SixteenStayTheLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

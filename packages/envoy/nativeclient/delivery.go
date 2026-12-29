@@ -270,7 +270,6 @@ func (r *row) giveUp() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.mine = false
-	r.keepOpenLocked()
 	maps.DeleteFunc(r.asked, func(id string, _ time.Time) bool {
 		return !slices.ContainsFunc(r.entries, func(e *entry) bool { return e.id == id && e.state == open })
 	})
@@ -313,7 +312,6 @@ func (r *row) owes(gap Item, after uint64) {
 		at.turn++
 	}
 	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, place: at, run: r.run})
-	r.wake()
 }
 
 func (r *row) add(copies []*entry, reached uint64, anew bool) {

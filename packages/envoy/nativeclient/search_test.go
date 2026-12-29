@@ -160,7 +160,9 @@ func TestTheLooksOfTheEndingStandApart(t *testing.T) {
 	h.looks = []*call{oldest, older, newer}
 	for i, look := range h.looks {
 		look.open, look.went = uint64(3+i), now.Add(time.Duration(2+i)*time.Second)
+		look.since = look.went
 	}
+	waits := newer.since
 
 	claim := h.newClaim(routine)
 	claim.open, claim.went = 1, now
@@ -179,6 +181,9 @@ func TestTheLooksOfTheEndingStandApart(t *testing.T) {
 		h.answered([]*call{oldest, older}[i], uint64(3+i), leaseRead(t, answer), nil)
 		if got := h.pauses[native.RoleCallVerbRead].until; until.IsZero() || !got.Equal(until) {
 			t.Errorf("after an older look is answered %s the next one may go at %s, want the %s that the service named", answer.Result, got, until)
+		}
+		if got := h.begin(h.newAsk(atEnd), now).since; !got.Equal(waits) {
+			t.Errorf("after an older look is answered %s the next one waits since %s, want %s, when the look went out that was told to wait", answer.Result, got, waits)
 		}
 	}
 }
