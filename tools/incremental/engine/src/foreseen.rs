@@ -7,7 +7,7 @@
 //! has it waits: nothing is said on a guess. Nothing of this is written anywhere.
 
 use crate::message::{Answer, Question};
-use crate::world::{LINK, digest};
+use crate::world::{LINK, digest, link_content};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -168,7 +168,7 @@ impl Foreseen {
             (_, Found::Missing | Found::NotADirectory) => Answer::Absent,
             (Question::File(_), Found::Is(Entry::File(content))) => Answer::Found(content.clone()),
             (Question::File(_) | Question::Link(_), Found::Is(entry)) => Answer::Found(match entry {
-                Entry::Link(to) => format!("link {}", String::from_utf8(to.clone()).ok()?),
+                Entry::Link(to) => link_content(to),
                 Entry::File(_) | Entry::Tree(..) => entry.kind().to_owned(),
             }),
             // The run makes each directory for this user. A host can take the right to write from a file that is put back.

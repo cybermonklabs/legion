@@ -13,7 +13,7 @@ use incremental::world::World;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::Rc;
 
 const CASES: &str = include_str!("../../cases.json");
@@ -46,6 +46,8 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
         observed_by: Some(Observer::PlugIn),
         outputs: BTreeMap::from([("place".to_owned(), Kept::Text(place.to_string()))]),
         notes: lists.collect(),
+        sees: None,
+        carried: Vec::new(),
     }
 }
 
@@ -355,7 +357,7 @@ fn generated_units_have_the_verdict_of_the_proved_program() {
             break;
         }
         let cases = generated(1_000_000 + seed, 2_000);
-        let mut proved = Command::new(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut proved = common::program(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut to = proved.stdin.take().unwrap();
         let lines: String = cases.iter().map(|(case, _)| format!("{case}\n")).collect();
         let writer = std::thread::spawn(move || to.write_all(lines.as_bytes()).unwrap());

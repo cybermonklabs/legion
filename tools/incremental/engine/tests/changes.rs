@@ -12,15 +12,15 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{Maker, Record, Withdrawal};
-use incremental::world::{Moment, Since, World};
+use incremental::store::{LOOKED_AT, Maker, Record, Withdrawal};
+use incremental::world::{Moment, Since, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant, SystemTime};
@@ -1092,10 +1092,8 @@ fn a_record_that_does_not_exist_cannot_be_withdrawn() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     scratch.drive(&mut plugin);
     let store = scratch.store_dir();
-    let engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
-        .args(["withdraw", "--store", store.to_str().unwrap(), "--record", "u"])
-        .output()
-        .unwrap();
+    let engine =
+        engine_program().args(["withdraw", "--store", store.to_str().unwrap(), "--record", "u"]).output().unwrap();
     assert!(!engine.status.success(), "it says nothing, and the next run keeps the result: {engine:?}");
 }
 
@@ -1474,6 +1472,67 @@ fn an_output_that_is_not_there_fails_its_unit_and_no_other() {
     assert_eq!(scratch.drive(&mut plugin)["good"], KEPT);
 }
 
+/// Its first result has one file and the second another one beside it. When the first counts again, that one goes, unless
+/// somebody wrote something else there.
+#[test]
+fn a_file_of_a_newer_result_goes_when_an_older_one_comes_back() {
+    for edited in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let text = scratch.read("in");
+            scratch.write("out/a", &text);
+            let ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "a", "out/a");
+            if text == "1" {
+                return ran;
+            }
+            scratch.write("out/more", &text);
+            with_path(ran, "more", "out/more")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        scratch.write("in", "2");
+        scratch.drive(&mut plugin);
+        assert_eq!(names(&scratch.path("out")), ["a", "more"]);
+        if edited {
+            scratch.write("out/more", "somebody's");
+        }
+        scratch.write("in", "1");
+        assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED);
+        assert_eq!(scratch.read("out/a"), "1");
+        assert_eq!(names(&scratch.path("out")), if edited { vec!["a", "more"] } else { vec!["a"] });
+    }
+}
+
+/// A language that says so gets rid of the files of a unit that the project does not have any more: not of one that somebody
+/// changed, nor of one that another unit has as an output too.
+#[test]
+fn the_files_of_a_unit_that_is_gone() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        for at in ["own", "edited", "common"] {
+            let path = if at == "common" { "out/common".to_owned() } else { format!("out/{name}.{at}") };
+            scratch.write(&path, at);
+            ran = with_path(ran, at, &path);
+        }
+        ran
+    };
+    for name in ["stays", "gone"] {
+        scratch.drive(&mut Closures::new(vec![unit(name)], |_, asked| yes(asked), run));
+    }
+    scratch.write("out/gone.edited", "somebody's");
+    let mut plugin = Closures::new(vec![unit("stays")], |_, asked| yes(asked), run);
+    let mut engine = scratch.engine(&mut plugin);
+    assert_eq!(
+        engine.store().units().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["gone", "stays"].map(str::to_owned))
+    );
+    assert_eq!(engine.clear_gone(&BTreeSet::new()).unwrap(), 0);
+    assert_eq!(engine.clear_gone(&BTreeSet::from(["gone".to_owned()])).unwrap(), 1);
+    assert_eq!(names(&scratch.path("out")), ["common", "gone.edited", "stays.edited", "stays.own"]);
+}
+
 /// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
 /// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
 #[test]
@@ -1506,10 +1565,10 @@ fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
     scratch.write("pipeline.txt", "a=one\n");
     scratch.write("in/a.txt", " two");
     let run = || {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
-        engine.env_remove("INCREMENTAL_PROFILE").output().unwrap()
+        engine.output().unwrap()
     };
     let first = run();
     assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
@@ -1694,7 +1753,7 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
         }
     }
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
-    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }
@@ -1832,7 +1891,7 @@ fn a_record_that_was_written_while_another_engine_collects() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     let mut collects = scratch.store();
     scratch.drive(&mut plugin);
-    collects.collect(MONTH).unwrap();
+    collects.collect(MONTH, LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1, "it is new, and nobody replaced it");
 }
 
@@ -1864,7 +1923,7 @@ fn what_an_engine_left_that_was_killed_while_it_restored() {
     let scratch = Scratch::new();
     scratch.write("lines.txt", &"a line\n".repeat(6_000_000));
     let engine = || {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).stdout(Stdio::null());
         engine
@@ -1895,6 +1954,28 @@ fn two_units_that_make_the_same_file_or_one_in_the_other() {
             assert!(matches!(&ends["b"], End::Failed(_, why) if why.contains("an output of a too")), "{ends:?}");
         }
     }
+}
+
+/// The file of them is as large as the project, so a run that read none leaves it alone.
+#[test]
+fn the_digests_of_files_are_written_where_a_run_read_one() {
+    let scratch = Scratch::new();
+    let write = |text: &str| {
+        scratch.write("in", text);
+        // A digest is kept only of a file that did not change just now.
+        std::thread::sleep(Duration::from_millis(60));
+    };
+    write("1");
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let written = || fs::metadata(scratch.store_dir().join("stamps")).unwrap().ino();
+    let before = written();
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(written(), before);
+    write("2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
+    assert_eq!(scratch.store().stamps().unwrap().files[&scratch.path("in")].content, Some(digest(b"2")));
 }
 
 #[test]
@@ -1981,6 +2062,25 @@ fn an_output_that_is_named_by_its_absolute_path_is_put_into_another_checkout() {
         assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], end);
         assert_eq!(scratch.read("out"), "made");
     }
+}
+
+#[test]
+fn what_ended_counts_only_where_the_plug_in_vouches_for_it() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "made");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    let ran = End::Ran(Why::NoRecord, None);
+    assert_eq!(drive(&mut scratch.engine(&mut plugin), &["a".to_owned()], 1).unwrap()["a"], ran);
+    plugin.refuses = Some("somebody wrote to the compiler");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["a"], &ends["b"], scratch.read("b").as_str()), (&KEPT, &ran, "made"));
+    plugin.refuses = None;
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends["a"] == KEPT && ran_without(&ends["b"], "somebody wrote to the compiler"), "{ends:?}");
+    assert_eq!(scratch.drive(&mut plugin)["b"], KEPT);
 }
 
 #[test]
@@ -2580,4 +2680,70 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
     for content in contents {
         assert!(store.restore(&content, &scratch.path("back")).unwrap().unwrap(), "{content} does not come back");
     }
+}
+
+/// A unit that needs one which no unit makes is refused before anything runs, as it was before.
+#[test]
+fn a_need_that_no_unit_makes_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["nobody_makes_it"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("there is no unit nobody_makes_it"), "{error}");
+    assert!(!ran.get(), "a unit ran, though one of them needs what nobody makes");
+}
+
+/// A unit kept while another ran is decided again at that one's end, by its NEW record: `a` writes a file that it never
+/// wrote before into the directory that `b` lists, and `b` was kept meanwhile. Without the second decision `b` would be
+/// kept on a list from before `a` wrote.
+#[test]
+fn a_unit_kept_while_another_ran_is_decided_again_by_what_that_one_then_made() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    scratch.write("d/one", "one");
+    let is_late = Cell::new(false);
+    let run = |name: &str| {
+        if name == "b" {
+            return done(name, vec![Asked::Alone(Question::Dir("d".to_owned()))]);
+        }
+        scratch.write("other/a.out", &scratch.read("in"));
+        let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "other/a.out");
+        if is_late.get() {
+            // A file that no record of `a` named before.
+            scratch.write("d/new", "new");
+            ran.outputs.insert("more".to_owned(), incremental::message::Output::Path("d/new".into()));
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    is_late.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["a"], End::Ran(..)), "{ends:?}");
+    assert!(ran_for(&ends["b"], &Question::Dir("d".to_owned())), "b was kept on the list from before: {ends:?}");
+}
+
+/// A circle of needs is refused before anything runs: `w` is ready at once, and a build that cannot end is no reason to
+/// compile anything.
+#[test]
+fn a_circle_of_needs_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["b"]), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("need each other"), "{error}");
+    assert!(!ran.get(), "a unit ran, though the build can never end");
 }

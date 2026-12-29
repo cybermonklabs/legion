@@ -17,7 +17,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn below(place: &str, path: &str) -> Below {
     Below { place: place.to_owned(), path: path.to_owned() }
@@ -396,7 +395,7 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
         if !link.exists() {
             std::os::unix::fs::symlink(&real, &link).unwrap();
         }
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .args(["run", "--root", "."])
             .arg("--store")
             .arg(scratch.store_dir())
@@ -408,11 +407,7 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
             .unwrap();
         let said = String::from_utf8(done.stdout).unwrap();
         assert!(done.status.success(), "{said} {}", String::from_utf8_lossy(&done.stderr));
-        let shown = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
-            .args(["show", unit, "--store"])
-            .arg(scratch.store_dir())
-            .output()
-            .unwrap();
+        let shown = engine_program().args(["show", unit, "--store"]).arg(scratch.store_dir()).output().unwrap();
         let shown = String::from_utf8(shown.stdout).unwrap();
         (said.split_whitespace().next().unwrap_or_default().to_owned(), shown, real, link)
     };
@@ -482,7 +477,7 @@ fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
         scratch.write(&format!("{checkout}/in.txt"), "the same");
     }
     let engine = |dir: &str| -> PathBuf { scratch.path(dir) };
-    let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+    let done = engine_program()
         .arg("check")
         .arg("--store")
         .arg(scratch.store_dir())

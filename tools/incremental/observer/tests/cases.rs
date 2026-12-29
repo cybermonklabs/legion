@@ -145,6 +145,14 @@ impl From<forms::Form> for Case {
         let mut case =
             case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
         case.is_root = form.is_root;
+        case.during = form.meanwhile.map(|step| -> Step {
+            Box::new(move |d| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !forms::does_meanwhile(&step, d) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        });
         case
     }
 }
@@ -422,8 +430,8 @@ fn cases() -> Vec<Case> {
             .during(once_ready(new())),
         odd(
             "what the kernel makes up changes during the run",
-            &["slow-read", "/proc/uptime"],
-            gap("moved: /proc/uptime"),
+            &["slow-read", "/proc/sys/kernel/random/uuid"],
+            gap("moved: /proc/sys/kernel/random/uuid"),
         ),
         odd("a TCP server outside", &["tcp", &tcp], gap(&format!("network: {tcp}"))),
         odd("a UDP server outside", &["udp", &udp], gap(&format!("network: {udp}"))),
@@ -575,7 +583,8 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
-    all.extend(forms::rights::forms().into_iter().map(Case::from));
+    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms()];
+    all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =
@@ -617,6 +626,13 @@ fn cases() -> Vec<Case> {
     );
     // The Go runtime asks for each process that it starts, and for its own, by number.
     all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
+    // Each of them asks at its start how much memory is free. `bun` also lists each directory above the one that it starts in,
+    // and the other cases make names above this one.
+    for (name, runtime) in [("node", "/usr/local/bin/node"), ("bun", "/usr/local/bin/bun")] {
+        if Path::new(runtime).exists() {
+            all.push(case(name, &["/bin/sh", "-c", "cd /usr && exec \"$0\" -e 1", runtime], Want::Same));
+        }
+    }
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
@@ -803,6 +819,7 @@ fn watched() -> Vec<(String, i64)> {
 
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
+    ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
@@ -867,10 +884,6 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
-            if way == "trace" && name == "SYS_rt_sigaction" {
-                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
-                continue;
-            }
             // The cases that name this call come first, since one of them is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
@@ -891,18 +904,20 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 
-/// It is a race between the signal and the recorder, so one run says little. In half of these the look that was ended
-/// is the last call of the work.
+/// A program whose threads end while they ask loses those calls. The shell that waits for it and then looks has lost none.
 #[test]
-fn a_signal_that_ends_a_call_is_a_gap_each_time() {
-    if !observer::can_notify() {
-        return println!("not tried: no signal ends a call that a tracer watches");
+fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
+    let around = |line: &str| {
+        let line = line.replace("ODD", ODD);
+        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
+    };
+    let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
+    let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
+    for way in ways() {
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+        assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
     }
-    let one =
-        |then: &&str| odd("a signal that ended a call", &["ended", "0", "14", then], gap("signal: one ended a call"));
-    let all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
-    let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
-    assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
 }
 
 #[test]
@@ -915,6 +930,8 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
         let mut work = Command::new(OBSERVE)
             .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
             .current_dir(&d)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
         while !d.join("begun").exists() {

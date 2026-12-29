@@ -11,6 +11,7 @@ use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
+use incremental::foreseen::Entry;
 use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
@@ -19,7 +20,7 @@ use incremental::plugin::{Event, Plugin, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
-use incremental::store::{Maker, Store};
+use incremental::store::{self, Maker, Store};
 use incremental::world::{self, World};
 use incremental::{Error, Result};
 use pyo3::create_exception;
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -132,6 +133,8 @@ struct Inside {
     claims: bool,
     /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
     hears_ends: bool,
+    /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
+    foresees: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -360,6 +363,31 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn foresees(
+        &mut self,
+        unit: &str,
+        output: &str,
+        entries: &[(PathBuf, Entry)],
+        file: Option<&Path>,
+    ) -> Result<()> {
+        if !self.foresees {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let files = entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry, Entry::Tree(..)))
+            .map(|(below, _)| below.as_os_str())
+            .collect::<Vec<_>>();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("foresees", (unit, output, files, file.map(Path::as_os_str)))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -392,6 +420,8 @@ struct Asked {
     /// With which the values of variables are hidden ([`World::hiding`]).
     key: Option<Key>,
     plain: Vec<String>,
+    /// The directories of the host's own cache, whose links in place of outputs are its checkouts ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -421,7 +451,16 @@ fn whole(
     clock: Times,
 ) -> Result<Vec<Told>> {
     let open = Span::new(Class::Open);
-    let mut store = Store::open(&asked.store)?;
+    // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
+    let (mut store, _apart) = if asked.does_run {
+        (Store::open(&asked.store)?, None)
+    } else {
+        Store::open_for_look(&asked.store)?
+    };
+    let key = match asked.key.clone() {
+        None if !asked.does_run => Some(store::key_for_look(&asked.store)?),
+        key => key,
+    };
     for other in &asked.keep_from {
         store.also_from(other)?;
     }
@@ -435,11 +474,13 @@ fn whole(
     let world = World::new(root)
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
-        .hiding(asked.key.clone(), asked.plain.clone());
+        .hiding(key, asked.plain.clone())
+        .checking_out(asked.checkouts.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
+    let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -505,6 +546,7 @@ fn whole(
         clock,
         claims,
         hears_ends,
+        foresees,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
@@ -555,9 +597,19 @@ fn whole(
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
 ///
+/// A call that runs nothing says to a host that has the method `foresees` what the outputs hold that a run would put back:
+/// `host.foresees(unit, output, files, file)`, with the name of the output and each file and link in it by its path below
+/// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
+/// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
+/// host that lists a directory for an answer lists it as the run finds it.
+///
+/// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
+/// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose
+/// output is not in its place is put back over such a link ([`World::checking_out`]).
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -582,6 +634,7 @@ fn settle(
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
+    checkouts: Vec<PathBuf>,
 ) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -611,6 +664,7 @@ fn settle(
         keep_from,
         key: key_of(key)?,
         plain,
+        checkouts,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
@@ -718,13 +772,19 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
-/// Removes the records that are not among the newest of their unit, or that nobody wrote or used for so many seconds, and the
-/// objects that nothing names any more ([`Store::collect`]). How many of each it removed.
+/// Removes the records of each unit that nobody wrote or used for so many seconds, every complete record of a unit beyond
+/// the `newest` newest of its plug-in and version, every record that is not complete, and the objects that nothing names any
+/// more ([`Store::collect`]). How many of each it removed.
+///
+/// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
+/// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
+/// old they are.
 #[pyfunction]
-fn collect(py: Python, store: PathBuf, age_s: u64) -> PyResult<(usize, usize)> {
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT))]
+fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(usize, usize)> {
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let gone = store.collect(Duration::from_secs(age_s))?;
+            let gone = store.collect(Duration::from_secs(age_s), newest)?;
             Ok((gone.records, gone.objects))
         }
         None => Ok((0, 0)),

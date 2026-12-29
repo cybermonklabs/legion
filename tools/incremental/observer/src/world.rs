@@ -14,6 +14,7 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, WRITE, right};
@@ -26,7 +27,7 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -52,6 +53,9 @@ struct Answers {
     /// Its content, or what is at the end of it where that is no file. `None` while nobody asked, or while the content is
     /// not read yet and only `stamp` stands for it.
     file: Option<Got>,
+    /// The path leads through a link into what each process has of its own, so that what the recorder sees there is not what
+    /// the work saw.
+    is_by_way_of_proc: bool,
     /// Where it points, or what is at the path itself.
     link: Option<Got>,
     /// Its names with what each is, as they were at the listing.
@@ -112,8 +116,8 @@ pub struct World {
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
-    /// How many programs set a handler after which a signal ends a call for good.
-    changes: AtomicU64,
+    /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
+    pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
 }
@@ -149,7 +153,7 @@ impl World {
             given,
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
-            changes: AtomicU64::new(0),
+            guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
         }
     }
@@ -330,7 +334,7 @@ impl World {
         let is_shut = Cell::new(false);
         self.ask(tid, path, FILE, &|world, had| {
             if had.file.is_some() || had.stamp.is_some() {
-                return None;
+                return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
             let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
@@ -347,11 +351,8 @@ impl World {
                 }
                 _ => had.file = Some(answer::file(&had.path, &there)),
             }
-            // The recorder looks from its own process, so there it sees its own files and not those of the work.
-            if !had.path.starts_with(b"/proc/") && is_by_way_of_proc(&had.path, &there) {
-                return Some(("process", "it leads through /proc/self by another way".to_owned()));
-            }
-            None
+            had.is_by_way_of_proc = is_by_way_of_proc(&had.path, &there, true);
+            by_way_of_proc(had.is_by_way_of_proc)
         });
         // A file that may not be read has the same answer as one that nobody gets to.
         if is_shut.get() {
@@ -372,7 +373,15 @@ impl World {
 
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
     fn right_at(&self, tid: i32, path: &[u8], kind: u8) {
-        if answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG) {
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        let is_asked = |place: &usize| state.spans.targets[target].has(&Item::Path(*place, kind));
+        let is_asked = state.places.get(&*key(path, kind)).is_some_and(is_asked);
+        // Only a file that is there has a stamp for its content.
+        let is_file = state.places.get(path).is_some_and(|place| state.answers[*place].stamp.is_some());
+        drop(state);
+        let needs_it = || answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG);
+        if is_asked || is_file && kind != READ || !is_file && needs_it() {
             self.right(tid, path, kind);
         }
     }
@@ -408,7 +417,8 @@ impl World {
                 had.link = Some(answer::link(&had.path, &there));
             }
             file.set(there.ok().filter(|there| there.st_mode & S_IFMT == S_IFREG));
-            None
+            // The look at the content of a file tells it too.
+            by_way_of_proc(file.get().is_none() && is_by_way_of_proc(&had.path, &there, false))
         });
         // The look told the file's time and size as well, and its content stands for those.
         if is_new && let Some(there) = file.get() {
@@ -544,7 +554,8 @@ impl World {
                     }
                     Got::Found(content(&sum))
                 }
-                Err(error @ (EACCES | EPERM)) => answer::from(error),
+                // Where the stamp is another one now, it may be that the work could read it.
+                Err(error @ (EACCES | EPERM)) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
                 // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,
@@ -952,6 +963,12 @@ impl World {
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if let Some(fact) = answer::of_the_moment(path) {
+            if let Some(fact) = fact {
+                self.host(tid, fact);
+            }
+            return None;
+        }
         let standard = [(&b"/dev/stdin"[..], &b"fd/0"[..]), (b"/dev/stdout", b"fd/1"), (b"/dev/stderr", b"fd/2")];
         let (who, what) = if let Some((_, fd)) = standard.iter().find(|(name, _)| *name == path) {
             (tid, fd.to_vec())
@@ -1029,23 +1046,17 @@ impl World {
     }
 
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
-    /// read. Says whether a signal can end the call for good.
-    pub fn take(&self, call: &Call) -> bool {
+    /// read.
+    pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        let read = || {
-            let can_end = self.state().spans.calls(call.tid);
-            self.read(call);
-            can_end
-        };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
-            self.blind(format!("the recorder failed at call {}", call.nr));
-            true
-        })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
+            .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
 
-    /// Goes up each time that a signal can end more calls for good than before.
-    pub fn changes(&self) -> u64 {
-        self.changes.load(SeqCst)
+    /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
+    /// what it never says when nobody watches.
+    pub fn is_unguarded(&self, tid: i32) {
+        self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
     }
 
     fn read(&self, call: &Call) {
@@ -1196,10 +1207,11 @@ impl World {
             SYS_unshare => self.gave_away.store(true, Relaxed),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
                 Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
-                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
+                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => {}
                 Ok(_) => {
-                    let is_new = self.state().spans.handles(tid);
-                    self.changes.fetch_add(u64::from(is_new), SeqCst);
+                    if !self.guard.get().is_some_and(|guard| guard.holds(tid)) {
+                        self.is_unguarded(tid);
+                    }
                 }
                 Err(error) => self.unread(call, error),
             },
@@ -1465,18 +1477,6 @@ impl World {
             }
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
-        }
-    }
-
-    /// A call ended that the recorder never took. Its caller died, or a signal came, and that ends also a call which
-    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again.
-    /// A process with a handler that has not got that can have gone another way than it goes else.
-    pub fn lost(&self) {
-        let mut state = self.state();
-        for target in state.spans.losers() {
-            let what =
-                "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
-            state.spans.gap(target, "signal", b"", what);
         }
     }
 
@@ -1924,9 +1924,11 @@ impl World {
 
 /// Whether a path outside `/proc` leads through a link there, or to what the kernel says about the process that looks. What it
 /// says about the whole machine or about its mounts is the same for the recorder.
-fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
-    // Also where nothing is there for the recorder.
-    if answer::is_through_proc(path) {
+fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
+    if path.starts_with(b"/proc/") {
+        return false; // `World::own_view` has read it
+    }
+    if answer::is_through_proc(path, follows) {
         return true;
     }
     let Ok(found) = there else { return false };
@@ -1935,7 +1937,16 @@ fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
         let what = real.strip_prefix(me.as_bytes())?;
         Some(![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
     };
-    answer::is_on_made_up(path, found) && mem::realpath(path).and_then(about_me).unwrap_or(false)
+    let real = || {
+        let (dir, name) = split(path);
+        if follows { mem::realpath(path) } else { mem::realpath(dir).map(|dir| join(&dir, name)) }
+    };
+    answer::is_on_made_up(path, found) && real().and_then(about_me).unwrap_or(false)
+}
+
+/// The gap of such a path. The recorder looks from its own process, so there it sees its own files and not those of the work.
+fn by_way_of_proc(is_so: bool) -> Option<(&'static str, String)> {
+    is_so.then(|| ("process", "it leads through /proc/self by another way".to_owned()))
 }
 
 /// Under what the open version of a path is kept, or of a right that a question of this kind is about. No path has a zero

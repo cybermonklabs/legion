@@ -33,7 +33,9 @@ is guessed: it is shared for both.
 If the client accepts `plug-in`, what is shared counts only for the units of its own family: a program that was started, with
 the processes that it forked and all that these started. They share its memory or read from it. What one family hands to
 another as an argument, a variable or over a pipe is then the client's to answer for. What was used while several units were
-open together then counts for these, and for no other.
+open together then counts for these, and for no other. A process that outlives its maker, as a daemon does, stays of its
+family: where the stack of a program begins says of which program a process is, since the kernel picks that place anew for each
+program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
 unit. So all that the first unit used counts for the later ones as well.
@@ -63,12 +65,18 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
   `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
   is written as in the record.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
+
+A file in which the kernel tells how the machine is at this moment has other numbers at each read, so it is no question.
+Where it also tells what the machine is, that is asked in its place: `/proc/meminfo` is `{"host":"memory"}`, how much the
+work is given and not how much is free, and `/proc/cpuinfo` and `/proc/stat` are `{"host":"processors"}`. Nothing is asked for
+`/proc/uptime`, `loadavg`, `vmstat`, `diskstats`, `interrupts` and their like, or for what a group uses now (`memory.current`,
+`cpu.stat`, `*.pressure`). They are as the time of day: work that rests on them can give another result each time.
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
@@ -88,6 +96,10 @@ root all count, and the mode bits alone never do. Three things are no question. 
 whoever runs the unit makes room for it, and can lock it afterwards. A right that the unit gave itself with `chmod` before it
 used it. And the right to change what belongs to another user's file, as its mode, its times or a name in a directory such as
 `/tmp`: that rests on who owns it, and no record holds that.
+
+The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
+it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
+as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
@@ -114,30 +126,38 @@ Three things are different for the work when it is watched:
 - `io_uring` seems not to be there (`ENOSYS`), since files that are opened through a ring make no call that stops. Node and
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
-- A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
-  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. Under
-  `ptrace` no signal does that.
+- A signal can come before the recorder has taken a call. The kernel then ends the call and does nothing of what was asked. A
+  look at a path would then say `EINTR`, which it never does when nobody watches, and programs take it for an answer: `[ -e
+  FILE ]` in `dash` said so of 109 in 12,000 looks that a file is not there which was. So no program gets to see that.
 
-How no such call is missed (`src/notify.rs`, `src/span.rs`):
+Where the recorder traces the whole work, one thread serves all in rounds: every thread that has stopped, and only then any of
+them again. The kernel names the newest thread first, so 64 threads that ask all the time left the first one no turn for 8 to more
+than 20 seconds before that, and 0.5 seconds now.
 
-- The kernel numbers the calls that it holds, in the order in which it hands them out. A number that is passed over is that
-  of a call that ended before the recorder took it. The recorder makes one last call of its own after the work has ended, so
-  a number comes after each call of the work.
-- A number does not say whose call it was, and that process can have ended. So the gap goes to each unit for which a process
-  with such a handler was at work. A process has the handlers of the one that forked it.
+How a signal ends no such call (`src/guard.rs`):
+
+- After a handler with `SA_RESTART`, and where there is no handler, the kernel makes the call again by itself.
+- A process that sets another handler is traced (`ptrace`) from before the handler is there, with all that it forks, until it
+  starts another program. It stops where a signal is about to come. If that ended a call before the recorder took it, the
+  recorder changes what the kernel noted of the call, so that the kernel makes it again after the handler. For the program the
+  signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
+- The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
+  `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
+- Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
+  Python and Node do.
+- A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
+  (`signal`), as it is where the kernel does not let the recorder trace.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
-- Only a process that surely made no call is left out: the kernel counts how often each thread got a processor
-  (`/proc/<thread>/schedstat`), and that did not change since the recorder saw all its threads wait. A shell or a Python
-  that waits for a Go program is such a one. Go sends its own threads a signal every 10 ms, so most builds lose a call that
-  the kernel makes again.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
-  6.18, which was tried, a thread with such a handler so first gets something to do there, after which only a fatal signal
-  ends its wait.
+  6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
 
-What stays: a process with such a handler that is at work beside a Go program can get the gap for a call of that one, which
-the kernel made again. That costs a run and keeps nothing wrong.
+What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
+recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
+
+A program that uses the recorder may start others beside the work, and hears itself how they ended. The recorder knows an orphan of
+the work by its filter, which such a child has not. A child that sets up a seccomp filter of its own looks like an orphan: do not
+start one while work is watched.
 
 ## Try it
 

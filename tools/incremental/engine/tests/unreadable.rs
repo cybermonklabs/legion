@@ -1,13 +1,14 @@
 //! An output whose content can't be read, for another reason than that it is not there: a unit that would be kept or put
 //! back fails, naming the part that can't be read, in the status as in the run. Nothing is put over it and nothing runs
-//! over it. A unit that runs for another reason runs as before.
+//! over it. A unit that runs for another reason runs as before. A plug-in can say that its runs replace such an output: then
+//! the unit runs, and it has a result only where the output can be read after that.
 #![allow(missing_docs)]
 
 mod common;
 
 use common::*;
 use incremental::drive::{End, Now, status};
-use incremental::message::{Asked, Step, Why};
+use incremental::message::{Asked, Ended, Ran, Step, Why};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -124,4 +125,102 @@ fn a_unit_whose_output_can_not_be_read_runs_as_before_where_it_runs_for_another_
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["make"], &file("in")), "{ends:?}");
     assert_eq!(scratch.read("made.txt"), "2");
+}
+
+/// A plug-in whose one unit makes `out/made.txt`, and whose runs replace an output that can't be read. `run` is a run.
+fn that_replaces<'a>(run: impl FnMut() -> std::io::Result<()> + 'a) -> Closures<'a> {
+    let mut run = run;
+    let run = move |name: &str| {
+        let ran = with_path(done(name, Vec::new()), "text", "out/made.txt");
+        match run() {
+            Ok(()) => ran,
+            Err(error) => Ran { ended: Ended::Failed, word: Some(format!("no output: {error}")), ..ran },
+        }
+    };
+    let mut plugin = Closures::new(vec![unit("make")], |_, asked| yes(asked), run);
+    plugin.replaces_unread = true;
+    plugin
+}
+
+/// Whether the status says that the unit runs because its output can't be read.
+fn runs_as_unread(now: &Now) -> bool {
+    matches!(now, Now::Runs(Why::Excluded(why)) if why.contains("its output text can not be read"))
+}
+
+#[test]
+fn a_unit_whose_runs_replace_an_output_that_can_not_be_read_runs_in_the_status_as_in_the_run() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let made = scratch.path("out/made.txt");
+    let mut plugin = that_replaces(|| {
+        let _ = fs::remove_file(&made);
+        scratch.write("out/made.txt", "made");
+        Ok(())
+    });
+    runs_then_keeps(&scratch, &mut plugin);
+    chmod(&made, 0o000);
+    let said = now(&scratch, &mut plugin);
+    assert!(runs_as_unread(&said["make"]), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["make"], "its output text can not be read"), "{ends:?}");
+    assert_eq!(scratch.read("out/made.txt"), "made");
+    assert_eq!(scratch.drive(&mut plugin)["make"], KEPT, "it can be read again");
+    assert_eq!(starts(&plugin, "make"), 2);
+}
+
+#[test]
+fn a_run_that_can_not_replace_an_output_that_can_not_be_read_fails_the_unit_and_leaves_no_result() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (out, made) = (scratch.path("out"), scratch.path("out/made.txt"));
+    fs::create_dir_all(&out).unwrap();
+    let mut plugin = that_replaces(|| {
+        if made.exists() {
+            fs::remove_file(&made)?;
+        }
+        fs::write(&made, "made")
+    });
+    runs_then_keeps(&scratch, &mut plugin);
+    chmod(&made, 0o000);
+    chmod(&out, 0o555);
+    let ends: Vec<End> = (0..2).map(|_| scratch.drive(&mut plugin).remove("make").unwrap()).collect();
+    let said = now(&scratch, &mut plugin);
+    chmod(&out, 0o755);
+    chmod(&made, 0o644);
+    let failed = |end: &End| matches!(end, End::Failed(_, word) if word.starts_with("no output: "));
+    assert!(ends.iter().all(failed), "{ends:?}");
+    assert!(matches!(said["make"], Now::Runs(_)), "{said:?}");
+    assert_eq!(scratch.read("out/made.txt"), "made", "nothing was put over it");
+}
+
+#[test]
+fn an_output_that_can_still_not_be_read_after_the_run_is_no_result() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let made = scratch.path("out/made.txt");
+    let mut plugin = that_replaces(|| {
+        if !made.exists() {
+            scratch.write("out/made.txt", "made");
+        }
+        Ok(())
+    });
+    plugin.units.push(unit("other"));
+    let run = &mut plugin.run;
+    let mut of_make = std::mem::replace(run, Box::new(|_: &str| unreachable!()));
+    *run = Box::new(move |name| if name == "make" { of_make(name) } else { done(name, Vec::new()) });
+    runs_then_keeps(&scratch, &mut plugin);
+    chmod(&made, 0o000);
+    let ends: Vec<_> = (0..2).map(|_| scratch.drive(&mut plugin)).collect();
+    chmod(&made, 0o644);
+    for ends in &ends {
+        let End::Failed(_, word) = &ends["make"] else { panic!("{ends:?}") };
+        assert!(word.contains("which can not be read") && word.contains("out/made.txt"), "{word}");
+        assert_eq!(ends["other"], KEPT, "the run goes on");
+    }
 }
