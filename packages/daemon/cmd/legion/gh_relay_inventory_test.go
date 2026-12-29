@@ -180,20 +180,28 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 		sessionMarker = "github-session-fixture-marker"
 		proxiedReply  = `{"source":"cipher"}`
 		directReply   = `{"source":"owner-token"}`
+		explicitToken = "ghs_example_org_explicit"
 	)
 	for _, tc := range []struct {
 		name        string
 		status      int
 		unreachable bool
+		explicitEnv string
+		wantDirect  string
 		want        string
 	}{
 		{name: "signed session", status: http.StatusOK, want: proxiedReply},
 		{name: "policy refused", status: http.StatusForbidden},
 		{name: "ambiguous upstream failure", status: http.StatusBadGateway},
-		{name: "proxy connection failed before sending", status: http.StatusBadGateway, unreachable: true, want: directReply},
+		{name: "proxy connection failed before sending", status: http.StatusBadGateway, unreachable: true, wantDirect: "token ghs_example_org_write", want: directReply},
+		{name: "explicit GH_TOKEN", status: http.StatusOK, explicitEnv: "GH_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
+		{name: "explicit GITHUB_TOKEN", status: http.StatusOK, explicitEnv: "GITHUB_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, upstream := ghRelayRig(t)
+			if tc.explicitEnv != "" {
+				env[tc.explicitEnv] = explicitToken
+			}
 			upstream.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: directReply})
 			ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri})
 			dir, err := os.MkdirTemp("/tmp", "legion-cipher-test-")
@@ -234,19 +242,24 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 			run := ghRelayRun(t, env, "api", uri[1:])
 			select {
 			case auth := <-requests:
+				if tc.explicitEnv != "" {
+					t.Error("an explicitly supplied credential used the Cipher role route")
+				}
 				if auth != "Bearer "+sessionMarker && auth != "token "+sessionMarker {
 					t.Error("the Cipher relay received a credential other than its session marker")
 				}
 			default:
-				t.Error("agent gh sent no request to its Cipher relay")
+				if tc.explicitEnv == "" {
+					t.Error("agent gh sent no request to its Cipher relay")
+				}
 			}
 			if len(requests) != 0 {
 				t.Error("agent gh repeated the request to Cipher")
 			}
 			direct := upstream.relayTake()
-			if tc.unreachable {
-				if len(direct) != 1 || direct[0].uri != uri || direct[0].auth != "token ghs_example_org_write" {
-					t.Errorf("direct GitHub requests = %d; want one request with the named owner's token", len(direct))
+			if tc.wantDirect != "" {
+				if len(direct) != 1 || direct[0].uri != uri || direct[0].auth != tc.wantDirect {
+					t.Errorf("direct GitHub requests = %d; want one request to the named repo with the authorized credential", len(direct))
 				}
 			} else if len(direct) != 0 {
 				t.Errorf("direct GitHub requests = %d; want none after Cipher answered", len(direct))

@@ -21,6 +21,59 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
+func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
+	t.Parallel()
+	const (
+		path = "/repos/example-org/widgets/statuses/fixture-commit"
+		body = `{"state":"success"}`
+	)
+	for _, row := range []struct {
+		name       string
+		dialFailed bool
+		upstream   bool
+		wantSignal string
+		wantSent   int
+	}{
+		{name: "connection failed before send", dialFailed: true, wantSignal: "1"},
+		{name: "write sent with no answer", wantSent: 1},
+		{name: "upstream supplies an outage header", upstream: true, wantSent: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sent := 0
+			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if row.dialFailed {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: io.ErrClosedPipe}
+				}
+				sent++
+				defer req.Body.Close()
+				content, err := io.ReadAll(req.Body)
+				if err != nil || string(content) != body || req.Method != http.MethodPost || req.URL.Path != path {
+					t.Errorf("forwarded request = %s %s %q (%v)", req.Method, req.URL.Path, content, err)
+				}
+				if !row.upstream {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     http.Header{"X-Legion-Cipher-Unreachable": {"1"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			})
+			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", false, false, upstream, nil, nil, io.Discard)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+			req.Host = "api.github.com"
+			req.Header.Set("Authorization", "Bearer fixture-marker")
+			response := httptest.NewRecorder()
+			relay.ServeHTTP(response, req)
+			if signal := response.Header().Get("X-Legion-Cipher-Unreachable"); signal != row.wantSignal ||
+				response.Code != http.StatusBadGateway || sent != row.wantSent {
+				t.Errorf("relay response = status %d, outage signal %q, writes %d; want 502, %q, %d", response.Code, signal, sent, row.wantSignal, row.wantSent)
+			}
+		})
+	}
+}
+
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 	var callCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
