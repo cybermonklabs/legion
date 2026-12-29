@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -98,6 +102,105 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	}
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", process.Output.String())
+	}
+}
+
+func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *testing.T) {
+	t.Parallel()
+	listener := newHandoverListener(t)
+	defer listener.letAnswer()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{
+			"ENVOY_URL":                                listener.url,
+			"DISPATCH_TEST_ENVOY_CALL_DEADLINE":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": testwait.PastTheRun.String(),
+		},
+	})
+	process.waitHealthy(t)
+	key, _ := process.createIssue(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Second)
+	defer cancel()
+	scrape := func() string {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/metrics"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := dispatchTestClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("GET /metrics: status %d, error %v", response.StatusCode, err)
+		}
+		return string(body)
+	}
+	kinds := []string{"owner_topic", "session", "role_forward", "role_kept"}
+	countSeries := func(kind string) string {
+		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
+	}
+	baseline := scrape()
+	for _, kind := range kinds {
+		if count := metricSample(t, baseline, countSeries(kind)); count != 0 {
+			t.Fatalf("before the mention, %s = %g, want absent or zero", countSeries(kind), count)
+		}
+	}
+	started := time.Now()
+	comment := process.mention(t, key, "Time this relay without a NATS client.", "session:s1")
+	accepted := time.Now()
+	listener.awaitSends(t, process, 1)
+	held := scrape()
+	for _, kind := range kinds {
+		if got, want := metricSample(t, held, countSeries(kind)), metricSample(t, baseline, countSeries(kind)); got != want {
+			t.Fatalf("while the listener holds its answer, %s = %g, want unchanged %g", countSeries(kind), got, want)
+		}
+	}
+	heldFor := time.Since(accepted)
+	listener.letAnswer()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the relay's mention attempt to be sent after the listener ACK", func() bool {
+		var state string
+		if err := database.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1`, comment).Scan(&state); err != nil {
+			t.Fatalf("read the mention attempt: %v", err)
+		}
+		return state == "sent"
+	})
+	if got := listener.handedComments(); !maps.Equal(got, map[receipt]int{{comment, "s1"}: 1}) {
+		t.Fatalf("the listener received %v, want the mention for s1 once", got)
+	}
+	var observed string
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the acknowledged relay send to add one session timing", func() bool {
+		observed = scrape()
+		series := countSeries("session")
+		return strings.Contains("\n"+observed, "\n"+series+" ") &&
+			metricSample(t, observed, series) > metricSample(t, baseline, series)
+	})
+	for _, kind := range kinds {
+		want := metricSample(t, baseline, countSeries(kind))
+		got := metricSample(t, observed, countSeries(kind))
+		if kind == "session" {
+			want++
+			got = metricSample(t, observed, countSeries(kind))
+		}
+		if got != want {
+			t.Errorf("after the listener ACK, %s = %g, want %g", countSeries(kind), got, want)
+		}
+	}
+	label := `{destination="session"`
+	sum := metricSample(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
+	count := metricSample(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
+	finite := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="60"}`)
+	all := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="+Inf"}`)
+	if math.IsNaN(sum) || math.IsInf(sum, 0) || sum < heldFor.Seconds() || sum > time.Since(started).Seconds() || finite != count || all != count {
+		t.Errorf("the session send summed %g s, with %g within 60 s and %g total; want one finite timing between %s and %s",
+			sum, finite, all, heldFor, time.Since(started))
+	}
+	select {
+	case <-process.Exited:
+		t.Fatalf("Dispatch exited before its post-ACK scrape:\n%s", process.Output.String())
+	default:
 	}
 }
 

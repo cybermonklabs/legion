@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon's `envoy.jetstream_api_error` line of a refused read of `ENVOY_NOTIFICATIONS`' info
+  names `readNotificationStream`, the function that makes the read, as its caller, and no longer
+  each function that asks for it.
+time: 2026-12-28T20:20:00Z
+custom:
+    Issue: INFRA-8286

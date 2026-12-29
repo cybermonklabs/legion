@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -76,19 +77,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
-
-func (p *dispatchPair) start(t *testing.T, env map[string]string) {
-	t.Helper()
-	p.startSettling(t, env, 0, 0)
-}
-
-func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
-	t.Helper()
-	p.a = p.startProcessSettling(t, env, settleA)
-	p.b = p.startProcessSettling(t, env, settleB)
-	p.a.waitHealthy(t)
-	p.b.waitHealthy(t)
-}
 
 const (
 	pairApplicationA = "dispatch-pair-a"
@@ -122,19 +110,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	return p.startProcessSettling(t, env, 0)
-}
-
-func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
-	t.Helper()
-	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
-	p.proxies[process] = proxy
-	return process
-}
-
-func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
-	return p.proxies[one]
 }
 
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
@@ -2305,7 +2280,10 @@ func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...str
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
 	before := bustest.SetStreamSubjects(t, js, narrowed)
-	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	var restoreOnce sync.Once
+	restore := func() {
+		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	}
 	t.Cleanup(restore)
 	return restore
 }
@@ -6561,8 +6539,16 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
-	servedBefore := len(p.logLines(served...))
+	servedCount := func() int {
+		count := 0
+		for _, line := range accesslogtest.Lines(p.Output.String()) {
+			if accesslogtest.Field(line, "method") == http.MethodPost && accesslogtest.Field(line, "path") == path {
+				count++
+			}
+		}
+		return count
+	}
+	servedBefore := servedCount()
 	answered := make(chan bool, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
@@ -6578,7 +6564,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
 	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			logged := p.logged(ended...) || servedCount() > servedBefore
 			return logged, logged
 		})
 	}

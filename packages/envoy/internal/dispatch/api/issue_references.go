@@ -33,9 +33,14 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.readReferenceDisclosure(w, r, who, latestOnly) {
+	var shape readShape
+	if latestOnly {
+		shape.members = append(shape.members, readShapeMember{"versions", "latest"})
+	}
+	if s.readReferenceDisclosure(w, r, who, latestOnly, shape) {
 		return
 	}
+	noteReadShape(r.Context(), shape)
 	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

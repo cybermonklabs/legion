@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number int, program string) string {
@@ -45,6 +46,16 @@ func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, iss
 		t.Fatalf("hold the owner lock of %s: %v", issue, err)
 	}
 	return tx
+}
+
+func advisoryWaiter(t *testing.T, ctx context.Context, pool *store.Pool) bool {
+	t.Helper()
+	var waits bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+		where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`)`).Scan(&waits); err != nil {
+		t.Fatalf("read whether a backend waits on an advisory lock: %v", err)
+	}
+	return waits
 }
 
 func finishesWithoutWaiting(t *testing.T, holder pgx.Tx, pool *store.Pool, what string, write func(writer *store.Pool) error) {

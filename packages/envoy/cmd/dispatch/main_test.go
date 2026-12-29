@@ -497,7 +497,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
-	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
+	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1", "http://LOCALHOST:9090"} {
 		env := map[string]string{}
 		for key, value := range base {
 			env[key] = value
@@ -919,7 +919,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -947,9 +947,9 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 		want     string
 	}{
 		{"NATS disabled", nil, "null"},
-		{"unknown", newStreamPresence(streamUnknown), "null"},
-		{"present", newStreamPresence(streamPresent), "[]"},
-		{"missing", newStreamPresence(streamMissing), `["ENVOY_NOTIFICATIONS"]`},
+		{"unknown", newStreamPresence(streamUnknown, nil), "null"},
+		{"present", newStreamPresence(streamPresent, nil), "[]"},
+		{"missing", newStreamPresence(streamMissing, nil), `["ENVOY_NOTIFICATIONS"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var client *bus.Client
@@ -980,7 +980,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 func TestTheStreamMetricFollowsPresence(t *testing.T) {
 	t.Parallel()
 	const family = "envoy_dispatch_nats_stream_missing"
-	presence := newStreamPresence(streamUnknown)
+	presence := newStreamPresence(streamUnknown, nil)
 	registry := metrics.New()
 	registerStreamMetric(registry, presence)
 	disabled := metrics.New()
@@ -1343,7 +1343,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown, nil)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()

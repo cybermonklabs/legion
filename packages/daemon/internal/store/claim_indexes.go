@@ -126,7 +126,7 @@ func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error
 }
 
 func concurrently(ctx context.Context, conn *pg.Conn, statement string) error {
-	_, err := conn.Exec(ctx, statement)
+	_, err := conn.ExecUngated(ctx, statement)
 	return err
 }
 

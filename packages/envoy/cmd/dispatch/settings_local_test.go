@@ -179,7 +179,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatal("resolve the application-name test configuration")
 		}
-		database, err := openServerStore(t.Context(), boot, nil)
+		database, err := openServerStore(t.Context(), boot, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +199,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if err != nil {
 				t.Fatal("resolve the application-name test configuration")
 			}
-			database, err := openServerStore(t.Context(), boot, nil)
+			database, err := openServerStore(t.Context(), boot, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,7 +215,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {
 			application := "child-name"
-			database, err := openServerStore(t.Context(), bootConfig{DatabaseURL: dsn, Roles: roles.All, ApplicationName: &application}, nil)
+			database, err := openServerStore(t.Context(), bootConfig{DatabaseURL: dsn, Roles: roles.All, ApplicationName: &application}, nil, nil)
 			if err == nil {
 				database.Pool.Close()
 				t.Fatal("an identity override bypassed the DSN guard")
