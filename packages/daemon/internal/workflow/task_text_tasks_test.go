@@ -121,8 +121,8 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	if !reflect.DeepEqual(after.plan.Steps, before.plan.Steps) {
 		t.Fatalf("the steps after version 2 = %+v, want them as they were, %+v", after.plan.Steps, before.plan.Steps)
 	}
-	if !reflect.DeepEqual(after.issue, before.issue) || after.outbox != before.outbox+1 {
-		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", root.Key, after.outbox-before.outbox)
+	if !reflect.DeepEqual(after.issue, before.issue) || after.outbox != before.outbox {
+		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and no rows", root.Key, after.outbox-before.outbox)
 	}
 	if got := len(stepWrites(t, pool, root.Key)); got != writes {
 		t.Fatalf("version 2 wrote %d step records, want none: no step of a or b ends or starts", got-writes)

@@ -872,6 +872,9 @@ stream refuses for the message itself (past the stream's maxima, or a sealed str
 it fails again however often it is sent. Network failures, timeouts (5 s an attempt, the answer's
 body included), a 408 and 5xx responses retry once after a uniform random wait of half to all of
 `retryDelayMs` (125–250 ms by default), under the same idempotency key.
+Each attempt has a connection and a proof of its own (`keepalive: false`): on a kept connection that
+breaks, Bun sends a `GET` or the `DELETE` of a session again by itself, with the same single-use proof.
+The listener answers that copy with 401, also where it has already removed the session.
 A 4xx whose body does not arrive stays an `EnvoyApiError` with its original status and safe error text; except for a 408, the client still sends only one request.
 Its local `bodyReadFailed` flag is true only when reading the 4xx body failed, and defaults to false for complete bodies, including non-JSON ones.
 The stall teller and phase reminder treat a marked error as undecided and retry under their existing rules, not as a final refusal or a no-holder answer.
@@ -1424,11 +1427,14 @@ A `GET`, any other `PUT`, `DELETE` or the read-only `deliveryRank` and `delivery
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
+Each request to Dispatch, a read's or a write's, has a connection of its own (`keepalive: false`): on a
+kept connection that breaks, Bun sends a `GET`, a `PUT` or a `DELETE` again by itself, with the same
+single-use proof. Dispatch answers that copy with 401, also where it has already made the write, so
+the caller would read a refusal of a change that was made. Bun sends a `POST` or a `PATCH` only once.
 A read, which is each `GET` and the two read-only POSTs, also goes out once more when no answer comes
 (`second-ask.ts`): after 10 s without progress (`READ_SILENCE_MS`), or at once when its connection
 breaks before the whole answer is here. The headers and each part of the body are progress.
-Each request of a read has a connection and a credential of its own: on a kept connection that breaks,
-Bun sends a `GET` again by itself, with the same single-use proof, and Dispatch answers that with 401.
+Each request of a read has a credential of its own.
 A silent first request goes on beside the repeat. The first whole answer counts and ends the other
 request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
 refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
@@ -3035,6 +3041,8 @@ write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
+Each request has a connection of its own: on a kept connection that breaks, Bun would send a GET again
+by itself with the same proof, and the tool would get Dispatch's 401 for that copy.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
