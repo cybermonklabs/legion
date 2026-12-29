@@ -1,0 +1,14 @@
+# nats-repairs-left-out: the store table leaves KV_envoy_consumer_repairs out of every step.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestGlobalSourceStoresAreTheMovesOutOfG
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -97,7 +97,6 @@
+ 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
+ 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
+ 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+-	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+ 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+ 	bucket(native.MarksBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)

@@ -213,7 +213,7 @@ func (h *harness) sealBucketOnRedelivery(status int) {
 
 func TestTheSweepsDecisionLinesShowGitHubsTextToABound(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	texts := textsOf("redelivered")
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 
@@ -228,7 +228,7 @@ func TestTheSweepsDecisionLinesShowGitHubsTextToABound(t *testing.T) {
 
 func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	texts := textsOf("record")
 	failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 	h.sealBucketOnRedelivery(http.StatusServiceUnavailable)
@@ -255,7 +255,7 @@ func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 
 func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
 	texts := textsOf("entry")
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
@@ -288,7 +288,7 @@ func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 
 func TestARecordNamingAnotherDeliveryShowsBothGUIDsToABound(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now().UTC()
 	stored, named := textsOf("stored"), textsOf("named")
 	failed := h.failText(named, http.StatusServiceUnavailable, 2*time.Hour)
@@ -318,10 +318,11 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 	t.Parallel()
 	notJSON := []byte("not a record")
 	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T, h *harness, texts gitHubTexts) []sighting
+		name  string
+		setup func(*testing.T) *harness
+		run   func(t *testing.T, h *harness, texts gitHubTexts) []sighting
 	}{
-		{"a refused request, then the delivery's recovery", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a refused request, then the delivery's recovery", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
 			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.RequestRefused {
@@ -335,7 +336,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			return append(texts.inLine(h.oneLine("webhook redelivery request refused"), "the request-refused line"),
 				texts.inLine(h.oneLine("webhook delivery recovered"), "the recovered line")...)
 		}},
-		{"an expiry", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"an expiry", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Refuse(failed.ID, http.StatusNotFound)
 			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Expired {
@@ -343,7 +344,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			}
 			return texts.inLine(h.oneLine("webhook delivery expired undelivered"), "the expired line")
 		}},
-		{"a claim not undone, whose refusal quotes the record's key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a claim not undone, whose refusal quotes the record's key", newHarness, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 			sweeper, kv := h.sweeperOver(refusingCall{
@@ -365,7 +366,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			return append(texts.inLine(line, "the claim-not-undone line"),
 				sighting{where: "the error of the claim-not-undone line", shown: lineAttr(line, "error"), text: refused.Error(), alone: true})
 		}},
-		{"a live claim the back-fill could not index", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a live claim the back-fill could not index", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			now := h.clock.Now().UTC()
 			if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 				t.Fatalf("write the cursor the older build left: %v", err)
@@ -395,7 +396,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				{where: "the error of the claim-not-back-filled line", shown: lineAttr(backfill, "error"), text: texts.guid},
 			}
 		}},
-		{"a record the back-fill could not index", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a record the back-fill could not index", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			now := h.clock.Now().UTC()
 			if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 				t.Fatalf("write the cursor an older build left: %v", err)
@@ -414,7 +415,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				{where: "the error of the record-not-back-filled line", shown: lineAttr(backfill, "error"), text: texts.guid},
 			}
 		}},
-		{"an index entry not deleted, whose refusal quotes its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"an index entry not deleted, whose refusal quotes its key", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			stray := redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), texts.guid)
 			if _, err := h.state.Put(stray, nil); err != nil {
 				t.Fatalf("write the stray index entry: %v", err)
@@ -433,7 +434,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				{where: "the error of the entry-not-deleted line", shown: lineAttr(line, "error"), text: refused.Error(), alone: true},
 			}
 		}},
-		{"a record that does not decode, read in a window of the sweep's own", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a record that does not decode, read in a window of the sweep's own", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
 				t.Fatalf("write the record: %v", err)
 			}
@@ -443,7 +444,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			}
 			return []sighting{{where: "the error the sweep answered", shown: err.Error(), text: texts.guid}}
 		}},
-		{"a listed delivery whose record does not decode", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a listed delivery whose record does not decode", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
 				t.Fatalf("write the record: %v", err)
@@ -454,7 +455,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			}
 			return []sighting{{where: "the error the sweep answered", shown: err.Error(), text: texts.guid}}
 		}},
-		{"a listed delivery whose record read is refused, the refusal quoting its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+		{"a listed delivery whose record read is refused, the refusal quoting its key", newHarnessWithoutRateStore, func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Get", prefix: "guid."})
 			_, err := sweeper.Sweep(context.Background(), redeliver.Options{})
@@ -475,7 +476,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			h := tc.setup(t)
 			texts := textsOf("site")
 			for _, s := range tc.run(t, h, texts) {
 				requireCut(t, s)
@@ -507,7 +508,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarnessWithoutRateStore(t)
 			tc.check(t, h, tc.guid)
 			ordinary := h.fail("guid-ordinary", http.StatusServiceUnavailable, 2*time.Minute)
 			h.webhook.Record(githubtest.Attempt{GUID: tc.guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
@@ -562,7 +563,7 @@ func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Requ
 	h.t.Cleanup(func() {
 		testwait.Returns(h.t, "the server in front of GitHub to close", server.Close)
 	})
-	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL, githubapp.WithLimits(h.limits))
+	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL)
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
 	}
@@ -733,7 +734,7 @@ func TestTheSweepShowsGitHubsErrorBodyAndNextLinkToABound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarnessWithoutClient(t)
+			h := newHarnessState(t)
 			shown, whole := tc.run(t, h)
 			for _, s := range shown {
 				tc.require(t, s)

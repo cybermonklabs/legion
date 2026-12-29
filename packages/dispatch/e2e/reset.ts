@@ -5,10 +5,10 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { dispatchProcesses, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
-import { controlPort, restoreProcesses } from "./process-control";
+import { controlPort, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
@@ -36,6 +36,7 @@ const tables = [
   "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
+  "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
@@ -52,6 +53,7 @@ const tables = [
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
+  "check_state_pull_scope_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
@@ -80,16 +82,21 @@ const tables = [
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
+  "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
+  "project_repository_ids",
   "core_outage_items",
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
+  "delivery_rank_order_wakes",
   "people",
   "priority_tuples",
   "priority_nodes",
@@ -109,7 +116,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -133,7 +139,6 @@ const tables = [
   "route_roster",
   "access_groups",
   "machine_login_revocations",
-  "broker_revocations",
   "dpop_proofs",
   "going_requests",
   "spec_check_results",
@@ -180,9 +185,15 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
+  "repository_default_branches",
+  "repository_default_branch_read_retries",
+  "workflow_task_readiness_base_tips",
+  "workflow_task_readiness_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
   "check_run_verdicts",
@@ -190,12 +201,27 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
+  "event_recipients",
+  "event_recipients_written",
+  "event_recipients_catch_up",
+  "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
 ];
 
 const tablesIfPresent = [
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  "user_agent_unread",
+  "question_document_removals",
+  "session_tuple_marks",
+  "github_repository_observations",
+  "pull_request_item_claim_marks",
+  "pull_request_item_heads",
+  "pull_request_items",
+  "live_undelivered_marks_owed",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -207,10 +233,9 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -287,6 +312,8 @@ const keptFillRecord =
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+const keptWordCounts =
+  "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
@@ -313,6 +340,8 @@ const kept: Readonly<Record<string, string>> = {
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+  duty_lease_generations:
+    "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
@@ -324,33 +353,22 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptFillRecord,
-  search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
-  priority_members_fill: keptFillRecord,
-  priority_members_fields_fill: keptFillRecord,
-  priority_members_order_fill: keptFillRecord,
-  issue_resolved_fill: keptFillRecord,
+  search_builtin_ranking:
+    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill:
-    "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
-  issue_sessions_fill: keptFillOwed,
-  session_titles_backfill: keptFillOwed,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled:
-    "marks a fill done, without which GET /api/v1/search/coverage answers 503",
-  parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
-  access_events_scrubbed:
-    "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
+  search_word_counts: keptWordCounts,
+  search_word_projects: keptWordCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
   comment_watermarks:
@@ -376,6 +394,29 @@ const kept: Readonly<Record<string, string>> = {
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+  qualified_need_legacy_instances:
+    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+  qualified_need_activation:
+    "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+};
+
+const keptIfPresent: Readonly<Record<string, string>> = {
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
+  agent_sessions:
+    "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261229080201): without a table's row, triggers leave rows without keys for a fill that has already ended",
+  key_fill_control:
+    "the key fill's one row, its pause and pace, which its migration inserts (migration 20261229080302): without it the fill stops (store.ErrKeyFillsGone)",
+  session_history_complete:
+    "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
+  server_process_session_recording:
+    "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  row_security_switch:
+    "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
+  github_repository_identity_cursor:
+    "the repository identity resolver's one cursor row, which its migration inserts: without it every later page of names stops",
 };
 
 const slowStatementMs = 1000;
@@ -622,19 +663,34 @@ ${rewrites
   );
 }
 
+async function resetQuietDatabase(): Promise<void> {
+  if (serversHaveTestHooks) {
+    await quiesceDocuments();
+    await resetDatabaseOnce();
+    await quiesceDocuments();
+    return;
+  }
+  // Only a hook quiets the document rooms of a running server, and a room could write into the
+  // emptied tables.
+  const servers = dispatchProcesses.slice(0, harnessProcessCount);
+  for (const server of servers) await stopProcess(server);
+  try {
+    await resetDatabaseOnce();
+  } finally {
+    for (const server of servers) await startProcess(server);
+  }
+}
+
 export async function resetDatabase(): Promise<void> {
   if (
+    serversHaveTestHooks &&
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
   ) {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () =>
-      quiesceDocuments()
-        .then(resetDatabaseOnce)
-        .then(() => quiesceDocuments())
-    ),
+    measured("reset-sql", resetQuietDatabase),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
@@ -652,7 +708,11 @@ export async function resetDatabase(): Promise<void> {
 
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
-  const keptTables = recordedTables(Object.keys(kept));
+  const keptTables = `(${recordedTables(Object.keys(kept))} || array_remove(ARRAY[${Object.keys(
+    keptIfPresent
+  )
+    .map((name) => `to_regclass(${sqlLiteral(name)})`)
+    .join(", ")}]::regclass[], NULL))`;
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

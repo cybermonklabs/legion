@@ -6,11 +6,13 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_restore_redirects?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/restore-redirects.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
-       has no default; BASELINE_BINARY must be the server built from it and stamped with it)
+       has no default; BASELINE_BINARY must be the server built from it and stamped with it.
+       The baseline must be older than e8ab7618 (6 December 2026): from that commit on no server
+       keeps `decisions` as a gated step, and the seed needs it kept)
 USAGE
 }
 
@@ -30,9 +32,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary

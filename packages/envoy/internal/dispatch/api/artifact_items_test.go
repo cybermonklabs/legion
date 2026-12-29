@@ -132,6 +132,66 @@ func TestOwnerRoutesRejectLinkedArtifact(t *testing.T) {
 	}
 }
 
+// The reads of the reference graph rest on it (packages/envoy/ARCHITECTURE.md): a reader of a comment
+// or an ask may read the document it is anchored to, since no route anchors one to a document of
+// another issue.
+func TestNoItemOfAnIssueIsAnchoredToAnotherIssuesDocument(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "The item's issue", "before")
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "The document's issue", "spec": "Words of another issue's document.",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the document's issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	elsewhere := decodeBody[struct {
+		Key  string `json:"key"`
+		Spec string `json:"primary_artifact_id"`
+	}](t, created)
+	anchor := map[string]any{"artifact": elsewhere.Spec, "quote": "Words of another issue's document."}
+	for _, item := range []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"a comment", "/comments", map[string]any{"body": "Elsewhere."}},
+		{"an ask", "/asks", map[string]any{"question": "Elsewhere?"}},
+	} {
+		item.body["anchor"] = anchor
+		if own := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+elsewhere.Key+item.path, item.body, "alice"); own.Code != http.StatusCreated {
+			t.Errorf("%s anchored to its own issue's document: status=%d body=%s, want 201", item.name, own.Code, own.Body.String())
+		}
+		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+item.path, item.body, "alice")
+		if refused.Code != http.StatusNotFound || responseCode(t, refused) != "NOT_FOUND" {
+			t.Errorf("%s anchored to another issue's document: status=%d body=%s, want 404 NOT_FOUND", item.name, refused.Code, refused.Body.String())
+		}
+	}
+}
+
+// The reads of the reference graph rest on it (packages/envoy/ARCHITECTURE.md): a reader who may read
+// an issue may read its documents' blocks, since both writes that make a document of an issue give it
+// the issue's project.
+func TestADocumentOfAnIssueStandsInTheIssuesProject(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "OTHER", "An issue of another project", "Its spec.")
+	issue := createInteractionIssue(t, handler, "TEST", "An issue with documents", "The spec.")
+	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Words of a document.")
+	for _, document := range []struct{ name, id string }{
+		{"the spec of a created issue", issue.PrimaryArtifactID},
+		{"a document uploaded to an issue", uploaded.Artifact.ID},
+	} {
+		var issueKey, project string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(issue_key, ''), coalesce(project_key, '') from artifacts where id = $1::uuid`, document.id).Scan(&issueKey, &project); err != nil {
+			t.Fatalf("read %s: %v", document.name, err)
+		}
+		if issueKey != issue.Key || project != "TEST" {
+			t.Errorf("%s stands on issue %q in project %q, want %q in \"TEST\"", document.name, issueKey, project, issue.Key)
+		}
+	}
+}
+
 func TestDocumentAnchorMustTargetTheDocument(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

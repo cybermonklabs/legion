@@ -82,7 +82,10 @@ go_test(
             "lean",
         ],
     )
-    for name, tests in [("lakebuild_lean_build_test", _LEAN_BUILD_TESTS)] + [(name, [test]) for name, test in _LEAN_FAULT_TESTS.items()]
+    for name, tests in [("lakebuild_lean_build_test", _LEAN_BUILD_TESTS)] + [(
+        name,
+        [test],
+    ) for name, test in _LEAN_FAULT_TESTS.items()]
 ]
 
 # keep

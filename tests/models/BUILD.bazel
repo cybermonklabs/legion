@@ -1,7 +1,10 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -25,11 +28,29 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/marks:go_files",
+    "//packages/envoy/marks/markstore:go_files",
     "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
 _BAZEL_FAULT_LISTS = ["//tools/models/leanfixture:formal_model_lean_fixture_faults"]
+
+# A group holds at most four faults: ci's runner has four processors, and a fifth would need a second round.
+_SUSPENDED_MARKS_LEGS = {
+    "suspended-marks/checks": ["cpu:2"],
+    "suspended-marks/answer-faults": ["cpu:4"],
+    "suspended-marks/compare-faults": ["cpu:4"],
+    "suspended-marks/list-faults": ["cpu:4"],
+    "suspended-marks/own-end-faults": ["cpu:4"],
+    "suspended-marks/wake-faults": ["cpu:4"],
+    "suspended-marks-small/checks": ["cpu:2"],
+    "suspended-marks-small/mark-faults": ["cpu:4"],
+    "suspended-marks-small/end-faults": ["cpu:4"],
+    "suspended-marks-small/loss-faults": ["cpu:4"],
+    "suspended-marks-small/order-faults": ["cpu:4"],
+    "suspended-marks-small/owed-end-faults": ["cpu:4"],
+}
 
 # keep
 filegroup(
@@ -44,6 +65,8 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/marks:all_files",
+    "//packages/envoy/marks/markstore:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
 ]
@@ -89,7 +112,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ],
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
     data = _CATALOG_VALIDATION_READS + _BAZEL_FAULT_LISTS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -100,7 +123,54 @@ with_tools_test(
     tools = [
         "git",
         "go",
+        "jq",
         "source_tree",
+    ],
+)
+
+agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + leg.replace("-", "_").replace("/", "_"),
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            leg,
+        ],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        tags = [
+            "block-network",
+            "exclusive-if-local",
+        ] + tags,
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "quint",
+            "source_tree",
+        ],
+    )
+    for leg, tags in _SUSPENDED_MARKS_LEGS.items()
+]
+
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+        "//tools/models/internal/selection:__pkg__",
     ],
 )
 
@@ -126,9 +196,78 @@ with_tools_test(
     )
     for model in [
         "dispatch-intake",
-        "notice-delivery",
     ]
 ]
+
+# keep
+filegroup(
+    name = "notice_delivery_inputs",
+    testonly = True,
+    srcs = glob(["notice-delivery/**"]) + [
+        "manifest.json",
+        "//packages/daemon/internal/daemon:notice_delivery_replay_test.go",
+        "//packages/envoy/cmd/listener:notice_delivery_replay_test.go",
+        "//tools/models/internal/runner:manifest_source_paths",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# keep
+required_cases_check(
+    name = "notice_delivery_required_cases",
+    cases = "notice-delivery/replay-cases.json",
+)
+
+# keep
+sh_binary(
+    name = "notice_delivery_replay_cases",
+    testonly = True,
+    srcs = ["notice-delivery/check-replay-cases.sh"],
+    data = [":notice_delivery_required_cases"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_notice_delivery",
+    size = "small",
+    args = [
+        "--",
+        "env",
+        "MODELS_JAVA=0",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "run",
+        "notice-delivery",
+        "--depth=ci",
+        "--stage=typecheck",
+        "--stage=simulate",
+        "--jobs=4",
+        "--enforce-limit",
+        "--report=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
+        "--summary=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
+    ],
+    data = _CATALOG_VALIDATION_READS + [
+        ":notice_delivery_inputs",
+    ],
+    deadline = 59,
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "quint",
+        "source_tree",
+    ],
+)
 
 # keep
 exports_files(
@@ -143,7 +282,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "manifest.json",
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
@@ -186,11 +324,13 @@ workspace_sources(name = "tree")
 filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
+        "agentsession/**",
         "delivery-promise/**",
         "dispatch-intake/**",
         "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
+        "suspended-marks/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

@@ -250,10 +250,11 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	}
 
 	candidates := make([]Candidate, 0, len(matches))
+	around := contexts16{value: f.text.value}
 	for _, match := range matches {
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: context16(f.text.value, max(0, match.textFrom-40), min(text.Units16(f.text.value), match.textTo+40)),
+			Context: around.between(max(0, match.textFrom-40), match.textTo+40),
 		})
 	}
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
@@ -543,6 +544,7 @@ type textForms struct {
 	doc            *Node
 	endSpaces      []Range
 	endSpacesDone  bool
+	lacking        map[inlineMarkup]lackingRunes
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -866,9 +868,14 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 		return nil
 	}
 
+	offsets := findAllRunes(normalizedText, needle)
+	if len(offsets) == 0 {
+		return nil
+	}
+	checks := quoteMarkupChecks(text, *quote)
 	var matches []quoteMatch
-	for _, offset := range findAllRunes(normalizedText, needle) {
-		if !matchingInlineMarkup(text, *quote, textSpans[offset:offset+len(needle)], quoteSpans) {
+	for _, offset := range offsets {
+		if slices.ContainsFunc(checks, func(check markupCheck) bool { return !check.holdsAt(offset) }) {
 			continue
 		}
 		from := textSpans[offset].from
@@ -887,17 +894,79 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 	return matches
 }
 
-func matchingInlineMarkup(text, quote flattenedText, textSpans, quoteSpans []range16) bool {
-	for index, quoteSpan := range quoteSpans {
-		required := markupInRange(quote.marks, quoteSpan)
-		if required == 0 {
-			continue
+// markupCheck holds one mark of a quote against a text: a bit for each rune of the quote that carries the mark, and one for each
+// rune of the text that lacks it. The quote's mark holds at a match if no rune has both. A quote can match a text that repeats
+// itself at nearly every rune, so to read each match rune by rune would take the square of the text's length.
+type markupCheck struct {
+	carried []uint64
+	text    lackingRunes
+}
+
+// lackingRunes holds the bits of a text's runes that lack a mark, and for each word of them the first word from there on that has a
+// bit, with one entry more for the end.
+type lackingRunes struct {
+	bits []uint64
+	next []int
+}
+
+func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
+	_, spans := quote.normalizedForm()
+	var checks []markupCheck
+	for _, mark := range [...]inlineMarkup{inlineMarkupCode, inlineMarkupStrong, inlineMarkupEmphasis, inlineMarkupLink} {
+		carried := runeBits(quote.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		if slices.ContainsFunc(carried, func(word uint64) bool { return word != 0 }) {
+			checks = append(checks, markupCheck{carried: carried, text: text.runesLacking(mark)})
 		}
-		if markupInRange(text.marks, textSpans[index])&required != required {
+	}
+	return checks
+}
+
+func (c markupCheck) holdsAt(offset int) bool {
+	first, shift := offset/64, offset%64
+	words := uint64(0)
+	defer func() { findWork.Add(words) }()
+	for word := c.text.next[first]; word <= first+len(c.carried); word = c.text.next[word+1] {
+		words++
+		lacking, index := c.text.bits[word], word-first
+		if index < len(c.carried) && c.carried[index]&(lacking>>shift) != 0 {
+			return false
+		}
+		if index > 0 && c.carried[index-1]&(lacking<<(64-shift)) != 0 {
 			return false
 		}
 	}
 	return true
+}
+
+func (t flattenedText) runesLacking(mark inlineMarkup) lackingRunes {
+	lacking, done := t.forms.lacking[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		lacking.bits = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark == 0 })
+		lacking.next = make([]int, len(lacking.bits)+1)
+		lacking.next[len(lacking.bits)] = math.MaxInt
+		for word := len(lacking.bits) - 1; word >= 0; word-- {
+			lacking.next[word] = lacking.next[word+1]
+			if lacking.bits[word] != 0 {
+				lacking.next[word] = word
+			}
+		}
+		if t.forms.lacking == nil {
+			t.forms.lacking = map[inlineMarkup]lackingRunes{}
+		}
+		t.forms.lacking[mark] = lacking
+	}
+	return lacking
+}
+
+func runeBits(marks []inlineMarkup, spans []range16, holds func(inlineMarkup) bool) []uint64 {
+	bits := make([]uint64, len(spans)/64+1)
+	for index, span := range spans {
+		if holds(markupInRange(marks, span)) {
+			bits[index/64] |= 1 << (index % 64)
+		}
+	}
+	return bits
 }
 
 func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {

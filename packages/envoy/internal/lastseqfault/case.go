@@ -34,11 +34,13 @@
 // lasting fault the second writer reads its timeout or refusal as success. Under the transient
 // fault each writer acts on its own write's answer without the check Envoy's code makes before it
 // acts (Contender.Gate); a case whose record no writer acts on as its holder plants its own change
-// there instead (Case.Contenders gets the Trial). Where the planted change can act, its control
-// must show harm, so the trial can fail; where it cannot, as in a case whose writers make no read
-// the fault answers, the case expects no harm of it and says why (Expectation.None), and that
-// trial shows only that nothing acted. A third run of the transient fault fails the read of a
-// message get in place of the check, and shows only that the check did not take the fault.
+// there instead (Case.Contenders gets the Trial), and so does a case whose second writer the
+// expected-empty guard (bus.CreateIfAbsent) keeps from writing at all: it plants the write without
+// the guard. Where the planted change can act, its control must show harm, so the trial can fail;
+// where it cannot, as in a case whose writers make no read the fault answers, the case expects no
+// harm of it and says why (Expectation.None), and that trial shows only that nothing acted. A third
+// run of the transient fault fails the read of a message get in place of the check, and shows only
+// that the check did not take the fault.
 //
 // Every fault lands at a point of the trial's sequence, never on a clock, so each run gives the
 // same result. By default Envoy's code shows no harm and each control shows harm; each case states
@@ -58,9 +60,7 @@
 //
 //	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./<package>/
 //
-// Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
-// the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
-// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
+// The CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
 // slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
 // package's TestForcedOrder rows never selects them.
 package lastseqfault
@@ -73,6 +73,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -338,11 +339,27 @@ type Contender struct {
 	// Name is the name of the contender's connection: the seam holds the publish of the
 	// connection so named.
 	Name string
-	// Write makes the contender's write through Envoy's own code and answers its error.
-	Write func(ctx context.Context) error
+	// Write makes the contender's write through Envoy's own code and answers its error. A second
+	// writer whose write goes on after its send has its answer (a claim's handover, a walk past its
+	// first cursor write) calls answered at that answer. The trial reads that moment for the second
+	// writer alone, and takes Write's return where answered is not called.
+	Write func(ctx context.Context, answered func()) error
 	// Owns reports whether data, a message stored on the case's subject, is this contender's
-	// write.
+	// write. Owns accepts no record that is not this writer's own: the trial counts a success that
+	// came after the send gave up as the write's own only when the record the stream's leader then
+	// answers is owned by this writer alone.
 	Owns func(data []byte) bool
+	// SendDeadline answers when the contender's send gives up and Envoy answers from a read-back
+	// of the record in place of the write, given the write's start and its context's deadline, as
+	// the code that arms that bound computes it from the write's start. The trial takes the
+	// earlier of it and the context's deadline, and the context's deadline alone where it is nil.
+	// A trial fails by name unless its release of a held send ends more than releaseMargin before
+	// the moment it takes.
+	SendDeadline func(start, deadline time.Time) time.Time
+	// MayDecline reports that the contender's write reads first and may, by what it read, answer
+	// without writing. A write that always publishes and answers before reaching the seam fails
+	// its trial by name.
+	MayDecline bool
 	// Gate is the check Envoy's code makes before a writer that was told its write landed acts
 	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
 	// and why. Nil for a record no writer acts on as its holder.
@@ -399,9 +416,9 @@ type Outcome struct {
 	Effects []string `json:"effects,omitempty"`
 	// Shape is the case's (Case.Shape), which fixes its trials, and ObservedShape the shape the
 	// trial ran, by its hook events (Rig.order), which Order gives in words; a trial whose observed
-	// shape is not its case's fails. GuardPrediction is what the guard of a writer that reads
-	// before it writes is predicted to do to this run's harm, from the shape alone
-	// (guardPrediction): no run of a guarded writer stands behind it.
+	// shape is not its case's fails. GuardPrediction is whether the expected-empty guard closes this
+	// run's harm, read from the shape alone (guardPrediction); where the case's writer runs the
+	// guard, the harm that its own trial shows is the measurement.
 	Shape             Shape  `json:"shape"`
 	ObservedShape     Shape  `json:"observed_shape"`
 	Order             string `json:"order"`
@@ -468,22 +485,15 @@ const (
 	BeforeLanding Shape = "before-landing"
 )
 
-// guardPrediction is what the guard of a writer that reads before it writes is predicted to do to
-// the harm of a case of shape, from the shape alone and a read of the guard's code, never a run of
-// it: the rows of main's writers run without the guard, so only a run of the guarded writers shows
-// their harm. The guard is ReadSubject and CreateIfAbsent
-// (packages/envoy/internal/bus/subject_guard.go at 040dbc861eb8f98f35c28c873ed454ad2210e9dc,
-// cybermonklabs/legion#11308): its filtered STREAM.INFO (line 156) lists the subject from the
-// store's subject index, a subject listed with no message it can read answers unreadable (127), and
-// CreateIfAbsent returns a read error before any write (228) and answers ErrSubjectExists over a
-// listed value (231). Neither fault point touches that index: MeasureBlockFault drops one block's
-// file, cache and per-subject state, and the transient fault fails one block's load inside
-// lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go). So a guard that reads after the
-// first record landed is predicted to find it, readable or not, under every fault and placement,
-// and write nothing; one that reads before it lands, to find the subject absent and write.
+// guardPrediction is whether the expected-empty guard (bus.ReadSubject, bus.CreateIfAbsent) closes
+// the harm of a case of shape, whether or not the case's writer runs the guard. The shape alone
+// decides it, under every fault and placement, since the guard's filtered STREAM.INFO lists a
+// subject from the store's subject index, which neither fault point touches: MeasureBlockFault
+// drops one block's file, cache and per-subject state, and the transient fault fails one block's
+// load inside lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go).
 func guardPrediction(shape Shape) string {
 	if shape == BeforeLanding {
-		return "predicted from the shape, not run: not closed by the guard: the second writer reads before the first record lands, so its guard finds the subject absent and writes; only its expected-last-subject-sequence check stands between the two writes"
+		return "predicted from the shape: not closed by the guard: the second writer reads before the first record lands, so its guard finds the subject absent and writes; only its expected-last-subject-sequence check stands between the two writes"
 	}
-	return "predicted from the shape, not run: closed by the guard: the second writer reads after the first record landed, so its guard lists the subject from the subject index, which neither fault point touches, and writes nothing, whether the record reads or not"
+	return "predicted from the shape: closed by the guard: the second writer reads after the first record landed, so its guard lists the subject from the subject index, which neither fault point touches, and writes nothing, whether the record reads or not"
 }

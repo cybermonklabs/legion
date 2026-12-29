@@ -384,6 +384,7 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 		{"triage", "retro"},
 		{"triage", "done"},
 		{"in_progress", "retro"},
+		{"icebox", "done"},
 	} {
 		t.Run(row.write+" over a child of another project in "+row.child+" is refused", func(t *testing.T) {
 			setStatus(t, parent, "in_progress")
@@ -439,6 +440,17 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 		setStatus(t, ownChild, "in_progress")
 		if response := patch(t, ownParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true}); response.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("done over a done child of another project is taken", func(t *testing.T) {
+		setStatus(t, parent, "in_progress")
+		setStatus(t, child, "done")
+		if response := patch(t, parent, map[string]any{"status": "done", "refuse_open_foreign_children": true}); response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+		}
+		if got := statusOf(t, parent); got != "done" {
+			t.Fatalf("the write left %s in %s, want done", parent, got)
 		}
 	})
 }

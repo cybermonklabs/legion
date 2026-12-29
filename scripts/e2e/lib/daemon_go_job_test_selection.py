@@ -9,9 +9,15 @@ from go_name_lists import go_code_only, go_tests, problems, select_go_names, tes
 
 
 CI_ONLY = {"requires-docker", "requires-userns"}
+JOB_GO_TAGS = {"testhooks"}
 
 
-POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat", "//bazel/postgres:server_bun"}
+POSTGRES_SERVICES = {
+    "//bazel/postgres:server",
+    "//bazel/postgres:server_bun",
+    "//bazel/postgres:server_dispatch",
+    "//bazel/postgres:server_pg_stat",
+}
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 
 
@@ -25,7 +31,7 @@ def missing_requirements(graph, label, provided):
     service = label
     if graph.rules[label].kind == "timed_service_test":
         service, = graph.values(label, "service")
-    services = set(graph.values(service, "services")) - provided if graph.rules[service].kind == "service_test" else set()
+    services = set(graph.values(service, "services")) - provided
     return {"tags": sorted(tags), "services": sorted(services)}
 
 
@@ -39,15 +45,13 @@ def selectors(graph, *, nats):
         if test.package not in affected:
             continue
         tags = set(graph.values(label, "tags"))
-        if "manual" in tags or test.tag is not None or test.build[0]:
+        if test.opt_in or "manual" in tags or test.tag is not None or set(test.gotags) - JOB_GO_TAGS:
             continue
         sources = [path_of(source) for source in test.sources if source.endswith("_test.go")]
         try:
             declared = sorted(set().union(*(tests_in_source(path) for path in sources if path is not None)))
-        except OSError:
-            if any(missing[label].values()):
-                continue
-            declared = None
+        except OSError as error:
+            raise ValueError(f"{label}: could not read Go test declarations: {error}") from error
         by_package[f"//{test.package}"].append({
             "label": label,
             "run": flag_value(test.args, "-test.run"),
@@ -66,9 +70,8 @@ def select(routes, names):
     ci_only = defaultdict(list)
     for package, rules in routes.items():
         runnable, denied = set(), defaultdict(list)
-        for rule in rules:
-            selected = candidates if rule["tests"] is None else candidates.intersection(rule["tests"])
-            selected = select_go_names(selected, rule["run"], rule["skip"])
+        for rule in rules or ():
+            selected = select_go_names(candidates.intersection(rule["tests"]), rule["run"], rule["skip"])
             if any(rule["requires"].values()):
                 for test in selected:
                     denied[test].append({"label": rule["label"], "requires": rule["requires"]})

@@ -95,10 +95,11 @@ Oh My Pi names its browser broker's lock from the state root, the name is an abs
 An operator's arithmetic is therefore the issue's: one set of four, one Go pair, and one state home per agent the issue runs.
 The project controller's pod has a volume of the same size — its Sandbox's own, not its pod's — holding the scratch of its one role, and nothing prunes that volume: the controller's launcher serves its one role and runs no cache trimmer, or, where `session_database.writer_audience` is set, one that is given no settings and deletes nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
 On an issue pod, the caches its cache trimmer holds are the only part of `/legion/scratch` that anything prunes ("A cache trimmer in each issue pod's launcher process" below): the rest grows for the life of the disk it sits on, which is the life of the pod, or the issue's time in the workflow on a kept volume, and this change raises `issue_volume`'s default from `20Gi` to `50Gi` (`defaultIssueVolume`, `packages/daemon/internal/config/kubernetes.go`)
-— a default every project takes rather than a line of one deployment, so the apply this change needs is the image digest alone, with no deployment edit.
-The size rides in the pod's own ephemeral claim template, evaluated when the kubelet creates the claim, so every pod created after that apply gets 50 GiB and a pod already running keeps the size it started with.
-A kept volume's size is in its Sandbox's claim template, which cannot change, so a change of `issue_volume` gives each kept pod's issue a new, empty volume at the first launch after that pod ends, its idle release for one ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-The disk size is one of the keys of the `legion.dev/pod-shape` record a Sandbox carries ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and it is drift that drains: a running issue pod keeps the size it started with until its idle release, and the issue's next pod gets the new size, while the controller's pod, which no round covers, takes it at its next launch that installs no plugin.
+— a default that each project without its own `issue_volume` takes, so for such a project the apply this change needs is the image digest alone, with no deployment edit.
+The size rides in the pod's own ephemeral claim template, evaluated when the kubelet creates the claim, so a pod the daemon renders after that apply gets the configured size, 50 GiB by default, while a pod already running keeps the size it started with and a pod recreated from an existing Sandbox's template gets that template's size ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A kept volume's size is in its Sandbox's claim template, which cannot change, so a change of `issue_volume` gives each kept pod's issue a new, empty volume at its first launch after that pod ends that can replace the Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+For an issue admitted under `codex_issues`, a change of `issue_volume` replaces nothing: the issue's launches refuse until the old size is back, and its volume stays ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+The disk size is one of the keys of the `legion.dev/pod-shape` record a Sandbox carries ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and it is drift that drains: a running issue pod keeps the size it started with until it is next made, while the controller's pod, which no round covers, takes it at its next launch that installs no plugin.
 That fits by the arithmetic alone: the shared layout's worst case for an issue that works every one of its roles is about 8.5 GiB
 — one temporary directory, one cache home, one data home, one bun install cache and one Go pair
 — against live volumes measured at 2.1 to 2.7 GiB of their 20 (01:45Z on 2026-10-21).
@@ -119,7 +120,7 @@ It deletes no entry a process of the pod held — open, mapped, or as its workin
 A `/proc` read the kernel refuses is no refusal of the sweep when the process exited under the read: the kernel answers ENOENT or ESRCH, or `/proc/<pid>/stat` shows the process dead (state Z or X with one thread), which is how gVisor's EACCES on a dead process's files reads; a process whose `stat` shows it exiting (the PF_EXITING flag) is read again for up to 100 ms, and every other refused read stops the sweep, its line naming the process's name, its state and its thread count (`fault.ProcReadError`, `packages/daemon/internal/fault/proc.go`).
 Every directory of the volume it reads is opened one element at a time, each open naming a single name in a directory it already holds and refusing a symbolic link at that name, so the kernel resolves no path of the volume to open one; the open blocks on nothing, so a named pipe where a cache root belongs is skipped rather than waited on.
 The deletions themselves are made by a child of the launcher, and it removes an entry bottom up through descriptors, as Rust's `std::fs::remove_dir_all` does since CVE-2022-21658: each directory is opened as one name in the directory it is in and refused if that name is a symbolic link, each name is unlinked from its parent's descriptor, and a name that is a link is unlinked as a link and never opened, so the removal follows no link a role leaves in an entry, nor one a role swaps in for a subdirectory while the removal is inside it (`removeEntryAt`, `packages/daemon/internal/launcher/volumedir_linux.go`).
-That child runs in a mount namespace of its own, built from the one list a role's own namespace is built from: every directory a role is given something of its own at is an empty filesystem of that child's instead — the roles directory `/var/run/legion/roles`, the home mounts directory `/var/run/legion/home` where the pod's shared configuration home is mounted, the image home `/home/legion` that every role's own home is built over, the fixed root's own mount points, and the container's `/tmp`, `/var/tmp`, lock directories, shared memory, pseudo-terminals and message queues — with, at `/proc`, a procfs of the child's own PID namespace in a gVisor pod, where a role is given one, and an empty filesystem in a microVM pod, its working directory at the root of its namespace, and `/legion`, which is what it deletes in, as the container mounted it.
+That child runs in a mount namespace of its own, built from the one list a role's own namespace is built from: every directory a role is given something of its own at is an empty filesystem of that child's instead — the roles directory `/var/run/legion/roles`, the roles' temporary directory `/legion/.role-tmp` where each role's own `/tmp` and `/var/tmp` are, the pods' home layers directory `/legion/.role-homes` where each role's home layer is outside a microVM, the home mounts directory `/var/run/legion/home` where the pod's shared configuration home is mounted, the image home `/home/legion` that every role's own home is built over, the fixed root's own mount points, and the container's `/tmp`, `/var/tmp`, lock directories, shared memory, pseudo-terminals and message queues — with, at `/proc`, a procfs of the child's own PID namespace in a gVisor pod, where a role is given one, and an empty filesystem in a microVM pod, its working directory at the root of its namespace, and `/legion`, which is what it deletes in, as the container mounted it.
 In a gVisor pod the child runs in a user, mount, PID and IPC namespace of its own, as a role there does; in a microVM pod, told so by the launcher's `--microvm`, it runs in a user, mount and IPC namespace, in the container's PID namespace, since the guest kernel refuses it a procfs as it refuses a role one (`containDeletions`, `packages/daemon/internal/launcher/roleinit_linux.go`).
 In either sandbox it opens each directory the trimmer passed it again with `openat(<descriptor>, ".")`, through no `/proc` (`openPassedDir`, `packages/daemon/internal/launcher/volumedelete.go`).
 The child leaves two paths as the container holds them, the two a role's namespace replaces that are not directories: `/dev/ptmx`, which in a role's namespace opens into that role's own pseudo-terminals, and `/var/run/legion/testpg.log`, the empty root-owned file the image makes, which in a role's namespace of a pod that serves a test database is that database's log, bound read-only from under the roles directory before the cover goes over it (`prepareRoleNamespace`, `packages/daemon/internal/launcher/roleinit_linux.go`).
@@ -217,11 +218,12 @@ When the trimmer cannot bring the volume down, there are two remedies a person m
 restart the issue, and its next pod brings an empty disk of its own, taking the turn's unpushed changes and every cache the pod had built with the old one ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 On a kept volume, a new pod mounts the same full volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 The issue's move out of the workflow and back gives the issue a new, empty volume.
-A change of `issue_volume` gives the issue a new, empty volume at the first launch after the issue's pod ends, its idle release for one.
+A change of `issue_volume` gives the issue a new, empty volume at its first launch after the issue's pod ends that can replace the Sandbox.
 A reset gives the issue a new, empty volume too.
 An init container can fail on the full volume.
 For example, a write of the fetch fails with curl 23, and the fetch exits 1.
-The issue's next launch then resets the volume.
+The issue's next launch that can reset the volume then resets it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+For an issue admitted under `codex_issues`, neither a change of `issue_volume` nor a failed init container gives a new volume: its launches refuse the changed size until the old one is back, and the failed init container keeps the volume.
 The other remedy leaves the turn where it is, and is the one that follows.
 The remedy for a volume the trimmer cannot bring down is manual, and it accounts for every directory this layout creates:
 each is on the delete list or among the exemptions under it.
@@ -259,7 +261,7 @@ Measure either of the last two before you touch it, and delete it only when it i
 `/legion/scratch/tmp` is on the list but takes a different window, and it is the one path here whose only creator is a role's **next shim start**:
 `podsafety.EnsureScratch` makes the told directories once, as the shim starts Oh My Pi (`worker_shim.go`), and a role's shim lives across turns, so a `tmp` deleted under a live role stays gone until that role is relaunched.
 What a live role then does with it splits two ways, and the quiet half is the dangerous one:
-`mktemp -d` fails with exit 1, where Python's `tempfile` silently falls back to `/tmp` — which in a role's namespace is the role's own directory on the `role-homes` volume, on the node's disk and charged to the ephemeral-storage limit this whole layout exists to get out from under.
+`mktemp -d` fails with exit 1, where Python's `tempfile` silently falls back to `/tmp` — which in a role's namespace is the role's own directory under `/legion/.role-tmp`, a directory the trimmer never empties, so what lands there outlives every sweep.
 So delete `tmp` with the role stopped, not merely between its turns;
 the rest of the list is reclaimable between turns, when no role is mid-build or mid-install.
 Do not leave it out of the list either, because a temporary directory sounds transient:
@@ -282,8 +284,9 @@ Nothing reads the claim's own usage from Kubernetes.
 
 Ephemeral storage is what the `roles` container writes outside every volume:
 its root filesystem, the node's disk — the image's own content and whatever a recipe writes outside the told directories
-— and the `role-homes` disk `emptyDir`, which holds each role's home overlay and its `/tmp` and `/var/tmp` ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
-Each role's private and state directories and the pod's shared config home are in-memory `emptyDir`s, whose pages the bound does not count, and the issue's temporary directory, cache and data homes and bun install cache, each agent's state home and the issue's shared Go caches are on the issue's volume, which the bound does not count either.
+— and the `role-homes` disk `emptyDir`, which holds each role's config home and stage, and each role's home overlay only in a pod of a worker image from before the overlay's move to the issue volume; a microVM pod keeps that overlay on a memory filesystem mounted there, whose pages count against memory ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
+The bound excludes memory volumes: `role-runtime` holds private and state directories, the shared config home has its own volume, and `role-broker-keys` holds enrolled slots' broker keys.
+The bound also excludes the issue's temporary directory, each role's own `/tmp` and `/var/tmp`, each role's home layer outside a microVM, cache and data homes, Bun install cache, agent state homes and shared Go caches, which are on the issue's disk volume.
 Pods of unrelated trees share a node, so one issue filling the node's disk would put every pod on it under `DiskPressure`;
 the limit has the kubelet evict the pod of the container that passed it, the offending issue's alone, and the request is what the scheduler fits to the node's allocatable ephemeral storage, its root volume.
 The request is small by default so that scheduling binds to almost nothing;
@@ -376,18 +379,19 @@ and `controller_service_account`, the account the daemon-launched controller's p
 A ConfigMap or Secret a volume names must exist in the daemon's namespace, with every key the volume asks of it:
 the image probe refuses the boot at once, naming it, when it does not, for every volume a `volume_mounts` entry mounts (the kubelet attempts no other) ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
 
-A volume of `pod` may not take the name of a volume Legion gives the slot of one of its roles: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
-The daemon refuses such a name at boot, and `legion config check` refuses it too: `runtime.kubernetes.pod.volumes[<i>].name gh-implementer is a volume Legion puts in every pod`, where `<i>` is the volume's place in the list, from 0 (`CheckPod`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
-A later release runs a second agent of one role in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
-A volume of `pod` named so, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` and then `<role>-<n>` for one of Legion's roles, such as `state-implementer-2`, would collide with that slot's volume wherever a plan names that agent; Kubernetes refuses a pod with two volumes of one name, so that issue's pod could not start.
-The daemon takes such a name, and warns of it: it logs a warning for each such volume at boot, and `legion config check` prints the same warning after its OK line and still exits 0 (`PodVolumeWarnings`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`):
+An operator volume cannot take a reserved launcher volume name: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
+The daemon refuses these names at boot, and `legion config check` refuses them too.
+New issue pods use shared `role-runtime` and `role-secrets` volumes, and enrolled pods use one shared `role-broker-keys` volume.
+The slot names remain reserved for the controller's volumes and the earlier issue-pod layout.
+The daemon and `legion config check` still warn about numbered names, such as `state-implementer-2`, which an earlier issue pod could use when a plan names that agent.
+`legion config check` prints the warning after its OK line and still exits 0.
 
 ```text
-runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume
+runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume
 ```
 
-A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
-`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that defines a role whose agent, named for the role, would hold a volume of such a name in its slot, such as a role `cache` beside a volume `gh-cache` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
+The warning does not cover names like `state-implementer-1`: an agent's number starts at 2.
+`register_plan` still refuses a custom role whose slot would have used an operator volume's name in the earlier layout: for example, the role `cache` beside a volume `gh-cache` returns `409 PLAN_REFUSED`.
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
 
 A slot's name must also end in a letter or a digit, since it ends the slot's volume names and annotation keys, and Kubernetes refuses a volume name or an annotation key that ends in a hyphen.
@@ -420,6 +424,7 @@ A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a
 Legion adds no key and no settings file for it.
 The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
 the other two, which are not credentials, go in `runtime.kubernetes.pod.env`.
+With the key there, the repository's own Claude Code settings cannot send the role's model calls to another address ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code) says what that leaves open).
 The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
 Secret, …`), which is why the key takes the `provider_keys` route.
 A provider key reaches every role's child under this runtime, Oh My Pi's included
@@ -475,7 +480,7 @@ runtime:
 ```
 
 - It skips the daemon-launched controller (`LEGION_CONTROLLER` is set in the controller's agent and nowhere else).
-  The controller's shim runs in its container's own namespaces with no role home overlay in the launcher's single-role form, and under role-init with a home overlay on the role homes volume where `session_database.writer_audience` is set (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone in the single-role form.
+  The controller's shim runs in its container's own namespaces with no role home overlay in the launcher's single-role form, and under role-init with a home overlay of its own, on the controller's volume outside a microVM, where `session_database.writer_audience` is set (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone in the single-role form.
 
 - It runs from `$HOME`.
   A role's `setup` runs in the issue's workspace, and from `$HOME` a project-scope plugin registry of the issue's repository (`omp plugin --scope project`) takes no part.
@@ -593,19 +598,24 @@ While the daemon has a seed, `provider_keys` may neither name `NATS_NKEY_SEED` (
 The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
 That user's grants, which `legion-pane` does not hold, cover what the connection uses:
-publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its durable consumers, `legion-go-<project>-dispatch`, `legion-go-<project>-github` and `legion-go-<project>-wake`, use, though the trailing `>` reaches every consumer of the stream, each host's listener consumer included, and lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get `legion state` reads each consumer's oldest waiting message with;
-without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on each consumer with messages waiting, its waiting count still shown), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
-It publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
+publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its three durables for unscoped intake, `legion-go-<project>-dispatch`, `legion-go-<project>-wake` and `legion-go-<project>-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which `legion state` reads a consumer's oldest waiting message where the daemon does not hold it;
+without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
+The `legion-go-<project>-kept` durable takes the notices Envoy stores for the project's daemon, filtered on `notifications.envoy.kept.daemon.<project>.>` ([Envoy](https://cybermonklabs.github.io/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they carry), and needs no grant beyond those subjects.
+Since they reach every project's daemon consumers, its filter alone keeps one project's notices from another project's daemon.
+The daemon publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
 Once its consumers are open, each start also publishes `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`, the delete of the consumer releases v13.19.0 to v19.29.3 opened, and the user's grant names it for each project whose daemon connects as the user:
 without it NATS refuses the delete without an answer, the daemon logs the refusal at error and `intake: an earlier release's durable consumer's delete was not answered in time` at warn, with the consumer, the subject, the bound and the error, and the boot goes on two seconds later with the consumer left on the stream.
-Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's daemon grant holds that delete, so a daemon on any of them logs those lines at every start; a user of either hub that should delete sets `permissions` instead, with that set's entries and the delete.
-A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
-These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
-the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
-The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
-When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
-The stored-message get reaches a deployment with the envoy-infra release that carries it:
-until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable`.
+Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's `daemon/-/*` grant holds that delete, so a daemon on any of them logs those lines at every start (a `daemon/-/-` grant holds it for the account's own projects); a user of either hub that should delete sets `permissions` instead, with that set's entries, the delete, and a copy of the publish denies that the hub renders for `daemon: true`.
+A hub adds no protected-consumer deny to a `permissions` user, so without that copy the seed can create, drain and acknowledge every consumer of the stream ([Envoy](../site/src/content/docs/dispatch/envoy.md#the-nats-grant-a-legion-daemon-needs)).
+A release that renames one of the daemon's consumers adds the old name to those deletes (`DaemonEarlierConsumers` in `packages/envoy/natsgrant/daemon.go`), so the grant names its delete before that release reaches the daemon.
+To check the grant, create the three durables, restart onto them, and check that the daemon reads their lag and acknowledges a Dispatch event, a wake report and a stored notice.
+See the daemon's permission test (`packages/daemon/internal/daemon/nats_permissions_test.go`) for the grant checks.
+For unscoped Dispatch intake, repository recovery uses a short-lived JetStream consumer to read the last matching sequence from the stream leader.
+If that read fails, recovery uses the stream's last sequence as its target.
+The daemon checks the Dispatch consumer's position against that target before releasing held roots.
+If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm coverage through the sampled stream sequence.
+A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
+With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -619,14 +629,16 @@ The daemon/pane split limits what a leaked pane seed can do, not what such a pan
 the process boundary holds when the daemon runs apart from its agents: in a pod of its own (the Kubernetes runtime), or under a pane user, whose boot refuses to start while that user can read the daemon's seed file, its database password file, its operator token or its `/proc/<pid>/environ` (`docs/deployment.md`, "Running panes as their own user").
 Every command the daemon itself starts (git and jj in a managed repository's checkout, `mise where`, a key command) runs without `NATS_NKEY_SEED` and `NATS_DAEMON_NKEY_SEED`, so a seed passed by value never reaches a repository's tooling;
 still, prefer the file forms (`nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, or the `_FILE` variables), since a value stays in the daemon's own process environment.
-At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, and `seed=daemon|pane|none`.
+At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, `seed=daemon|pane|none`, and `scopedIntake=true|false` (`scoped_nats_intake`).
 `legion config check` reads it as boot does and adds `nats-daemon-nkey-user=U…` to its OK line.
 Every permission the server refuses the daemon's connection, a subscription or a publish (its JetStream consumers' API requests included), is logged at error as `NATS refused the daemon a permission: its NATS user lacks that grant` with its `operation` and `subject`;
 the server reports a refusal asynchronously, and nats.go's default handler would only write it to stderr, outside the daemon's log.
 Every other asynchronous error is logged at warn with the `subject` of the subscription it names, a dropped connection at warn as `NATS connection lost` with its `error`, the reconnect at info as `NATS connection restored` with its `server`, and a terminal close (a fatal server `-ERR`) at error, once, as `NATS
 connection closed` with its `error`.
 Reconnects never run out: the connection never drops a server from its pool for having failed too many times, so an outage mid-run shows as `NATS
-connection lost` and then, once NATS answers again, `NATS connection restored` — never a close — at nats.go's own default 2 s reconnect wait.
+connection lost` and then, once NATS answers again, `NATS connection restored` — never a close.
+With a seed or no credential the daemon waits nats.go's own default 2 s before each try.
+With its service token, whose login the auth service ends after at most 15 minutes, it tries again within 50 ms, and then after waits that grow from 125 ms to at most 2 s (`natsconn.PromptReconnect`).
 A server that keeps refusing to reconnect for any reason short of the two shapes that do close it
 — an unrecognized server `-ERR`, or, for a seed or no credential, the same authorization error twice in a row (nats.go's own terminal-close rules)
 — never closes the connection and so never logs either of those two lines again:
@@ -647,7 +659,65 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of at most 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The broker lists the daemon's ServiceAccount under a `daemon/-/*` entry of `BROKER_NATS_SERVICES` (`daemon/-/*=system:serviceaccount:<namespace>:<name>`), which the auth service answers with the daemon's whole grant, the subjects above.
+With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
+For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
+The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
+Only a `daemon/-/-` entry gives the daemon its rights at the role service: for each of those projects, the send to a role, the question who holds one, and the replies.
+Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
+Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
+the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
+The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
+So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
+Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
+For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
+Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
+Check that both pending and unacknowledged counts are zero.
+This includes the separate rank and access-change consumers and the three private intake consumers.
+If the publishers cannot stop or a consumer has work left, keep scoped intake on.
+
+Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
+It checks the image pin and the image that each pod of the daemon's Deployment runs.
+Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
+Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
+Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
+The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data.
+Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
+The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+Use a scratch NATS auth callout configuration that places the daemon in the global account.
+Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
+Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
+The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
+Give the scratch notification stream both wake subjects and enable direct reads.
+Start the daemon with a scratch wake boundary so it opens its own project durable.
+Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores.
+Give the proof's reader access to `public.processed_events`.
+The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
+It also checks the broker refuses foreign consumer creation, stored message reads, and reply subscriptions.
+As the control, run a release without the scoped calls on the same grant in a fresh scratch instance.
+It must fail with exit 1 before the proof reports a pass.
+Run it while the old daemon is connected: a daemon that has left the hub gives `UNKNOWN`, which is not the control's failure.
+
+The narrower grant keeps the shared wake and public role-delivery exceptions.
+It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
+Each intake consumer has one filter.
+The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
+The private wake consumer starts at the old shared wake consumer's floor plus one.
+A daemon that has no old consumer starts them at the next message.
+Boot then updates the Dispatch and GitHub filters without changing their positions.
+To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
+It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
+Before turning private project intake on, move every daemon sharing the account off the `*` grant.
+A daemon still on `*` can read other clients' replies through `_INBOX.>`.
+The listener family retains that access until its account is separate.
+
+The broker also requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` while its auth service runs.
+Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch and edge-listener service entry's id.
+Both are nonempty lists separated by spaces or commas; use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
+The project list includes each proof-frontier entry's projects.
+Missing, malformed, repeated or inconsistent entries refuse broker startup.
 No mode is held against the file, since the kubelet mounts a projected token 0644 unless its volume says otherwise.
 The daemon reads the file at boot, for the account its token names, and again at every connect and reconnect, so a reconnect presents the token the kubelet wrote last.
 The token is refused beside any setting of the daemon's own seed (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE` or `NATS_DAEMON_NKEY_SEED`, a variable set but empty included) before any seed is read, the pane seed's file included, naming the setting that wins on each side:
@@ -661,11 +731,11 @@ and when its token names no account (named by its setting and its path).
 The auth service refuses a token while it cannot read the key set of the token's issuer, and the server answers that refusal as it answers every other, with `Authorization Violation`, so the daemon cannot tell it from an account the broker does not list, or from a token that lives too long, and waits out each of them.
 At boot the `connect Envoy NATS` probe waits out a refusal of the token as it waits out an unreachable NATS (above: one second doubling to one minute, forever), each try logged at warn as `boot probe failed transiently; waiting to run it again` with the refusal in its `detail`, and the daemon is not ready until the auth service admits the token;
 a refusal of a seed, or of no credential, still refuses the boot at once.
-After the connect, a refused reconnect is tried again at nats.go's reconnect wait and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
+After the connect, a refused reconnect is tried again at those growing waits and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
 The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
 once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
-At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
+At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
 `legion config check` reads the token as boot does and adds ` nats-daemon-service-account=<account>` to its OK line, where a daemon seed would add `nats-daemon-nkey-user=`.
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
 
@@ -730,7 +800,7 @@ every other step of the boot that reads GitHub or writes a cache's credential mi
 One such step fills a record that lacks its repository columns, one read per such record, each bounded at 15 s, and a read that fails leaves the record for the refresher.
 The one-time rename pass, before the consumers open, reads GitHub for a `repository_renames` pair only while a stored row still names the pair's `from`: then it reads both role Apps' installations on each of the pair's names that the daemon holds no answer for (at boot, both) and, where the daemon holds no spelling of the `to`, GitHub's spelling of it, each read bounded at 15 s;
 once no row names a pair's `from`, the pass reads nothing of GitHub for that pair.
-Under `keep_volume`, an issue whose Sandbox keeps its volume keeps its old name until the end of its last pod, or until a later boot finds no kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+Under `keep_volume`, and for an issue admitted under `codex_issues`, an issue whose Sandbox keeps its volume keeps its old name until the end of its last pod, or until a later boot finds no kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Until then, the pass's `left` count can stay above 0.
 The refresher's reads of each repository's installations, name and default branch run beside the boot, once the API serves, and hold neither the boot nor the port.
 A pane's `legion` tool calls (`read_record` and `handoff_complete`, the latter minting its grant in-process first) and `controller start` all wait on that same API, so none of them succeeds until the daemon actually serves;
@@ -742,6 +812,6 @@ then its seed is stored, every daemon gets it and restarts, and its `legion daem
 Only then is the `legion-pane` seed written.
 A clean boot line proves the user, not every grant:
 the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a missing grant on the exceptions lane (`notifications.envoy.exceptions.notifications.role.>`) still boots healthy and consumes both events, and that error line is its only sign.
-A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, as above.
+A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).

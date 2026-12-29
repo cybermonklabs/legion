@@ -16,7 +16,7 @@ export interface BarActionProps {
   readonly icon: ReactNode;
   readonly label: string;
   readonly more?: boolean;
-  readonly onPress: () => void;
+  readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
   readonly refusal?: BarActionRefusal;
 }
@@ -95,6 +95,7 @@ export function BarAction({
     <button
       aria-describedby={refusal?.id}
       aria-label={iconOnly ? label : undefined}
+      aria-pressed={action.checked}
       className={barButton(size, filled ? "filled" : "quiet", iconOnly)}
       data-control={CONTROL.barAction}
       title={refusal?.words ?? (iconOnly ? label : undefined)}

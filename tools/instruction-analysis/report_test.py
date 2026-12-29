@@ -476,7 +476,7 @@ class ReportTest(unittest.TestCase):
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 model = request['model']
                 seen.append(model)
-                if self.path == '/v1/messages' and model == 'claude-opus-5-5':
+                if self.path == '/v1/messages' and model == 'claude-opus-5-6':
                     case = json.loads(request['messages'][0]['content'].split('Case data in JSON:\n', 1)[1])
                     text = case['episode']['human_message']['text']
                     question = case['questions']['failed_check']
@@ -551,7 +551,7 @@ class ReportTest(unittest.TestCase):
                 gateway.shutdown()
                 worker.join()
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(seen.count('claude-opus-5-5'), 101)
+            self.assertEqual(seen.count('claude-opus-5-6'), 101)
             self.assertEqual(seen.count('audit-fixture'), 101)
             results = [json.loads(line) for line in (path / 'labels.jsonl').read_text().splitlines()]
             self.assertEqual(len(results), 101)
@@ -567,6 +567,6 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(receipt['classifier'], 'gateway-opus')
             self.assertIn('served-opus-fixture', receipt['models'])
             text = (path / 'diagnosis-v0.md').read_text()
-            self.assertIn('Classifier: Claude Opus 5.5 (gateway fallback; model-estimated probabilities).', text)
+            self.assertIn('Classifier: Claude Opus 5.6 (gateway fallback; model-estimated probabilities).', text)
             self.assertIn('Exact kind-set agreement: 99 of 100 comparable messages', text)
             self.assertNotIn('jev-1.14.0', text)

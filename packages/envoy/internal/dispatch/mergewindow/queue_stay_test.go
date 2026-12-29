@@ -24,6 +24,7 @@ type stay struct {
 func newStay(t *testing.T, alias bool) *stay {
 	t.Helper()
 	x := newPair(t)
+	x.h.Evaluator.FactWait = -1
 	h := x.h
 	if alias {
 		h.Issue("ACME-3", "ACME", 3, "0040")
@@ -120,6 +121,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 	t.Run("a queued upper layer whose stack targets the default branch", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		h := x.h
 		lower := h.Commit(x.base, "lower layer", map[string]string{"lower.txt": "lower\n"})
 		h.Issue("ACME-3", "ACME", 3, "0049")
@@ -195,6 +197,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 	t.Run("no success published at the head", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		group := x.h.Enqueue(1)
 		x.h.Approve(2, x.q)
 		s := &stay{pair: x}
@@ -208,6 +211,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 	t.Run("the kept success lends no readiness", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		h := x.h
 		r := h.Commit(x.base, "r edits s", map[string]string{"s.txt": "r\n"})
 		h.Issue("ACME-3", "ACME", 3, "0040")

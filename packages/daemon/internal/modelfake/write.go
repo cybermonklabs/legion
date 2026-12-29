@@ -171,7 +171,7 @@ var refusedKey = map[string]any{"error": map[string]any{
 	"type":    "auth_error", "param": "None", "code": "401",
 }}
 
-var forcedChoiceRefusers = []string{"claude-opus-5-5", "claude-sonnet-5-5"}
+var forcedChoiceRefusers = []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6"}
 
 func refusesForcedChoice(model string) bool {
 	return slices.ContainsFunc(forcedChoiceRefusers, func(family string) bool { return strings.Contains(model, family) })

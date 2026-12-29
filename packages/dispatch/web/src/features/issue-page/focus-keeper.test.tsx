@@ -526,17 +526,13 @@ test.each([
 const firstInBox: FocusFallback = ({ place }) =>
   place?.closest("[data-box]")?.querySelector("button");
 
-function BoxRegion({ shown = true }: { shown?: boolean }) {
+function BoxRegion({ act: acts = true, shown = true }: { act?: boolean; shown?: boolean }) {
   const region = useRef<HTMLDivElement>(null);
   useFocusKeeper(region, [firstInBox]);
   return (
     <div ref={region}>
       <div data-box>
-        {shown ? (
-          <span>
-            <button type="button">Act</button>
-          </span>
-        ) : null}
+        {shown ? <span>{acts ? <button type="button">Act</button> : null}</span> : null}
         <button type="button">Chip</button>
       </div>
     </div>
@@ -547,6 +543,18 @@ test("a control removed with its wrapper hands the focus to the one beside where
   const view = render(<BoxRegion />);
   try {
     act(() => button("Act").focus());
+    view.rerender(<BoxRegion shown={false} />);
+    await waitFor(() => expect(button("Chip")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a control removed just before its wrapper hands the focus to the one beside where it stood", async () => {
+  const view = render(<BoxRegion />);
+  try {
+    act(() => button("Act").focus());
+    view.rerender(<BoxRegion act={false} />);
     view.rerender(<BoxRegion shown={false} />);
     await waitFor(() => expect(button("Chip")).toHaveFocus());
   } finally {

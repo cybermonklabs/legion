@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -181,6 +183,40 @@ func writeHead(t *testing.T, database *store.Store, repo string, number int, sha
 	writeHeadOnBase(t, database, repo, number, sha, state, issueKey, "main")
 }
 
+func testPullIDs(repo string, number int) (int64, int64) {
+	repo = strings.ToLower(repo)
+	repositoryID := int64(crc32.ChecksumIEEE([]byte(repo))) + 1
+	switch repo {
+	case closeRepo:
+		repositoryID = inclusionRepoID
+	case inclusionRepo:
+		repositoryID = inclusionRepoID + 1
+	}
+	return repositoryID, testPullID(repositoryID, number)
+}
+
+// testRepositoryIDOf is GitHub's id of repo as the fixtures give it (testPullIDs): a fake's
+// repository read answers it, so a default-repository write records it for the project as
+// production does (recordProjectRepository).
+func testRepositoryIDOf(repo string) int64 {
+	repositoryID, _ := testPullIDs(repo, 0)
+	return repositoryID
+}
+
+func testPullID(repositoryID int64, number int) int64 {
+	return repositoryID*1_000_000_000 + int64(number)
+}
+
+// withTestPullIDs gives head GitHub's ids of its pull request (testPullIDs) where it names none, as
+// every head row production writes carries them from GitHub's read (R34): a head without them is
+// credited to no issue (attributionHeld) and delivers no task.
+func withTestPullIDs(head delivery.PullRequestHead) delivery.PullRequestHead {
+	if head.PullRepositoryID == 0 && head.PullRequestID == 0 {
+		head.PullRepositoryID, head.PullRequestID = testPullIDs(head.Repo, head.Number)
+	}
+	return head
+}
+
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
 	t.Helper()
 	var attributed *string
@@ -193,15 +229,17 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 		at := mergedHeadsAt.Add(time.Duration(number) * time.Second)
 		mergedAt, rule = &at, delivery.AttributionRuleVersion
 	}
+	repositoryID, pullID := testPullIDs(repo, number)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
-			merged_at, attribution_rule)
-		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8)
+			merged_at, attribution_rule, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8, $9, $10)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			state = excluded.state, issue_key = excluded.issue_key, merged_at = excluded.merged_at,
+			pull_repository_id = excluded.pull_repository_id, pull_request_id = excluded.pull_request_id,
 			attribution_rule = case when excluded.state = 'merged'
 				then excluded.attribution_rule else pull_request_heads.attribution_rule end
-	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule); err != nil {
+	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule, repositoryID, pullID); err != nil {
 		t.Fatalf("store the head of %s#%d on %s: %v", repo, number, baseRef, err)
 	}
 }
@@ -211,8 +249,10 @@ var mergedHeadsAt = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 func recordMerge(t *testing.T, database *store.Store, repo string, number int, issueKey, baseRef string) {
 	t.Helper()
 	attributed := issueKey
+	repositoryID, pullID := testPullIDs(repo, number)
 	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: baseRef, State: "merged", IssueKey: &attributed, AttributionSource: "title",
 		AttributionComplete: true, Title: "A change",
 		URL:            fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
@@ -450,6 +490,123 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	}
 }
 
+func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	for range 12 {
+		recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	}
+	recordResult(t, handler, issue.Key, resultBody("k2", "pass", headCommit, nil))
+	path := "/api/v1/issues/" + issue.Key + "/results"
+	read := func(query string) (*httptest.ResponseRecorder, issueResults) {
+		t.Helper()
+		res := dispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+		if res.Code != http.StatusOK {
+			t.Fatalf("results %s: %d %s", query, res.Code, res.Body)
+		}
+		return res, decodeBody[issueResults](t, res)
+	}
+	full, all := read("")
+	small, standing := read("?results=standing")
+	first := checkOf(t, all, "k1")
+	kept := checkOf(t, standing, "k1")
+	if len(first.Results) != 12 || first.ResultCount != nil {
+		t.Fatalf("control: wanted twelve results, got %d", len(first.Results))
+	}
+	if kept.ResultCount == nil || *kept.ResultCount != 12 || len(kept.Results) != 1 ||
+		kept.Results[0].ID != first.Results[0].ID || small.Body.Len() >= full.Body.Len() {
+		t.Fatalf("standing returned %d results and %d bytes, default returned %d bytes", len(kept.Results), small.Body.Len(), full.Body.Len())
+	}
+	_, history := read("?check=k1")
+	if len(history.Checks) != 1 || len(checkOf(t, history, "k1").Results) != 12 ||
+		!slices.EqualFunc(first.Results, checkOf(t, history, "k1").Results,
+			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
+		t.Fatalf("check history must return only the requested check and all its results: %+v", history)
+	}
+	t.Logf("result response bytes: full=%d standing=%d", full.Body.Len(), small.Body.Len())
+}
+
+func TestResultsStandingKeepsPassStands(t *testing.T) {
+	t.Parallel()
+	check := displaymodel.CheckBlock{
+		PassStands: displaymodel.CheckPassStands{
+			Results:  []string{"by-overall"},
+			Subjects: []model.PassStandsSubject{{Results: []string{"by-subject"}}},
+		},
+		Results: []displaymodel.CheckResult{
+			{ID: "newest", NotCounted: "wrong_commit"},
+			{ID: "newest-counted-retracted", Retracted: &model.CheckResultRetracted{}},
+			{ID: "newest-standing", CheckWordsMoved: new(true)},
+			{ID: "newest-naming-commit", CommitSHA: headCommit},
+			{ID: "newest-at-basis", CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}},
+			{ID: "dropped"},
+			{ID: "by-overall"},
+			{ID: "by-subject"},
+		},
+	}
+	keepStandingResults(&check)
+	var kept []string
+	for _, result := range check.Results {
+		kept = append(kept, result.ID)
+	}
+	want := []string{"newest", "newest-counted-retracted", "newest-standing", "newest-naming-commit", "newest-at-basis", "by-overall", "by-subject"}
+	if !slices.Equal(kept, want) || check.ResultCount == nil || *check.ResultCount != 8 {
+		t.Fatalf("kept %v, want %v and full count of eight", kept, want)
+	}
+}
+
+func TestResultsStandingPropertyFixture(t *testing.T) {
+	var seed uint32 = 0xb917c4
+	next := func() uint32 {
+		seed = 1664525*seed + 1013904223
+		return seed >> 8
+	}
+	const checks = 3000
+	masks := make([]byte, checks)
+	for i := range masks {
+		check := displaymodel.CheckBlock{}
+		for row := range 8 {
+			bits := next()
+			result := displaymodel.CheckResult{
+				CreatedAt: time.Unix(int64(8-row), 0),
+				ID:        strconv.Itoa(row),
+				Verdict:   "pass",
+			}
+			if bits&1 != 0 {
+				result.Verdict = "fail"
+			}
+			if bits&2 != 0 {
+				result.NotCounted = "other_deploy"
+			}
+			if bits&4 != 0 {
+				result.CheckWordsMoved = new(true)
+			}
+			if bits&8 != 0 {
+				result.Retracted = &model.CheckResultRetracted{}
+			}
+			if bits&16 != 0 {
+				result.CommitSHA = strconv.Itoa(int((bits >> 6) & 3))
+			}
+			if bits&32 != 0 {
+				result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+			}
+			check.Results = append(check.Results, result)
+		}
+		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
+		keepStandingResults(&check)
+		for _, result := range check.Results {
+			row, err := strconv.Atoi(result.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			masks[i] |= 1 << row
+		}
+	}
+	t.Logf("standing-fixture: %s", base64.StdEncoding.EncodeToString(masks))
+}
+
 // A pass that counts a skipped case contradicts itself.
 func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	t.Parallel()
@@ -553,6 +710,36 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	standsAt(t, readResults(t, handler, issue.Key), "k1", moved.Result.ID,
 		"a result of a check whose words were restored", model.CommitAtBasis, false)
+}
+
+func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
+		func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESS", "acme/widgets", "Standing")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
+		resultBody("k1", "pass", headCommit, nil)))
+	read := func(query string) displaymodel.CheckBlock {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, owner+"/results?results=standing"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", query, response.Code, response.Body)
+		}
+		return checkOf(t, decodeBody[issueResults](t, response), "k1")
+	}
+	with := read("")
+	if len(with.ComparedWith) != 1 || len(with.PassStands.Subjects) != 1 || with.PassStands.Answer != "yes" {
+		t.Fatalf("control: the pass must stand at the fixture head; got %+v", with)
+	}
+	without := read("&comparisons=none")
+	if len(without.ComparedWith) != 0 || len(without.PassStands.Subjects) != 0 ||
+		without.PassStands.Answer != with.PassStands.Answer ||
+		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
+		t.Fatalf("summary must omit the lists and keep the same pass and evidence, got %+v", without)
+	}
 }
 
 func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
@@ -885,7 +1072,10 @@ func resultsGitHubCountedOptions(
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, name, defaultBranch)
+		// GitHub's id of the repository (testPullIDs), so a default-repository write over this
+		// fake records it for the project as production does (recordProjectRepository).
+		repositoryID, _ := testPullIDs(name, 0)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, name, defaultBranch)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		sha := r.PathValue("sha")
@@ -1046,6 +1236,7 @@ type linkedGitHub struct {
 	merged                             map[string]linkedMerge
 	heads                              map[string]int
 	branches                           map[string][]string
+	exactBranches                      map[string]string
 	uninstalled                        []string
 	unminted                           []string
 	mintStatus                         int
@@ -1067,14 +1258,21 @@ type linkedMerge struct {
 const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
 
 func (merge linkedMerge) serve(w http.ResponseWriter, repo, number string) {
+	n, err := strconv.Atoi(number)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	repositoryID, pullID := testPullIDs(repo, n)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
 	body, err := json.Marshal(map[string]any{
-		"number": json.Number(number), "title": merge.title, "body": "",
+		"id": pullID, "number": n, "title": merge.title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%s", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": merge.mergedAt, "merge_commit_sha": merge.mergeCommit,
 		"created_at": "2026-11-13T00:00:00Z", "updated_at": linkedReadUpdatedAt,
-		"head": map[string]any{"ref": merge.headRef, "sha": merge.headSHA, "repo": map[string]any{"full_name": repo}},
-		"base": map[string]any{"ref": merge.base},
+		"head": map[string]any{"ref": merge.headRef, "sha": merge.headSHA, "repo": repository},
+		"base": map[string]any{"ref": merge.base, "repo": repository},
 	})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -1143,7 +1341,16 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(repo), repo)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		repo, branch := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("branch")
+		head := linked.exactBranches[repo+":"+branch]
+		if head == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, head)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
@@ -1876,10 +2083,9 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 
 	ctx := context.Background()
 	resolved := stamps.Now()
-	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
+	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, served.branchWrite(), "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
-		resolved.Add(delivery.BranchCommitStaleAfter))
+	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, served.branchWrite(), "acme/widgets", resolved.Add(delivery.BranchCommitStaleAfter))
 	if branch != "main" || access != delivery.RepositoryUnseen {
 		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
 			branch, access, delivery.RepositoryUnseen)
@@ -2072,11 +2278,12 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
+	mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, testRepositoryIDOf("acme/widgets"))
+	})
 	var issueKey string
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `[{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
-			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
+		fmt.Fprint(w, openPullAt(12, issueKey)("acme/widgets", headCommit))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2128,15 +2335,16 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var title string
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
-		fmt.Fprintf(w, `[{"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
+		repoID, pullID := testPullIDs(repo, 33)
+		fmt.Fprintf(w, `[{"id":%d,"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
 			"state":"open","merged":false,"updated_at":"2026-01-02T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			title, repo, headCommit, repo, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, title, repo, headCommit, repoID, repo, repoID, repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2228,7 +2436,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var childKey string
 	var askedParent, askedChild atomic.Bool
@@ -2354,11 +2562,20 @@ func (f *commitPullsFake) serveRepository(w http.ResponseWriter, r *http.Request
 	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 	f.mu.Lock()
 	name, fork := f.names[repo], f.forks[repo]
+	// GitHub keeps a repository's id across a rename: both names answer the id of the name the
+	// fixtures gave it first (testPullIDs), so a default-repository write records it.
+	key := repo
+	for old, current := range f.names {
+		if strings.EqualFold(current, repo) {
+			key = old
+		}
+	}
 	f.mu.Unlock()
 	if name == "" {
 		name = repo
 	}
-	fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":%t}`, name, fork)
+	repositoryID, _ := testPullIDs(key, 0)
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main","fork":%t}`, repositoryID, name, fork)
 }
 
 func (f *commitPullsFake) listsCommits(body func(repo, number string) string) {
@@ -2414,16 +2631,34 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	case answer == nil:
 		fmt.Fprint(w, `[]`)
 	default:
-		fmt.Fprint(w, answer(repo, sha))
+		fmt.Fprint(w, f.originalIDs(answer(repo, sha)))
 	}
+}
+
+// originalIDs gives every id body names under a renamed repository's new name the id of the
+// original repository, as GitHub keeps a repository's id across a rename: a pull of the new name
+// is the same repository's, so its repository id, and the pull id built on it (testPullID), are
+// the original name's, the id the project recorded.
+func (f *commitPullsFake) originalIDs(body string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for original, current := range f.names {
+		if strings.EqualFold(original, current) {
+			continue
+		}
+		body = strings.ReplaceAll(body, fmt.Sprintf(`"id":%d`, testRepositoryIDOf(current)),
+			fmt.Sprintf(`"id":%d`, testRepositoryIDOf(original)))
+	}
+	return body
 }
 
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	return func(repo, sha string) string {
-		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repositoryID, pullID := testPullIDs(repo, number)
+		return fmt.Sprintf(`[{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			number, issueKey+" the work", repo, number, sha, repo, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, number, issueKey+" the work", repo, number, sha, repositoryID, repo, repositoryID, repo)
 	}
 }
 
@@ -2433,10 +2668,11 @@ func behindPullAt(number int, issueKey, head, baseRepo string) func(repo, sha st
 		if base == "" {
 			base = repo
 		}
-		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repositoryID, pullID := testPullIDs(base, number)
+		return fmt.Sprintf(`[{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			number, issueKey+" the work", base, number, head, base, base)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, number, issueKey+" the work", base, number, head, repositoryID, base, repositoryID, base)
 	}
 }
 
@@ -2459,7 +2695,7 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
-	stagedCI      bool
+	records       *listenerCIRig
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
@@ -2494,25 +2730,30 @@ func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	var records *listenerCIRig
 	if checks != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
+		records = newListenerCIRig(t)
 	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
-		stagedCI: checks != nil,
+		records:  records,
 	}
 }
 
 func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
-		stagedCI:      s.stagedCI,
-	})
+	}
+	if s.records != nil {
+		options.stagedCI, options.ciRecords = true, s.records.reader
+	}
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, served
 }
 
@@ -2685,17 +2926,15 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
-	pushedPast := func(repo string) string {
-		return fmt.Sprintf(`{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
+	pull := func(repo string, number int, branch, sha, title string) string {
+		repositoryID, pullID := testPullIDs(repo, number)
+		return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-			issue.Key+" the work", repo, newHeadCommit, repo, repo)
+			"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+			pullID, number, title, repo, number, branch, sha, repositoryID, repo, repositoryID, repo)
 	}
-	openedAtTheCommit := func(repo, sha string) string {
-		return fmt.Sprintf(`{"number":98,"title":%q,"body":"","html_url":"https://github.com/%s/pull/98",
-			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-			issue.Key+" the rest", repo, sha, repo, repo)
+	pushedPast := func(repo string) string {
+		return pull(repo, 97, "legion/x", newHeadCommit, issue.Key+" the work")
 	}
 
 	fake.answers(func(repo, _ string) string { return "[" + pushedPast(repo) + "]" })
@@ -2703,7 +2942,7 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		"the read that settles the commit", model.CommitOtherCommit, false)
 
 	fake.answers(func(repo, sha string) string {
-		return "[" + pushedPast(repo) + "," + openedAtTheCommit(repo, sha) + "]"
+		return "[" + pushedPast(repo) + "," + pull(repo, 98, "legion/y", sha, issue.Key+" the rest") + "]"
 	})
 
 	spent := fake.asks("acme/widgets")
@@ -3191,12 +3430,9 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
-// A check CI proves takes no result from any role: a tester's and an implementer's are both
-// refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
-// refusal comes before the commit is asked of GitHub: the commit here is one the repository does
-// not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
-// ordinary check of the same document is recorded.
-func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
+// A CI-named check takes no agent result without evidence of absence. Unknown pull request
+// evidence refuses every role before checking ordinary commit placement.
+func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
 		map[string]bool{headCommit: true}, func(string, string) string { return "diverged" })
@@ -3210,7 +3446,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
-		t.Fatalf("the check CI proves holds %+v, want no result", results)
+		t.Fatalf("c1 holds %+v, want no result", results)
 	}
 	if events := resultEventsOn(t, database, issue.Key); events != 0 {
 		t.Fatalf("the issue holds %d result.recorded events, want none", events)
@@ -3225,7 +3461,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 // holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
 // gives a ci_check to a check already holding a result, before any settlement: the results read
 // shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, is CI's. The next
+// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
 // settlement takes the inert ci_check off the block holding results, with one block.invalid
 // naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
@@ -3272,6 +3508,127 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	}
 }
 
+type checkRunsFake struct {
+	mu        sync.Mutex
+	runs      map[string][]map[string]any
+	fault     int
+	faultBody string
+	hold      *ciHeldRead
+	asked     map[string]int
+	record    *listenerCIRig
+}
+
+func newCheckRunsFake() *checkRunsFake {
+	return &checkRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
+}
+
+func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[sha] = runs
+}
+
+func (f *checkRunsFake) deliver(t *testing.T, number int, sha string) {
+	t.Helper()
+	f.mu.Lock()
+	runs := f.runs[sha]
+	f.mu.Unlock()
+	deliverListenerCIRuns(t, f.record, "acme/widgets", number, sha, runs)
+}
+
+func (f *checkRunsFake) failWith(status int) {
+	f.failWithBody(status, "")
+}
+
+func (f *checkRunsFake) failWithBody(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fault, f.faultBody = status, body
+}
+
+func (f *checkRunsFake) holdEveryRead(t *testing.T) *ciHeldRead {
+	t.Helper()
+	held := newCIHeldRead(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hold = held
+	return held
+}
+
+func (f *checkRunsFake) reads(sha string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked[sha]
+}
+
+func (f *checkRunsFake) allReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, asked := range f.asked {
+		total += asked
+	}
+	return total
+}
+
+func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || page < 1 || r.URL.Query().Get("filter") != "all" {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprintf(w, `{"message":"want filter=all and a page, got %s"}`, r.URL.RawQuery)
+		return
+	}
+	f.mu.Lock()
+	f.asked[sha]++
+	fault, faultBody, hold, runs := f.fault, f.faultBody, f.hold, f.runs[sha]
+	f.mu.Unlock()
+	if hold != nil {
+		hold.wait(r)
+		return
+	}
+	if fault != 0 {
+		w.WriteHeader(fault)
+		if faultBody != "" {
+			_, _ = fmt.Fprint(w, faultBody)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
+		return
+	}
+	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
+	if to < len(runs) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
+	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func checkRunsRoute(serve http.HandlerFunc) gitHubRoute {
+	return gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve}
+}
+
+func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+	t.Helper()
+	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
+	return handler, database, fake
+}
+
+func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
+	t.Helper()
+	fake := newCheckRunsFake()
+	fake.record = newListenerCIRig(t)
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRunsRoute(fake.serve))
+	options.stagedCI, options.ciRecords = true, fake.record.reader
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	return handler, database, fake, served
+}
+
 func resultsGitHubCI(t *testing.T) (http.Handler, *store.Store, *ciRecordRig, *githubtest.Counter) {
 	t.Helper()
 	return resultsGitHubCIOf(t, map[string]bool{"acme/widgets": true})
@@ -3287,122 +3644,156 @@ func resultsGitHubCIOf(t *testing.T, repos map[string]bool) (http.Handler, *stor
 	return handler, database, options.ciRecord, github
 }
 
-func legacyResultsWithCheckRuns(t *testing.T, serve http.HandlerFunc) (http.Handler, string, *server) {
+func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
 	t.Helper()
-	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
-	options.stagedCI = true
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Legacy check-run evidence")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
-	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	return handler, issue.Key, served
-}
-
-func assertLegacyCIUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
-	t.Helper()
-	const unreadable = "github_unreadable"
-	assertCI(t, check, ciCheckRun, model.CIStateUnread, unreadable,
-		ciUnconcludedLineOf(check.BlockID, ciCheckRun, unreadable))
+	assertCI(t, check, ciCheckRun, model.CIStateUnread, "github_unreadable",
+		ciUnconcludedLineOf(check.BlockID, ciCheckRun, "github_unreadable"))
 	for _, word := range words {
 		if !strings.Contains(check.CI.Detail, word) {
-			t.Fatalf("CI detail %q does not contain %q", check.CI.Detail, word)
+			t.Fatalf("c1's detail %q does not carry %q", check.CI.Detail, word)
 		}
 	}
-	if len(check.Results) != 0 || check.PassStands.Answer != model.PassStandsUnknown || strings.Contains(check.CI.Detail, "ghs_") {
-		t.Fatalf("unread legacy CI: results=%+v pass_stands=%+v detail=%q", check.Results, check.PassStands, check.CI.Detail)
+	if strings.Contains(check.CI.Detail, "ghs_") {
+		t.Fatalf("c1's detail %q carries a token", check.CI.Detail)
+	}
+	if len(check.Results) != 0 || check.PassStands.Answer != model.PassStandsUnknown {
+		t.Fatalf("c1 holds %+v and pass_stands %+v, want no result and pass_stands unknown", check.Results, check.PassStands)
 	}
 }
 
-func TestLegacyCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
+// A read Dispatch could not make is no verdict: GitHub's 500, a read held past the deadline and
+// a deployment holding no App key each leave the check with no result and a detail saying what
+// GitHub answered, never a pass and never a fail. The held read is cut at the deadline: the fake
+// answers a held read nothing until its caller gives up, and once the read has reached GitHub the
+// test ends the bound its context carries (holdCIReadBounds), as ciReadDeadline would, so that
+// bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
+// call (githubapp.RequestTimeout) is left as production sets it.
+func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	t.Parallel()
-	t.Run("server error", func(t *testing.T) {
-		t.Parallel()
-		handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, `{"message":"check-run listing failed"}`, http.StatusInternalServerError)
-		})
-		assertLegacyCIUnread(t, checkOf(t, readResults(t, handler, issue), "c1"), "status 500", "check-run listing failed")
-	})
-	t.Run("deadline", func(t *testing.T) {
-		t.Parallel()
-		held := newCIHeldRead(t)
-		handler, issue, served := legacyResultsWithCheckRuns(t, func(_ http.ResponseWriter, r *http.Request) {
-			held.wait(r)
-		})
-		bounds := holdCIReadBounds(t, served)
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-		}()
-		testwait.Receive(t, "the legacy read to reach GitHub", held.entered)
-		bounds.expire(t)
-		testwait.Receive(t, "the held GitHub request to see cancellation", held.cancelled)
-		response := testwait.Receive(t, "the legacy results read to answer", answered)
-		if response.Code != http.StatusOK {
-			t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-		}
-		assertLegacyCIUnread(t, checkOf(t, decodeBody[issueResults](t, response), "c1"), "no answer within "+ciReadDeadline.String())
-	})
-	t.Run("no App key", func(t *testing.T) {
-		t.Parallel()
-		handler, database, deps := newTestServer(t, testServerOptions{stagedCI: true})
-		if deps.GitHub != nil {
-			t.Fatal("the keyless fixture has a GitHub client")
-		}
-		issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "Legacy CI with no App key")
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
-		writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-		assertLegacyCIUnread(t, checkOf(t, readResults(t, handler, issue.Key), "c1"), "no private key")
-	})
+	handler, database, fake, served := resultsGitHubCheckRunsServed(t)
+	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Unread")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	fake.set(headCommit, completedRun(21, ciCheckRun, "success"))
+
+	fake.failWith(http.StatusInternalServerError)
+	assertUnread(t, checkOf(t, readResults(t, handler, issue.Key), "c1"),
+		"status 500", "Server Error at the check runs of "+headCommit)
+
+	fake.failWith(0)
+	bounds := holdCIReadBounds(t, served)
+	held := fake.holdEveryRead(t)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+	}()
+	testwait.Receive(t, "the read to reach GitHub", held.entered)
+	bounds.expire(t)
+	testwait.Receive(t, "the held read to see its context end", held.cancelled)
+	response := testwait.Receive(t, "the results read to answer", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
+	}
+	assertUnread(t, checkOf(t, decodeBody[issueResults](t, response), "c1"), "no answer within "+ciReadDeadline.String())
+
+	keyless, keylessDatabase, deps := newTestServer(t, testServerOptions{stagedCI: true})
+	if deps.GitHub != nil {
+		t.Fatalf("the fixture holds a GitHub client, want the deployment that holds no App key")
+	}
+	other := issueInRepository(t, keyless, "RESCK", "acme/widgets", "No App key")
+	uploadDocument(t, keyless, "/api/v1/issues/"+other.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, keylessDatabase, "acme/widgets", 7, headCommit, "open", other.Key)
+	assertUnread(t, checkOf(t, readResults(t, keyless, other.Key), "c1"), "no private key")
 }
 
-func TestLegacyCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
+// GitHub's refusal of a read carries its body in the error as githubapp.ShownBody shows it, the
+// start of a page of check runs that may take 16 MiB and its size, and none of it reaches the
+// detail: the detail names the status and the `message` of a JSON body, read from the whole body,
+// names the status alone for a body that is not JSON, and is cut to 2,000 runes where the message
+// itself is longer.
+func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 	t.Parallel()
-	const message = "API rate limit exceeded for installation ID 1."
-	for _, padding := range []string{"", strings.Repeat("x", 1<<16)} {
-		t.Run(fmt.Sprintf("padding=%d", len(padding)), func(t *testing.T) {
-			t.Parallel()
-			handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"message": message, "documentation_url": "https://docs.github.com/rest/rate-limit", "padding": padding,
-				})
-			})
-			check := checkOf(t, readResults(t, handler, issue), "c1")
-			assertLegacyCIUnread(t, check, "status 429", message)
-			if strings.ContainsAny(check.CI.Detail, "{}") || strings.Contains(check.CI.Detail, "documentation_url") ||
-				strings.Contains(check.CI.Detail, "xxxxxxxx") {
-				t.Fatalf("CI detail %q includes GitHub's raw response", check.CI.Detail)
+	handler, database, fake := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "RESCB", "acme/widgets", "Large refusal")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	padding := strings.Repeat("x", 1<<20)
+	for _, test := range []struct {
+		name    string
+		status  int
+		body    string
+		words   []string
+		cut     bool
+		leftOut string
+	}{
+		{
+			name:   "a JSON body padded past a megabyte",
+			status: http.StatusBadGateway,
+			body:   `{"message":"Bad gateway at the check runs","documentation_url":"https://docs.github.com/rest","padding":"` + padding + `"}`,
+			words:  []string{"status 502: Bad gateway at the check runs."}, leftOut: "xxxxxxxx",
+		},
+		{
+			name:   "a megabyte that is not JSON",
+			status: http.StatusServiceUnavailable,
+			body:   "<html>" + padding + "</html>",
+			words:  []string{"status 503."}, leftOut: "<html>",
+		},
+		{
+			name:   "a message longer than the bound",
+			status: http.StatusInternalServerError,
+			body:   `{"message":"` + padding + `"}`,
+			words:  []string{"status 500: xxxxxxxx"}, cut: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake.failWithBody(test.status, test.body)
+			check := checkOf(t, readResults(t, handler, issue.Key), "c1")
+			assertUnread(t, check, test.words...)
+			runes := len([]rune(check.CI.Detail))
+			if runes > 2000 || (test.cut && runes != 2000) {
+				t.Fatalf("c1's detail is %d runes, want at most 2000 (exactly 2000 when cut)", runes)
+			}
+			if test.leftOut != "" && strings.Contains(check.CI.Detail, test.leftOut) {
+				t.Fatalf("c1's detail %q carries GitHub's body", check.CI.Detail)
 			}
 		})
 	}
 }
 
-func TestLegacyCIResultReadsTheNamedRunOnTheNextPage(t *testing.T) {
+// A rate limit carries GitHub's whole body in its error too, and none of it reaches the detail:
+// GitHub's 429, which needs no header to be a limit, is named by its status and the `message`
+// of its JSON body alone. The error's text ends with the body as githubapp.ShownBody shows it, and
+// that is what gives way to the message (gitHubErrorText), so a body padded far past ShownBody's
+// 512 characters is named by its message alone too, with none of its padding. Each case has a
+// server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
+// the other.
+func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
 	t.Parallel()
-	handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("filter") != "all" {
-			http.Error(w, "expected filter=all", http.StatusBadRequest)
-			return
-		}
-		run := completedRun(81, "other", "success")
-		switch r.URL.Query().Get("page") {
-		case "", "1":
-			w.Header().Set("Link", fmt.Sprintf(`<%s?filter=all&page=2>; rel="next"`, githubtest.URL(r, r.URL.Path)))
-		case "2":
-			run = completedRun(82, ciCheckRun, "success")
-		default:
-			http.Error(w, "unexpected page", http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{run}})
-	})
-	check := checkOf(t, readResults(t, handler, issue), "c1")
-	assertCI(t, check, ciCheckRun, model.CIStatePass, "success", ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit))
-	assertDerived(t, check, 82, ciCheckRun, "success", "pass", headCommit)
+	const fields = `{"message":"API rate limit exceeded for installation ID 1.","documentation_url":"https://docs.github.com/rest/rate-limit"`
+	padding := strings.Repeat("x", 1<<16)
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "a JSON body", body: fields + `}`},
+		{name: "a JSON body padded past the bound", body: fields + `,"padding":"` + padding + `"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, fake := resultsGitHubCheckRuns(t)
+			issue := issueInRepository(t, handler, "RESCR", "acme/widgets", "Rate limit")
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+			writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+			fake.failWithBody(http.StatusTooManyRequests, test.body)
+
+			check := checkOf(t, readResults(t, handler, issue.Key), "c1")
+			assertUnread(t, check, "(status 429)", "(status 429), next request in 1m0s: API rate limit exceeded for installation ID 1.")
+			if strings.Contains(check.CI.Detail, "documentation_url") || strings.Contains(check.CI.Detail, "{") ||
+				strings.Contains(check.CI.Detail, "xxxxxxxx") {
+				t.Fatalf("c1's detail %q carries GitHub's body", check.CI.Detail)
+			}
+		})
+	}
 }
 
 const ciRunCompletedAt = "2026-11-12T10:00:00Z"
@@ -3459,6 +3850,9 @@ func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, l
 	if got := *check.CI; got.Run != run || got.State != state || got.Case != ciCase || got.Line != line || got.Detail == "" {
 		t.Fatalf("check %s ci = %+v, want run %q, state %q, case %q, a detail and the line %q",
 			check.BlockID, got, run, state, ciCase, line)
+	}
+	if state == model.CIStateUnread && !check.CIUnread {
+		t.Fatalf("check %s reads ci unread (%s) with no ci_unread", check.BlockID, ciCase)
 	}
 }
 
@@ -3831,18 +4225,6 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter: a read-only caller's read of an
-// issue's results reads GitHub as a writer's read does, answers what a writer's read answers on
-// the same stored rows, stores nothing — no pull_request_heads row, no branch_commits row and no
-// event — and keeps nothing after its request (plan D32). So a second read-only read asks GitHub
-// all over again, as a writer's read with no row of its own would, and a writer's read after both
-// still asks GitHub and stores exactly what it stores at the base.
-//
-// Each row reads one issue three times on one state (readOnlyThenWriter). Since the read-only
-// reads store nothing and keep nothing, the second reads the state the first read, and the
-// writer's read reads the very state they read, which is what lets its answer stand as the one
-// theirs must equal.
-// If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
 	t.Run("a before_merge result at the head of a pull request no row holds", func(t *testing.T) {
@@ -3888,11 +4270,11 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		onTrunk := record("k5", mergeCommit)
 		landingMerge := strings.Repeat("f1", 20)
 		landingAt := time.Date(2026, time.November, 6, 7, 15, 8, 0, time.UTC)
-		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 			Repo: "acme/widgets", Number: 51, HeadSHA: baseMergeCommit,
 			HeadRef: "integration/x", BaseRef: "main", State: "merged",
 			MergeCommitSHA: landingMerge, MergedAt: &landingAt, EventAt: &landingAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the integration branch's landing on main: %v", err)
 		}
 		if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -3905,11 +4287,12 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			if sha != headCommit {
 				return `[]`
 			}
-			return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
+			repoID, pullID := testPullIDs(repo, 50)
+			return fmt.Sprintf(`[{"id":%d,"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 				"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 				"updated_at":"2026-11-05T07:15:08Z",
-				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x","repo":{"full_name":%q}}}]`,
-				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
+				"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"integration/x","repo":{"id":%d,"full_name":%q}}}]`,
+				pullID, issue.Key+" the work", repo, baseMergeCommit, headCommit, repoID, repo, repoID, repo)
 		})
 		github.answersCompare(func(base, head string) string {
 			if base == "main" && head == mergeCommit {
@@ -3921,8 +4304,18 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
 			compareAsks: 3,
-			stored:      storedRows{heads: 1, branches: 4, events: 1},
+			stored:      storedRows{heads: 1, branches: 4, events: 2},
 		})
+		var finalized delivery.PullRequestFinalizedEventPayload
+		if err := rig.database.Pool.QueryRow(t.Context(), `select payload from events
+			where issue_key = $1 and type = 'pull_request.finalized'`, issue.Key).Scan(&finalized); err != nil {
+			t.Fatalf("read the finalized event from the writer's results read: %v", err)
+		}
+		wantFinalized := delivery.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
+			Head: headCommit, Merge: baseMergeCommit, State: "merged", Base: "integration/x"}
+		if finalized != wantFinalized {
+			t.Fatalf("the writer's results read appended %+v, want %+v", finalized, wantFinalized)
+		}
 		for _, answered := range []struct {
 			who  string
 			read issueResults
@@ -4000,7 +4393,7 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
@@ -4473,4 +4866,92 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 			t.Fatalf("that result stands %+v, want unknown for the reason %q naming acme/tools", stands, model.ReasonRepositoryUnreadable)
 		}
 	})
+}
+
+// A pull request row an earlier release stored under a name no repository GitHub could hold —
+// `acme/..`, the name a repository rename stored before the routes held names to GitHub's rule
+// gave its rows — is read for a check CI proves without any GitHub path built from that name: its
+// halves would go into the paths as they are, and `..` asks about a path above the repository's,
+// so the read splits the name with refs.SplitGitHubRepo first.
+func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
+	t.Parallel()
+	pemText := fixtureAppPEM(t)
+	var mu sync.Mutex
+	var above []string
+	upstream := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			if strings.Contains(r.URL.Path, "/../") || strings.HasSuffix(r.URL.Path, "/..") {
+				mu.Lock()
+				above = append(above, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+			}
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+				w.WriteHeader(http.StatusCreated)
+				_, _ = fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+			case strings.HasSuffix(r.URL.Path, "/installation"):
+				_, _ = fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+			case strings.HasSuffix(r.URL.Path, "/check-runs"):
+				_, _ = fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+			case r.URL.Path == "/repos/acme/widgets":
+				_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+			}
+		},
+	})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase: upstream,
+		stagedCI:      true,
+	})
+	issue := issueInRepository(t, handler, "RESCB", "acme/widgets", "A stored head row GitHub does not allow")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, database, "acme/..", 7, headCommit, "open", issue.Key)
+
+	readResults(t, handler, issue.Key)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(above) != 0 {
+		t.Fatalf("the results read sent GitHub %d requests whose path climbs above a repository: %v", len(above), above)
+	}
+}
+
+func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	read := decodeBody[struct {
+		Checks []map[string]json.RawMessage `json:"checks"`
+	}](t, response)
+	checks := map[string]map[string]json.RawMessage{}
+	for _, check := range read.Checks {
+		var id string
+		if err := json.Unmarshal(check["block_id"], &id); err != nil {
+			t.Fatalf("read a check's block id from %s: %v", response.Body.String(), err)
+		}
+		checks[id] = check
+	}
+	return checks
+}
+
+func requireCheckMember(t *testing.T, checks map[string]map[string]json.RawMessage, blockID, name, want string) {
+	t.Helper()
+	check, ok := checks[blockID]
+	if !ok {
+		t.Fatalf("the results read serves no check %s", blockID)
+	}
+	held, present := check[name]
+	switch {
+	case want == "" && present:
+		t.Errorf("check %s serves %s = %s, want the key left out", blockID, name, held)
+	case want != "" && string(held) != want:
+		t.Errorf("check %s serves %s = %s (present %t), want %s", blockID, name, held, present, want)
+	}
 }

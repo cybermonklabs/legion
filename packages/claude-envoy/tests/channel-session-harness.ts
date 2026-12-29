@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type { DeliveryCapability } from "@legion/contracts"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
@@ -9,7 +10,8 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -40,10 +42,7 @@ interface Queue {
 }
 
 export function connectionClosedError(): Error {
-  return Object.assign(new Error("CONNECTION_CLOSED"), {
-    name: "NatsError",
-    code: "CONNECTION_CLOSED",
-  })
+  return new errors.ClosedConnectionError()
 }
 
 export class FakeNats implements ChannelConnection {
@@ -127,6 +126,9 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
+    waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise).catch(
+      waiter.reject,
+    )
     return waiter.promise
   }
 
@@ -178,7 +180,7 @@ export class FakeNats implements ChannelConnection {
     if (this.closedForGood) return Promise.reject(connectionClosedError())
     if (this.failFlushes > 0) {
       this.failFlushes -= 1
-      return Promise.reject(new Error("DISCONNECT"))
+      return Promise.reject(new errors.RequestError("connection disconnected"))
     }
     if (this.stallFlush) return new Promise<void>(() => undefined)
     const refused = [...this.subscriptions.values()].filter((queue) => queue.refusal !== undefined)
@@ -370,6 +372,16 @@ export async function waitFor(
   }
 }
 
+export function settledWithState<T>(
+  what: string,
+  promise: Promise<T>,
+  state: () => string,
+): Promise<T> {
+  return waitSettled(what, promise).catch((error: unknown) => {
+    throw new Error(`${String(error)}; ${state()}`, { cause: error })
+  })
+}
+
 export function observedClient(client: FakeClient): {
   readonly client: FakeClient
   describe(): string
@@ -497,6 +509,7 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     ...extra,
   }
 }

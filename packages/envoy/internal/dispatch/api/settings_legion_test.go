@@ -53,12 +53,12 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	}
 
 	written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/INFRA/legion/daemon",
-		map[string]any{"state_url": "http://legion-infra.internal:8080/"}, "alice")
+		map[string]any{"state_url": "http://legion-infra.invalid:8080/"}, "alice")
 	if written.Code != http.StatusOK {
 		t.Fatalf("set INFRA's daemon: status=%d body=%s", written.Code, written.Body.String())
 	}
 	setting := decodeBody[legionSettingResponse](t, written)
-	if setting.StateURL != "http://legion-infra.internal:8080" {
+	if setting.StateURL != "http://legion-infra.invalid:8080" {
 		t.Errorf("state_url = %q, want the trailing slash trimmed", setting.StateURL)
 	}
 	if setting.CreatedBy.Kind != "user" || setting.CreatedBy.ID != "alice" {
@@ -66,22 +66,22 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	}
 
 	if moved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/INFRA/legion/daemon",
-		map[string]any{"state_url": "https://legion-infra.internal"}, "bob"); moved.Code != http.StatusOK {
+		map[string]any{"state_url": "https://legion-infra.invalid"}, "bob"); moved.Code != http.StatusOK {
 		t.Fatalf("move INFRA's daemon: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 	if again := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/legion/daemon",
-		map[string]any{"state_url": "https://legion-core.internal"}, "alice"); again.Code != http.StatusOK {
+		map[string]any{"state_url": "https://legion-core.invalid"}, "alice"); again.Code != http.StatusOK {
 		t.Fatalf("set CORE's daemon: status=%d body=%s", again.Code, again.Body.String())
 	}
 
 	infra := decodeBody[legionSettingResponse](t, read("INFRA"))
-	if infra.Project != "INFRA" || infra.StateURL != "https://legion-infra.internal" {
+	if infra.Project != "INFRA" || infra.StateURL != "https://legion-infra.invalid" {
 		t.Errorf("INFRA reads %+v, want its moved URL", infra)
 	}
 	if infra.CreatedBy.ID != "alice" {
 		t.Errorf("INFRA's created_by = %q, want the actor that first set it", infra.CreatedBy.ID)
 	}
-	if core := decodeBody[legionSettingResponse](t, read("CORE")); core.StateURL != "https://legion-core.internal" {
+	if core := decodeBody[legionSettingResponse](t, read("CORE")); core.StateURL != "https://legion-core.invalid" {
 		t.Errorf("CORE reads %+v, want its own URL", core)
 	}
 
@@ -171,7 +171,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("key", "bad")
-			req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+			req = req.WithContext(context.WithValue(req.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 			res := httptest.NewRecorder()
 			server.deleteLegionSetting(res, req)
 			if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != tc.code {
@@ -187,7 +187,7 @@ func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(maxJSONRequestBytes)+1)))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
@@ -282,7 +282,7 @@ func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.SetPathValue("key", "bad")
-		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 		answer := httptest.NewRecorder()
 		server.deleteLegionSetting(answer, request)
 		if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
@@ -314,7 +314,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 			request.Body, request.ContentLength = body, 1
 			request.Header.Set("Content-Type", contentType)
 			request.SetPathValue("key", "bad")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			answer := httptest.NewRecorder()
 			server.deleteLegionSetting(answer, request)
 			if body.read {
@@ -335,7 +335,7 @@ func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	request.Body, request.ContentLength = body, 1
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if !body.read {
@@ -448,7 +448,7 @@ func TestAnUnknownProjectAndABadStateURLAreRefused(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 			var body any
 			if method == http.MethodPut {
-				body = map[string]any{"state_url": "https://legion.internal"}
+				body = map[string]any{"state_url": "https://legion.invalid"}
 			}
 			response := dispatchRequest(t, handler, method, "/api/v1/projects/"+refused.project+"/legion/daemon", body, "alice")
 			if code, _ := refusalOf(t, response); response.Code != refused.status || code != refused.code {
@@ -460,10 +460,10 @@ func TestAnUnknownProjectAndABadStateURLAreRefused(t *testing.T) {
 
 	for name, value := range map[string]string{
 		"nothing":      "",
-		"no scheme":    "legion.internal:8080",
-		"a path":       "https://legion.internal/legion",
-		"a query":      "https://legion.internal?token=secret",
-		"a credential": "https://user:pass@legion.internal",
+		"no scheme":    "legion.invalid:8080",
+		"a path":       "https://legion.invalid/legion",
+		"a query":      "https://legion.invalid?token=secret",
+		"a credential": "https://user:pass@legion.invalid",
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/INFRA/legion/daemon",
 			map[string]any{"state_url": value}, "alice")
@@ -490,7 +490,7 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 		method string
 		body   any
 	}{
-		{http.MethodPut, map[string]any{"state_url": "https://legion.internal"}},
+		{http.MethodPut, map[string]any{"state_url": "https://legion.invalid"}},
 		{http.MethodDelete, nil},
 	} {
 		refused := rig.serve(caller.presenting(t, write.method, path, token, write.body))

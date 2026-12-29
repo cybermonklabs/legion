@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener
 
 from sources import MergeIncomplete, NoRedirect, SourceError, credential, redact_credentials, request_json, request_sse
 
-OPUS = 'claude-opus-5-5'
+OPUS = 'claude-opus-5-6'
 SOL = 'gpt-6.2-sol'
 JEV = 'jev-1.14.0'
 MERGE_PURPOSE = 'merge failure kinds'
@@ -271,18 +271,13 @@ class Gateway:
         return read
 
 
-def typesafe_jev(trace, model=JEV, *, endpoint=None, token=None):
-    if endpoint is None:
-        endpoint = os.environ.get('TYPESAFE_BASE_URL', 'https://api.typesafe.ai').rstrip('/') + '/v1/systemone'
-    if token is None:
-        raw_key = credential('TYPESAFE_API_KEY')
-
-        def token():
-            return raw_key
+def typesafe_jev(trace, model=JEV):
+    endpoint = os.environ.get('TYPESAFE_BASE_URL', 'https://api.typesafe.ai').rstrip('/') + '/v1/systemone'
+    token = credential('TYPESAFE_API_KEY')
     ledger = Trace(trace)
 
     def jev(state, questions):
-        reply = request_json(endpoint, token(), 'Jev', {'model': model, 'state': redact_credentials(state), 'questions': questions},
+        reply = request_json(endpoint, token, 'Jev', {'model': model, 'state': redact_credentials(state), 'questions': questions},
                              {'TypeSafe-Danger-Zone-Long-Context': 'true'})
         ledger.record('frozen codebook', model, reply)
         if reply['model'] != model:

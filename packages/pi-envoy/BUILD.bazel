@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -26,6 +26,7 @@ _PACK_DATA = _SRCS + [
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -55,11 +56,13 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/card-subagent-replies-worker-thread-omp.test.ts",
     "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
+    "extensions/transcript-sources-omp.test.ts",
 ]
 
 _OMP_PARTS = {
@@ -86,16 +89,72 @@ _OMP_PARTS = {
     "extensions/stale-asks-lifecycle-omp.test.ts": {
         "resume": "[(]a[)] ",
     },
+    "extensions/transcript-sources-omp.test.ts": {
+        "imported": "a session that Oh My Pi imported",
+        "planned": "a session that Oh My Pi opens for an approved plan",
+        "resumed": "a session that Oh My Pi resumes",
+        "subagents": "a page of a subagent",
+    },
 }
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
+
+bun_output(
+    name = "omp_test_cache",
+    testonly = True,
+    srcs = _TEST_DATA + ["//packages/contracts:api_documents"],
+    command = [
+        "bash",
+        "-ec",
+        'bun packages/contracts/scripts/gen-api.ts; bun packages/pi-envoy/test/build-omp-cache.ts "$1"',
+        "omp-test-cache",
+    ],
+    tags = ["x86_64"],
+    tools = ["//bazel/tools:omp"],
+)
+
+_LIFECYCLE_TESTS = [
+    "extensions/envoy-relay-socket.test.ts",
+    "extensions/stopping-gates.test.ts",
+    "extensions/stopping-registration.test.ts",
+    "extensions/stopping-session.test.ts",
+    "src/skills-guard.test.ts",
+]
+
+_REGISTRATION_TESTS = [
+    "extensions/consumer-delivery-outage.test.ts",
+    "extensions/heartbeat-registration.test.ts",
+    "extensions/registration-retry.test.ts",
+]
+
+bun_test(
+    name = "bun_test_lifecycle",
+    size = "small",
+    srcs = _LIFECYCLE_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_registration",
+    size = "small",
+    srcs = _REGISTRATION_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
 
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -105,7 +164,10 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["omp"],
 )
 
@@ -129,7 +191,21 @@ bun_test(
     srcs = [_ENVOY],
     bun_args = _TIMEOUT + [
         "-t",
-        "'^%s'" % _ENVOY_A_ROWS,
+        "'^%s[a-r]'" % _ENVOY_A_ROWS,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy_a_rows_rest",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = [
+        "-t",
+        "'^%s[^a-r]'" % _ENVOY_A_ROWS,
     ],
     data = _TEST_DATA,
     overlay = API_GENERATED,
@@ -158,7 +234,11 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [":omp_test_cache"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
@@ -367,14 +447,9 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

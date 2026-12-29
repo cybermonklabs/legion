@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `listenerwire/native` holds the wire form of a session's heartbeat to the read service, of its answer
+  and of the record that the service keeps of itself (`HeartbeatRequest`, `HeartbeatAnswer`,
+  `ReadServiceRecord`), with the codecs of `src/envoy-native-heartbeat.ts` in `packages/contracts`: both
+  run the same vectors. Nothing sends or answers a heartbeat yet.
+time: 2026-12-28T18:15:00Z
+custom:
+  Issue: INFRA-8632

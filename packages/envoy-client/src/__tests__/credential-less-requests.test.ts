@@ -1,13 +1,15 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
-import { brokerCredential } from "../broker-credential";
+import { brokerCredential, brokerTokenFor } from "../broker-credential";
 import { runDispatchCli } from "../dispatch-cli";
 import { NO_CREDENTIAL } from "../dispatch-envoy-credential-command";
+import { DispatchClient } from "../dispatch-http";
 import { readEnvoyConfig } from "../envoy-config";
 import { type EnvoyEnvironment, envoySettings } from "../envoy-settings";
+import { LoggableError } from "../errors";
 import { createEnvoyClient, withoutCredentialOncePerSession } from "../transport";
 import { brokerStandIns } from "./broker-stand-ins";
 
@@ -41,7 +43,8 @@ function stubListener(): { url: string; authorizations: string[] } {
 function unmintable(why: string) {
   return {
     scheme: "DPoP" as const,
-    headers: (): Promise<Readonly<Record<string, string>>> => Promise.reject(new Error(why)),
+    headers: (): Promise<Readonly<Record<string, string>>> =>
+      Promise.reject(new LoggableError(why)),
     stale: () => {},
     secret: () => "",
   };
@@ -196,6 +199,161 @@ test("a machine with no bearer and no broker route says which settings name neit
   );
   expect(routed.enabled === true && routed.credential?.scheme).toBe("DPoP");
   expect(routed.enabled === true && routed.noCredential).toBeUndefined();
+});
+
+// A failure of the credential that quotes what a setting holds (a secret pasted into the wrong
+// setting, which nothing holds) is named as every line naming a failed trade names it: by its
+// class, its message withheld. The log line, the 401's error, a Dispatch call's error and the
+// refusals of `dispatch envoy-credential` and `dispatch proxy` print none of it; a timer's journal
+// keeps the command's refusal.
+test("a credential whose failure quotes a setting's value names it withheld, in every line that names it", async () => {
+  const broker = stubBroker(600);
+  const listener = stubListener();
+  const pasted = fixtureSecret("pasted");
+  // A sign-in directory named by the pasted value, holding a sign-in that is no JSON: the
+  // client's refusal of it quotes its path, so it is withheld.
+  const signIns = path.join(tempDir(), pasted);
+  mkdirSync(signIns, { mode: 0o700 });
+  writeFileSync(path.join(signIns, "broken.json"), fixtureSecret("signin"), { mode: 0o600 });
+  const env = {
+    ...podEnvironment(broker.url, "http://dispatch.test"),
+    AGENT_SECRETS_SIGNIN_DIR: signIns,
+  };
+  const lines: string[] = [];
+  const client = createEnvoyClient({
+    baseUrl: listener.url,
+    retry: false,
+    fetch: globalThis.fetch,
+    credential: brokerCredential(env, SESSION),
+    withoutCredential: withoutCredentialOncePerSession(
+      (line) => lines.push(line),
+      () => SESSION
+    ),
+  });
+  await client.getRole("implementer");
+  expect(lines.join("\n"), "the log line quotes the pasted value").not.toContain(pasted);
+  expect(lines).toEqual([
+    `session ${SESSION} sent a request to the listener with no credential (said once per session): this machine's Envoy credential could not be minted: Error (message withheld)`,
+  ]);
+  expect(listener.authorizations).toEqual([""]);
+  // A listener that wants the credential answers 401, and the call's error names why the
+  // credential could not be minted the same way, with no cause: Bun prints a cause with the error.
+  const wanting = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ error: "this listener wants a credential" }, { status: 401 }),
+  });
+  servers.push(wanting);
+  const answered401 = await createEnvoyClient({
+    baseUrl: `http://127.0.0.1:${wanting.port}`,
+    retry: false,
+    fetch: globalThis.fetch,
+    credential: brokerCredential(env, SESSION),
+  })
+    .getRole("implementer")
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  expect(answered401).toBeInstanceOf(Error);
+  expect(Bun.inspect(answered401), "the 401 error quotes the pasted value").not.toContain(pasted);
+  expect((answered401 as Error).message).toEndWith(
+    "answered 401, and this machine's Envoy credential could not be minted: Error (message withheld)"
+  );
+  expect((answered401 as Error).cause).toBeUndefined();
+  const refused = await envoyCredential(
+    ["--method", "GET", "--url", `${listener.url}/v1/sessions`, "--session", SESSION],
+    { ...env, ENVOY_URL: listener.url, ENVOY_CONFIG_FILE: path.join(tempDir(), "envoy.json") }
+  );
+  expect(refused.stderr, "the refusal quotes the pasted value").not.toContain(pasted);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toBe(
+    "dispatch envoy-credential: this machine's Envoy credential could not be minted: Error (message withheld)\n"
+  );
+  const dispatchFailure = await new DispatchClient(
+    "http://dispatch.test",
+    brokerCredential(env, SESSION)
+  )
+    .listProjects()
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  expect(
+    Bun.inspect(dispatchFailure),
+    "the Dispatch call's error quotes the pasted value"
+  ).not.toContain(pasted);
+  // The credential's own error, which names the failure as every line does: a Dispatch printer
+  // puts its own words before it.
+  expect(dispatchFailure).toBeInstanceOf(LoggableError);
+  expect((dispatchFailure as Error).message).toBe("Error (message withheld)");
+  let proxyErr = "";
+  const proxied = await runDispatchCli(
+    ["proxy", "--socket", path.join(tempDir(), "d.sock"), "--", "true"],
+    {
+      ...env,
+      PATH: process.env.PATH,
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: SESSION,
+      ENVOY_CONFIG_FILE: path.join(tempDir(), "envoy.json"),
+      DISPATCH_TOKEN_BROKER: "1",
+      DISPATCH_STATE_DIR: tempDir(),
+    },
+    {
+      stdout: () => {},
+      readText: () => "",
+      cwd: tempDir(),
+      stderr: (text) => {
+        proxyErr += text;
+      },
+    }
+  );
+  expect(proxyErr, "the proxy's refusal quotes the pasted value").not.toContain(pasted);
+  expect(proxyErr).toStartWith(
+    `dispatch proxy: the secrets broker gave session ${SESSION} no Dispatch token, so the proxy starts no command: Error (message withheld)\n`
+  );
+  expect(proxied).toBe(2);
+  // A review's approval route trades through the same client, and names its failure the same way.
+  const approving = await brokerCredential(env, `${SESSION}-approve`)
+    .approveRoute?.()
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  expect(
+    Bun.inspect(approving),
+    "the approval route's error quotes the pasted value"
+  ).not.toContain(pasted);
+  expect((approving as Error).message).toBe("Error (message withheld)");
+  // A trade whose signal has ended already answers the signal's reason, and the client's own
+  // failure, which comes later, is handled rather than printed by the runtime as unhandled.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const stopped = new Error("the caller stopped waiting");
+    const trade = brokerTokenFor(env, `${SESSION}-ended`);
+    const ended = await trade(AbortSignal.abort(stopped)).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(ended).toBe(stopped);
+    // The same session's next call waits on the same client, so its failure means the client's
+    // making has failed; one turn of the event loop then lets the runtime report it if unhandled.
+    await trade().then(
+      () => undefined,
+      () => undefined
+    );
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  expect(unhandled.map((reason) => Bun.inspect(reason).includes(pasted))).toEqual([]);
+  expect(broker.trades).toEqual([]);
 });
 
 async function envoyCredential(

@@ -181,7 +181,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		check(reviewer, 1, phase.Testing, true)
 		check(reviewer, 1, phase.Reviewing, false)
 		check(reviewer, 2, phase.Testing, false)
-		_, err = tx.Exec(ctx, `update plan_steps set role = 'implementer'
+		_, err = tx.Exec(ctx, `update retained_roles set role = 'implementer'
 			where issue = $1 and generation = 1 and task = $2 and position = 2`, key, plan.DefaultTask)
 		must(t, err)
 		check(tester, 1, phase.Testing, true)
@@ -191,7 +191,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		_, _, err = records.EndRun(ctx, tx, testerRun.Ref, "")
 		must(t, err)
 		check(reviewer, 1, phase.Testing, true)
-		_, err = tx.Exec(ctx, `update plan_steps set role = 'tester'
+		_, err = tx.Exec(ctx, `update retained_roles set role = 'tester'
 			where issue = $1 and generation = 1 and task = $2 and position = 2`, key, plan.DefaultTask)
 		must(t, err)
 		must(t, records.RetractJoinedReport(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
@@ -243,7 +243,7 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 			must(t, err)
 			ids[item.role] = id
 		}
-		check := func(want map[claim.Role]bool, waits bool) {
+		check := func(want map[claim.Role]bool) {
 			t.Helper()
 			owed, err := records.OwedStarts(ctx, tx, "LEGION")
 			must(t, err)
@@ -256,16 +256,12 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 					t.Fatalf("OwedStarts row = %+v, want role/standing %v", row, want)
 				}
 			}
-			got, err := records.WaitsForItsSlot(ctx, tx, key)
-			if err != nil || got != waits {
-				t.Fatalf("WaitsForItsSlot(%s) = %t, %v; want %t", key, got, err, waits)
-			}
 		}
-		check(map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: true}, true)
+		check(map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: true})
 		must(t, records.ReportJoinedStep(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
-		check(map[claim.Role]bool{claim.RoleTester: false, claim.RoleReviewer: true}, true)
+		check(map[claim.Role]bool{claim.RoleTester: false, claim.RoleReviewer: true})
 		must(t, records.FinishOutbox(ctx, tx, ids[claim.RoleReviewer], ""))
-		check(map[claim.Role]bool{claim.RoleTester: false}, false)
+		check(map[claim.Role]bool{claim.RoleTester: false})
 
 		start := SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Generation: 1,
 			Phase: phase.Testing, PlanTask: plan.DefaultTask, NeedsSlot: true}
@@ -277,6 +273,6 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 		must(t, err)
 		_, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
-		check(map[claim.Role]bool{claim.RoleTester: false}, false)
+		check(map[claim.Role]bool{claim.RoleTester: false})
 	})
 }

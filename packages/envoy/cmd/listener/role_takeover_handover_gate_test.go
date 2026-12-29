@@ -433,14 +433,14 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	}
 	refused := func(t *testing.T, known *session.KnownSessions, replaced, claimant, reason string) {
 		t.Helper()
-		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant, false)
 		if err != nil || verdict != passRefused || why == "" || !strings.Contains(why, reason) {
 			t.Errorf("handoverRefusal(%s replaced by %s) = %q, verdict %d, %v; want a refusal (passRefused) saying %q", replaced, claimant, why, verdict, err, reason)
 		}
 	}
 	unjudged := func(t *testing.T, known *session.KnownSessions, replaced, claimant string) {
 		t.Helper()
-		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant, false)
 		if why != "" || verdict == passCopies || verdict == passPending || !errors.Is(err, errHandoverUnjudged) {
 			t.Errorf("handoverRefusal(%s replaced by %s) = %q, verdict %d, %v; want no record written and %v, for the claim to be made again", replaced, claimant, why, verdict, err, errHandoverUnjudged)
 		}
@@ -451,7 +451,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 
 	t.Run("case: an open store holds no record of the replaced session, so the handover is pending", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_a")
-		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_never", "ses_gate_unit_claimant_a")
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_never", "ses_gate_unit_claimant_a", false)
 		if why != "" || verdict != passPending || err != nil {
 			t.Errorf("handoverRefusal(ses_gate_unit_never replaced by ses_gate_unit_claimant_a) = %q, verdict %d, %v; want the handover pending (passPending)", why, verdict, err)
 		}
@@ -467,6 +467,17 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_b")
 		writtenByAnEarlierBuild(t, "ses_gate_unit_earlier")
 		refused(t, known, "ses_gate_unit_earlier", "ses_gate_unit_claimant_b", unrecorded("ses_gate_unit_earlier"))
+	})
+	t.Run("case: a hidden session's record names no principal, and the claimant's own side is judged before it", func(t *testing.T) {
+		registerAs(t, known, "service:example-fleet", "ses_gate_unit_claimant_i")
+		writtenByAnEarlierBuild(t, "ses_gate_unit_hidden")
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_claimant_i", true)
+		if err != nil || verdict != passRefused || !strings.Contains(why, "ses_gate_unit_claimant_i") {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want a refusal (passRefused) for what the claimant registered as", why, verdict, err)
+		}
+		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_unregistered", true); why != "" || verdict != passRefused || !errors.Is(err, errHandoverUnjudged) {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want %v for a claimant with no registration", why, verdict, err, errHandoverUnjudged)
+		}
 	})
 	t.Run("case: a registration as another principal cleared the replaced session's record", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_g")
@@ -490,7 +501,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	})
 	t.Run("control: both sessions registered on no credential, and the claim presents none", func(t *testing.T) {
 		register(t, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f")
-		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f"); why != "" || verdict != passCopies || err != nil {
+		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f", false); why != "" || verdict != passCopies || err != nil {
 			t.Errorf("handoverRefusal = %q, verdict %d, %v; want the handover to stand (passCopies)", why, verdict, err)
 		}
 	})

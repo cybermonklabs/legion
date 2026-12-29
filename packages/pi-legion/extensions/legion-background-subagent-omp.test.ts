@@ -36,6 +36,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors } from "@nats-io/nats-core";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -66,7 +67,21 @@ const MESSAGE_SUMMARY = "BGSUB-MESSAGE: answer the reviewer's question about the
 const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, 300_000);
 
 function conversation(request: Request): string {
@@ -199,7 +214,11 @@ async function natsRelay(
       waiting.set(reply, ({ word, noResponders }) => {
         clearTimeout(timer);
         if (noResponders) {
-          answered.reject(Object.assign(new Error(`no responder on ${subject}`), { code: "503" }));
+          answered.reject(
+            new errors.RequestError(`no responders: '${subject}'`, {
+              cause: new errors.NoRespondersError(subject),
+            })
+          );
           return;
         }
         answered.resolve({ data: new TextEncoder().encode(word) });

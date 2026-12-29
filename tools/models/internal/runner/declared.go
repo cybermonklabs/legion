@@ -533,7 +533,7 @@ func (s *session) declaredGoFault(ctx context.Context, m manifest.Model, f manif
 			return faultError(row, err.Error())
 		}
 	}
-	row, err = s.runDeclaredGoTest(ctx, m, test, depth, row, declared, tree)
+	row, err = s.runDeclaredGoTest(ctx, m, test, "", depth, row, declared, declared.Binary, tree)
 	if err != nil {
 		return faultError(row, err.Error())
 	}

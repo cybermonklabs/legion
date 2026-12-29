@@ -5,8 +5,7 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the `test-<full commit SHA>` tag from a `worker-image-build.yaml` dispatch.
-  A `publish=false` dispatch does not publish it;
+- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) on that ref;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
@@ -20,7 +19,7 @@ It refuses to replace an existing tag with a different digest.
 
 Manual test builds do not add a production attestation.
 A registry tag does not establish provenance, even if its name matches a production commit.
-Agent-infra verifies the digest's attestation before accepting a deployment pin.
+The deployment verifies the digest's attestation before accepting a pin.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash

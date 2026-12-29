@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -46,13 +47,9 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := ""
-	if template != "" {
-		from = " template " + pgx.Identifier{template}.Sanitize()
-	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, createStatement(name, template))
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
@@ -64,6 +61,14 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	})
 	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
 	return DatabaseURL(*server, name, set...)
+}
+
+func createStatement(name, template string) string {
+	from := ""
+	if template != "" {
+		from = " template " + pgx.Identifier{template}.Sanitize()
+	}
+	return "create database " + pgx.Identifier{name}.Sanitize() + from + " strategy file_copy"
 }
 
 func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
@@ -276,6 +281,17 @@ func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, er
 	return parsed.String(), nil
 }
 
+func WithApplicationName(t testing.TB, databaseURL, name string) string {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the URL of the test database does not parse")
+	}
+	escapedName := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+escapedName), "&")
+	return parsed.String()
+}
+
 func ServerKey(adminURL string) string {
 	parsed, err := url.Parse(adminURL)
 	if err != nil {
@@ -295,19 +311,23 @@ func connectTimeout(end time.Time, bounded bool) string {
 const NoDeadlineConnectTimeout = 2 * time.Minute
 
 func ConnectEnd(t testing.TB) (time.Time, bool) {
-	named, ok := t.(interface{ Deadline() (time.Time, bool) })
-	if !ok {
+	if _, ok := t.(interface{ Deadline() (time.Time, bool) }); !ok {
 		return time.Time{}, false
 	}
-	deadline, bounded := named.Deadline()
-	if !bounded {
-		return time.Time{}, false
-	}
-	return deadline.Add(-testwait.Margin()), true
+	return testwait.GiveUpAt(t)
 }
 
 func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
+}
+
+func LockTimeoutUntil(end time.Time, bounded bool) time.Duration {
+	const largest = math.MaxInt32 * time.Millisecond
+	if !bounded {
+		return largest
+	}
+	remaining := min(time.Until(end), largest)
+	return min(max(remaining.Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
 }
 
 type AdminPool struct {

@@ -71,6 +71,7 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 
 // If this test fails because it is brittle, delete it.
 func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		stale bool
@@ -128,6 +129,7 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
+	t.Parallel()
 	const notMarked = "checks settlement not marked"
 	for _, tc := range []struct {
 		name      string
@@ -176,6 +178,7 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		behind bool
@@ -248,6 +251,7 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 
 // If this test fails because it is brittle, delete it.
 func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	const (
@@ -295,6 +299,7 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 }
 
 func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		read   func(w *Writer, owner, repo, number, sha string) (HeadRecord, error)

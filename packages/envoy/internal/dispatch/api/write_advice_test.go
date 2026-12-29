@@ -280,7 +280,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "RECORDS")
 	actor := adviceSessionActor("session-records")
-	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	record := "Accepted for the merge train: example-org/sample-project#42 at 0123456789abcdef0123456789abcdef01234567"
 	newPost := func(t *testing.T) func(string) *int {
 		t.Helper()
 		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
@@ -349,7 +349,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 		} else if *got != 13 {
 			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
 		}
-		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		shortRecord := "Accepted for the merge train: example-org/sample-project#42 at 01234567"
 		if got := post(shortRecord); got == nil {
 			t.Fatal("incomplete record: count absent, want 14")
 		} else if *got != 14 {
@@ -997,6 +997,29 @@ func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 }
 
 func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type adviceLimitProbe struct {
+	read    string
+	last    sync.Map
+	started atomic.Int64
+}
+
+func (p *adviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	last, _ := p.last.Swap(conn, data.SQL)
+	if last == store.StatementTimeoutSetting(adviceBound) && strings.Contains(data.SQL, p.read) {
+		p.started.Add(1)
+	}
+	return ctx
+}
+
+func (*adviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *adviceLimitProbe) requireLimitedRead(t *testing.T) {
+	t.Helper()
+	if started := p.started.Load(); started != 1 {
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.read, adviceBound)
+	}
+}
 
 func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
 	t.Helper()

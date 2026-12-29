@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -59,7 +59,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 							}
 							wire["checks"] = checks
 						})
-						recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(settlement))
+						recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(settlement))
 					} else {
 						head := cievents.Head{Known: true, Generation: 1}
 						for _, run := range row.runs {

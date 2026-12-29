@@ -145,9 +145,6 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
-		if !daemonHasKey("plan_guidance") {
-			return errors.New("this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance")
-		}
 		var err error
 		if guidance, err = readPlanGuidance(guidanceFile); err != nil {
 			return err

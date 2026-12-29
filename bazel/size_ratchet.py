@@ -10,7 +10,9 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
+import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -27,9 +29,79 @@ BLOCK_SCALAR = re.compile(r":\s*([|>])(?:[-+][1-9]?|[1-9][-+]?)?(?:\s+#.*)?\s*$"
 BAZEL_TEST = re.compile(r"\bbazel(?:isk)?\s+test\b")
 TIMEOUT_MENTION = re.compile(r"--test_timeout(?!_filters\b)")
 HERE_DOC = re.compile(r"""(?<!<)<<(-?)(?!<)\s*(['"]?)([\w-]+)\2(?=\s|[;&|]|$)""")
-ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=.*")
-SHELL_PREFIXES = {"!", "if", "then", "elif", "else", "do", "{", "command", "exec", "env"}
 SHELL_TOKENS = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<separator>[;&|]+)""")
+
+CUT_FIXTURE = "//bazel/go/testdata/wrapped:cut_deadline_test"
+DEADLINE_RUNNER = "//bazel/sh:deadline.sh"
+
+
+def given(graph, name, attribute):
+    held = graph.rules[name].attrs.get(attribute, {})
+    return held.get("stringValue") if held.get("explicitlySpecified", False) else None
+
+
+def timeout_of(graph, name):
+    timeout = given(graph, name, "timeout") or SIZE_TIMEOUT.get(given(graph, name, "size") or "medium")
+    if timeout not in TIMEOUTS:
+        raise ValueError(f"{name} runs under the timeout {timeout!r}, none of {', '.join(TIMEOUTS)}")
+    return timeout
+
+
+def check_deadlines(graph, caps, problems):
+    checked = cut = wrapped = 0
+    initial = len(problems)
+    for name in sorted(graph.tests()):
+        tags = [tag for tag in graph.values(name, "tags") if tag.startswith("deadline:")]
+        if not tags:
+            continue
+        try:
+            if len(tags) != 1:
+                raise ValueError
+            deadline = seconds(tags[0].removeprefix("deadline:"))
+        except ValueError:
+            problems.append(f"{name} carries the deadline tags {', '.join(tags)}, not one deadline of whole seconds above 0")
+            return 2
+        if name == CUT_FIXTURE:
+            cut += 1
+            continue
+        checked += 1
+        runner = None
+        try:
+            timeout = timeout_of(graph, name)
+            if graph.rules[name].kind == "timed_service_test" or graph.values(name, "srcs") == (DEADLINE_RUNNER,):
+                args = graph.values(name, "args")
+                first = args[0] if args else "(none)"
+                if not first.isdigit() or int(first) <= 0:
+                    raise ValueError(f"{name} runs under {DEADLINE_RUNNER}, whose first arg {first!r} is no deadline of whole seconds above 0")
+                runner = int(first)
+                wrapped += 1
+        except ValueError as error:
+            problems.append(str(error))
+            return 2
+        if deadline > caps[timeout]:
+            needed = next((category for category, cap in caps.items() if cap >= deadline), None)
+            fix = (f'give it timeout = "{needed}" with the reason on that line, or a shorter deadline' if needed
+                   else f"no category holds it: give it a deadline of at most {max(caps.values())} s")
+            problems.append(f"{name}: its deadline of {deadline} s is longer than its timeout {timeout} "
+                            f"({caps[timeout]} s), so Bazel ends it before its deadline: {fix}")
+        elif runner is not None and deadline > runner:
+            problems.append(f"{name}: its deadline of {deadline} s is longer than the {runner} s deadline.sh runs it "
+                            "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the deadline "
+                            "as its first arg, or a shorter deadline")
+    skipped = f"; {cut} cut fixture(s) not read" if cut else ""
+    if not checked:
+        problems.append(f"UNKNOWN: no test of the {len(graph.rules)} rules in the answer "
+                        f"carries a deadline:<seconds> tag{skipped}, so no deadline was compared")
+        return 2
+    ran = f"; deadline.sh runs {wrapped} of the {checked}"
+    faults = len(problems) - initial
+    if faults:
+        print(f"{faults} of the {checked} tests with a deadline run under a timeout "
+              f"shorter than it{skipped}{ran}")
+        return 1
+    print(f"each of the {checked} tests with a deadline runs under a timeout that holds "
+          f"it{skipped}{ran}")
+    return 0
 
 
 @dataclass(frozen=True)
@@ -57,6 +129,34 @@ class ExceptionRow:
     moved_from: str | None
 
 
+NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
+NATIVE_REFILL_BUDGET = Budget("small", "eternal", 3600)
+NATIVE_REFILL_APPROVAL = "dispatch://INFRA-8473/ask/babeb8d4-4316-46c1-84b7-4004cdd5516a#b-b6"
+NATIVE_REFILL_ARGS = (
+    "3600",
+    "$(rootpath //bazel/sh:harness.sh)",
+    "packages/envoy/scripts/e2e-refill.sh",
+    "--binaries",
+    "$(rootpath :e2e_refill_binaries)",
+    "--listener-bin",
+    "$(rootpath //packages/envoy/cmd/listener:listener)",
+    "--original-fixtures",
+    "--scenario",
+    "all",
+)
+NATIVE_REFILL_DATA = (
+    "//:bazel_pins",
+    "//bazel/sh:harness.sh",
+    "//bazel/tools:nats_server_2_14_10",
+    "//packages/envoy/cmd/listener:listener",
+    "//packages/envoy/scripts:e2e-refill-live.sh",
+    "//packages/envoy/scripts:e2e-refill.sh",
+    "//packages/envoy/scripts:e2e_refill_binaries",
+    "//packages/envoy/scripts:lib/listener-rig.sh",
+    "//packages/envoy/scripts:lib/nats-host.sh",
+)
+
+
 def scalar(rule, attr, default, allowed):
     observed = values(rule.attrs[attr]) if attr in rule.attrs else (default,)
     if len(observed) != 1 or observed[0] not in allowed:
@@ -76,6 +176,8 @@ def public_tests(graph):
     inners = set()
     while stack:
         label = stack.pop()
+        if label == NATIVE_REFILL:
+            continue
         kind = graph.rules[label].kind
         links = []
         if not INTERNAL & tags[label]:
@@ -90,6 +192,7 @@ def public_tests(graph):
                     inners.add(inner)
                     if marker == "ci-service-inner":
                         stack.append(inner)
+    inners.discard(NATIVE_REFILL)
     return sorted(tags.keys() - inners)
 
 
@@ -248,6 +351,8 @@ def compare(head, budgets, before, caps, problems, earlier):
     moved = {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
+        if label == NATIVE_REFILL or (row and native_refill_row_problem(label, row.moved_from)):
+            continue
         old = before.get(label)
         source = label
         if old is None:
@@ -268,12 +373,10 @@ def compare(head, budgets, before, caps, problems, earlier):
                     f"{label}: from {source}: source has no exception at the change base"
                 )
                 continue
-            if source in moved:
-                problems.append(
-                    f"{label}: from {source}: source already moved to {moved[source]}"
-                )
+            previous = consume_move(moved, source, label)
+            if previous is not None:
+                problems.append(f"{label}: from {source}: source already moved to {previous}")
                 continue
-            moved[source] = label
         elif row and row.moved_from and row.moved_from != old.moved_from:
             problems.append(
                 f"{label}: from is only for a newly moved exception"
@@ -363,7 +466,6 @@ def base_graph(base, scratch):
     try:
         with contextlib.chdir(tree):
             return RuleGraph.load(
-                pattern='kind(".*_test rule", //...)',
                 startup_flags=(
                     "--batch",
                     f"--output_base={tree.parent / 'size-base-output'}",
@@ -408,11 +510,131 @@ class Earlier:
         )
 
 
-def ledger(graph, budgets, rows, earlier, problems, warnings):
-    """The head's budgets against its list. With the change base's state, a finding the base
-    already had for the same target, budget and row is the base's, not the change's."""
+def native_refill_literal_attributes(rule, names):
+    record = json.loads(rule.line)
+    raw = record["rule"]
+    if (record["type"], raw["name"], raw["ruleClass"]) != ("RULE", NATIVE_REFILL, rule.kind):
+        return False
+    attrs = [attr for attr in raw["attribute"] if attr["name"] in names]
+    if len(attrs) != len({attr["name"] for attr in attrs}):
+        return False
+    if any("selectorList" in attr or attr.get("type") == "SELECTOR_LIST" for attr in attrs):
+        return False
+    env = rule.attrs.get("env", {})
+    inherit = rule.attrs.get("env_inherit", {})
+    metadata = {"name", "type", "explicitlySpecified", "nodep", "sourceAspectName"}
+    return (
+        env.keys() <= metadata | {"stringDictValue"}
+        and env.get("type") == "STRING_DICT"
+        and env.get("stringDictValue") == [{
+            "key": "REFILL_LEGACY_NATS_RUNFILE",
+            "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)",
+        }]
+        and inherit.keys() <= metadata | {"stringListValue"}
+        and inherit.get("type") == "STRING_LIST"
+        and inherit.get("stringListValue", []) == []
+    )
+
+
+def native_refill_false(attr):
+    return (
+        attr.get("type") == "BOOLEAN"
+        and attr.get("booleanValue") is False
+        and attr.get("intValue", 0) == 0
+        and attr.get("stringValue", "false") == "false"
+    )
+
+
+def native_refill_literals_match(rule):
+    """Verify the exact declaration against the inventory and a query that preserves selectors."""
+    budget = NATIVE_REFILL_BUDGET
+    execution_flags = ("local", "flaky")
+    platforms = tuple(platform.lstrip("@") for platform in values(rule.attrs.get("target_compatible_with")))
+    if not (
+        rule.kind == "sh_test"
+        and values(rule.attrs.get("size")) == (budget.size,)
+        and values(rule.attrs.get("timeout")) == (budget.timeout,)
+        and "shard_count" in rule.attrs and shard_count(rule) == 0
+        and set(values(rule.attrs.get("tags"))) == {"manual", f"deadline:{budget.deadline}"}
+        and sorted(platforms) == ["platforms//cpu:aarch64", "platforms//os:linux"]
+        and values(rule.attrs.get("srcs")) == (DEADLINE_RUNNER,)
+        and values(rule.attrs.get("args")) == NATIVE_REFILL_ARGS
+        and rule.attrs.get("data", {}).get("type") == "LABEL_LIST"
+        and tuple(sorted(values(rule.attrs["data"]))) == NATIVE_REFILL_DATA
+    ):
+        return False
+    attributes = ("size", "timeout", "target_compatible_with", "tags", "srcs", "args", "data")
+    names = (*attributes, "shard_count", "env", "env_inherit", *execution_flags)
+    flags = ("--noproto:locations", "--noproto:flatten_selects", "--proto:default_values",
+             f"--proto:output_rule_attrs={','.join(names)}")
+    lines = list(bazel_patterns.query_lines(NATIVE_REFILL, "streamed_jsonproto", flags))
+    exact = RuleGraph(lines)
+    if len(lines) != 1 or set(exact.rules) != {NATIVE_REFILL}:
+        raise ValueError("expected one native refill rule with its selectors intact")
+    native = exact.rules[NATIVE_REFILL]
+    return (
+        native.kind == rule.kind
+        and "shard_count" in native.attrs
+        and shard_count(native) == shard_count(rule)
+        and native_refill_literal_attributes(native, names)
+        and native_refill_literal_attributes(rule, names)
+        and native.attrs.get("data", {}).get("type") == "LABEL_LIST"
+        and all(native_refill_false(native.attrs.get(name, {})) for name in execution_flags)
+        and all(name not in rule.attrs or native_refill_false(rule.attrs[name]) for name in execution_flags)
+        and all(values(native.attrs.get(name)) == values(rule.attrs.get(name)) for name in attributes)
+    )
+
+
+def native_refill_problem(rule):
+    try:
+        if native_refill_literals_match(rule):
+            return None
+    except (QueryFailed, AttributeError, KeyError, TypeError, ValueError) as error:
+        return f"{NATIVE_REFILL}: could not verify the literal native refill attributes: {error}"
+    return (
+        f"{NATIVE_REFILL}: native refill budget requires the unsharded manual Linux Arm64 "
+        "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
+        "the NATS 2.14.10 runfile environment, and no declared inherited environment names. "
+        'Use exactly the approved data and the tags "manual" and "deadline:3600", with local and flaky disabled.'
+    )
+
+
+def check_native_refill(graph, problems):
+    rule = graph.rules.get(NATIVE_REFILL)
+    if rule is None:
+        return
+    if problem := native_refill_problem(rule):
+        problems.append(problem)
+    else:
+        print(f"{NATIVE_REFILL}: {NATIVE_REFILL_BUDGET.deadline} s native refill budget approved by {NATIVE_REFILL_APPROVAL}")
+
+
+def native_refill_row_problem(label, source):
+    """Refuse ledger rows and transfers that name the native test's report path."""
+    native_path = NATIVE_REFILL.removeprefix("//").replace(":", "/")
+
+    def names_native(label):
+        return label.startswith("//") and label[2:].replace(":", "/").lstrip("/") == native_path
+
+    reserved = names_native(label)
+    if source is not None and (reserved or names_native(source)):
+        return "native refill budget cannot be transferred"
+    if reserved:
+        return "native refill budget has no exception row"
+    return None
+
+
+def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
+    prohibited = set()
+    for label, row in rows.items():
+        if problem := native_refill_row_problem(label, row.moved_from):
+            source = f"from {row.moved_from}: " if row.moved_from else ""
+            problems.append(f"{label}: {source}{problem}")
+            prohibited.add(label)
     expected = set()
     for label, budget in budgets.items():
+        if label == NATIVE_REFILL or label in prohibited:
+            continue
         try:
             shards = shard_count(graph.rules[label])
         except ValueError as error:
@@ -424,22 +646,20 @@ def ledger(graph, budgets, rows, earlier, problems, warnings):
         shown = ", ".join(budget.fields())
         row = rows.get(label)
         if row is None:
-            if budget.exceptional() and (
-                earlier is None or earlier.worse(label, budget)
-            ):
+            if budget.exceptional():
                 deadline_fix = (
                     " Set the deadline to at most 60 s."
                     if budget.deadline is not None and budget.deadline > 60
                     else ""
                 )
-                problems.append(
+                findings = problems if earlier is None or earlier.worse(label, budget) else inherited
+                findings.append(
                     f'{label}: unlisted test budget ({shown}): set size = "small" '
                     f'and use timeout "short" (60 s maximum).{deadline_fix} See CONTRIBUTING.md.'
                 )
-            if shards > 1 and (earlier is None or earlier.more_shards(label, shards)):
-                problems.append(
-                    f"{label}: unlisted shard_count {shards}; use at most one shard"
-                )
+            if shards > 1:
+                findings = problems if earlier is None or earlier.more_shards(label, shards) else inherited
+                findings.append(f"{label}: unlisted shard_count {shards}; use at most one shard")
         else:
             if earlier is not None:
                 old_count = earlier.shards.get(label, 1)
@@ -447,16 +667,15 @@ def ledger(graph, budgets, rows, earlier, problems, warnings):
                     problems.append(
                         f"{label}: shard_count rose from {old_count} to {shards}"
                     )
-            if row.budget != budget and (
-                earlier is None
-                or not earlier.needs_row(label)
-                or earlier.changed(label, budget, row)
-            ):
+            if row.budget != budget:
                 listed = ", ".join(row.budget.fields())
-                problems.append(
+                findings = problems if (
+                    earlier is None or not earlier.needs_row(label) or earlier.changed(label, budget, row)
+                ) else inherited
+                findings.append(
                     f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
                 )
-    for label in sorted(rows.keys() - expected):
+    for label in sorted(rows.keys() - expected - prohibited):
         finding = f"{label}: stale exception; no runnable test with an exceptional budget"
         if label not in budgets and (earlier is None or earlier.rows.get(label) == rows[label]):
             warnings.append(finding)
@@ -466,6 +685,8 @@ def ledger(graph, budgets, rows, earlier, problems, warnings):
             or earlier.changed(label, budgets.get(label), rows[label])
         ):
             problems.append(finding)
+        else:
+            inherited.append(finding)
 
 
 def shell_comment_start(line):
@@ -494,6 +715,7 @@ def shell_comment_start(line):
 def shell_lines(text):
     """Read logical command lines, excluding comments and joining escaped newlines."""
     current = ""
+    fixture = False
     heredoc = None
     for line in text.splitlines():
         if heredoc:
@@ -595,14 +817,6 @@ def command_timeout_pins(line):
         return
     for segment in shell_commands(line):
         command = shlex.split(segment)
-        offset = 0
-        for arg in command:
-            if arg not in SHELL_PREFIXES and not ASSIGNMENT.fullmatch(arg):
-                break
-            if TIMEOUT_MENTION.search(arg):
-                raise ValueError("cannot read --test_timeout stored in a shell variable")
-            offset += 1
-        command = command[offset:]
         if not command:
             continue
         if command[0] in {"echo", "printf"} and not any("$(" in word or "`" in word for word in command[1:]):
@@ -698,9 +912,19 @@ def earlier_state(earlier_graph, before, caps):
     return Earlier(before, budgets, shards, caps)
 
 
+@dataclass
+class CheckResult:
+    base: str | None
+    base_graph: RuleGraph | None
+    caps: dict[str, int] | None
+    errors: list[str]
+    warnings: list[str]
+
+
 def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     """Compare budgets using a rule graph captured at the declared change base if supplied."""
     problems = []
+    check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
     head = caps = None
     summary = None
@@ -714,7 +938,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
     except (OSError, ValueError) as error:
         problems.append(str(error))
-    base = files = earlier = None
+    base = files = earlier = previous_graph = None
     relative = []
     try:
         base = change_base()
@@ -733,14 +957,19 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             compare_timeout_pins(rc, pins, old_rc, old_pins, relative)
             before, source = base_exceptions(base, files)
             if base_rules is None:
-                earlier = earlier_state(base_graph(base, scratch), before, caps)
+                previous_graph = base_graph(base, scratch)
             else:
                 try:
                     with base_rules.open() as answer:
-                        saved_graph = RuleGraph(line for line in answer if line.strip())
-                    earlier = earlier_state(saved_graph, before, caps)
+                        previous_graph = RuleGraph(line for line in answer if line.strip())
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
                     raise ValueError(f"{base_rules}: {error}") from error
+            try:
+                earlier = earlier_state(previous_graph, before, caps)
+            except ValueError as error:
+                if base_rules is not None:
+                    raise ValueError(f"{base_rules}: {error}") from error
+                raise
             compare(head, budgets, before, caps, relative, earlier.budgets)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
@@ -756,20 +985,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     inherited = []
     warnings = []
     if head is not None:
-        ledger(graph, budgets, head, earlier, problems, warnings)
-        if earlier is not None:
-            ledger(graph, budgets, head, None, inherited, [])
-            inherited = [finding for finding in inherited if finding not in problems]
+        ledger(graph, budgets, head, earlier, problems, warnings, inherited)
     problems.extend(relative)
-    (scratch / "test-size-problems").write_text(
-        "".join(f"{problem}\n" for problem in problems)
-    )
-    (scratch / "test-size-inherited").write_text(
-        "".join(f"{finding}\n" for finding in inherited)
-    )
-    (scratch / "test-size-warnings").write_text(
-        "".join(f"{warning}\n" for warning in warnings)
-    )
     if summary is not None:
         print(f"test size ratchet: {summary}")
     case_problems, case_warnings = [], []
@@ -788,10 +1005,13 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             case_warnings,
             base_tests=earlier.budgets.keys() if earlier is not None else None,
         )
-    (scratch / "test-case-problems").write_text(
-        "".join(f"{problem}\n" for problem in case_problems)
+    return CheckResult(
+        base if files is not None else None,
+        previous_graph,
+        caps,
+        [f"test size ratchet: {problem}" for problem in problems]
+        + [f"test case ratchet: {problem}" for problem in case_problems],
+        [f"test size ratchet: the change base has this already: {finding}" for finding in inherited]
+        + [f"test size ratchet: {warning}" for warning in warnings]
+        + [f"test case ratchet: {warning}" for warning in case_warnings],
     )
-    (scratch / "test-case-warnings").write_text(
-        "".join(f"{warning}\n" for warning in case_warnings)
-    )
-    return base if files is not None else None

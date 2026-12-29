@@ -70,7 +70,7 @@ dispatch_task_form_no_go_skips() { ! grep -E '^\s*--- SKIP: ' "$1"; }
 dispatch_task_form_go_rows() {
   local name=$1 package=$2 run_pattern; shift 2
   run_pattern=$(IFS='|'; printf '%s' "$*")
-  dispatch_task_form_check "$name" dispatch_driver_in_dir "$root/packages/envoy" go test "$package" -count=1 -v -run "^($run_pattern)\$"
+  dispatch_task_form_check "$name" dispatch_driver_in_dir "$root/packages/envoy" go test -tags testhooks "$package" -count=1 -v -run "^($run_pattern)\$"
   dispatch_task_form_check "$name-passed" go_tests_passed "$out/$name.log" "$@"
   dispatch_task_form_check "$name-no-skips" dispatch_task_form_no_go_skips "$out/$name.log"
 }

@@ -15,10 +15,6 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
-func decidedIn(p manifest.Property, leg []string) bool {
-	return slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(leg, stage) })
-}
-
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
@@ -33,6 +29,7 @@ type Model struct {
 	manifest.Model
 	Stages        []string
 	AllProperties []manifest.Property
+	Leg           manifest.Leg
 	usesPinnedBun bool
 }
 
@@ -58,7 +55,7 @@ func CheckDepth(command, depth string) error {
 
 func stagesOf(kind string) []string {
 	if kind == "quint" {
-		return []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+		return slices.Clone(manifest.QuintStages)
 	}
 	return []string{"build", "axioms", "go-tests", "fuzz"}
 }
@@ -128,7 +125,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
-		var leg, legTests []string
+		var leg manifest.Leg
 		if o.Leg != "" {
 			l, ok := m.Depths[o.Depth].Leg(o.Leg)
 			if !ok {
@@ -138,12 +135,15 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
-			leg, legTests = l.Stages, l.GoTests
+			leg = l
+			if leg.Part != "" && len(o.Properties) != 0 {
+				return nil, &Error{command + ": a CI part runs its complete check; leave out --property"}
+			}
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
 			stageNames[stage] = true
-			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg, stage)) {
+			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg.Stages == nil || slices.Contains(leg.Stages, stage)) {
 				if !sim || stage == "simulate" {
 					stages = append(stages, stage)
 				}
@@ -152,16 +152,21 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			inLeg := leg == nil || decidedIn(p, leg) && (p.GoTest == "" || len(legTests) == 0 || slices.Contains(legTests, p.GoTest))
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && inLeg {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}
-		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
-		if len(stages) != 0 && (len(props) != 0 || checksModel) {
-			all := m.Properties
-			m.Properties = props
-			candidate := Model{Model: m, Stages: stages, AllProperties: all}
+		all := m.Properties
+		m.Properties = props
+		m = leg.Select(m)
+		if len(leg.GoTests) != 0 {
+			m.Properties = slices.DeleteFunc(m.Properties, func(p manifest.Property) bool {
+				return p.GoTest != "" && !slices.Contains(leg.GoTests, p.GoTest)
+			})
+		}
+		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
+		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel || leg.SeparateObligation()) {
+			candidate := Model{Model: m, Stages: stages, Leg: leg, AllProperties: all}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"
