@@ -1,0 +1,78 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+)
+
+type followerChunk struct {
+	bytes []byte
+	due   time.Time
+}
+
+func followerDelayed(t *testing.T, databaseURL string, rtt time.Duration) string {
+	t.Helper()
+	address, _ := storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) {
+		opened := time.Now()
+		var passing sync.WaitGroup
+		pass := func(to, from net.Conn, first time.Time) {
+			defer passing.Done()
+			chunks := make(chan followerChunk, 64)
+			read := make(chan struct{})
+			go func() {
+				defer close(chunks)
+				defer close(read)
+				buffer := make([]byte, 64<<10)
+				for {
+					n, err := from.Read(buffer)
+					if n > 0 {
+						at := time.Now()
+						if at.Before(first) {
+							at = first
+						}
+						select {
+						case chunks <- followerChunk{slices.Clone(buffer[:n]), at.Add(rtt / 2)}:
+						case <-ctx.Done():
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			for chunk := range chunks {
+				timer := time.NewTimer(time.Until(chunk.due))
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					_ = from.Close()
+					<-read
+					return
+				}
+				if _, err := io.Copy(to, bytes.NewReader(chunk.bytes)); err != nil {
+					_ = from.Close()
+					for range chunks {
+					}
+					break
+				}
+			}
+			_ = to.Close()
+			<-read
+		}
+		passing.Add(2)
+		go pass(server, client, opened.Add(3*rtt))
+		go pass(client, server, opened)
+		passing.Wait()
+	})
+	return address
+}
