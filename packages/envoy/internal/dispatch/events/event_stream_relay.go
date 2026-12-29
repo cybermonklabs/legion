@@ -1,4 +1,4 @@
-package api
+package events
 
 import (
 	"cmp"
@@ -12,9 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +22,7 @@ import (
 
 const (
 	eventRelayCoalesce = 2 * time.Millisecond
-	eventRelayRetry    = time.Second
+	EventRelayRetry    = time.Second
 	eventRelayGapMin   = 10 * time.Millisecond
 	eventRelayGapMax   = 250 * time.Millisecond
 	relayLagEvery      = time.Second
@@ -51,16 +49,16 @@ var gapRereadNow = func() <-chan time.Time {
 	return now
 }()
 
-func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
+func (g *eventGapReread) schedule(safe int64, gap Gap) {
 	g.stop()
-	if gap == events.GapNone {
+	if gap == GapNone {
 		g.wait, g.held, g.eager = 0, false, false
 		return
 	}
 	backoff := eventGapBackoff(g.first)
 	moved := g.wait == 0 || safe != g.safe
 	g.safe = safe
-	if gap == events.GapUnproven && moved {
+	if gap == GapUnproven && moved {
 		g.now, g.wait, g.held, g.eager = true, backoff.Next(0), false, true
 		return
 	}
@@ -95,13 +93,34 @@ func (g *eventGapReread) due() <-chan time.Time {
 	return nil
 }
 
-type relayedEvent struct {
+type RelayedEvent struct {
 	Event   model.Event
 	Encoded []byte
 }
 
-type eventStreamRelay struct {
-	server   *server
+// RelayDeps is what the relay takes from the process that runs it.
+// Horizon answers the process's one Horizon, asked for only once the relay has work, and Marks are
+// the marks its other readers add to. BootMark closes once the process's boot mark is in Marks or
+// could not be taken; nil is a process that takes none.
+// ReadLog answers at most limit events with IDs above after and at most through, in ID order.
+// It answers none if the event at after was not created at afterAt: the log was reset under it.
+// PageLimit is the limit the relay asks it for. Encode is the frame an event is sent as, Log the
+// logger of the relay's lag lines, asked for at each line, and ShuttingDown the error Subscribe
+// answers once the relay has closed.
+type RelayDeps struct {
+	Pool         *store.Pool
+	Horizon      func() *Horizon
+	Marks        *EventMarks
+	BootMark     <-chan struct{}
+	ReadLog      func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error)
+	Encode       func(event model.Event) ([]byte, error)
+	PageLimit    int
+	Log          func() *slog.Logger
+	ShuttingDown error
+}
+
+type EventStreamRelay struct {
+	deps     RelayDeps
 	lifetime context.Context
 
 	dial                  func(ctx context.Context) (*pgx.Conn, error)
@@ -109,7 +128,7 @@ type eventStreamRelay struct {
 	clock                 clock.Clock
 	aroundPage            func() (ended func())
 	aroundRead            func() (ended func())
-	afterRead             func(safe int64, gap events.Gap)
+	afterRead             func(safe int64, gap Gap)
 	lagEvery              time.Duration
 
 	running duty.Work
@@ -123,7 +142,7 @@ type eventStreamRelay struct {
 type relayGeneration struct {
 	stop   context.CancelFunc
 	ended  <-chan struct{}
-	stream *events.Stream[relayedEvent]
+	stream *Stream[RelayedEvent]
 	wake   chan struct{}
 
 	cursor      int64
@@ -133,25 +152,25 @@ type relayGeneration struct {
 	behindSince time.Time
 }
 
-func newEventStreamRelay(s *server, lifetime context.Context) *eventStreamRelay {
-	return &eventStreamRelay{server: s, lifetime: lifetime}
+func NewEventStreamRelay(deps RelayDeps, lifetime context.Context) *EventStreamRelay {
+	return &EventStreamRelay{deps: deps, lifetime: lifetime}
 }
 
-type relaySubscription struct {
-	events <-chan relayedEvent
-	ended  <-chan struct{}
-	head   int64
-	headAt time.Time
-	wake   func()
-	cancel func()
+type RelaySubscription struct {
+	Events <-chan RelayedEvent
+	Ended  <-chan struct{}
+	Head   int64
+	HeadAt time.Time
+	Wake   func()
+	Cancel func()
 }
 
-func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubscription, error) {
+func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubscription, error) {
 	for {
 		r.mu.Lock()
 		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return RelaySubscription{}, r.deps.ShuttingDown
 		}
 		if g := r.generation; g != nil {
 			defer r.mu.Unlock()
@@ -163,14 +182,14 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			case <-starting:
 				continue
 			case <-ctx.Done():
-				return relaySubscription{}, fmt.Errorf("wait for the event stream relay to start: %w", ctx.Err())
+				return RelaySubscription{}, fmt.Errorf("wait for the event stream relay to start: %w", ctx.Err())
 			}
 		}
 		starting := make(chan struct{})
 		r.starting = starting
 		r.mu.Unlock()
 
-		cursor, cursorAt, err := r.server.firstRelayCursor(ctx, func() {
+		cursor, cursorAt, err := r.firstRelayCursor(ctx, func() {
 			r.mu.Lock()
 			r.startsRead++
 			r.mu.Unlock()
@@ -181,11 +200,11 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		close(starting)
 		if err != nil {
 			r.mu.Unlock()
-			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
+			return RelaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
 		if r.lifetime.Err() != nil || !r.running.Begin(2) {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return RelaySubscription{}, r.deps.ShuttingDown
 		}
 		g := r.startLocked(cursor, cursorAt)
 		subscription := r.joinLocked(g, buffer)
@@ -194,7 +213,7 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 	}
 }
 
-func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubscription {
+func (r *EventStreamRelay) joinLocked(g *relayGeneration, buffer int) RelaySubscription {
 	feed, unsubscribe := g.stream.Subscribe(buffer)
 	g.subscribers++
 	cancel := sync.OnceFunc(func() {
@@ -207,18 +226,18 @@ func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubsc
 			g.stop()
 		}
 	})
-	return relaySubscription{
-		events: feed, ended: g.ended, head: g.cursor, headAt: g.cursorAt,
-		wake: func() { signal(g.wake) }, cancel: cancel,
+	return RelaySubscription{
+		Events: feed, Ended: g.ended, Head: g.cursor, HeadAt: g.cursorAt,
+		Wake: func() { signal(g.wake) }, Cancel: cancel,
 	}
 }
 
-func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
+func (r *EventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
 	runCtx, stop := context.WithCancel(r.lifetime)
 	g := &relayGeneration{
 		stop:     stop,
 		ended:    runCtx.Done(),
-		stream:   events.NewStream[relayedEvent](),
+		stream:   NewStream[RelayedEvent](),
 		wake:     make(chan struct{}, 1),
 		cursor:   cursor,
 		cursorAt: cursorAt,
@@ -226,7 +245,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	dial := r.dial
 	if dial == nil {
 		dial = func(ctx context.Context) (*pgx.Conn, error) {
-			return r.server.deps.Store.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
+			return r.deps.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
 		}
 	}
 	listener := &pglisten.Listener{
@@ -243,14 +262,21 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	return g
 }
 
-func (r *eventStreamRelay) wait() {
+func (r *EventStreamRelay) Wait() {
 	r.mu.Lock()
 	r.running.Stop()
 	r.mu.Unlock()
 	r.running.Wait()
 }
 
-func (r *eventStreamRelay) endLocked(g *relayGeneration) {
+func signal(wake chan struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *EventStreamRelay) endLocked(g *relayGeneration) {
 	if r.generation == g {
 		r.generation = nil
 	}
@@ -262,7 +288,7 @@ func (g *relayGeneration) onNotify(_, _ string) { signal(g.wake) }
 
 func (g *relayGeneration) onConnected() { signal(g.wake) }
 
-func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
+func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
 	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
@@ -294,7 +320,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
 			r.measureLag(g, timers.Now(), timers.Now().Sub(started))
-			if timers.Sleep(ctx, eventRelayRetry) != nil {
+			if timers.Sleep(ctx, EventRelayRetry) != nil {
 				if ended != nil {
 					ended()
 				}
@@ -313,12 +339,12 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 	}
 }
 
-func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkReset bool) (safe int64, gap events.Gap, ok bool) {
+func (r *EventStreamRelay) read(ctx context.Context, g *relayGeneration, checkReset bool) (safe int64, gap Gap, ok bool) {
 	tracked := poolguard.WithTransactionTracking(ctx)
-	horizon := r.server.horizon()
+	horizon := r.deps.Horizon()
 	if checkReset {
 		if reset, ok := r.resetCursor(tracked, g); reset || !ok {
-			return 0, events.GapNone, ok
+			return 0, GapNone, ok
 		}
 	}
 	safe, err := horizon.Safe(tracked)
@@ -326,7 +352,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: the event stream relay could not observe the event log's safe horizon; retrying", "error", err)
 		}
-		return 0, events.GapNone, false
+		return 0, GapNone, false
 	}
 	for {
 		cursor, at := r.at(g)
@@ -338,40 +364,40 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			if ctx.Err() == nil {
 				slog.Warn("dispatch: the event stream relay could not read the committed events; retrying", "error", err)
 			}
-			return 0, events.GapNone, false
+			return 0, GapNone, false
 		}
 		if len(committed) == 0 {
 			if reset, ok := r.resetCursor(tracked, g); reset || !ok {
-				return 0, events.GapNone, ok
+				return 0, GapNone, ok
 			}
 			return safe, horizon.Gap(), true
 		}
-		relayed := make([]relayedEvent, len(committed))
+		relayed := make([]RelayedEvent, len(committed))
 		for index, event := range committed {
-			encoded, err := encodeLiveEvent(event)
+			encoded, err := r.deps.Encode(event)
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
-				return 0, events.GapNone, false
+				return 0, GapNone, false
 			}
-			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
+			relayed[index] = RelayedEvent{Event: event, Encoded: encoded}
 		}
 		r.publish(g, relayed)
-		if len(committed) < maxEventReplay {
+		if len(committed) < r.deps.PageLimit {
 			return safe, horizon.Gap(), true
 		}
 	}
 }
 
-func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
+func (r *EventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
 		}
 	}
-	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
+	return r.deps.ReadLog(ctx, after, afterAt, through, r.deps.PageLimit)
 }
 
-func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
+func (r *EventStreamRelay) publish(g *relayGeneration, page []RelayedEvent) {
 	if len(page) == 0 {
 		return
 	}
@@ -384,19 +410,19 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	g.cursor, g.cursorAt = last.ID, last.CreatedAt
 }
 
-func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
+func (r *EventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
 	cursor, at := r.at(g)
-	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.Store.Pool, cursor)
+	maxID, cursorAt, err := EventCursorCheck(ctx, r.deps.Pool, cursor)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: the event stream relay could not check its cursor against the event log; retrying", "error", err)
 		}
 		return false, false
 	}
-	if !events.EventLogWasReset(cursor, at, maxID, cursorAt) {
+	if !EventLogWasReset(cursor, at, maxID, cursorAt) {
 		return false, true
 	}
-	r.server.resetEventHorizon()
+	r.resetEventHorizon()
 	r.mu.Lock()
 	r.endLocked(g)
 	r.mu.Unlock()
@@ -405,15 +431,15 @@ func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) 
 	return true, true
 }
 
-func (r *eventStreamRelay) at(g *relayGeneration) (int64, time.Time) {
+func (r *EventStreamRelay) at(g *relayGeneration) (int64, time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return g.cursor, g.cursorAt
 }
 
-func (r *eventStreamRelay) measureLag(g *relayGeneration, now time.Time, read time.Duration) {
+func (r *EventStreamRelay) measureLag(g *relayGeneration, now time.Time, read time.Duration) {
 	cursor, _ := r.at(g)
-	horizon := r.server.horizon()
+	horizon := r.deps.Horizon()
 	newest := horizon.Newest()
 	if newest < cursor {
 		g.behindSince = time.Time{}
@@ -433,21 +459,21 @@ func (r *eventStreamRelay) measureLag(g *relayGeneration, now time.Time, read ti
 	if !g.behindSince.IsZero() {
 		lagMs = now.Sub(g.behindSince).Milliseconds()
 	}
-	r.server.log().Info(RelayLagMeasurement,
+	r.deps.Log().Info(RelayLagMeasurement,
 		"lag_ms", lagMs, "lag_ids", newest-cursor, "read_ms", read.Milliseconds(),
 		"cursor", cursor, "safe_horizon", horizon.Proven(), "newest", newest)
 }
 
-func (r *eventStreamRelay) window() time.Duration {
+func (r *EventStreamRelay) window() time.Duration {
 	if r.coalesce == 0 {
 		return eventRelayCoalesce
 	}
 	return r.coalesce
 }
 
-func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
-	pool := s.deps.Store.Pool
-	floor, err := s.firstRelayFloor(ctx)
+func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
+	pool := r.deps.Pool
+	floor, err := r.firstRelayFloor(ctx)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -456,7 +482,7 @@ func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time
 		return 0, time.Time{}, err
 	}
 	read()
-	if _, err := s.horizon().Await(ctx); err != nil {
+	if _, err := r.deps.Horizon().Await(ctx); err != nil {
 		return 0, time.Time{}, err
 	}
 	through := newest
@@ -472,15 +498,15 @@ func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time
 	return lastEventThrough(ctx, pool, through)
 }
 
-func (s *server) firstRelayFloor(ctx context.Context) (int64, error) {
-	if s.bootMark != nil {
+func (r *EventStreamRelay) firstRelayFloor(ctx context.Context) (int64, error) {
+	if r.deps.BootMark != nil {
 		select {
-		case <-s.bootMark:
+		case <-r.deps.BootMark:
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
 	}
-	floor, ok, _, err := s.writerFloor(ctx)
+	floor, ok, _, err := r.deps.Marks.WriterFloor(ctx, r.deps.Horizon())
 	if err != nil {
 		return 0, err
 	}
@@ -490,29 +516,11 @@ func (s *server) firstRelayFloor(ctx context.Context) (int64, error) {
 	return floor, nil
 }
 
-func (s *server) takeBootMark() {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return
-	}
-	s.bootMark = make(chan struct{})
-	go func() {
-		defer close(s.bootMark)
-		mark, err := s.horizon().Mark(s.lifetime)
-		if err != nil {
-			if s.lifetime.Err() == nil {
-				slog.Warn("dispatch: could not take the event log's boot mark; readers of the event log mark it themselves", "error", err)
-			}
-			return
-		}
-		s.eventMarks.setBoot(mark)
-	}()
-}
-
 type eventLogGaps struct {
 	from, to []int64
 }
 
-func eventLogGapsAbove(ctx context.Context, q queryer, floor int64) (int64, eventLogGaps, error) {
+func eventLogGapsAbove(ctx context.Context, q store.Queryer, floor int64) (int64, eventLogGaps, error) {
 	var newest int64
 	var gaps eventLogGaps
 	err := q.QueryRow(ctx, `
@@ -530,7 +538,7 @@ func eventLogGapsAbove(ctx context.Context, q queryer, floor int64) (int64, even
 	return newest, gaps, err
 }
 
-func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64, error) {
+func firstEventInGaps(ctx context.Context, q store.Queryer, gaps eventLogGaps) (int64, error) {
 	var id int64
 	err := q.QueryRow(ctx, `
 		select coalesce(min(e.id), 0)
@@ -540,31 +548,12 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 	return id, err
 }
 
-func (s *server) horizon() *events.Horizon {
-	s.horizonOnce.Do(func() {
-		pool, err := s.deps.Store.Pool.Horizon()
-		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
-			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
-				"error", err)
-		}
-		if err == nil {
-			s.eventHorizon = events.NewHorizon(pool)
-		} else {
-			s.eventHorizon = events.NewHorizon(s.deps.Store.Pool)
-		}
-		s.eventHorizon.PersistProven()
-		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
-		s.eventHorizon.SetClock(s.deps.HorizonClock)
-	})
-	return s.eventHorizon
+func (r *EventStreamRelay) resetEventHorizon() {
+	r.deps.Horizon().Reset()
+	r.deps.Marks.forget()
 }
 
-func (s *server) resetEventHorizon() {
-	s.horizon().Reset()
-	s.eventMarks.forget()
-}
-
-func lastEventThrough(ctx context.Context, q queryer, through int64) (int64, time.Time, error) {
+func lastEventThrough(ctx context.Context, q store.Queryer, through int64) (int64, time.Time, error) {
 	var id int64
 	var at time.Time
 	err := q.QueryRow(ctx, `select id, created_at from events where id <= $1 order by id desc limit 1`, through).Scan(&id, &at)

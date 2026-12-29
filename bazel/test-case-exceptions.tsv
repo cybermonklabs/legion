@@ -12683,7 +12683,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEachPipelineInputChangesTheVersion"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEachSocketsAgeFallsInItsWindow"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEqualPipelineInputsGiveOneVersion"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEventGapRereadCadence"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEventNotifyRules"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryAnswerCarriesNosniffAndAMediaType"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300	-
@@ -13757,7 +13756,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropEndsTheSubscriptionAsDropped"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestARelayDropEndsTheSubscriptionAsDropped"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_16","go",["TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]]
@@ -15425,16 +15423,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEventLogResetClearsTheRelaysHorizon"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestEventLogResetClearsTheRelaysHorizon"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEventPayloadsAreServedAsStoredForEveryEventKind"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestEventPayloadsAreServedAsStoredForEveryEventKind"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayCatchesUpWhenItsListenerReconnects"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestEventStreamRelayCatchesUpWhenItsListenerReconnects"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayLagIsLoggedAtMostOnceASecond"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_9","go",["TestEventStreamRelayLagIsLoggedAtMostOnceASecond"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayLogsHowLongASlowReadTook"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestEventStreamRelayLogsHowLongASlowReadTook"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayLogsItsLagBehindTheHead"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestEventStreamRelayLogsItsLagBehindTheHead"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayProvesItsOwnObservationAtOnce"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestEventStreamRelayProvesItsOwnObservationAtOnce"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayReadsEachCommitOnceForEverySubscriber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_13","go",["TestEventStreamRelayReadsEachCommitOnceForEverySubscriber"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayReadsNothingWithoutASubscriber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestEventStreamRelayReadsNothingWithoutASubscriber"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelayRecoversWhenTheEventLogIsReset"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestEventStreamRelayRecoversWhenTheEventLogIsReset"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_14","go",["TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEventsNoViewReadsRecomputeNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestEventsNoViewReadsRecomputeNothing"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEveryAnswerAPersonsPagesShowReadsTheAsksNode"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestEveryAnswerAPersonsPagesShowReadsTheAsksNode"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]]

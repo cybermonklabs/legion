@@ -96,11 +96,11 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	relayRegistry := metrics.New()
 	relayDeps.Events.Count(relayRegistry)
 	relay := newEventStreamRelay(directServer(relayDeps), t.Context())
-	subscription, err := relay.subscribe(t.Context(), liveEventsBuffer)
+	subscription, err := relay.Subscribe(t.Context(), liveEventsBuffer)
 	if err != nil {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}
-	defer subscription.cancel()
+	defer subscription.Cancel()
 	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_marked_comment() returns trigger language plpgsql as $$
 		begin
@@ -151,10 +151,10 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 		t.Fatalf("read the last event: %v", err)
 	}
 	testwait.Until(t, "the second server's relay to carry the last event", func() (int64, bool) {
-		subscription.wake()
+		subscription.Wake()
 		for {
 			select {
-			case relayed, open := <-subscription.events:
+			case relayed, open := <-subscription.Events:
 				if !open {
 					t.Fatal("the second server's relay ended its subscription")
 				}

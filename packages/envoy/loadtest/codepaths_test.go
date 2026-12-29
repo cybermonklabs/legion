@@ -152,7 +152,7 @@ func TestCodepathsPrecedence(t *testing.T) {
 		{"a persistence worker compacting", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*servicePersistenceAdapter).Compact", docsPkg + "(*PgVersioned).Compact"}, entryCompaction},
 		{"the idle sweep", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).idleSweepLoop"}, entryRoomsOther},
 		{"the outbox compacting documents", []string{"runtime.goexit", dispatchPkg + "outbox.compactDaily", dispatchPkg + "outbox.compactDocuments", docsPkg + "(*Service).CompactAll"}, entryCompaction},
-		{"the event stream relay", []string{"runtime.goexit", apiPkg + "(*eventStreamRelay).start.func2", apiPkg + "(*eventStreamRelay).run"}, entrySSE},
+		{"the event stream relay", []string{"runtime.goexit", dispatchPkg + "events.(*EventStreamRelay).start.func2", dispatchPkg + "events.(*EventStreamRelay).run"}, entrySSE},
 		{"the HTTP server reading a request", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.(*conn).readRequest"}, entryHTTPServer},
 		{"the pprof endpoint", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.HandlerFunc.ServeHTTP", "net/http/pprof.Index", "runtime/pprof.writeHeap"}, entryProfiling},
 		{"the CPU profiler", []string{"runtime.goexit", "runtime/pprof.profileWriter", "runtime/pprof.(*profileBuilder).addCPUData"}, entryProfiling},

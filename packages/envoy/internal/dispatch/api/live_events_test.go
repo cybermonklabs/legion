@@ -463,7 +463,7 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
-	fake := newRelayClock(t, rig.served.eventRelay)
+	fake := newRelayClock(t, rig.served.eventRelay, rig.database)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
 	subscribeEvents(t, rig.dial(t, withBearer("agent-token")), "cold", nil)
@@ -485,7 +485,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		case got = <-arrived:
 			return true
 		default:
-			fake.stepOwn()
+			fake.StepOwn()
 			return false
 		}
 	})
@@ -818,7 +818,7 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	}
 	stream := newGatedStream()
 	close(stream.gate)
-	retry := fake.Now().Add(eventRelayRetry)
+	retry := fake.Now().Add(events.EventRelayRetry)
 	running := served.startEventsSubscription(ctx, stream, "feed", nil)
 	stopOnCleanup(t, "events", running)
 	fake.AwaitArmedAt(t, "the failed subscription's retry", retry)
@@ -979,10 +979,7 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		t.Fatalf("after every refused events view: the socket ended (%v)", client.err)
 	}
 	relay := rig.served.eventRelay
-	relay.mu.Lock()
-	starting := relay.starting != nil
-	relay.mu.Unlock()
-	if starting {
+	if relay.StateForTest().Starting {
 		t.Fatal("the relay is starting a generation after every events view was refused")
 	}
 	if subscribers := relaySubscribers(relay); subscribers != 0 {
@@ -1027,7 +1024,7 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 	if err != nil {
 		t.Fatalf("encode the event frame: %v", err)
 	}
-	return liveEventFrame("events-1", relayedEvent{Event: event, Encoded: encoded})
+	return liveEventFrame("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 }
 
 // Every /ws/live event frame carries the display trees of the stored text its payload holds, in
@@ -1069,7 +1066,7 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)
 	}
-	frame := liveEventFrame("events-1", relayedEvent{Event: event, Encoded: encoded})
+	frame := liveEventFrame("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 	if frame.Type != "event" || frame.Sub != "events-1" || frame.ID != "42" {
 		t.Fatalf("frame = %+v, want events-1's event 42", frame)
 	}

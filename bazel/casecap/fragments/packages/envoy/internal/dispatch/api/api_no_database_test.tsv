@@ -96,7 +96,6 @@
 ["TestEachPipelineInputChangesTheVersion"]	300
 ["TestEachSocketsAgeFallsInItsWindow"]	300
 ["TestEqualPipelineInputsGiveOneVersion"]	300
-["TestEventGapRereadCadence"]	300
 ["TestEventNotifyRules"]	300
 ["TestEveryAnswerCarriesNosniffAndAMediaType"]	300
 ["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300

@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func awaitRelayStart(t *testing.T, relay *eventStreamRelay) {
+func awaitRelayStart(t *testing.T, relay *events.EventStreamRelay) {
 	t.Helper()
 	testwait.Until(t, "the relay's first start to read the log", func() (int, bool) {
 		started := relayStartsRead(relay)
@@ -43,10 +43,10 @@ type relayReads struct {
 	underWay int
 }
 
-func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
+func holdRelayReads(t *testing.T, relay *events.EventStreamRelay) *relayReads {
 	t.Helper()
 	reads := &relayReads{}
-	relay.aroundRead = func() func() {
+	relay.AroundReadForTest(func() func() {
 		reads.mu.Lock()
 		for held := reads.held; held != nil; held = reads.held {
 			reads.mu.Unlock()
@@ -60,7 +60,7 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 			reads.underWay--
 			reads.mu.Unlock()
 		}
-	}
+	})
 	testcleanup.Add(t, reads.release)
 	return reads
 }
@@ -106,14 +106,14 @@ type relayRead struct {
 	gap  events.Gap
 }
 
-func reportRelayReads(relay *eventStreamRelay) <-chan relayRead {
+func reportRelayReads(relay *events.EventStreamRelay) <-chan relayRead {
 	reads := make(chan relayRead, 1024)
-	relay.afterRead = func(safe int64, gap events.Gap) {
+	relay.AfterReadForTest(func(safe int64, gap events.Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		default:
 		}
-	}
+	})
 	return reads
 }
 
@@ -123,7 +123,7 @@ func drainRelayReads[T any](reads <-chan T) {
 	}
 }
 
-func awaitRelayReadBelow(t *testing.T, relay *eventStreamRelay, reads <-chan relayRead, low int64, least events.Gap) {
+func awaitRelayReadBelow(t *testing.T, relay *events.EventStreamRelay, reads <-chan relayRead, low int64, least events.Gap) {
 	t.Helper()
 	taken := 0
 	var last relayRead
@@ -691,7 +691,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.conn.Close()
 	server.Close()
-	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.running.Wait)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.AwaitIdleForTest)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

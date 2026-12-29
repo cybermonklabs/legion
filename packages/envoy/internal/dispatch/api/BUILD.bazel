@@ -438,6 +438,7 @@ go_test(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/filetext",

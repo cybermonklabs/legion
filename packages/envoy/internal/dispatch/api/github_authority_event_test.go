@@ -139,17 +139,17 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	for _, served := range rig.servers {
 		startSnippetAuthorityListener(t, rig, served)
 	}
-	subscription, err := rig.servers[1].eventRelay.subscribe(testwait.Context(t), 16)
+	subscription, err := rig.servers[1].eventRelay.Subscribe(testwait.Context(t), 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer subscription.cancel()
+	defer subscription.Cancel()
 	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
 	}
 	for {
-		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.events)
+		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.Events)
 		if notice.Event.Type != model.GitHubRepositoryInvalidatedEvent {
 			continue
 		}

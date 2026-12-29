@@ -245,7 +245,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
@@ -899,7 +899,7 @@ func (s *server) waitBackground() {
 		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
 	}
 	s.deliveryHub.wait()
-	s.eventRelay.wait()
+	s.eventRelay.Wait()
 	s.horizonObserver.Wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
@@ -1097,11 +1097,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
 	}
-	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.escapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
+	s.eventRelay = newEventStreamRelay(s, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the

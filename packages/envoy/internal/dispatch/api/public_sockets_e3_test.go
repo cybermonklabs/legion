@@ -106,9 +106,8 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	tail := seedEvents(t, database, issue, 2, 0)
 	relay := rig.served.eventRelay
 	waitUntil(t, "the two live events after the full replay to reach the relay", func() bool {
-		relay.mu.Lock()
-		defer relay.mu.Unlock()
-		return relay.generation != nil && relay.generation.cursor >= tail
+		state := relay.StateForTest()
+		return state.Running && state.Published >= tail
 	})
 	notifyChannel(t, database, store.AccessChangedChannel, "")
 	testwait.Receive(t, "the access notice while the full replay is held", delivered)
@@ -141,10 +140,10 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 		t.Fatalf("initial event log head = %d, want %d", got, head)
 	}
 	relay := rig.served.eventRelay
-	relay.aroundRead = func() func() {
+	relay.AroundReadForTest(func() func() {
 		<-t.Context().Done()
 		return nil
-	}
+	})
 	_, _, published := subscribeRelay(t, relay)
 	if published != head {
 		t.Fatalf("relay cursor = %d, want %d", published, head)

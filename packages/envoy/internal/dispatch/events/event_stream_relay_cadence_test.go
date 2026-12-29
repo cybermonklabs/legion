@@ -1,4 +1,4 @@
-package api
+package events
 
 import (
 	"context"
@@ -12,8 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,17 +30,17 @@ func TestEventGapRereadCadence(t *testing.T) {
 	defer gaps.stop()
 	for step, want := range []struct {
 		safe     int64
-		gap      events.Gap
+		gap      Gap
 		now      bool
 		fallback time.Duration
 	}{
-		{safe: 5, gap: events.GapUnproven, now: true},
-		{safe: 5, gap: events.GapHeld, fallback: eventRelayGapMin},
-		{safe: 5, gap: events.GapHeld, fallback: 2 * eventRelayGapMin},
-		{safe: 5, gap: events.GapUnproven, fallback: 4 * eventRelayGapMin},
-		{safe: 8, gap: events.GapHeld, fallback: eventRelayGapMin},
-		{safe: 9, gap: events.GapUnproven, now: true},
-		{safe: 9, gap: events.GapNone},
+		{safe: 5, gap: GapUnproven, now: true},
+		{safe: 5, gap: GapHeld, fallback: eventRelayGapMin},
+		{safe: 5, gap: GapHeld, fallback: 2 * eventRelayGapMin},
+		{safe: 5, gap: GapUnproven, fallback: 4 * eventRelayGapMin},
+		{safe: 8, gap: GapHeld, fallback: eventRelayGapMin},
+		{safe: 9, gap: GapUnproven, now: true},
+		{safe: 9, gap: GapNone},
 	} {
 		gaps.schedule(want.safe, want.gap)
 		due := gaps.due()
@@ -48,7 +49,7 @@ func TestEventGapRereadCadence(t *testing.T) {
 			fallback = gaps.wait
 		}
 		now := due != nil && due == gapRereadNow
-		if now != want.now || fallback != want.fallback || (want.gap == events.GapNone && due != nil) {
+		if now != want.now || fallback != want.fallback || (want.gap == GapNone && due != nil) {
 			t.Fatalf("step %d (safe %d, gap %d): now %v, fallback %s; want %v, %s",
 				step+1, want.safe, want.gap, now, fallback, want.now, want.fallback)
 		}
@@ -68,12 +69,11 @@ const cadenceXid = uint64(1) << 40
 // Before the event and once it is published the relay is at rest, read from its state rather than
 // from a span it observed nothing in: its last read left no immediate re-read, no notification is
 // pending, and no timer of the relay's own is armed short of the hour (requireCadenceRelayAtRest).
-// The test server writes no event (it seeds people alone), so nothing but the test's own commit
-// notifies the relay.
+// The store writes no event of its own, so nothing but the test's commit notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
+	database := storetest.Open(t)
+	relay, fake, horizon, reads := newCadenceRelay(t, database)
 	subscription, _, _ := subscribeRelay(t, relay)
 	requireCadenceRelayAtRest(t, relay, fake, reads, settleCadenceRelay(t, relay, fake, reads), "an idle relay")
 
@@ -82,8 +82,8 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 		cadenceObservation{writer: cadenceXid + 2, xid: cadenceXid + 2},
 	)
 	id := commitCadenceEvent(t, database)
-	if first := nextCadenceRead(t, relay, fake, reads, "the read the event's notification wakes"); first.gap != events.GapUnproven {
-		t.Fatalf("the notification's read left gap %d, want %d: its observation sees the event and does not prove itself", first.gap, events.GapUnproven)
+	if first := nextCadenceRead(t, relay, fake, reads, "the read the event's notification wakes"); first.gap != GapUnproven {
+		t.Fatalf("the notification's read left gap %d, want %d: its observation sees the event and does not prove itself", first.gap, GapUnproven)
 	}
 	second := testwait.Receive(t, "the relay's second observation, at once, with its clock standing still", reads)
 	requireRelayPublishes(t, subscription, id)
@@ -99,7 +99,7 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // higher one, and the immediate observation after it, find the write still open (the oldest event
 // writer their reads find is the write's id), so the gap is held. The write's commit notifies,
 // and the read it wakes proves both and publishes the two events in id order. The relay's timers,
-// and its listener's waits, run on a fake clock of its own that the test moves (relayClock), its
+// and its listener's waits, run on a fake clock of its own that the test moves (relaytest.Clock), its
 // coalescing window is production's (eventRelayCoalesce) and its fallback an hour, and after the
 // commit the fake stands still: the read the commit wakes must publish both events without arming
 // the window, and one that arms it fails the test at the arm, however short the window, since the
@@ -110,11 +110,8 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
-	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	awaitNoSettlementPending(t, database)
-	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
+	database := openRelayLog(t)
+	relay, fake, horizon, reads := newCadenceRelay(t, database)
 	subscription, _, _ := subscribeRelay(t, relay)
 	settleCadenceRelay(t, relay, fake, reads)
 
@@ -129,12 +126,12 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 2},
 		cadenceObservation{writer: cadenceXid + 3, xid: cadenceXid + 3, when: committed},
 	)
-	lowID, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue.Key, other.Key)
+	lowID, high, commitLow := appendOutOfOrder(t, database)
 	low.Store(lowID)
 	nextCadenceRead(t, relay, fake, reads, "the read the higher id's commit wakes")
 	held := testwait.Receive(t, "the relay's second observation, at once, with its clock standing still", reads)
-	if held.gap != events.GapHeld {
-		t.Fatalf("the second observation left gap %d, want %d: the write holding id %d still runs", held.gap, events.GapHeld, lowID)
+	if held.gap != GapHeld {
+		t.Fatalf("the second observation left gap %d, want %d: the write holding id %d still runs", held.gap, GapHeld, lowID)
 	}
 	if left := horizon.left(); left != 1 {
 		t.Fatalf("the relay's two reads left %d of its 3 scripted observations, want 1: they took the first two", left)
@@ -166,30 +163,19 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 }
 
-func awaitNoSettlementPending(t *testing.T, database *store.Store) {
-	t.Helper()
-	testwait.Until(t, "every document of the setup to be settled (the documents doc_settlements_pending still names)", func() (string, bool) {
-		var pending []string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from doc_settlements_pending
-		`).Scan(&pending); err != nil {
-			t.Fatalf("read doc_settlements_pending: %v", err)
-		}
-		return fmt.Sprint(pending), len(pending) == 0
-	})
-}
-
-func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStreamRelay, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
+func newCadenceRelay(t *testing.T, database *store.Store) (*EventStreamRelay, *relaytest.Clock, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
 	horizon := &cadenceHorizonDB{Pool: database.Pool}
-	served := directServer(deps)
-	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
+	deps := newRelayDeps(t, database)
+	scripted := NewHorizon(horizon)
+	deps.Horizon = func() *Horizon { return scripted }
 	lifetime, stop := context.WithCancel(t.Context())
-	relay := newEventStreamRelay(served, lifetime)
-	fake := newRelayClock(t, relay)
+	relay := NewEventStreamRelay(deps, lifetime)
+	fake := relaytest.NewClock()
+	relay.clock = fake
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
-	relay.afterRead = func(safe int64, gap events.Gap) {
+	relay.afterRead = func(safe int64, gap Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		case <-lifetime.Done():
@@ -197,19 +183,19 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
+		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.Wait)
 	})
 	return relay, fake, horizon, reads
 }
 
-func wakePending(relay *eventStreamRelay) bool {
+func wakePending(relay *EventStreamRelay) bool {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
 	return relay.generation != nil && len(relay.generation.wake) > 0
 }
 
-func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, bool) {
-	if fake.inFlight() > 0 {
+func passCoalescingWindow(fake *relaytest.Clock, window time.Duration) ([]time.Time, bool) {
+	if fake.InFlight() > 0 {
 		return fake.Armed(), false
 	}
 	return fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
@@ -218,7 +204,7 @@ func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, 
 	})
 }
 
-func nextCadenceRead(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead, what string) relayRead {
+func nextCadenceRead(t *testing.T, relay *EventStreamRelay, fake *relaytest.Clock, reads <-chan relayRead, what string) relayRead {
 	t.Helper()
 	var taken relayRead
 	testwait.Until(t, what, func() (string, bool) {
@@ -235,7 +221,7 @@ func nextCadenceRead(t *testing.T, relay *eventStreamRelay, fake *relayClock, re
 	return taken
 }
 
-func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead) relayRead {
+func settleCadenceRelay(t *testing.T, relay *EventStreamRelay, fake *relaytest.Clock, reads <-chan relayRead) relayRead {
 	t.Helper()
 	var last relayRead
 	taken := 0
@@ -243,7 +229,7 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock,
 		select {
 		case last = <-reads:
 			taken++
-			rest := last.gap != events.GapUnproven && !wakePending(relay) && len(reads) == 0
+			rest := last.gap != GapUnproven && !wakePending(relay) && len(reads) == 0
 			return fmt.Sprintf("%d reads, the last leaving gap %d", taken, last.gap), rest
 		default:
 		}
@@ -253,15 +239,15 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock,
 	return last
 }
 
-func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead, last relayRead, what string) {
+func requireCadenceRelayAtRest(t *testing.T, relay *EventStreamRelay, fake *relaytest.Clock, reads <-chan relayRead, last relayRead, what string) {
 	t.Helper()
-	if last.gap == events.GapUnproven {
+	if last.gap == GapUnproven {
 		t.Fatalf("%s re-reads at once: its last read left gap %d", what, last.gap)
 	}
 	if wakePending(relay) {
 		t.Fatalf("%s has a notification pending", what)
 	}
-	for _, at := range relayOwnArmed(t, fake, what) {
+	for _, at := range fake.OwnArmed(t, what) {
 		if at.Sub(fake.Now()) < relay.gapFallback {
 			t.Fatalf("%s has a timer armed for %s, %s from now, want none before its %s fallback", what, at.Format(time.RFC3339Nano), at.Sub(fake.Now()), relay.gapFallback)
 		}
@@ -269,38 +255,6 @@ func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *rela
 	if untaken := len(reads); untaken != 0 {
 		t.Fatalf("%s reported %d reads after its last, want none", what, untaken)
 	}
-}
-
-func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
-	t.Helper()
-	return testwait.Until(t, what+": the deadlines armed beside its listener's contexts, none of the listener's statements in flight (the deadlines armed)", func() ([]time.Time, bool) {
-		fake.mu.Lock()
-		generation := fake.generation
-		fake.mu.Unlock()
-		if fake.inFlight() > 0 {
-			return fake.Armed(), false
-		}
-		armed := fake.Armed()
-		fake.mu.Lock()
-		held := map[time.Time]int{}
-		for _, waits := range []map[time.Time]int{fake.statements, fake.idle} {
-			for at, n := range waits {
-				held[at] += n
-			}
-		}
-		moved := fake.generation != generation
-		fake.mu.Unlock()
-		if moved {
-			return armed, false
-		}
-		return slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool {
-			if held[at] > 0 {
-				held[at]--
-				return true
-			}
-			return false
-		}), true
-	})
 }
 
 type cadenceHorizonDB struct {
@@ -339,7 +293,7 @@ func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
 }
 
 type cadenceConn struct {
-	events.HorizonConn
+	HorizonConn
 	db *cadenceHorizonDB
 }
 
@@ -417,7 +371,7 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-func requireRelayPublishes(t *testing.T, subscription <-chan relayedEvent, ids ...int64) {
+func requireRelayPublishes(t *testing.T, subscription <-chan RelayedEvent, ids ...int64) {
 	t.Helper()
 	for _, id := range ids {
 		if event := testwait.Receive(t, fmt.Sprintf("the relay to publish event %d (of %v)", id, ids), subscription); event.Event.ID != id {

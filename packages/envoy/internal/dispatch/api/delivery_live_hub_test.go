@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +42,7 @@ type hubRig struct {
 	database *store.Store
 	deps     Deps
 	hub      *deliveryHub
-	relay    *eventStreamRelay
+	relay    *events.EventStreamRelay
 	hubStore *store.Store
 	clock    *fakeHubClock
 
@@ -188,7 +189,7 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	rig.stop = func() {
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", rig.hub.wait)
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.Wait)
 	}
 	testcleanup.Add(t, rig.stop)
 	return rig
@@ -1077,10 +1078,10 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	t.Parallel()
 	var blind atomic.Bool
-	var dials listenerDials
+	var dials relaytest.ListenerDials
 	rig := newStillHubRig(t, func(hub *deliveryHub) {
 		dial := hub.dial
-		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
+		hub.dial = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
 				return nil, context.DeadlineExceeded
 			}
@@ -1100,7 +1101,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-time.Hour)))
 	merge := latestChange(t, rig.database)
 	var listening int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.pids()).Scan(&listening); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.PIDs()).Scan(&listening); err != nil {
 		t.Fatalf("count the listener's backends: %v", err)
 	}
 	cursor, owes := rig.changeCursor(), rig.intakeOwes()
@@ -1122,13 +1123,13 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-func terminateListener(t *testing.T, database *store.Store, dials *listenerDials) {
+func terminateListener(t *testing.T, database *store.Store, dials *relaytest.ListenerDials) {
 	t.Helper()
 	round := 0
 	testwait.Until(t, "a round that finds no backend of the listener's to end while no dial of it is under way (what the last round found)", func() (string, bool) {
 		defer func() { round++ }()
-		conns, settled := dials.settled()
-		pids := pidsOf(conns)
+		conns, settled := dials.Settled()
+		pids := relaytest.PIDsOf(conns)
 		var ended []int32
 		if err := database.Pool.QueryRow(context.Background(), `
 			with listener as materialized (
@@ -1904,70 +1905,13 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	rig.waitForEvent(t, since, "the feed ready, once the fake reached the seed worker's retry", feedReady)
 }
 
-type listenerDials struct {
-	mu       sync.Mutex
-	conns    []*pgx.Conn
-	inFlight int
-}
-
-func (l *listenerDials) wrap(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
-	return func(ctx context.Context) (*pgx.Conn, error) {
-		l.mu.Lock()
-		l.inFlight++
-		l.mu.Unlock()
-		conn, err := dial(ctx)
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.inFlight--
-		if err == nil {
-			l.conns = append(l.conns, conn)
-		}
-		return conn, err
-	}
-}
-
-func (l *listenerDials) dialed() []*pgx.Conn {
-	conns, _ := l.settled()
-	return conns
-}
-
-func (l *listenerDials) settled() ([]*pgx.Conn, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.conns), l.inFlight == 0
-}
-
-func (l *listenerDials) pids() []int32 { return pidsOf(l.dialed()) }
-
-func pidsOf(conns []*pgx.Conn) []int32 {
-	pids := make([]int32, 0, len(conns))
-	for _, conn := range conns {
-		pids = append(pids, int32(conn.PgConn().PID()))
-	}
-	return pids
-}
-
-func waitListening(t *testing.T, database *store.Store, what string, dials *listenerDials) {
-	t.Helper()
-	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
-		pids := dials.pids()
-		var count int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from pg_stat_activity where pid = any($1) and (query like 'listen %' or query = '-- ping')`, pids,
-		).Scan(&count); err != nil {
-			t.Fatalf("count the backends of %s: %v", what, err)
-		}
-		return count, count > 0
-	})
-}
-
 // TestAHubWithNoViewReadsNothingAndHoldsNoListener: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the
 // change log cost the hub and its relay no read, and neither holds a LISTEN connection; while a
 // view is open both do, and the subscribe after the drop starts a generation that follows both logs
 // again.
 //
-// The test reads only the hub's and the relay's own listeners, through their dial (listenerDials).
+// The test reads only the hub's and the relay's own listeners, through their dial (relaytest.ListenerDials).
 // The relay's listener dials once its generation's first cursor has awaited the event horizon
 // (firstRelayCursor), which an event write of this database open then holds back, so the wait for
 // it is the horizon's. After the drop the test waits for every goroutine of the hub and of the
@@ -1976,16 +1920,16 @@ func waitListening(t *testing.T, database *store.Store, what string, dials *list
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub and the relay
 // in, read before and after the commits: neither runs a generation, and every goroutine of both has
 // returned. Every goroutine of either is a generation's, and only a subscribe starts a generation
-// (deliveryHub.Subscribe, eventStreamRelay.subscribe), so from that state no read and no dial can
+// (deliveryHub.Subscribe, events.EventStreamRelay.Subscribe), so from that state no read and no dial can
 // come, however long the test went on watching.
 func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	deps.Store = storetest.SecondProcess(t, database)
-	var hubDials listenerDials
-	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.wrap(hub.dial) })
+	var hubDials relaytest.ListenerDials
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.Wrap(hub.dial) })
 	relayDials := recordRelayDials(rig.relay, deps)
-	allDials := func() []*pgx.Conn { return slices.Concat(hubDials.dialed(), relayDials.dialed()) }
+	allDials := func() []*pgx.Conn { return slices.Concat(hubDials.Dialed(), relayDials.Dialed()) }
 	seedHubSettings(t, database)
 	key := createHubIssue(t, handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
@@ -1995,14 +1939,12 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		rig.hub.mu.Lock()
 		hubRunning := rig.hub.generation != nil
 		rig.hub.mu.Unlock()
-		rig.relay.mu.Lock()
-		relayRunning := rig.relay.generation != nil
-		rig.relay.mu.Unlock()
+		relayRunning := rig.relay.StateForTest().Running
 		if hubRunning || relayRunning {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
 		testwait.Returns(t, "every goroutine of the hub to have returned "+when, rig.hub.running.Wait)
-		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.relay.running.Wait)
+		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.relay.AwaitIdleForTest)
 	}
 	idle := func(when string) {
 		t.Helper()
@@ -2029,14 +1971,14 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	first := newFakeLiveConn()
 	rig.hub.Subscribe(first, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	first.snapshot(t, "t")
-	waitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
+	relaytest.WaitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
 	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
 		return relaySubscribers(rig.relay) > 0
 	})
-	waitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
+	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
 	rig.hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
-	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.Wait)
+	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.AwaitIdleForTest)
 	for _, conn := range allDials() {
 		if !conn.IsClosed() {
 			t.Fatalf("the listener connection to backend %d is still open after the last view's drop", conn.PgConn().PID())
@@ -2141,10 +2083,9 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 	}
 }
 
-func holdRelay(t *testing.T, relay *eventStreamRelay) (letGo func()) {
+func holdRelay(t *testing.T, relay *events.EventStreamRelay) (letGo func()) {
 	t.Helper()
-	relay.mu.Lock()
-	letGo = sync.OnceFunc(relay.mu.Unlock)
+	letGo = relay.HoldForTest()
 	testcleanup.Add(t, letGo)
 	return letGo
 }
@@ -2208,7 +2149,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	rig.hub.Close(conn)
 	testwait.Until(t, "the generation's listener, intake and work loop to return once its last view closed, its seed worker still in the relay's subscribe", func() ([]string, bool) {
 		left := goroutinesStartedBy(starter)
-		return left, len(left) == 1 && strings.Contains(left[0], "api.(*eventStreamRelay).subscribe(")
+		return left, len(left) == 1 && strings.Contains(left[0], "events.(*EventStreamRelay).Subscribe(")
 	})
 	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its seed worker was still held in the relay's subscribe")
 	letRelayGo()
@@ -2244,11 +2185,9 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 
 	since := rig.mark()
 	letRelayGo := holdRelay(t, rig.relay)
-	relayed := rig.relay.generation
-	if relayed == nil {
+	if !rig.relay.EndHeldForTest() {
 		t.Fatal("the relay runs no generation while the hub holds its feed")
 	}
-	rig.relay.endLocked(relayed)
 	rig.waitFor(t, since, "the intake's note that its feed closed", func(note deliveryHubNote) bool { return note.what == "feed closed" })
 	rig.hub.catchUpNow()
 	for _, trace := range goroutinesStartedBy(intake.Load()) {
@@ -2781,9 +2720,9 @@ func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing
 	t.Parallel()
 	var blind atomic.Bool
 	recorded := make(chan struct{})
-	var dials listenerDials
+	var dials relaytest.ListenerDials
 	rig := newHubRig(t, func(hub *deliveryHub) {
-		dial := dials.wrap(hub.dial)
+		dial := dials.Wrap(hub.dial)
 		hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
 				select {
@@ -2910,9 +2849,9 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 	t.Run("the read after a LISTEN", func(t *testing.T) {
 		var blind atomic.Bool
 		recorded := make(chan struct{})
-		var dials listenerDials
+		var dials relaytest.ListenerDials
 		rig := newHubRig(t, func(hub *deliveryHub) {
-			dial := dials.wrap(hub.dial)
+			dial := dials.Wrap(hub.dial)
 			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
 				if blind.Load() {
 					select {

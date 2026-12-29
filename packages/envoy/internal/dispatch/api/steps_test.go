@@ -1465,10 +1465,8 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 					since = subscribeEvents(t, approved, "events", nil)
 					beforeRevoke = new(writeSignedSightStep(t, rig, privateTestProject, private))
 					waitUntil(t, "the resumed record is in the relay's committed range", func() bool {
-						relay := rig.served.eventRelay
-						relay.mu.Lock()
-						defer relay.mu.Unlock()
-						return relay.generation != nil && relay.generation.cursor >= beforeRevoke.ID
+						state := rig.served.eventRelay.StateForTest()
+						return state.Running && state.Published >= beforeRevoke.ID
 					})
 					gate.armed.Store(true)
 					sendEventsSubscribe(t, socket, "events", &since)

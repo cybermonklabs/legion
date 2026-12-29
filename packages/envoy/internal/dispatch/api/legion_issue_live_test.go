@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -175,11 +176,11 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 
 func legionLiveViewRows(t *testing.T) {
 	var blind atomic.Bool
-	var dials listenerDials
+	var dials relaytest.ListenerDials
 	handlerA, databaseA, depsA := newTestServer(t, testServerOptions{})
 	rig := hubOn(t, handlerA, databaseA, depsA, newStillHubClock(), func(hub *deliveryHub) {
 		dial := hub.dial
-		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
+		hub.dial = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
 				return nil, context.DeadlineExceeded
 			}

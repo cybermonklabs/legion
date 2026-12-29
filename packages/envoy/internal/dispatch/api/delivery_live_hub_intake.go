@@ -8,16 +8,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func (h *deliveryHub) intake(g *hubGeneration) {
-	var feed relaySubscription
+	var feed events.RelaySubscription
 	var held, open bool
 	defer func() {
 		if held {
-			feed.cancel()
+			feed.Cancel()
 		}
 	}()
 	polls := h.server.pollClock()
@@ -28,16 +29,16 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 	}
 	close(g.ready)
 	for {
-		var events <-chan relayedEvent
+		var events <-chan events.RelayedEvent
 		if open {
-			events = feed.events
+			events = feed.Events
 		}
 		select {
 		case <-g.ctx.Done():
 			return
 		case taken := <-g.feeds:
 			if held {
-				feed.cancel()
+				feed.Cancel()
 			}
 			feed, held, open = taken.feed, true, true
 			h.applyFeed(g, taken)
@@ -66,7 +67,7 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 }
 
 type hubEventFeed struct {
-	feed relaySubscription
+	feed events.RelaySubscription
 	p0   map[string]struct{}
 }
 
@@ -74,19 +75,19 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	h.running.Go(func() {
 		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
-			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
+			feed, err := h.server.eventRelay.Subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
 			if err == nil {
 				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
-					feed.cancel()
+					feed.Cancel()
 				}
 			}
 			if err == nil {
-				h.note(deliveryHubNote{what: "feed ready", eventID: feed.head})
+				h.note(deliveryHubNote{what: "feed ready", eventID: feed.Head})
 				select {
 				case g.feeds <- hubEventFeed{feed: feed, p0: p0}:
 				case <-g.ctx.Done():
-					feed.cancel()
+					feed.Cancel()
 				}
 				return
 			}
@@ -107,7 +108,7 @@ func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 	g.p0, g.p0Heard = taken.p0, nil
 	h.dirtyAllLocked(g, now, deliveryMarkFeed)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
+	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.Head})
 }
 
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
@@ -129,7 +130,7 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(eventRelayRetry, func() { signal(g.wakeChanges) })
+		time.AfterFunc(events.EventRelayRetry, func() { signal(g.wakeChanges) })
 	}
 }
 

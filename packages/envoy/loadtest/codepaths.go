@@ -74,7 +74,7 @@ var entryRules = []entryRule{
 	{entryRoomsOther, anyFrame(hasPrefix(ygoWebsocketPkg, docsPkg+"(*servicePersistenceAdapter).",
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
-	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},

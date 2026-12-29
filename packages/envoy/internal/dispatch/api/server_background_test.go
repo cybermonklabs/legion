@@ -76,7 +76,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return relaySubscribers(served.eventRelay) == 1
 	})
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "api.(*eventStreamRelay).wait", func() {
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "events.(*EventStreamRelay).Wait", func() {
 		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
 		waitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return relaySubscribers(served.eventRelay) == 0

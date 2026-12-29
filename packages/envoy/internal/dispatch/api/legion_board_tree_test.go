@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -469,6 +470,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 
 	seedSessionEvent(t, rig.database, bottom, "s-870", "A person's own session", now)
 	head := eventHead(t, rig.database)
-	notifyChannel(t, rig.database, EventsChannel, "")
+	notifyChannel(t, rig.database, events.EventsChannel, "")
 	rig.waitForEventCursor(t, head, "an event written while every Legion read fails")
 }
