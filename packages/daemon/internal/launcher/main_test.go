@@ -35,7 +35,11 @@ var guardKeep []string
 
 var runWithSandboxScratch func() error
 
+// PROFILE (INFRA-9347 scratch, not for merge).
+var mainEntered time.Time
+
 func TestMain(m *testing.M) {
+	mainEntered = time.Now()
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)

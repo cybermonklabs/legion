@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,41 @@ type trimDeleteHelperPlan struct {
 	SystemRoot string    `json:"systemRoot"`
 	Follows    bool      `json:"follows,omitempty"`
 	SaysProc   bool      `json:"saysProc,omitempty"`
+	// PROFILE (INFRA-9347 scratch, not for merge).
+	ProfileFrom int64  `json:"profileFrom,omitempty"`
+	ProfileFile string `json:"profileFile,omitempty"`
+}
+
+var (
+	deleterProfileMu   sync.Mutex
+	deleterProfileFile string
+)
+
+type firstReadClock struct {
+	r     io.Reader
+	first time.Time
+}
+
+func (c *firstReadClock) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && c.first.IsZero() {
+		c.first = time.Now()
+	}
+	return n, err
+}
+
+type profiledRemover struct {
+	entryRemover
+	at    time.Time
+	first *time.Duration
+}
+
+func (r *profiledRemover) removeAll(dir *sweepDir, name string) error {
+	err := r.entryRemover.removeAll(dir, name)
+	if *r.first == 0 {
+		*r.first = time.Since(r.at)
+	}
+	return err
 }
 
 func useContainedDeleter(t *testing.T) trimDeleteLauncher {
@@ -72,6 +108,10 @@ func launchTestDeleterFrom(t *testing.T, self string, plan trimDeleteHelperPlan)
 	return func(cover RoleCover, microVM bool) ([]string, []string, error) {
 		each := plan
 		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, cover.systemRoot
+		deleterProfileMu.Lock()
+		each.ProfileFile = deleterProfileFile
+		deleterProfileMu.Unlock()
+		each.ProfileFrom = time.Now().UnixNano()
 		body, err := json.Marshal(each)
 		if err != nil {
 			return nil, nil, err
@@ -177,9 +217,21 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
-	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, os.Stdin, os.Stdout); err != nil {
+	from := time.Unix(0, plan.ProfileFrom)
+	helperAt := time.Now()
+	requests := &firstReadClock{r: os.Stdin}
+	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, requests, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete:", err)
 		os.Exit(2)
+	}
+	if plan.ProfileFile != "" {
+		line := fmt.Sprintf("child: main entered +%s, helper entered +%s, first request read +%s, served until +%s\n",
+			mainEntered.Sub(from).Round(time.Millisecond), helperAt.Sub(from).Round(time.Millisecond),
+			requests.first.Sub(from).Round(time.Millisecond), time.Since(from).Round(time.Millisecond))
+		if file, err := os.OpenFile(plan.ProfileFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644); err == nil {
+			_, _ = file.WriteString(line)
+			_ = file.Close()
+		}
 	}
 	if plan.SaysProc {
 		fmt.Fprintln(os.Stderr, procSaid("/proc"))
@@ -566,17 +618,21 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 	deadline := began.Add(bound)
 	for landed < enough && trials < tries && time.Now().Before(deadline) {
 		trials++
+		t0 := time.Now()
 		buildRacedEntry(t, victim, sub, at)
+		t1 := time.Now()
 		swapped := make(chan bool, 1)
 		go raceTheSwap(sub, target, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), swapped)
 		if trial(trials, swapped) {
 			landed++
 		}
+		t2 := time.Now()
 		for _, left := range []string{victim, sub + ".real"} {
 			if err := os.RemoveAll(left); err != nil {
 				t.Fatal(err)
 			}
 		}
+		t.Logf("PROFILE trial %d: build %s, trial %s, cleanup %s", trials, t1.Sub(t0).Round(time.Millisecond), t2.Sub(t1).Round(time.Millisecond), time.Since(t2).Round(time.Millisecond))
 		if t.Failed() {
 			t.Fatalf("the case ends at this trial of the swap to %s, %d of %d landed: a bait it deleted is gone for every trial after it", target, landed, trials)
 		}
@@ -602,8 +658,29 @@ func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target 
 	f.setSettings(trimSettings())
 	return func(_ int, swapped <-chan bool) bool {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM, launch)
+		profile := filepath.Join(t.TempDir(), "profile")
+		deleterProfileMu.Lock()
+		deleterProfileFile = profile
+		deleterProfileMu.Unlock()
+		var started, first time.Duration
+		start := startRemover(&pidGuard{}, microVM, launch)
+		tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
+			at := time.Now()
+			remover, err := start(cover, dirs)
+			started = time.Since(at)
+			if err != nil {
+				return remover, err
+			}
+			return &profiledRemover{entryRemover: remover, at: at, first: &first}, nil
+		}
+		began := time.Now()
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
+		swept := time.Since(began)
+		deleterProfileMu.Lock()
+		deleterProfileFile = ""
+		deleterProfileMu.Unlock()
+		said, _ := os.ReadFile(profile)
+		t.Logf("PROFILE sweep %s: start returned +%s, first reply +%s after the start began; %s", swept.Round(time.Millisecond), started.Round(time.Millisecond), first.Round(time.Millisecond), strings.TrimSpace(string(said)))
 		*deletions += out.deletions
 
 		landed := <-swapped && swapLanded(sub)
