@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   Two notices are no longer lost when the notification stream gives no answer. The broker sends its
   notice that a secret request expired or was denied up to three times under one key, which it makes
-  at random for each notice. The listener sends its report of a refused delivery on an agent or team
-  topic up to three times under one message id, within the time that one publish could take.
+  at random for each notice. The listener sends its report of a refused delivery on a team topic up
+  to three times under one message id, within the time that one publish could take.
 time: 2026-12-28T19:00:00Z
 custom:
   Issue: INFRA-7052
