@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts")
@@ -212,9 +212,9 @@ _DISPATCH_SUBCOMMANDS = [
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
+        data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
-            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
         } if files in _DISPATCH_BUNDLE_TESTS else {},
         reads = _RUNTIME_READS,
         script = None,
@@ -658,32 +658,7 @@ filegroup(
         "bin/dispatch.ts",
         "scripts/build-dispatch-cli.sh",
     ],
-    visibility = ["//visibility:public"],
-)
-
-alias(
-    name = "dispatch_js",
-    actual = ":dispatch_cli_bundle",
-    visibility = ["//packages/daemon:__subpackages__"],
-)
-
-bun_build(
-    name = "dispatch_cli_bundle",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    command = [
-        "bash",
-        "scripts/build-dispatch-cli.sh",
-        "bundle",
-    ],
-    out_dir = "bundle",
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//scripts:__pkg__",
-    ],
+    visibility = ["//packages/dispatch-client:__pkg__"],
 )
 
 exports_files(

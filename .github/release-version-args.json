@@ -92,6 +92,7 @@
     ],
     "paths": [
       "plugins/pi-dispatch/",
+      "packages/dispatch-client/",
       "packages/envoy-client/",
       "packages/contracts/",
       "packages/cipher-client/",
