@@ -52,6 +52,9 @@ struct Answers {
     /// Its content, or what is at the end of it where that is no file. `None` while nobody asked, or while the content is
     /// not read yet and only `stamp` stands for it.
     file: Option<Got>,
+    /// The path leads through a link into what each process has of its own, so that what the recorder sees there is not what
+    /// the work saw.
+    is_by_way_of_proc: bool,
     /// Where it points, or what is at the path itself.
     link: Option<Got>,
     /// Its names with what each is, as they were at the listing.
@@ -330,7 +333,7 @@ impl World {
         let is_shut = Cell::new(false);
         self.ask(tid, path, FILE, &|world, had| {
             if had.file.is_some() || had.stamp.is_some() {
-                return None;
+                return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
             let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
@@ -347,11 +350,8 @@ impl World {
                 }
                 _ => had.file = Some(answer::file(&had.path, &there)),
             }
-            // The recorder looks from its own process, so there it sees its own files and not those of the work.
-            if !had.path.starts_with(b"/proc/") && is_by_way_of_proc(&had.path, &there) {
-                return Some(("process", "it leads through /proc/self by another way".to_owned()));
-            }
-            None
+            had.is_by_way_of_proc = is_by_way_of_proc(&had.path, &there, true);
+            by_way_of_proc(had.is_by_way_of_proc)
         });
         // A file that may not be read has the same answer as one that nobody gets to.
         if is_shut.get() {
@@ -408,7 +408,8 @@ impl World {
                 had.link = Some(answer::link(&had.path, &there));
             }
             file.set(there.ok().filter(|there| there.st_mode & S_IFMT == S_IFREG));
-            None
+            // The look at the content of a file tells it too.
+            by_way_of_proc(file.get().is_none() && is_by_way_of_proc(&had.path, &there, false))
         });
         // The look told the file's time and size as well, and its content stands for those.
         if is_new && let Some(there) = file.get() {
@@ -1898,9 +1899,11 @@ impl World {
 
 /// Whether a path outside `/proc` leads through a link there, or to what the kernel says about the process that looks. What it
 /// says about the whole machine or about its mounts is the same for the recorder.
-fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
-    // Also where nothing is there for the recorder.
-    if answer::is_through_proc(path) {
+fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
+    if path.starts_with(b"/proc/") {
+        return false; // `World::own_view` has read it
+    }
+    if answer::is_through_proc(path, follows) {
         return true;
     }
     let Ok(found) = there else { return false };
@@ -1909,7 +1912,16 @@ fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
         let what = real.strip_prefix(me.as_bytes())?;
         Some(![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
     };
-    answer::is_on_made_up(path, found) && mem::realpath(path).and_then(about_me).unwrap_or(false)
+    let real = || {
+        let (dir, name) = split(path);
+        if follows { mem::realpath(path) } else { mem::realpath(dir).map(|dir| join(&dir, name)) }
+    };
+    answer::is_on_made_up(path, found) && real().and_then(about_me).unwrap_or(false)
+}
+
+/// The gap of such a path. The recorder looks from its own process, so there it sees its own files and not those of the work.
+fn by_way_of_proc(is_so: bool) -> Option<(&'static str, String)> {
+    is_so.then(|| ("process", "it leads through /proc/self by another way".to_owned()))
 }
 
 /// Under what the open version of a path is kept, or of a right that a question of this kind is about. No path has a zero

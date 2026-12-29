@@ -108,6 +108,11 @@ fn a_right_that_a_unit_used_counts_in_every_form() {
 }
 
 #[test]
+fn a_path_by_way_of_what_a_process_has_open_counts_in_every_form() {
+    holds(&forms::open::forms(), false, &[]);
+}
+
+#[test]
 fn a_right_that_root_has_counts_in_every_form() {
     match forms::root() {
         Some(starter) => holds(&forms::rights::forms(), true, starter),

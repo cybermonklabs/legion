@@ -86,6 +86,10 @@ whoever runs the unit makes room for it, and can lock it afterwards. A right tha
 used it. And the right to change what belongs to another user's file, as its mode, its times or a name in a directory such as
 `/tmp`: that rests on who owns it, and no record holds that.
 
+The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
+it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
+as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
+
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
 

@@ -5,6 +5,7 @@
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
 //! path that cannot be read is `not readable`.
 
+use crate::own::split;
 use crate::{Ask, Got};
 use libc::*;
 use sha2::{Digest, Sha256};
@@ -197,17 +198,74 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
     })
 }
 
-/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere.
-pub fn is_through_proc(path: &[u8]) -> bool {
+/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere. A link at
+/// its end counts where `follows` says so.
+///
+/// The kernel says of a path that it opens whether there was one. Of any other it can not say it: what a number of the work
+/// leads to is not there for the recorder. Then the recorder goes the way itself.
+pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
-    let Some(path) = cstr(path) else { return false };
-    let how = [(O_PATH | O_CLOEXEC) as u64, 0, RESOLVE_NO_MAGICLINKS];
-    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, path.as_ptr(), how.as_ptr(), size_of_val(&how)) };
+    let Some(name) = cstr(path) else { return false };
+    let flags = O_PATH | O_CLOEXEC | if follows { 0 } else { O_NOFOLLOW };
+    let how = [flags as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd >= 0 {
         unsafe { close(fd as c_int) };
         return false;
     }
-    errno() == ELOOP
+    // Most looks that fail do so in a directory that is there. No link leads on from there.
+    if errno() == ENOENT && stat(path, false).is_err() && stat(split(path).0, true).is_ok_and(|dir| !is_in_proc(&dir)) {
+        return false;
+    }
+    enters_proc(path, follows)
+}
+
+fn is_in_proc(there: &stat64) -> bool {
+    static PROC: std::sync::LazyLock<Option<u64>> =
+        std::sync::LazyLock::new(|| stat(b"/proc", true).ok().map(|there| there.st_dev));
+    *PROC == Some(there.st_dev)
+}
+
+/// Whether a path comes to `/proc`, by its names and by the links on its way.
+fn enters_proc(path: &[u8], follows: bool) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let names = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut rest, mut links) = (Vec::new(), names(path), 0);
+    while let Some(name) = rest.pop() {
+        match &name[..] {
+            b"." => continue,
+            b".." => {
+                at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let dir = at.len();
+        at.push(b'/');
+        at.extend_from_slice(&name);
+        if at == b"/proc" {
+            return true;
+        }
+        if rest.is_empty() && !follows {
+            return false;
+        }
+        match std::fs::read_link(std::ffi::OsStr::from_bytes(&at)).map_err(|error| error.raw_os_error()) {
+            Ok(to) => {
+                let to = to.as_os_str().as_bytes();
+                at.truncate(if to.starts_with(b"/") { 0 } else { dir });
+                rest.extend(names(to));
+                links += 1;
+                if links > 40 {
+                    return false; // the kernel follows no more either
+                }
+            }
+            Err(Some(EINVAL)) => {} // no link
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The digest of these bytes, as the engine writes it.

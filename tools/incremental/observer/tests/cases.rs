@@ -575,7 +575,7 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
-    all.extend(forms::rights::forms().into_iter().map(Case::from));
+    all.extend(forms::rights::forms().into_iter().chain(forms::open::forms()).map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =

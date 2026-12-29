@@ -342,6 +342,32 @@ pub fn main() {
         must(unsafe { syscall(SYS_capset, head.as_ptr(), none.as_ptr()) }, "capset");
         a.remove(0);
     }
+    // Has a directory open by this number, or is in this one, or is a child, and then does the rest.
+    loop {
+        let words = match a.first().map(String::as_str) {
+            Some(how @ ("holding" | "holding-path")) => unsafe {
+                let flags = if how == "holding" { O_RDONLY } else { O_PATH };
+                let (at, number) = (must(open(c(&a[1]).as_ptr(), flags) as _, "open"), a[2].parse().unwrap());
+                must(dup2(at, number) as _, "dup2");
+                close(at);
+                3
+            },
+            Some("in") => {
+                std::env::set_current_dir(&a[1]).unwrap();
+                2
+            }
+            Some("child") => unsafe {
+                let child = fork();
+                if child != 0 {
+                    waitpid(child, std::ptr::null_mut(), 0);
+                    return;
+                }
+                1
+            },
+            _ => break,
+        };
+        a.drain(..words);
+    }
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
     let own = std::env::current_exe().unwrap();
     match s(0) {

@@ -455,6 +455,31 @@ fn whether_a_unit_may_write_to_its_own_result_is_no_question() {
     worker.end();
 }
 
+/// The recorder looks at a path once and tells each unit that asks for it what it saw. A link into `/proc/self` leads it to
+/// something else than the work, and that is so for the second unit too.
+#[test]
+fn a_link_into_what_a_process_has_is_a_gap_for_each_unit_that_uses_it() {
+    let (scratch, settings) = ready("by-way-of-proc");
+    for (at, to) in [("cwd", "/proc/self/cwd"), ("fd", "/proc/self/fd")] {
+        std::os::unix::fs::symlink(to, scratch.at.join(at)).unwrap();
+    }
+    let mut worker = start(&settings, &scratch.at);
+    for unit in ["one", "two"] {
+        for order in ["begin", "read cwd/a.txt", "read fd/77/a.txt", "end"] {
+            let order = if order.contains(' ') { order.to_owned() } else { format!("{order} {unit}") };
+            assert_eq!(worker.ask(&order), "ok");
+        }
+    }
+    for unit in ["one", "two"] {
+        let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+        for path in ["cwd/a.txt", "fd/77/a.txt"] {
+            let has = gaps.iter().any(|gap| gap.starts_with("process: ") && gap.contains(path));
+            assert!(has, "{unit} has no gap for {path}: {gaps:?}");
+        }
+    }
+    worker.end();
+}
+
 #[test]
 fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
     let scratch = Scratch::new("others");

@@ -2,6 +2,7 @@
 //! recorder's own tests ask its record, and the engine's tests run each through a whole engine. So a recorder that takes the
 //! place of this one, for one language or for all, has to pass the same list.
 
+pub mod open;
 pub mod rights;
 
 use std::fs;
