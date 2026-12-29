@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "by": {
+      "$ref": "#/components/schemas/UndoWriter"
+    },
+    "field": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "field",
+    "ok",
+    "message"
+  ],
+  "type": "object"
+}

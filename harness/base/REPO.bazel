@@ -1,0 +1,7 @@
+ignore_directories([
+    ".git",
+    ".jj",
+    ".worktrees",
+    "**/node_modules",
+    "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+])

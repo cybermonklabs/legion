@@ -1,0 +1,42 @@
+[
+ {
+  "session_id": "00000123-4567-89ab-0000-0000000000a1",
+  "state": "unresponsive",
+  "machine_id": "capture-1",
+  "host": "capture-1",
+  "dir": "/work/00000123-4567-89ab-0000-0000000000a1",
+  "port": 0,
+  "title": "load 00000123-4567-89ab-0000-0000000000a1",
+  "capabilities": [],
+  "self_subscribed": true,
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-0000000000a1",
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>"
+  ],
+  "roles": [],
+  "updated_at": 1796266818861,
+  "last_seen": 1796266818861,
+  "delivery": "consumer"
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-0000000000c3",
+  "state": "live",
+  "machine_id": "capture-1",
+  "host": "capture-1",
+  "dir": "/work/00000123-4567-89ab-0000-0000000000c3",
+  "port": 0,
+  "title": "load 00000123-4567-89ab-0000-0000000000c3",
+  "capabilities": [],
+  "self_subscribed": true,
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-0000000000c3",
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>"
+  ],
+  "roles": [],
+  "updated_at": 1796267239207,
+  "last_seen": 1796267239207,
+  "delivery": "consumer"
+ }
+]

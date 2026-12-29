@@ -1,0 +1,131 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"testing"
+)
+
+const mergeForwardOwnVersion = 20261205150818
+
+const mergeForwardOwnRelease = "the release that marks an ask made at the task's implementation step"
+
+func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementationStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, mergeForwardOwnVersion-1)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'asked in implementing', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-209', 'LEGION-209', 'LEGION', 'asked in testing', 'testing', 1, 'testing', 'B', 1),
+		('LEGION-210', 'LEGION-210', 'LEGION', 'asked nothing', 'testing', 1, 'testing', 'C', 1)`)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts,
+		blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved, conflicting_head, merge_forward)
+		values ('LEGION-208', 'acme/widgets', 208, 'legion/LEGION-208', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "phase": "implementing", "why": "required-check-not-green", "askedAt": "2026-11-22T00:00:00Z"}'),
+		('LEGION-209', 'acme/widgets', 209, 'legion/LEGION-209', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "phase": "testing", "why": "required-check-not-green", "askedAt": "2026-11-22T00:00:00Z"}'),
+		('LEGION-210', 'acme/widgets', 210, 'legion/LEGION-210', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'MERGEABLE', 'clean', 'main', '', '', null)`)
+
+	const marks = `select issue || ' ' || coalesce(merge_forward->>'own', 'unmarked') from pull_requests order by issue`
+	want := []string{"LEGION-208 true", "LEGION-209 unmarked", "LEGION-210 unmarked"}
+	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, []string{"LEGION-208 unmarked", "LEGION-209 unmarked", "LEGION-210 unmarked"}) {
+		t.Fatalf("the marks before the migration = %v, want none: the fixture is not what the release before wrote", got)
+	}
+	migrateThrough(t, store, mergeForwardOwnVersion)
+	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the marks after the migration = %v, want %v: the ask in implementing alone is made at its agent's own step", got, want)
+	}
+
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-211', 'LEGION-211', 'LEGION', 'coder asked at its step', 'step', 1, 'in_progress', 'D', 1),
+		('LEGION-212', 'LEGION-212', 'LEGION', 'the implementer asked in testing', 'testing', 1, 'testing', 'E', 1)`)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts,
+		blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved, conflicting_head, merge_forward)
+		values ('LEGION-211', 'acme/widgets', 211, 'legion/LEGION-211', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "coder", "phase": "step", "own": true, "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}'),
+		('LEGION-212', 'acme/widgets', 212, 'legion/LEGION-212', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "implementer", "phase": "testing", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}')`)
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-213', 'LEGION-213', 'LEGION', 'coder asked, then landed', 'step', 1, 'in_progress', 'F', 1),
+		('LEGION-214', 'LEGION-214', 'LEGION', 'coder asked, then withdrawn', 'testing', 1, 'testing', 'G', 1),
+		('LEGION-215', 'LEGION-215', 'LEGION', 'coder asked of an older head', 'step', 1, 'in_progress', 'H', 1)`)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts,
+		blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved, conflicting_head, merge_forward)
+		values ('LEGION-213', 'acme/widgets', 213, 'legion/LEGION-213', 'h2', now(), '[]', '[]', 0, 0, '[]', 1, 'h2-1', '', false, 0,
+		'open', 'h2', '[]', '', 'MERGEABLE', 'clean', 'main', '', '',
+		'{"head": "h2", "base": "main", "role": "coder", "phase": "step", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z", "landed": "h3"}'),
+		('LEGION-214', 'acme/widgets', 214, 'legion/LEGION-214', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "coder", "phase": "testing", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z", "withdrawn": true}'),
+		('LEGION-215', 'acme/widgets', 215, 'legion/LEGION-215', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h0", "base": "main", "role": "coder", "phase": "step", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}')`)
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-216', 'LEGION-216', 'LEGION', 'coder asked, then the pull request closed', 'step', 1, 'in_progress', 'I', 1),
+		('LEGION-217', 'LEGION-217', 'LEGION', 'coder asked, then the pull request merged', 'step', 1, 'in_progress', 'J', 1)`)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts,
+		blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved, conflicting_head, merge_forward)
+		values ('LEGION-216', 'acme/widgets', 216, 'legion/LEGION-216', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'closed', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "coder", "phase": "step", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}'),
+		('LEGION-217', 'acme/widgets', 217, 'legion/LEGION-217', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'merged', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "coder", "phase": "step", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}')`)
+	const asked = `select issue || ' ' || case when merge_forward is null then 'holds no ask' else coalesce(merge_forward->>'role', 'asks no role') end
+		from pull_requests order by issue`
+	if got, want := rowsAsText(t, store, asked), []string{"LEGION-208 asks no role", "LEGION-209 asks no role", "LEGION-210 holds no ask",
+		"LEGION-211 coder", "LEGION-212 implementer", "LEGION-213 coder", "LEGION-214 coder", "LEGION-215 coder", "LEGION-216 coder",
+		"LEGION-217 coder"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the asks the pull requests record before the way back = %v, want %v", got, want)
+	}
+
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at) values
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "ask", "head": "h1", "base": "main", "phase": "step", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "withdrawn", "head": "h1", "base": "main", "phase": "merging", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "implementer", "step": "ask", "head": "h1", "base": "main", "phase": "implementing", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "implementer", "step": "withdrawn", "head": "h1", "base": "main", "phase": "merging", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "hold", "head": "h1", "base": "main", "phase": "step", "pullRequest": 208}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open.", "mergeForward": {"head": "h1", "base": "main", "role": "coder"}}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open.", "mergeForward": {"head": "h1", "base": "main", "role": "merger"}}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open."}', 0, now(), '', now())`)
+	const queued = `select kind || ' ' || coalesce(payload->>'step' || ' ' || (payload->>'role'), 'drops ' || (payload->'mergeForward'->>'role'), 'drops none')
+		from outbox where kind in ('merge_forward', 'phase_ended') order by id`
+	if got := rowsAsText(t, store, queued); len(got) != 8 {
+		t.Fatalf("the queued rows of a merge forward and a phase's end before the way back = %v, want the eight just queued", got)
+	}
+	exec(wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease))
+	kept := []string{"merge_forward ask implementer", "merge_forward withdrawn implementer", "merge_forward hold coder", "phase_ended drops merger", "phase_ended drops none"}
+	if got := rowsAsText(t, store, queued); !reflect.DeepEqual(got, kept) {
+		t.Fatalf("the queued rows of a merge forward and a phase's end after the way back = %v, want %v: the release before refuses an ask or a withdrawal to a role none of Legion's six, and a phase's end that drops one, and takes every other", got, kept)
+	}
+	if got, want := rowsAsText(t, store, asked), []string{"LEGION-208 asks no role", "LEGION-209 asks no role", "LEGION-210 holds no ask",
+		"LEGION-211 holds no ask", "LEGION-212 implementer", "LEGION-213 coder", "LEGION-214 coder", "LEGION-215 coder",
+		"LEGION-216 holds no ask", "LEGION-217 coder"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the asks the pull requests record after the way back = %v, want %v: the release before refuses to send again an open ask of a role none of Legion's six, of a pull request open or reopened, sends the implementer's, neither sends again nor refuses a landed, withdrawn or older head's ask, and never reopens a merged pull request", got, want)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261205150818`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
+	exec(`update pull_requests set merge_forward = merge_forward - 'own' where merge_forward is not null`)
+	migrateThrough(t, store, mergeForwardOwnVersion)
+	if got, want := rowsAsText(t, store, marks), append(want, "LEGION-211 unmarked", "LEGION-212 unmarked", "LEGION-213 unmarked", "LEGION-214 unmarked", "LEGION-215 unmarked",
+		"LEGION-216 unmarked", "LEGION-217 unmarked"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the marks after the roll forward = %v, want %v", got, want)
+	}
+}

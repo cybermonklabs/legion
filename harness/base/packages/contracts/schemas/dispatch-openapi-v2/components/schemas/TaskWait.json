@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "declared_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "waiting_on": {
+      "type": "string"
+    },
+    "wake_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "task_key",
+    "attempt",
+    "launch",
+    "session",
+    "waiting_on",
+    "wake_at",
+    "declared_at",
+    "current"
+  ],
+  "type": "object"
+}

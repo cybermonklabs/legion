@@ -1,0 +1,91 @@
+package workflow
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+const returnedMember = "LEGION-209"
+
+const configLinger = 72 * time.Hour
+
+func mergerSendsBack(t *testing.T, r *retroRig) {
+	t.Helper()
+	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+	issueStandsIn(t, r.pool, returnedMember, phase.Implementing)
+}
+
+func lingerEndComesDue(r *retroRig) error {
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
+		r.engine, admissionStub{})
+	return err
+}
+
+func rootParks(t *testing.T, r *retroRig) int64 {
+	t.Helper()
+	mark := lastOutboxID(t, r.pool)
+	r.person(t, "LEGION-208", "backlog")
+	if root := issueRecord(t, r.pool, "LEGION-208"); root.Phase != phase.Done || !root.Lingers() || InWorkflow(*root) {
+		t.Fatalf("the root after a person's backlog = %+v, want it out of the workflow with its tree lingering", root)
+	}
+	return mark
+}
+
+func assertEndedByTheLinger(t *testing.T, r *retroRig, mark int64) {
+	t.Helper()
+	supervises := supervisesSince(t, r.pool, returnedMember, mark)
+	for _, role := range claim.Roles {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
+			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
+		}
+	}
+	if suspends := rowsSince(t, r.pool, returnedMember, string(record.OutboxKindIssueSuspend), mark); len(suspends) != 1 {
+		t.Fatalf("issue_suspend rows of %s at the linger's start = %d, want one: no spared claim holds its pod", returnedMember, len(suspends))
+	}
+}
+
+func assertTreeClosesMember(t *testing.T, r *retroRig, mark int64, closed bool) {
+	t.Helper()
+	want := 0
+	if closed {
+		want = 1
+	}
+	closes := map[claim.Role]int{}
+	for _, request := range supervisesSince(t, r.pool, returnedMember, mark) {
+		if request.Op == "tree_close" {
+			closes[request.Role]++
+		}
+	}
+	for _, role := range claim.Roles {
+		if closes[role] != want {
+			t.Fatalf("tree_close rows of %s since the mark = %v, want %d of its %s", returnedMember, closes, want, role)
+		}
+	}
+	if removals := rowsSince(t, r.pool, returnedMember, string(record.OutboxKindWorkspaceRemove), mark); len(removals) != want {
+		t.Fatalf("workspace removals of %s since the mark = %d, want %d", returnedMember, len(removals), want)
+	}
+}
+
+func assertNoRetroOfTheRunOpen(t *testing.T, r *retroRig) {
+	t.Helper()
+	for _, row := range runRetrosOf(t, r.pool, returnedMember) {
+		if row.open() || row.openedAt != nil {
+			t.Fatalf("the run_retros row of %s run %d = %+v, want no retro of no phase opened", returnedMember, row.generation, row)
+		}
+	}
+}
+
+var retroLines = []struct {
+	name    string
+	oldLine bool
+}{{"beside the merge", false}, {"the release before", true}}

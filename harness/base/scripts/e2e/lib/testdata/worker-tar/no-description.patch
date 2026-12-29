@@ -1,0 +1,8 @@
+Origin: upstream, https://git.example.org/tar.git/commit/?id=0123456789abcdef0123456789abcdef01234567
+Description:
+---
+--- a/README
++++ b/README
+@@ -1 +1 @@
+-old
++new

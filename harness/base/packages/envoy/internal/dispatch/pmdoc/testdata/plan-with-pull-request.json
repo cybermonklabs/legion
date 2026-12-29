@@ -1,0 +1,72 @@
+[
+  {
+    "name": "plan-with-pull-request",
+    "markdown": "Original prose.\n\n:::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview the update.\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Original prose."
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": "acme/widgets#41",
+            "workspace": null,
+            "blockId": "imported"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Review the update."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ4BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEPT3JpZ2luYWwgcHJvc2UuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBsYW5fdGFzawcAARIDCXBhcmFncmFwaAcAARMGBAABFBJSZXZpZXcgdGhlIHVwZGF0ZS4oAAETB2Jsb2NrSWQBdwhiLTAwMDAwMigAARIGc2VydmVzAX8oAAESBW5lZWRzAX8oAAESBXN0ZXBzAX8oAAESDHB1bGxfcmVxdWVzdAF3D2FjbWUvd2lkZ2V0cyM0MSgAARIHYmxvY2tJZAF3CGltcG9ydGVkAA==",
+    "rendered_by_milkdown": "Original prose.\n\n:::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview the update.\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Original prose."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Review the update."
+        }
+      ]
+    }
+  }
+]

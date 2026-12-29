@@ -1,0 +1,31 @@
+[
+  {
+    "id": 6,
+    "issue_key": "ACME-1",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 4,
+    "type": "issue.released",
+    "actor": {
+      "kind": "session",
+      "id": "00000000-0000-7000-8000-000000000001"
+    },
+    "notify": false,
+    "created_at": "2026-12-01T11:16:52.594839Z",
+    "payload": {
+      "key": "ACME-1",
+      "repo": null,
+      "claim": null,
+      "reason": "released",
+      "status": "todo",
+      "resolved_repo": "acme/widgets",
+      "previous_claim": {
+        "at": "2026-12-01T11:16:52.545727Z",
+        "actor": {
+          "id": "00000000-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      }
+    }
+  }
+]

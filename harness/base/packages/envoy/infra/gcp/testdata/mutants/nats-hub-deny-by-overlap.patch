@@ -1,0 +1,13 @@
+# nats-hub-deny-by-overlap: the condition-1 rule the hub calls counts a deny that overlaps a subject as refusing it, so a deny of part of a flow-control form lets a user admitting the rest render.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/partial-first-form-deny
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/partial-first-form-deny
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -41,5 +41,5 @@
+ 	if len(publish.Allow) > 0 && !slices.ContainsFunc(publish.Allow, func(allow string) bool { return natsgrant.SubjectsOverlap(allow, subject) }) {
+ 		return false
+ 	}
+-	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
++	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { _ = server.SubjectMatchesFilter; return natsgrant.SubjectsOverlap(deny, subject) })
+ }

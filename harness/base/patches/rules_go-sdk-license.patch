@@ -1,0 +1,75 @@
+diff --git a/go/private/BUILD.sdk.bazel b/go/private/BUILD.sdk.bazel
+--- a/go/private/BUILD.sdk.bazel
++++ b/go/private/BUILD.sdk.bazel
+@@ -71,7 +71,8 @@
+     go_sdk_root_file = "ROOT",
+     goarch = "{goarch}",
+     goos = "{goos}",
++    license = "LICENSE",
+     package_list_srcs = [":srcs"],
+     test_srcs = [":test_srcs"],
+     version = "{version}",
+ )
+diff --git a/go/private/providers.bzl b/go/private/providers.bzl
+--- a/go/private/providers.bzl
++++ b/go/private/providers.bzl
+@@ -63,8 +63,9 @@
+         "tools": ("Depset of executable files in the SDK built for " +
+                   "the execution platform, excluding the go binary file"),
+         "go": "The go binary file",
++        "license": "The SDK's LICENSE file, the Go distribution's own (its root's LICENSE)",
+         "test_srcs": ("Depset of the files under the SDK's src/ that srcs leaves out, " +
+                       "less every testdata tree: the _test.go files and the test-only packages"),
+         "version": "The Go SDK version",
+     },
+ )
+diff --git a/go/private/rules/sdk.bzl b/go/private/rules/sdk.bzl
+--- a/go/private/rules/sdk.bzl
++++ b/go/private/rules/sdk.bzl
+@@ -43,7 +43,8 @@
+             srcs = depset(ctx.files.srcs),
+             tools = depset(ctx.files.tools),
+             go = ctx.executable.go,
++            license = ctx.file.license,
+             test_srcs = depset(ctx.files.test_srcs),
+             version = ctx.attr.version,
+         ),
+     ]
+@@ -111,12 +112,16 @@
+             cfg = "exec",
+             doc = "The go binary",
+         ),
++        "license": attr.label(
++            allow_single_file = True,
++            doc = "The SDK's LICENSE file, in no action's inputs: a target that copies it names it",
++        ),
+         "test_srcs": attr.label_list(
+             cfg = "exec",
+             allow_files = True,
+             doc = ("The files under src/ that srcs leaves out, less every testdata tree, in no " +
+                    "action's inputs: the go command a test runs opens them"),
+         ),
+         "version": attr.string(
+             doc = "The version of the Go SDK.",
+         ),
+diff --git a/go/private/sdk_build_defs.bzl b/go/private/sdk_build_defs.bzl
+--- a/go/private/sdk_build_defs.bzl
++++ b/go/private/sdk_build_defs.bzl
+@@ -45,7 +45,8 @@
+         goos,
+         go_sdk_srcs = [":srcs"],
+         go_sdk_root_file,
++        license = None,
+         package_list_srcs,
+         test_srcs = [],
+         version):
+     go_sdk(
+@@ -58,7 +59,8 @@
+         headers = [":headers"],
+         libs = [":libs"],
+         package_list = ":package_list",
++        license = license,
+         root_file = go_sdk_root_file,
+         test_srcs = test_srcs,
+         tools = [":tools"],
+         version = version,
