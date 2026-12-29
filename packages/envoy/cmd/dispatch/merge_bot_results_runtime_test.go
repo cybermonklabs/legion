@@ -161,7 +161,7 @@ func runtimeResultsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := cistore.OpenReader(conn, js)
+		reader, err := cistore.OpenReader(t.Context(), conn, js)
 		if err != nil {
 			t.Fatal(err)
 		}

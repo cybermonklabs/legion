@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,8 +191,6 @@ func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 	}
 }
 
-const mergeBotTellHeld = time.Second
-
 type heldTeller struct {
 	pool             *store.Pool
 	entered, release chan struct{}
@@ -251,8 +251,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	state := shutdownStateOf(router)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mergeBotStopped := startMergeBotLoop(ctx, &state.runner, bot, []string{left.Repo})
-	state.waitMergeBot = func() { waitForJob(mergeBotStopped) }
+	state.startMergeBot(ctx, bot, []string{left.Repo})
 	bot.OnEvaluation(ctx, left.Repo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
 	testwait.Receive(t, "the merge bot's tell of the staging departure, held before it takes a connection", teller.entered)
 
@@ -260,17 +259,31 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	router.stop()
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
 	router.background.ArmExit(exitDeadline)
-	done := make(chan struct{})
+	ids, done := make(chan uint64, 1), make(chan struct{})
 	go func() {
 		defer close(done)
+		ids <- goroutinetest.ID()
 		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), nil, func() {}), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseTeller()
 		testwait.Receive(t, "shutdown to return at the test's end", done)
 	})
-	testwait.Quiet(t, "shutdown's return", done, mergeBotTellHeld,
-		"the tell is held until the test releases it and shutdown joins the merge bot with no bound, so no state shows shutdown waiting on it rather than not having reached it; releasing it is the only later action")
+	joins := fmt.Sprintf("created by main.startJoins in goroutine %d\n", testwait.Receive(t, "the shutdown to start", ids))
+	trace := testwait.UntilPolling(t, 100*time.Millisecond, "shutdown's merge_bot step to wait on the merge bot's loop", func() (string, bool) {
+		select {
+		case <-done:
+			t.Fatal("shutdown returned with the merge bot's tell still held")
+		default:
+		}
+		for _, stack := range goroutinetest.Traces() {
+			if strings.Contains(stack, joins) && strings.Contains(stack, "main.(*startupState).startMergeBot.func1") && strings.Contains(stack, "main.waitForJob(") {
+				return stack, true
+			}
+		}
+		return "", false
+	})
+	t.Logf("shutdown's joins wait in the merge_bot step:\n%s", trace)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
 		t.Fatalf("the pool closed while the merge bot's tell was held: %v", err)
 	}

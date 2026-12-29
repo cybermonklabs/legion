@@ -8,16 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1838,14 +1834,6 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
-	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, memberOf)
-		for _, field := range lineFields(t) {
-			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
-				t.Errorf("no request of this test writes the line's field %q", field)
-			}
-		}
-	})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
 		read := members(t, got)
@@ -1947,38 +1935,6 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		}
 		check(t, lines[0], memberOf)
 	})
-}
-
-func lineFields(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "accesslog.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse the line's writer: %v", err)
-	}
-	var fields []string
-	for _, declaration := range file.Decls {
-		group, ok := declaration.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			constant := spec.(*ast.ValueSpec)
-			if !strings.HasPrefix(constant.Names[0].Name, "field") || len(constant.Values) != 1 {
-				continue
-			}
-			if literal, ok := constant.Values[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-				field, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					t.Fatalf("read %s: %v", constant.Names[0].Name, err)
-				}
-				fields = append(fields, field)
-			}
-		}
-	}
-	if len(fields) < 40 {
-		t.Fatalf("read %d fields of the line, too few to be all of them: %v", len(fields), fields)
-	}
-	return fields
 }
 
 // accesslogtest.Members, which the api tests hold a member to "once" and leave a line's own

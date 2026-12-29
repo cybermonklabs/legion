@@ -21,10 +21,10 @@ import (
 
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update ask_rewrites set heartbeat_at = heartbeat_at - $2::interval, started_at = started_at - $2::interval
-		where ask_id = $1::uuid`, id, intervalOf(age)); err != nil {
-		rig.t.Fatalf("date ask %s's run back: %v", id, err)
+	if tag, err := rig.database.Pool.Exec(context.Background(), `
+		update ask_rewrites set heartbeat_at = now() - $2::interval, started_at = now() - $2::interval
+		where ask_id = $1::uuid and heartbeat_at is not null`, id, intervalOf(age)); err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("date ask %s's run back with its recorded heartbeat: updated %d rows, %v", id, tag.RowsAffected(), err)
 	}
 }
 
@@ -230,7 +230,7 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
-	rig.ageHeartbeat(id, 6*time.Second)
+	rig.ageHeartbeat(id, 20*time.Second)
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, askRewriteStopped)
@@ -255,7 +255,7 @@ func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	if early := rig.rewrite(id); early.Started {
 		t.Fatalf("a press while the heartbeat is 10 s old answered %+v, want the running run's state", early)
 	}
-	rig.ageHeartbeat(id, 6*time.Second)
+	rig.ageHeartbeat(id, 16*time.Second)
 	if again := rig.rewrite(id); !again.Started || again.Rewrite.State != model.RewriteRewriting {
 		t.Fatalf("a press once the heartbeat lapsed answered %+v, want a new run started", again)
 	}

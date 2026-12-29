@@ -29,16 +29,21 @@ body: |-
   work at once, when HTTP has drained or when its drain bound has passed,
   whichever comes first; a request whose answer promises work it starts after
   it commits (a run, a record, an outcome log) holds that work's place before
-  it commits, so the stop refuses it before it commits anything and never
-  drops what it committed. A display-tree store holds no place, and the stop
-  can drop it, since the next read builds the trees again. The
-  exit deadline cancels each shared snippet fetch from its start, also one a
-  request still waits on, and a cancelled fetch releases its claim at once.
+  it commits, so the stop refuses it before it commits anything. A search
+  started outside a search route reserves its record only when storing it;
+  after admission stops, that store is dropped with a WARN. A display-tree
+  store holds no place, and the stop can drop it, since the next read builds
+  the trees again. The exit deadline cancels each shared snippet fetch from
+  its start, also one a request still waits on, and a cancelled fetch releases
+  its claim at once.
   Shutdown's joins run beside its database-silence probe, which also covers the
   boot repairs and fills: if the database stops answering first, one WARN names
   each join that started and is still running and each kind of the API's work
   still running, and the process exits without closing the pool or waiting
-  again for the intakes.
+  again for the intakes. Shutdown joins the merge bot before closing the pools;
+  its cold and bound CI record reads end on cancellation without releasing the
+  publisher's connection. A read-only NATS invocation may finish later, but
+  cannot install a reader or run database work after that cancellation.
 time: 2026-12-26T09:04:07Z
 custom:
     Issue: INFRA-7368

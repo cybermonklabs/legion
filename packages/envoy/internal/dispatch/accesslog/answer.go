@@ -31,13 +31,10 @@ const (
 
 // AnswerObservation holds the transport outcome before the request's existing row is written.
 type AnswerObservation struct {
-	Status  int
-	Route   string
-	Whole   bool
-	Outcome Outcome
-	// FixedBody is the length of the fixed body that the boundary sent in place of the handler's
-	// unsent answer, which the row counts in place of the bytes the handler wrote; zero where it
-	// sent none.
+	Status      int
+	Route       string
+	Whole       bool
+	Outcome     Outcome
 	FixedBody   int64
 	CommittedAt time.Time
 	ReturnedAt  time.Time

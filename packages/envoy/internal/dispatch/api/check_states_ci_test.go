@@ -1767,7 +1767,7 @@ func (r *listenerCIRig) open(conn *natsgo.Conn) *cistore.Reader {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	reader, err := cistore.OpenReader(r.t.Context(), conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}

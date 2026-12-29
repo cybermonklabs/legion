@@ -51,7 +51,7 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	bucket := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
 		Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
 	})
-	reader, err := cistore.OpenReader(client.Connection(), client.JS())
+	reader, err := cistore.OpenReader(t.Context(), client.Connection(), client.JS())
 	if err != nil {
 		t.Fatalf("open the CI head reader: %v", err)
 	}

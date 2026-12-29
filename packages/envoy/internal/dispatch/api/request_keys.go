@@ -64,6 +64,7 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay                 keyedReplay
 	resumes                bool
+	// A mode with its own replay must reach its handler to check current authority.
 	unkeyed                bool
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
@@ -1411,6 +1412,9 @@ func storedAnswer(status int, body []byte) bool {
 	case http.StatusServiceUnavailable:
 		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 	case http.StatusConflict:
+		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
+		// it would answer that retry under the same key with the same refusal for the key's whole
+		// retention, and the Legion daemon retries a contended status write under the same key.
 		if keptRefusalCode(body) == apicode.ParentContended.Name() {
 			return false
 		}
@@ -1685,6 +1689,13 @@ func (a *keyedAnswer) deliver() {
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
+// requestKeyExpired is the SQL test that a key is past its lifetime and no longer kept. A checked
+// admission receipt outlives the lifetime while the issue it admitted stays open and in progress,
+// at whatever revision: a later event on the issue, such as the eligibility notice a reopened
+// blocker writes (R68), moves its revision but leaves the grant committed, and an exact retry of
+// the admission request is no fresh decision, so it gets the stored receipt (R52). A changed
+// request under the key is refused as reused while the receipt is kept. Once the issue leaves
+// in_progress or closes, the receipt expires with the lifetime, and a repeat is decided afresh.
 func requestKeyExpired(lifetime string) string {
 	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
 		and not exists (
