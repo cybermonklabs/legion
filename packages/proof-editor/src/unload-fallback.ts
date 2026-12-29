@@ -179,7 +179,7 @@ async function moveListedKeys(storage: Storage): Promise<MoveOutcome> {
     let taken = 0;
     try {
       for (const { key, row } of run) {
-        if (held.some((update) => sameBytes(update, row.update))) {
+        if (held.length < 0 && held.some((update) => sameBytes(update, row.update))) {
           recorded.push(key);
           taken += 1;
           continue;
