@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type followerFrom struct {
@@ -310,9 +311,83 @@ func (s *followerSide) restart(t *testing.T) {
 	}
 }
 
-func followerSignIn(ctx context.Context, address string, session followerSession) (connection net.Conn, sent bool, err error) {
+type followerGate chan struct{}
+
+var followerDials = make(followerGate, 512)
+
+func (g followerGate) dial(ctx context.Context, address string) (net.Conn, *bufio.Reader, string, error) {
 	dial := net.Dialer{Timeout: 2 * time.Second, LocalAddr: &net.TCPAddr{IP: net.IPv4(127, byte(1+randv2.N(100)), byte(randv2.N(250)), byte(1+randv2.N(250)))}}
-	conn, err := dial.DialContext(ctx, "tcp", strings.TrimPrefix(address, "nats://"))
+	conn, err := dial.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	in := bufio.NewReader(conn)
+	info, err := in.ReadString('\n')
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, "", err
+	}
+	return conn, in, info, nil
+}
+
+func TestFollowerDials(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	var mu sync.Mutex
+	var waiting, most int
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			waiting++
+			most = max(most, waiting)
+			mu.Unlock()
+			go func() {
+				testwait.Pause(20 * time.Millisecond)
+				mu.Lock()
+				waiting--
+				mu.Unlock()
+				_, _ = conn.Write([]byte("INFO {}\r\n"))
+				_ = conn.Close()
+			}()
+		}
+	}()
+	gate := make(followerGate, 2)
+	var dials sync.WaitGroup
+	for range 20 {
+		dials.Go(func() {
+			conn, _, info, err := gate.dial(t.Context(), listener.Addr().String())
+			if err != nil || info != "INFO {}\r\n" {
+				t.Errorf("the dial read %q, %v; want the server's INFO", info, err)
+				return
+			}
+			_ = conn.Close()
+		})
+	}
+	dials.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if most != 2 {
+		t.Errorf("%d connections waited for the server's INFO at once, want 2", most)
+	}
+	full := make(followerGate, 1)
+	full <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := full.dial(ctx, listener.Addr().String()); !errors.Is(err, context.Canceled) {
+		t.Errorf("a dial that waits for its turn when its context ends = %v, want that end", err)
+	}
+}
+
+func followerSignIn(ctx context.Context, address string, session followerSession) (connection net.Conn, sent bool, err error) {
+	conn, in, line, err := followerDials.dial(ctx, strings.TrimPrefix(address, "nats://"))
 	if err != nil {
 		return nil, false, err
 	}
@@ -321,12 +396,6 @@ func followerSignIn(ctx context.Context, address string, session followerSession
 			_ = conn.Close()
 		}
 	}()
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-	in := bufio.NewReader(conn)
-	line, err := in.ReadString('\n')
-	if err != nil {
-		return nil, false, err
-	}
 	var info struct {
 		Nonce string `json:"nonce"`
 	}
@@ -395,7 +464,7 @@ func TestFollowerLoad(t *testing.T) {
 	}
 	count := followerInt(t, "LEGION_FOLLOWER_SESSIONS", 21700)
 	rounds := followerInt(t, "LEGION_FOLLOWER_ROUNDS", 5)
-	followerEmit(t, map[string]any{"kind": "configuration", "case": mode, "sessions": count, "rounds": rounds, "rtt_ms": followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50), "binding": "production", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"), "baseline": os.Getenv("LEGION_FOLLOWER_BASELINE"), "nofile": limit.Cur})
+	followerEmit(t, map[string]any{"kind": "configuration", "case": mode, "sessions": count, "rounds": rounds, "dials": cap(followerDials), "rtt_ms": followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50), "binding": "production", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"), "baseline": os.Getenv("LEGION_FOLLOWER_BASELINE"), "nofile": limit.Cur})
 	followerDatabase(t)
 	if mode == "distance" {
 		followerNetworkCosts(t)

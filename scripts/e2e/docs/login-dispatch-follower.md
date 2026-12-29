@@ -63,6 +63,8 @@ The first wave removes fixture path and held-list rows before timing starts.
 Each wave starts all sessions together and retries failed connections with the preserved two-to-three-second delay.
 The driver retains the time of each successful admission, its median, p99 and last-in time.
 It also records Apply completion, client errors, process refusal reasons, dropped requests and unanswered path reads.
+Each round also records the network namespace's `ListenOverflows`, `ListenDrops` and `RetransSegs` deltas, and one client error per cause.
+The resources record includes the kernel's `somaxconn` limit.
 All sessions must eventually be admitted.
 
 The candidate's median last-in time must be at most 1.2 times the baseline's, separately for first and stored waves.
