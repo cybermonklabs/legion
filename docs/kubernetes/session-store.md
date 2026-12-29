@@ -23,12 +23,14 @@ It also makes `omp_session_leases` (one row per session a live process holds: `s
 It also makes the blob table `omp_session_files_blobs` (one row per image a session names and cannot draw again: `sha256`, `content`, `byte_len`, `mime_type`, `created_ms`) and the reference table `omp_session_files_refs` (`path`, `sha256`) with its index `omp_session_files_rhash` on `sha256` the same way, and it refuses to start unless the reference table has an index on `sha256` and its login holds `INSERT`, `UPDATE` and `DELETE` on both tables.
 It also makes the id table `omp_session_files_ids` (`path`, `session_id`: one row per stored file whose session header names an id) with its index `omp_session_files_sid` on `session_id`, where its login may create them.
 A login that does not own that table needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it.
+With a new id table on PostgreSQL it also makes the index `omp_session_files_ids_cpath` on `path COLLATE "C"`, and it runs without that index where the table was there before.
 Oh My Pi fills in no row for a file that was there before the table.
 If the pod's session login cannot create tables, make all of the session tables as their owner first, `omp_session_files_ids` and its index `omp_session_files_sid` among them.
 Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env`.
 Then neither Oh My Pi nor the Claude Code session keeper sends a `CREATE` statement, and startup refuses a missing table by name, except the id table: without it Oh My Pi and Legion find a session by its file's name.
 Legion manages no schema and no migration: the tables are Oh My Pi's.
-One row is one session; `path` is the same string the session would have had as a file, `content` is the JSONL transcript.
+For Oh My Pi, one row is one session; `path` is the same string the session would have had as a file, `content` is the JSONL transcript.
+For a Claude Code role, the launcher's keeper stores the transcript, phase state, host records and its reserved `.legion-keeper/<claim>/<session>` fence row in `omp_session_files` under their own keys; session listings exclude the fence row.
 
 ## Resume
 
@@ -86,10 +88,10 @@ Every refusal is exit 1 with the message on stderr, and none falls back to file 
 
 ## What stays on the pod's disk
 
-Only the transcript and the images it names move, and only they survive the pod.
+Only the transcript, the images it names, and a Claude Code role's phase state, host records and keeper fence row move, and only they survive the pod.
 Tool artifacts, image blobs and `models.db` stay under the agent directory on local disk (`~/.omp/profiles/legion/agent/…`), and handoffs are records on each Dispatch issue.
 The session store also keeps each image blob the transcript names and cannot draw again (`omp_session_files_blobs`), and the next pod's resume writes it back to that pod's disk.
-A pod that dies loses the other local files, but not the conversation or its images.
+A pod that dies loses the other local files, but not the conversation, its images or those saved records.
 OMP's logs are under the agent's state home (`/legion/scratch/state/<agent>/omp/profiles/legion/logs`, [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), which is on the pod's own disk, the one directory of the issue's scratch named for the claim's agent, whatever role its step is on (every role of the issue can still write it):
 those logs, Chromium's `browser-profiles`, the plugin generation a stale-plugin relaunch installs and the workspace's CodeGraph index (`.codegraph/` in the workspace, 185 MB for this repository, built by a role's shim after its Oh My Pi starts) all live as long as the pod and no longer ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), except on a kept volume, where they live as long as the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Read a role's log from its pod's container while its pod is there; the pod that replaces it starts with none of it, unless the volume is kept.
@@ -99,3 +101,4 @@ Read a role's log from its pod's container while its pod is there; the pod that 
 The Legion plugin (`@sjawhar/pi-legion`) recognises a `task` subagent inside a Legion worker without looking for the parent's transcript on disk:
 its claim session records which session it bootstrapped on the interface the two plugins share, and a later session start in the same process with a different transcript path is a subagent (the check in `packages/pi-shared/src/subagent-session.ts`, which both plugins run).
 Nothing in either plugin reads the two variables, and neither needs any other change for SQL storage.
+The Envoy plugin reads a subagent's transcript for Dispatch's live view through the session's own storage (`sessionManager.getStorage()`), never by opening the path itself, so a transcript in a SQL store reads the same as one in a file.

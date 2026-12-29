@@ -27,15 +27,15 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/lanerepair/lanerepair_test.tsv",
     embed = [":lanerepair"],
     deps = [
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

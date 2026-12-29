@@ -30,9 +30,10 @@ type DeliveryIntent struct {
 	// older build left whose event the relay found none of. EventOwner and EventSeq are that
 	// event's ordering key: the owner key events.Broker locks, and the event's seq in that owner
 	// (0 for an ownerless message's event, which its id orders).
-	EventID    *int64
-	EventOwner string
-	EventSeq   int64
+	EventID        *int64
+	EventOwner     string
+	EventSeq       int64
+	EventCreatedAt *time.Time
 	// Addressee is who the intent is for: a session id, or a role's token for a role: target.
 	Addressee string
 	// Reason is why the post goes to the addressee (IntentReasonMention, IntentReasonDirect,
@@ -138,11 +139,15 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // tries again. When Settled and Retry are both false, the intent is waiting on another sender
 // (for example, an attempt another sender claimed after a lapse) and left pending without
 // counting a failure.
+//
+// AwaitsRoleService says of a retry that the role service did not take the message: a wait, and no
+// failure of the event that carries the intent.
 type IntentOutcome struct {
-	Settled bool
-	State   string
-	Retry   bool
-	Error   string
+	Settled           bool
+	State             string
+	Retry             bool
+	Error             string
+	AwaitsRoleService bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
@@ -164,11 +169,19 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
 // it once the listener has answered its send and before any write that records the answer, and
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production.
+// attempt another sender finished. Nil does nothing, as in production. Deadline is when the hold
+// ends, nil for a relay that a test runs with no outbox: a send that waited before it left reads it,
+// and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
-	Hold       func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered func()
+	Hold        func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered  func()
+	OnDelivered func(destination string)
+	Deadline    func() time.Time
 }
+
+// ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
+// nothing, and the intent stays as it was.
+var ErrFencePassed = errors.New("delivery intent relay: the hold's deadline passed before the send left")
 
 // Lock runs f.Hold in tx, nil where f holds nothing.
 func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
@@ -182,6 +195,13 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 func (f Fence) Answered() {
 	if f.OnAnswered != nil {
 		f.OnAnswered()
+	}
+}
+
+// Delivered calls f.OnDelivered, where it is set.
+func (f Fence) Delivered(destination string) {
+	if f.OnDelivered != nil {
+		f.OnDelivered(destination)
 	}
 }
 

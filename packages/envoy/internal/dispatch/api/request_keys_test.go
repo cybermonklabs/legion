@@ -190,6 +190,7 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	before := databaseFingerprint(t, rig.database)
+	want := contracts.IdempotencyKeyHeader + ` "reused" was already used for a different request; this request was not run: a changed request needs a new key`
 	for name, request := range map[string]struct {
 		target string
 		body   any
@@ -201,9 +202,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
-				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused || text != want {
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s and %q, which name nothing of the first request",
+					response.Code, code, text, contracts.IdempotencyKeyReused, want)
 			}
 		})
 	}
@@ -786,6 +787,121 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	}
 	if writes := rig.writes(t); len(writes) != 1 || writes[0] != 2 {
 		t.Fatalf("the rig's writes = %v, want the takeover's alone", writes)
+	}
+}
+
+func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		ends   func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite)
+		status int
+	}{
+		{"it_commits_its_write", func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite) {
+			if err := write(r.Context(), nil); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answerRun(1, w, r)
+		}, http.StatusConflict},
+		{"it_says_that_it_lost_its_key", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errRequestKeyTakenOver)
+		}, http.StatusConflict},
+		{"it_answers_a_refusal_of_its_own", func(_ *server, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
+			WriteJSON(w, http.StatusBadRequest, errorBody{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+		}, http.StatusBadRequest},
+		{"it_fails", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errors.New("the old holder fails"))
+		}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "released-since"
+			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
+			endOld, letOldEnd := heldUntilReleased(t)
+			commitNew, letNewCommit := heldUntilReleased(t)
+			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+				s := &server{}
+				var err error
+				switch run {
+				case 1:
+					close(oldRuns)
+					<-endOld
+					tc.ends(s, w, r, write)
+					return
+				case 2:
+					err = errors.New("the repeat fails before it writes")
+				case 3:
+					err = write(r.Context(), func() {
+						close(newHolds)
+						<-commitNew
+					})
+				default:
+					err = write(r.Context(), nil)
+				}
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				answerRun(run, w, r)
+			})
+			rig.server.requestKeyRenewal = pastTheRun
+			send := func() <-chan *httptest.ResponseRecorder {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- rig.send(t, "a", nil, "alice", key) }()
+				return answered
+			}
+
+			old := send()
+			testwait.Receive(t, "the old holder to run", oldRuns)
+			seedExec(t, rig.database, "lapse the old holder's lease", `update request_keys set leased_at = now() - interval '2 minutes'`)
+			if repeat := awaitResponse(t, send()); repeat.Code != http.StatusInternalServerError {
+				t.Fatalf("the repeat that fails: HTTP %d %s, want 500", repeat.Code, repeat.Body)
+			}
+			if rows := countRequestKeys(t, rig.database); rows != 0 {
+				t.Fatalf("the failed repeat left %d key rows, want its key released", rows)
+			}
+			next := send()
+			testwait.Receive(t, "the next holder to hold its write", newHolds)
+			letOldEnd()
+			if ended := awaitResponse(t, old); ended.Code != tc.status {
+				t.Errorf("the old holder: HTTP %d %s, want %d", ended.Code, ended.Body, tc.status)
+			}
+			beside := awaitResponse(t, send())
+			if code, _ := refusalOf(t, beside); beside.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
+				t.Errorf("a repeat beside the next holder: HTTP %d %s, want 409 %s", beside.Code, beside.Body, contracts.IdempotencyKeyInFlight)
+			}
+			letNewCommit()
+			landed := awaitResponse(t, next)
+			if landed.Code != http.StatusCreated || !strings.Contains(landed.Body.String(), `"run":3`) {
+				t.Errorf("the next holder: HTTP %d %s, want 201 of run 3", landed.Code, landed.Body)
+			}
+			again := awaitResponse(t, send())
+			if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), landed.Body.Bytes()) {
+				t.Errorf("a later repeat: HTTP %d %s (replayed=%t), want the next holder's answer replayed", again.Code, again.Body, replayed(again))
+			}
+			if writes := rig.writes(t); !slices.Equal(writes, []int32{3}) {
+				t.Errorf("the rig's writes = %v, want the next holder's alone", writes)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatTheKeyWasLostIsNeverKept(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		if run == 1 {
+			(&server{}).writeHandlerError(w, r, errRequestKeyTakenOver)
+			return
+		}
+		answerRun(run, w, r)
+	})
+	if first := rig.send(t, "a", nil, "alice", "said-lost"); first.Code != http.StatusConflict {
+		t.Fatalf("the run that says its key was lost: HTTP %d %s, want 409", first.Code, first.Body)
+	}
+	again := rig.send(t, "a", nil, "alice", "said-lost")
+	if again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
+		t.Fatalf("a repeat: HTTP %d %s (replayed=%t) after %d runs, want the request run again", again.Code, again.Body, replayed(again), rig.runs.Load())
 	}
 }
 

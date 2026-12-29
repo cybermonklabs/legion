@@ -293,7 +293,7 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/installation":
 		_ = json.NewEncoder(w).Encode(rulesInstallationEvent(installation, repo))
 	case rest == "":
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": installation, "full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
 		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):

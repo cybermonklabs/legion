@@ -16,9 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -65,7 +65,8 @@ func (c treeCursor) matchesBranch(branch string) bool {
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
 	asked := treeQuery{branch: query.Branch, kind: query.Kind, view: query.View}
-	identity, err := json.Marshal(refs.VisibilityArg(who))
+	credential, _ := graphstore.ActingCredentialBytes(who)
+	identity, err := json.Marshal(credential)
 	if err != nil {
 		return treeQuery{}, err
 	}

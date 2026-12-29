@@ -15,6 +15,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
+const WRAPPED_NAME = "observatory/telescope-dome-controller";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -288,6 +289,53 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await expect(high).toBeFocused();
 });
 
+async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
+  if (browserName !== "chromium") {
+    await page.keyboard.press(`${held}+Enter`);
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  const enter = {
+    code: "Enter",
+    key: "Enter",
+    modifiers: held === "Control" ? 2 : 4,
+    windowsVirtualKeyCode: 13,
+  };
+  await session.send("Input.dispatchKeyEvent", { ...enter, text: "\r", type: "keyDown" });
+  await session.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+  await session.detach();
+}
+
+for (const [role, name] of [
+  ["checkbox", "Notify"],
+  ["switch", "Live"],
+  ["radio", "High"],
+] as const) {
+  test(`Ctrl+Enter and Cmd+Enter on a ${role} leave it as it is and reach the page`, async ({
+    browserName,
+    page,
+  }) => {
+    await open(page, 1440);
+    await page.evaluate(() => {
+      const heard = document.documentElement.dataset;
+      document.addEventListener("keydown", ({ ctrlKey, defaultPrevented, key, metaKey }) => {
+        if (key !== "Enter" || defaultPrevented) return;
+        heard["sendKeys"] =
+          `${heard["sendKeys"] ?? ""}${ctrlKey ? "Ctrl " : ""}${metaKey ? "Cmd " : ""}`;
+      });
+    });
+    const control = page.getByRole(role, { name });
+    await control.focus();
+    await pressSendKey(page, browserName, "Control");
+    await expect(control).toHaveAttribute("aria-checked", "false");
+    await pressSendKey(page, browserName, "Meta");
+    await expect(control).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator("html")).toHaveAttribute("data-send-keys", "Ctrl Cmd ");
+    await page.keyboard.press("Space");
+    await expect(control).toHaveAttribute("aria-checked", "true");
+  });
+}
+
 test("a checkbox, radio and switch wrap a label wider than their line at 390 px", async ({
   page,
 }) => {
@@ -339,6 +387,31 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const line = await textButtons(page)
+    .getByRole("button", { name: WRAPPED_NAME, exact: true })
+    .evaluate((button) => {
+      const label = button.firstElementChild;
+      const sibling = button.nextElementSibling;
+      if (label === null || sibling === null) {
+        throw new Error("A wrapped text button needs its label and a sibling");
+      }
+      return {
+        cut: label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight,
+        height: button.getBoundingClientRect().height,
+        lineHeight: Number.parseFloat(getComputedStyle(label).lineHeight),
+        right: button.getBoundingClientRect().right,
+        siblingLeft: sibling.getBoundingClientRect().left,
+      };
+    });
+  expect(line.cut).toBe(false);
+  expect(line.height).toBeGreaterThanOrEqual(2 * line.lineHeight - 0.5);
+  expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({

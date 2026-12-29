@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
+var errMessageMissing = errorf(apicode.MessageNotFound, "message not found")
+
 type createDeliveryInput struct {
 	Delivery string       `json:"delivery" required:"true"`
 	Actor    *model.Actor `json:"actor"`
@@ -44,7 +46,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -110,7 +112,7 @@ func (s *server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	dedupeID, eventID, eventSeq, err := messageRetryProvenance(ctx, tx, message, attempt.Delivery)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -124,12 +126,28 @@ func (s *server) commitMessageRetryIntent(
 		reason:        reason,
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
-		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
+		dedupeID:      dedupeID,
 	}, eventID, eventSeq, pending.claimedAt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	return attempt, committed, nil
+}
+
+func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Message, delivery string) (string, *int64, int64, error) {
+	if message.Author.Kind == "system" && message.Author.ID == "dispatch-task-workflow" {
+		var key string
+		var event *int64
+		var seq int64
+		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
+			message.ID, taskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return key, event, seq, err
+		}
+	}
+	event, seq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	return model.MessageIdempotencyKey(message.ID, delivery), event, seq, err
 }
 
 const acceptedAsUserTurn = "user_turn"
@@ -245,8 +263,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		s.writeHandlerError(w, r, errMessageMissing)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -761,8 +783,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, tx, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		s.writeHandlerError(w, r, errMessageMissing)
 		return
 	}
 	if message.IssueKey != nil {

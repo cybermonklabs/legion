@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
@@ -44,6 +46,7 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			return nil, err
 		}
+		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
@@ -58,7 +61,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
 	for _, item := range items {
-		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
+		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
+		if owned && !item.reachesNobody {
 			item.owner = "owned"
 			if item.item, err = envelope(item.event, item.slug, nil); err != nil {
 				return nil, err
@@ -80,7 +84,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var failures []error
 	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" || item.event.Type == "message.withdrawn" {
+		if item.owner == "" {
 			result = append(result, answer)
 			continue
 		}
@@ -99,7 +103,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolution.at = time.Now()
 				resolved[dest.role] = resolution
 			}
-			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
@@ -108,7 +112,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			case resolution.err != nil:
 				recipient.State = "unknown"
 				failures = append(failures, resolution.err)
-			case forward.keptFor != "":
+			case forward.keptFor != "", forward.service != nil && !resolution.live():
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"
@@ -127,7 +131,7 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 		answer.Subjects = append(answer.Subjects, subject)
 		return
 	}
-	id, ok := sessionOfSubject(subject)
+	id, ok := subjectnames.AgentSession(subject)
 	if ok {
 		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
 	}
