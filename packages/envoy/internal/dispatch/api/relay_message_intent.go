@@ -141,12 +141,16 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
 	}
+	project := ""
+	if m.message.IssueKey != nil {
+		project, _ = contracts.IssueProject(*m.message.IssueKey)
+	}
 	return resolvedDelivery{
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
-		directSend: directSend,
+		directSend: directSend, project: project,
 	}, nil, nil
 }
 
@@ -191,7 +195,10 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 	if refused := outcome.refused; refused != nil {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = refused.attemptSessionID, refused.title
 	}
-	if outcome.reached != "" {
+	if outcome.takenByRoleService() && outcome.queued {
+		m.pending.resolved.attemptSessionID, m.pending.resolved.title = "", ""
+	}
+	if outcome.reached != "" && outcome.reached != m.pending.resolved.attemptSessionID {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = outcome.reached, m.s.storedSessionTitle(ctx, outcome.reached)
 	}
 	m.title = m.pending.resolved.title
