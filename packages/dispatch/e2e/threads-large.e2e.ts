@@ -14,6 +14,8 @@ declare global {
   interface Window {
     __threadsLongTasks?: { duration: number; startTime: number }[];
     __threadsFirstRows?: number;
+    __threadsHeldFrames?: number;
+    __threadsMovedFrames?: number;
   }
 }
 
@@ -28,6 +30,8 @@ const LONG_TASK_MS = 500;
 const PRESS_BYTES = 625 * 1024;
 
 const AFTER_DRAW_MS = 3_000;
+
+const FULL_ROWS = 200;
 
 const DESKTOP = { viewport: { height: 900, width: 1_440 } };
 
@@ -160,6 +164,60 @@ function drawnRows(page: Page): Promise<string[]> {
     );
 }
 
+async function watchHeldFrames(page: Page): Promise<void> {
+  await list(page).evaluate((ul) => {
+    window.__threadsHeldFrames = 0;
+    window.__threadsMovedFrames = 0;
+    const box = ul.closest("[data-issue-threads-scroller]");
+    let top = box?.scrollTop ?? 0;
+    let last: { readonly row: Element; readonly top: number } | undefined;
+    const frame = () => {
+      const scroller = box?.getBoundingClientRect();
+      if (scroller !== undefined) {
+        const rows = ul.children;
+        let low = 0;
+        let high = rows.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if ((rows[middle]?.getBoundingClientRect().bottom ?? 0) <= scroller.top) low = middle + 1;
+          else high = middle;
+        }
+        const first = rows[low];
+        const still = Math.abs((box?.scrollTop ?? 0) - top) < 0.5;
+        top = box?.scrollTop ?? 0;
+        if (still && last?.row.isConnected) {
+          if (Math.abs(last.row.getBoundingClientRect().top - last.top) > 1) {
+            window.__threadsMovedFrames = (window.__threadsMovedFrames ?? 0) + 1;
+          }
+        }
+        last =
+          first === undefined ? undefined : { row: first, top: first.getBoundingClientRect().top };
+        for (let index = low; index < rows.length; index += 1) {
+          const row = rows[index];
+          if (row === undefined || row.getBoundingClientRect().top >= scroller.bottom) break;
+          if (row.hasAttribute("data-issue-threads-held")) {
+            window.__threadsHeldFrames = (window.__threadsHeldFrames ?? 0) + 1;
+            break;
+          }
+        }
+      }
+      if (ul.isConnected) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+function fromEnds(page: Page): Promise<{ readonly end: number; readonly top: number }> {
+  return list(page).evaluate((ul) => {
+    const box = ul.closest("[data-issue-threads-scroller]");
+    if (box === null) return { end: -1, top: -1 };
+    return {
+      end: Math.round(box.scrollHeight - box.clientHeight - box.scrollTop),
+      top: Math.round(box.scrollTop),
+    };
+  });
+}
+
 function oldestTop(page: Page): Promise<number> {
   return list(page)
     .locator("[data-inbox-row]")
@@ -218,6 +276,7 @@ async function threadsHoldTheLargestIssue(
 
     const more = list(page).getByRole("button", { name: "Show more threads" });
     const moved: number[] = [];
+    await watchHeldFrames(page);
     const clicks: number[] = [];
     while ((await more.count()) > 0) {
       const drawn = await list(page).locator("[data-inbox-row]").count();
@@ -235,6 +294,16 @@ async function threadsHoldTheLargestIssue(
         Math.abs((await oldest.evaluate((row) => row.getBoundingClientRect().top)) - before)
       );
     }
+    await list(page).focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await fromEnds(page)).end).toBe(0);
+    await page.keyboard.press("Home");
+    const home = (await fromEnds(page)).top;
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await fromEnds(page)).end).toBe(0);
+    const end = (await fromEnds(page)).end;
+    const heldFrames = await page.evaluate(() => window.__threadsHeldFrames ?? -1);
+    const movedFrames = await page.evaluate(() => window.__threadsMovedFrames ?? -1);
     const pages = await watch.pages();
     const drawn = await drawnRows(page);
     const returned = new Set(pages.flatMap((read) => read.ids));
@@ -252,6 +321,9 @@ async function threadsHoldTheLargestIssue(
       .toBeGreaterThanOrEqual(largest.replies);
     const opened = Date.now() - openedAt;
     const tasks = await longTasks(page, pressedAt);
+    const full = await list(page)
+      .locator("[data-inbox-row]:not([data-issue-threads-held])")
+      .count();
 
     const longest = tasks.reduce((most, task) => Math.max(most, task.duration), 0);
     const firstPages = Object.fromEntries(
@@ -277,6 +349,14 @@ async function threadsHoldTheLargestIssue(
       },
       { description: `${Math.round(pressBytes / 1024)} KiB`, type: "bytes the press read" },
       { description: `${drawn.length} rows, ${pages.length} pages`, type: "rows drawn" },
+      { description: `${full} of ${drawn.length} rows`, type: "rows drawn in full" },
+      { description: moved.map((px) => Math.round(px)).join(" "), type: "Show more moves (px)" },
+      {
+        description: `${home} px from the top after Home, ${end} px from the end after End`,
+        type: "Home and End",
+      },
+      { description: `${heldFrames}`, type: "frames that showed a held row" },
+      { description: `${movedFrames}`, type: "frames where the list moved with no scroll" },
       { description: `${opened} ms`, type: "the largest thread open" },
       {
         description: `${tasks.length} long tasks, the longest ${Math.round(longest)} ms`,
@@ -317,6 +397,12 @@ async function threadsHoldTheLargestIssue(
     expect
       .soft(Math.max(0, ...moved), "Show more leaves the oldest drawn row within 1 px")
       .toBeLessThanOrEqual(1);
+    expect.soft({ end, home }, "Home reaches the top and End the end").toEqual({ end: 0, home: 0 });
+    expect.soft(heldFrames, "no frame shows a held row on the screen").toBe(0);
+    expect.soft(movedFrames, "the list moves only when the reader scrolls").toBe(0);
+    expect
+      .soft(full, `the list draws in full only the rows near the screen, at most ${FULL_ROWS}`)
+      .toBeLessThanOrEqual(FULL_ROWS);
     expect.soft(longest, "no long task over 500 ms").toBeLessThanOrEqual(LONG_TASK_MS);
     expect.soft(watch.errors, "the page records no error").toEqual([]);
   } finally {

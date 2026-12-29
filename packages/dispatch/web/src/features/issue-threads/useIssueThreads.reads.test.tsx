@@ -6,6 +6,7 @@ import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerRequests } from "../../__tests__/network";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
@@ -930,5 +931,145 @@ test("rows a refetch pushes past the loaded page stay drawn while the next page 
     expect([...list.current.rows.map(entryRecord)].sort()).toEqual([...before, "c-6"].sort());
   } finally {
     next.mockRestore();
+  }
+});
+
+test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, and the newest row is always drawn", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    const row = this.getAttribute("data-inbox-row");
+    if (row === null) return measure.call(this);
+    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+  };
+  try {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      commentThread(`far-${index}`, 59 - index)
+    );
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={seededClient({ comments: threads })}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const held = () =>
+      [...document.querySelectorAll("[data-issue-threads-held]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    const rowOf = (id: string) => {
+      const row = document.querySelector<HTMLElement>(`[data-inbox-row="reply:${id}"]`);
+      if (row === null) throw new Error(`${id} has no row`);
+      return row;
+    };
+    await waitFor(() =>
+      expect(held()).toEqual(
+        [20, 22, 23, 24, 25, 26, 27, 28, 29].map((index) => `reply:far-${index}`)
+      )
+    );
+    const far = threads[25];
+    if (far === undefined) throw new Error("the seed has no 26th thread");
+    expect(rowOf("far-25").textContent).toBe(
+      issueThreadRow(ISSUE, { kind: "comment", row: far }).subject
+    );
+
+    act(() => control.show(rowOf("far-25")));
+    await waitFor(() => expect(held()).not.toContain("reply:far-25"));
+    expect(rowOf("far-25").hasAttribute("data-issue-threads-held")).toBe(false);
+
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    act(() => {
+      control.away(rowOf("far-0"), 5, scroller);
+      control.away(rowOf("far-1"), 5, scroller);
+      control.away(rowOf("far-21"), 5, scroller);
+    });
+    await waitFor(() => expect(held()).toContain("reply:far-1"));
+    expect(held()).toContain("reply:far-21");
+    expect(rowOf("far-1").style.height).toBe("73px");
+    expect(held(), "the newest row stays drawn in full").not.toContain("reply:far-0");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const tall = (element: Element) => (element.hasAttribute("data-issue-threads-held") ? 40 : 73);
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
+    const list = this.parentElement;
+    if (list?.getAttribute("aria-label") !== "Threads") return measure.call(this);
+    let top = -(scrollerOf()?.scrollTop ?? 0);
+    for (const row of Array.from(list.children)) {
+      if (row === this) break;
+      top += tall(row);
+    }
+    return new DOMRect(0, top, 800, tall(this));
+  };
+  try {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      commentThread(`far-${index}`, 59 - index)
+    );
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={seededClient({ comments: threads })}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const held = () =>
+      [...document.querySelectorAll("[data-issue-threads-held]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    const ids = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => `reply:far-${from + index}`);
+    await waitFor(() => expect(held()).toEqual(ids(20, 29)));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    const rows = () => Array.from(scroller.querySelectorAll("ul[aria-label='Threads'] > li"));
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => rows().reduce((sum, row) => sum + tall(row), 0),
+    });
+
+    act(() => {
+      scroller.scrollTop = 1_580;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(held(), "the rows on the screen and two screens above it are drawn").toEqual(
+      ids(26, 29)
+    );
+    expect(scroller.scrollTop, "the scroller stays where the reader put it").toBe(1_580);
+
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight - 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(held()).toEqual([]);
+    expect(scroller.scrollTop, "the end stays in view").toBe(scroller.scrollHeight);
+
+    const row = scroller.querySelector("[data-inbox-row]");
+    if (row === null) throw new Error("the list has no row");
+    act(() => {
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Home" })
+      );
+    });
+    expect(scroller.scrollTop).toBe(0);
+    const end = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "End" });
+    act(() => {
+      row.dispatchEvent(end);
+    });
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+    expect(end.defaultPrevented, "the browser does not also scroll").toBe(true);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
   }
 });
