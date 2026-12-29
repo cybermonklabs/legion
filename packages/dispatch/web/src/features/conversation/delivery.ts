@@ -140,7 +140,7 @@ export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): 
 
 const unlessRestarted = "unless the session restarted since it was sent";
 
-export function insideDuplicateWindow(createdAt: string, now: number): boolean {
+function insideDuplicateWindow(createdAt: string, now: number): boolean {
   const age = now - Date.parse(createdAt);
   return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
 }
@@ -185,9 +185,20 @@ export const answeredTurnText = `${acceptedTurn}.`;
 
 const runsTwice = "Sending it again may run it twice.";
 
-export const unknownReadText = `Dispatch does not know whether the agent read this message. ${runsTwice}`;
+export const unknownReadFact = "Dispatch does not know whether the agent read this message.";
 
-export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
+
+export const closedBeforeSeenFact =
+  "The session reported that it closed before the agent saw this message.";
+
+export const closedBeforeSeenText = `${closedBeforeSeenFact} ${runsTwice}`;
+
+export function answeredErrorText(error: string | null | undefined): string {
+  return `The session answered: ${error ?? "the attempt failed"}`;
+}
+
+export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
 
 export const keptForRoleWait =
   "the role's next session gets it if one takes the role within one hour";

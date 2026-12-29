@@ -290,7 +290,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
 
 function readReplyAcceptedAsTurn(
   withdrawnAt?: string,
-  answer?: "the attempt's stored reply" | "a session reply to it"
+  answer?: "the attempt's stored reply" | "a session reply to it",
+  refused?: string
 ): void {
   listed([session]);
   const answered = message("reply-2", "The build is green.", {
@@ -313,11 +314,11 @@ function readReplyAcceptedAsTurn(
               created_at: "2026-10-12T01:00:01Z",
               delivery: "steer",
               envelope_id: "envelope-1",
-              error: null,
+              error: refused ?? null,
               message_id: "reply-1",
               reply_id: answer === "the attempt's stored reply" ? answered.id : null,
               session_id: "planner",
-              state: "sent",
+              state: refused === undefined ? "sent" : "failed",
               ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
             },
           ],
@@ -359,6 +360,19 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(
     "A stop withdrew this message before it ran."
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+    "href",
+    "/agents/planner/live"
+  );
+});
+
+test("a reply the session accepted as a user turn and then answered with an error shows that answer in place of the accept", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn");
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "The session answered: The session refused the turn"
   );
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(

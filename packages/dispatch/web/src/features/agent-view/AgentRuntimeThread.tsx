@@ -57,7 +57,7 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { sendStatusMarks } from "./send-status";
+import { queuedLineEnd, sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { storedMessages } from "./stored-messages";
@@ -264,7 +264,8 @@ function mergeTranscript(
   sessionId: string,
   viewer: string | undefined,
   windowClock: number | undefined,
-  sessionListed: boolean | undefined
+  sessionListed: boolean | undefined,
+  rowsSince: number | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -276,6 +277,7 @@ function mergeTranscript(
   const observedTakes = new Map<string, StreamPosition>();
   const carried = new Set<string>();
   let staleAt: number | undefined;
+  const now = dispatchNow() ?? Date.now();
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -294,16 +296,20 @@ function mergeTranscript(
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
-    const status =
-      withdrawn || message.stream !== undefined || carried.has(source.id)
-        ? {}
-        : sendStatusMarks(source, {
-            listed: sessionListed,
-            now: dispatchNow() ?? Date.now(),
-            sessionId,
-            storedById,
-            watched: slot !== undefined,
-          });
+    const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
+    const status = shown
+      ? sendStatusMarks(source, {
+          listed: sessionListed,
+          now,
+          rowsSince,
+          sessionId,
+          storedById,
+          watched: slot !== undefined,
+        })
+      : {};
+    const queuedEnd = shown ? queuedLineEnd(source, sessionId) : undefined;
+    if (queuedEnd !== undefined && queuedEnd > now)
+      staleAt = Math.min(staleAt ?? queuedEnd, queuedEnd);
     const sourceMarks = withdrawn
       ? { ...marks, withdrawnBody: source.body }
       : { ...marks, ...status };
@@ -544,6 +550,7 @@ export function AgentRuntimeThread({
   replayCount,
   replayedIds,
   resetKey,
+  rowsSince,
   sendAgain,
   sendDisabled,
   sessionId,
@@ -572,6 +579,7 @@ export function AgentRuntimeThread({
   replayCount: number;
   replayedIds: ReadonlySet<string>;
   resetKey: string;
+  rowsSince: number | undefined;
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
   sessionId: string;
@@ -610,10 +618,12 @@ export function AgentRuntimeThread({
         sessionId,
         viewer,
         windowClock,
-        sessionListed
+        sessionListed,
+        rowsSince
       ),
     [
       rows,
+      rowsSince,
       sessionId,
       sessionListed,
       shellReports,
