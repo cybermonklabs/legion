@@ -707,41 +707,56 @@ _RELEASE_WORKFLOW_DATA = [
     ]
 ]
 
+_PACK_CONTENT_DATA = [
+    ".github/release-version-args.json",
+    ".github/scripts/release-pack-decision.sh",
+    ".github/scripts/release-pack-prebuild-claude.sh",
+    ".github/scripts/release-pack-prebuild-codex.sh",
+    ".github/scripts/release_pack_content_test.py",
+    "//packages/cipher-client:tree",
+    "//packages/claude-envoy:tree",
+    "//packages/contracts:all_files",
+    "//packages/envoy-client:tree",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-legion:tree",
+    "//packages/pi-shared:tree",
+    "//plugins/claude-code-cipher:tree",
+    "//plugins/codex-cipher:tree",
+    "//plugins/pi-cipher:tree",
+    "//plugins/pi-dispatch:tree",
+    "//scripts:tree",
+    "//skills:tree",
+]
+
+_PACK_CONTENT_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "git",
+    "jq",
+    "tar",
+]
+
 # keep
-tool_step_test(
-    name = "release_pack_content_test",
-    size = "large",
-    command = ["python3", "-B", "-m", "unittest", "-v", "release_pack_content_test"],
-    directory = ".github/scripts",
-    data = [
-        ".github/release-version-args.json",
-        ".github/scripts/release-pack-decision.sh",
-        ".github/scripts/release-pack-prebuild-claude.sh",
-        ".github/scripts/release-pack-prebuild-codex.sh",
-        ".github/scripts/release_pack_content_test.py",
-        "//packages/cipher-client:tree",
-        "//packages/claude-envoy:tree",
-        "//packages/contracts:all_files",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//plugins/claude-code-cipher:tree",
-        "//plugins/codex-cipher:tree",
-        "//plugins/pi-cipher:tree",
-        "//plugins/pi-dispatch:tree",
-        "//scripts:tree",
-        "//skills:tree",
-    ],
-    tags = ["no-sandbox"],
-    tools = [
-        "bun",
-        "bun_checkout",
-        "git",
-        "jq",
-        "tar",
-    ],
-)
+[
+    tool_step_test(
+        name = name,
+        size = "small",
+        command = ["python3", "-B", "-m", "unittest", "-v", "release_pack_content_test." + case],
+        directory = ".github/scripts",
+        data = _PACK_CONTENT_DATA,
+        tags = ["no-sandbox"],
+        tools = _PACK_CONTENT_TOOLS,
+    )
+    for name, case in [
+        ("release_pack_content_identity_test", "PackContentIdentityTest"),
+        ("release_pack_content_mutation_dispatch_test", "PackContentMutationDispatchTest"),
+        ("release_pack_content_mutation_card_test", "PackContentMutationCardTest"),
+        ("release_pack_content_mutation_phase_test", "PackContentMutationPhaseTest"),
+        ("release_pack_content_mutation_testfile_test", "PackContentMutationTestFileTest"),
+        ("release_pack_content_mutation_skill_test", "PackContentMutationSkillTest"),
+        ("release_pack_content_control_test", "PackContentControlTest"),
+    ]
+]
 
 # keep
 tool_harness_test(
