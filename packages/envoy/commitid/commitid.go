@@ -1,20 +1,13 @@
 package commitid
 
-import (
-	"regexp"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-)
+import "github.com/sjawhar/envoy/internal/contracts"
 
 const Words = contracts.CommitIDRule
 
-var pattern = regexp.MustCompile(contracts.CommitIDPattern)
-
 func Valid(id string) bool {
-	return pattern.MatchString(id)
+	return contracts.ValidCommitID(id)
 }
 
 func Zero(id string) bool {
-	return strings.Trim(id, "0") == "" && Valid(id)
+	return contracts.ZeroCommitID(id)
 }

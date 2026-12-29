@@ -60,7 +60,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"selection_runs_after_failure_off_main", "github.ref == 'refs/heads/main' && ", "", selectionCondition},
 		{"selection_runs_after_any_failure", " && steps.inventory.outcome == 'failure'", "", selectionCondition},
 		{"selection_runs_after_manual_failure", "success() || (", "github.event_name == 'workflow_dispatch' || success() || (", selectionCondition},
-		{"selection_runs_after_other_branch_failure", "success() || (", "github.ref == 'refs/heads/other' || success() || (", selectionCondition},
+		{"selection_runs_after_other_branch_failure", "steps.inventory.outcome == 'failure')", "steps.inventory.outcome == 'failure') || github.ref == 'refs/heads/other'", selectionCondition},
 		{"selection_changes_a_compared_value", "steps.inventory.outcome == 'failure'", "steps.inventory.outcome == 'fail ure'", selectionCondition},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
 		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
