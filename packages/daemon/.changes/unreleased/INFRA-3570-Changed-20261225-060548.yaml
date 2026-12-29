@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  The daemon writes no issue status but its admission write and a request to Dispatch's verified close
+  (`POST /api/v2/issues/{key}/close`): `close_root`, on a root or a child, and an issue whose steps finish ask Dispatch to close it,
+  and the issue leaves the workflow only when Dispatch's close arrives. A refused close tells the architect Dispatch's reason.
+  The daemon writes no testing, needs_review or retro, sets no status back, runs no status repair and writes no next change's todo;
+  sign_off writes no status.
+time: 2026-12-25T06:05:48Z
+custom:
+  Issue: INFRA-3570
