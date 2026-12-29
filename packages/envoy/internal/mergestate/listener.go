@@ -151,18 +151,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return onEachKey(pulls, func(p PullRequest) error {
-		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-			r.Owe("")
-			until := l.now()
-			if len(l.Subscribers.Sessions(p)) > 0 {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
-			return nil
-		})
-		return err
-	})
+	return l.oweEach(pulls)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -176,13 +165,20 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
+	return l.oweEach(pulls)
+}
+
+// oweEach owes a read also of a pull request whose last session has just left: the read waits for
+// the next session, which would else get a copy of a conflict that a push may have ended.
+func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-			if len(l.Subscribers.Sessions(p)) == 0 {
-				return ErrUnchanged
-			}
 			r.Owe("")
-			r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
+			until := l.now()
+			if len(l.Subscribers.Sessions(p)) > 0 {
+				until = until.Add(3 * ScanInterval)
+			}
+			r.InterestUntil = ms(until)
 			return nil
 		})
 		return err

@@ -355,7 +355,7 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 				until, seq := pushed.Add(90*time.Second), uint64(5)
 				if !stays {
 					until = pushed
-					if p.name != "push to the base" {
+					if p.name == "scan" {
 						seq = 4
 					}
 				}
