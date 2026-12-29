@@ -922,7 +922,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 
 			rig.personMoves("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2}, dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
+				ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel}},
+				dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
 			rig.drain()
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
