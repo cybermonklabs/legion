@@ -680,7 +680,7 @@ after_hour_servers_up() {
   for line in "${lines[@]}"; do
     copy_is_ours "deployment ${line% *}" ||
       die "refusing to scale deployment ${line% *} to ${line#* }: the lock does not give this run that deployment (above)"
-    kube scale deployment "${line% *}" --replicas "${line#* }" >/dev/null || die "kubectl could not scale deployment ${line% *} to ${line#* }"
+    kube scale deployment "${line% *}" --replicas 1 >/dev/null || die "kubectl could not scale deployment ${line% *} to ${line#* }"
   done
 }
 
