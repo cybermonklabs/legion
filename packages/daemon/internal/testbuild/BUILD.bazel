@@ -13,8 +13,10 @@ go_library(
 
 go_test(
     name = "testbuild_test",
-    size = "small",
-    srcs = ["testbuild_test.go"],
+    size = "small",  # keep
+    srcs = [
+        "stamp_test.go",
+        "testbuild_test.go",
+    ],
     embed = [":testbuild"],
-    tags = ["x86_64"],
 )

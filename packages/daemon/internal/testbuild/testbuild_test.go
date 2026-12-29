@@ -3,46 +3,93 @@ package testbuild
 import (
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 )
 
-func TestNATSServerStampTakesTheFlagsOfATreesHelperAndNoneFromATreeWithoutOne(t *testing.T) {
-	for _, tree := range []struct {
-		name, helper string
-		want         []string
-		fails        string
+//nolint:paralleltest // Root discovery uses the process environment and working directory.
+func TestEnvoyModuleLayouts(t *testing.T) {
+	for _, layout := range []struct {
+		name     string
+		metadata map[string]string
 	}{
-		{name: "a tree from before the rule"},
-		{name: "a tree with a helper", helper: "printf '%s\\n' -buildvcs=false '-ldflags=-s -X=a.b=c'\n",
-			want: []string{"-buildvcs=false", "-ldflags=-s -X=a.b=c"}},
-		{name: "a tree whose helper cannot read the value", helper: "echo 'holds no value' >&2\nexit 1\n",
-			fails: "holds no value"},
+		{
+			name: "workspace",
+			metadata: map[string]string{
+				"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n)\n",
+				"packages/daemon/go.mod": "module github.com/sjawhar/legion/daemon\n\ngo 1.27.3\n",
+				"packages/envoy/go.mod":  "module github.com/sjawhar/envoy\n\ngo 1.27.3\n",
+			},
+		},
+		{
+			name: "root module",
+			metadata: map[string]string{
+				"go.mod": "module github.com/cybermonklabs/legion\n\ngo 1.27.3\n",
+			},
+		},
 	} {
-		t.Run(tree.name, func(t *testing.T) {
-			module := t.TempDir()
-			if tree.helper != "" {
-				if err := os.Mkdir(filepath.Join(module, "scripts"), 0o755); err != nil {
-					t.Fatal(err)
+		t.Run(layout.name, func(t *testing.T) {
+			for _, explicit := range []bool{false, true} {
+				name := "discover from daemon package"
+				if explicit {
+					name = "explicit checkout"
 				}
-				if err := os.WriteFile(filepath.Join(module, "scripts", "nats-server-stamp.sh"), []byte(tree.helper), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got, err := NATSServerStamp(module)
-			if tree.fails != "" {
-				if err == nil || !strings.Contains(err.Error(), tree.fails) {
-					t.Fatalf("the flags are %q with the error %v, want an error that holds %q", got, err, tree.fails)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(got, tree.want) {
-				t.Errorf("the flags are %q, want %q", got, tree.want)
+				t.Run(name, func(t *testing.T) {
+					root := t.TempDir()
+					for path, body := range layout.metadata {
+						writeModuleFixture(t, root, path, body)
+					}
+					writeModuleFixture(t, root, "packages/envoy/cmd/dispatch/main.go", "package main\n\nfunc main() {}\n")
+					writeModuleFixture(t, root, "packages/daemon/internal/example/example.go", "package example\n")
+					working := filepath.Join(root, "packages", "daemon", "internal", "example")
+					if explicit {
+						working = t.TempDir()
+					}
+					t.Chdir(working)
+					t.Setenv("TEST_SRCDIR", "")
+					t.Setenv("TEST_WORKSPACE", "")
+					t.Setenv(RootEnv, "")
+					if explicit {
+						t.Setenv(RootEnv, root)
+					}
+
+					got, err := envoyModule()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if want := filepath.Join(root, "packages", "envoy"); got != want {
+						t.Errorf("Envoy source directory = %s, want %s", got, want)
+					}
+					if cwd, err := os.Getwd(); err != nil || cwd != working {
+						t.Errorf("working directory = %s, %v; want %s", cwd, err, working)
+					}
+				})
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // Root discovery uses the process environment and working directory.
+func TestEnvoyModuleRejectsUnrelatedCheckout(t *testing.T) {
+	unrelated := t.TempDir()
+	writeModuleFixture(t, unrelated, "go.mod", "module example.com/unrelated\n\ngo 1.27.3\n")
+	writeModuleFixture(t, unrelated, "nested/package/example.go", "package example\n")
+	t.Setenv("TEST_SRCDIR", "")
+	t.Setenv("TEST_WORKSPACE", "")
+	t.Setenv(RootEnv, "")
+	t.Chdir(filepath.Join(unrelated, "nested", "package"))
+
+	if got, err := envoyModule(); err == nil {
+		t.Fatalf("unrelated checkout resolved to %s", got)
+	}
+}
+
+func writeModuleFixture(t *testing.T, root, relative, body string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(relative))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
