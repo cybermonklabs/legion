@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -444,15 +445,42 @@ func (l *msgidListener) call(t *testing.T, path string, body map[string]any) (in
 	return response.StatusCode, string(read)
 }
 
+// daemon is the publisher the daemon's outbox executor sends through: its broker token and the
+// session that token names, as listenerCredentialOf builds them on a pod (daemon_credentials.go
+// listenerCredential{transport, sourceSession}). The session matters: the listener answers a
+// repeat with the copy it holds only to a caller that names that copy's source session
+// (packages/envoy/cmd/listener/stored_copy.go mayRead), so a daemon that named none would be
+// answered on another branch than production's.
 func (r *msgidRig) daemon(through *msgidListener) *notify.HTTPPublisher {
-	return listenerCredential{transport: cipherclient.NewTokenTransport(r.client, http.DefaultTransport)}.publisher(through.front.URL)
+	return listenerCredential{
+		transport:     cipherclient.NewTokenTransport(r.client, http.DefaultTransport),
+		sourceSession: dispatch.DaemonSession(ciphertest.ExchangeProject),
+	}.publisher(through.front.URL)
 }
 
+// caller is one of the other callers: the one that holds the listener's shared bearer, and the one
+// that sends no credential. Each sends the daemon's exact request, the source session included; a
+// caller that is not the broker's daemon may name any session, since the listener refuses a named
+// session only from a broker caller acting as another one (api.go, sessionNotBound).
 func (r *msgidRig) caller(through *msgidListener, caller msgidCaller) *notify.HTTPPublisher {
+	transport := http.RoundTripper(http.DefaultTransport)
 	if caller == msgidSharedBearer {
-		return notify.New(through.front.URL, through.listener.Token())
+		transport = msgidBearer{token: through.listener.Token(), next: http.DefaultTransport}
 	}
-	return notify.New(through.front.URL, "")
+	return notify.NewWithTransport(through.front.URL, transport, dispatch.DaemonSession(ciphertest.ExchangeProject))
+}
+
+// msgidBearer sends a caller's shared bearer. notify.NewWithTransport takes a source session but no
+// token, and these callers need both.
+type msgidBearer struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (b msgidBearer) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set("Authorization", "Bearer "+b.token)
+	return b.next.RoundTrip(request)
 }
 
 // msgidSend is one daemon message of a family: the outbox row's payload, the role topic the row's
@@ -906,13 +934,14 @@ func (r *msgidRig) forwardOf(t *testing.T, step string, frames []msgidCopy, requ
 // packages/envoy/cmd/listener/confirmed.go), and forwards that envelope to the holder under the
 // forward's key (roleSend.forwarded). So a fresh store's answer must be, member by member, the
 // frame's envelope with the key the request sent. A duplicate answer is about a copy stored for an
-// earlier request with the same bytes, so its envelope must be that copy's except for what the
-// listener makes anew for each request: the event ID, the source event ID, the trace ID, the time
-// and the holder epoch it read. The listener's record ties a duplicate answer to the copy
-// (daemonAnswerCopy). Either answer must also name the rig's holder, live, carry the duplicate bit
-// the step expects, and nothing else: not kept, not handed off, no reply asked. Each expected value
-// comes from the server's frame, the rig or the step, none from the answer. The answer's warnings,
-// advice on the form of the request's topic, are not compared.
+// earlier request with the same bytes, and the listener gives the caller that copy's own envelope,
+// event ID and all (stored_copy.go, mayRead: the caller named the copy's source session), so the
+// answer must be that envelope with the key the request sent and nothing made anew. The listener's
+// record ties a duplicate answer to the copy (daemonAnswerCopy). Either answer must also name the
+// rig's holder, live, carry the duplicate bit the step expects, and nothing else: not kept, not
+// handed off, no reply asked. Each expected value comes from the server's frame, the rig or the
+// step, none from the answer. The answer's warnings, advice on the form of the request's topic,
+// are not compared.
 func (r *msgidRig) answersCopy(t *testing.T, step string, e msgidExchange, c msgidCopy, duplicate bool) {
 	t.Helper()
 	envelope, err := listenerwire.DecodeEnvelope(c.data)
@@ -921,10 +950,6 @@ func (r *msgidRig) answersCopy(t *testing.T, step string, e msgidExchange, c msg
 		return
 	}
 	envelope.DedupeKey = readPublish(t, e.request).key
-	if duplicate {
-		envelope.EventID, envelope.SourceEventID, envelope.TraceID = e.answer.EventID, e.answer.SourceEventID, e.answer.TraceID
-		envelope.IssuedAt, envelope.HolderEpoch = e.answer.IssuedAt, e.answer.HolderEpoch
-	}
 	want := listenerwire.PublishResponse{Envelope: envelope, Holder: r.holder, HolderState: listenerwire.SessionState("live"),
 		Duplicate: duplicate, Warnings: e.answer.Warnings}
 	if !e.answered || !reflect.DeepEqual(e.answer, want) {
@@ -1298,11 +1323,22 @@ func (l *msgidListener) daemonAnswerCopy(t *testing.T, before int) string {
 
 // msgidRoleSend is the listener's log line of how it settled a role publish it accepted
 // (roleSend.settle): the request's key, the delivery status and the publishes made to JetStream.
+// Attempts is a pointer because a line without the member decodes as zero, which is what a settle
+// from the listener's own memory must report: a test that read it as an int could not tell a
+// listener that states no publish from one that states nothing at all.
 type msgidRoleSend struct {
 	Msg       string `json:"msg"`
 	DedupeKey string `json:"dedupe_key"`
 	Status    string `json:"delivery_status"`
-	Attempts  int    `json:"attempts"`
+	Attempts  *int   `json:"attempts"`
+}
+
+func (s msgidRoleSend) String() string {
+	attempts := "no attempts member"
+	if s.Attempts != nil {
+		attempts = strconv.Itoa(*s.Attempts)
+	}
+	return fmt.Sprintf("{key %s delivery_status %s attempts %s}", s.DedupeKey, s.Status, attempts)
 }
 
 // roleSends returns the listener's role send lines for publishes under key, in order.
@@ -1326,7 +1362,7 @@ func (l *msgidListener) settled(t *testing.T, key string, before int, want msgid
 		all := l.roleSends(key)
 		return all, len(all) > before
 	})
-	if got := all[before:]; len(got) != 1 || got[0].Status != want.status || got[0].Attempts != want.attempts {
-		t.Errorf("the listener settled %s under %s as %+v; want one role send line, delivery status %s after %d publishes to JetStream", step, key, got, want.status, want.attempts)
+	if got := all[before:]; len(got) != 1 || got[0].Status != want.status || got[0].Attempts == nil || *got[0].Attempts != want.attempts {
+		t.Errorf("the listener settled %s under %s as %v; want one role send line, delivery status %s after %d publishes to JetStream", step, key, got, want.status, want.attempts)
 	}
 }
