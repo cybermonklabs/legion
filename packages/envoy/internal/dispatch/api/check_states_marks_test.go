@@ -951,40 +951,60 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
 		rig.awaitDueMark(t, rig.issue)
-		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		latest, err := rig.listener.bucket().Get(testnats.Context(t), recordKey)
+		if err != nil {
+			t.Fatalf("read the record of the head H1: %v", err)
+		}
+		rig.awaitWatchPast(t, 81)
+		var deadline time.Time
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads
+			where repo = $1 and number = 70`, ciJobRepository).Scan(&deadline); err != nil {
+			t.Fatalf("read the CI record deadline of #70: %v", err)
+		}
+		if want := latest.Created().Add(rig.listener.ttl).Truncate(time.Microsecond); deadline.Before(want) {
+			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
+				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
 		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
 		settleOwed(t, rig.checkStatesRig)
+		before := lastMark(t, rig.database)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
-		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
 		verifyKey := "verify." + recordKey
 		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
 			held := rig.listener.holds(verifyKey)
 			return held, held
 		})
 		rig.stopSummary()
-		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
-		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		var completedAttributed, completedLinks int
-		if err := rig.database.Pool.QueryRow(testwait.Context(t),
-			`select count(*) filter (where issue_key = $1), count(*) filter (where issue_key = $2) from check_states_owed where due_at <= now()`,
-			rig.issue, linked).Scan(&completedAttributed, &completedLinks); err != nil {
+		rig.awaitWatchPast(t, 82)
+		var recovered, completedAttributed, completedLinks, dueAttributed, dueLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, before, sentinel, rig.issue, linked).Scan(&recovered, &completedAttributed, &completedLinks, &dueAttributed, &dueLinks); err != nil {
 			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if recovered != 0 {
+			t.Fatalf("after the run's completed write of the former head H1 began, %d marks of %s, whose pull request no write touches, are due: the marks of every issue with an open head (an attach of the CI record watch) could stand in for the write's", recovered, sentinel)
 		}
 		if completedAttributed != 1 || completedLinks != 1 {
 			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.issue, completedLinks, linked)
 		}
-		watermark := testwait.Until(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() (int64, bool) {
+		if dueAttributed != completedAttributed || dueLinks != completedLinks {
+			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.issue, dueLinks, linked, completedAttributed, completedLinks)
+		}
+		var watermark int64
+		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
 			settleOwed(t, rig.checkStatesRig)
 			var left int
-			var watermark int64
 			if err := rig.database.Pool.QueryRow(testwait.Context(t),
 				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
 				t.Fatalf("read the marks left before the verify: %v", err)
 			}
-			return watermark, left == 0
+			return left == 0
 		})
 		writes := watchCommittedWrites(t, rig.listener.conn, recordKey)
 		reconciler := rig.reconciler(t, client, nil)
@@ -999,8 +1019,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if stops := writes.since(t); len(stops) != 1 {
 			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
 		}
-		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
-		rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		rig.awaitWatchPast(t, 83)
 		var attached, attributed, links, allAttributed, allLinks int
 		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
 			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
@@ -1165,6 +1184,27 @@ func (w *committedWrites) since(t *testing.T) []uint64 {
 		at = seq
 	}
 	return writes
+}
+
+// awaitWatchPast writes a CI record of the pull request number, whose open head at H2 only this
+// call writes and no issue holds, and waits for the CI record watch to apply it: only that apply
+// sets the head's CI record deadline. The watch applies the bucket's writes one at a time in their
+// stream order, so once it applied this one it had applied every write committed before it, unless
+// it attached again in between, and each attach marks every issue with an open head. The wait is
+// testwait.Eventually's, which gives up after a minute, or a second before the test binary's
+// deadline where that is sooner, so it ends also under -test.timeout 0.
+func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
+	t.Helper()
+	writeHead(t, r.database, ciJobRepository, number, eachHeadH2, "open", "")
+	r.record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
+	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d, after every write before it", number), func() bool {
+		var applied bool
+		if err := r.database.Pool.QueryRow(testwait.Context(t), `select ci_record_expires_at is not null from pull_request_heads
+			where repo = $1 and number = $2`, ciJobRepository, number).Scan(&applied); err != nil {
+			t.Fatalf("read the CI record deadline of #%d: %v", number, err)
+		}
+		return applied
+	})
 }
 
 type seedStatement struct {
