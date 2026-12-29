@@ -187,9 +187,6 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, ro
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			if _, err := tx.Exec(ctx, store.AllowIdleSetting(coldReadTimeout)); err != nil {
-				return 0, 0, false, fmt.Errorf("let the append of room %s wait while it reads the stored document: %w", room, err)
-			}
 			holds, holdsErr := storedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr

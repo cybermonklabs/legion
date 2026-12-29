@@ -645,10 +645,10 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if err := announceRoomState(ctx, tx, room, p.processID); err != nil {
 		return err
 	}
+	p.countDocumentChange()
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit document prune: %w", err)
 	}
-	p.countDocumentChange()
 	return nil
 }
 

@@ -625,8 +625,8 @@ var errUnobservedCommit = errors.New("the document's room holds a commit no obse
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	if logged.Unobserved {
-		instance.failDelivery(errUnobservedCommit)
 		instance.cursor.dropRefused()
+		instance.failDelivery(errUnobservedCommit)
 		s.failRoom(room, errUnobservedCommit)
 		return false, false, false
 	}
