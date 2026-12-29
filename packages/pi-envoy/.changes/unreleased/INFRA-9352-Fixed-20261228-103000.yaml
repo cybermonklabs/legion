@@ -12,12 +12,20 @@ body: |-
   draws a new number, which the listener stores. A retry resends the same number. A call refused
   that way is reported and not sent again, and the process draws its next numbers above the stored
   one, as after a restart on a host whose clock is behind; a heartbeat refused that way tells no
-  Envoy outage and drops no topic, and the warning `envoy: registry heartbeat failed (…)` shows once
-  until a heartbeat succeeds again. A heartbeat restates the topics it names, never a removal the
-  listener refused. The stop hands back every role of a session in one unsubscribe that names each
-  of its lanes and this process, sent past the session's queue, the sessions side by side, so no
-  two hand-backs of one session race; when that one call fails, the stop warns for each role of
-  the session, none of which it handed back.
+  Envoy outage and drops no topic, the warning `envoy: registry heartbeat failed (…)` shows once
+  until a heartbeat succeeds again, and a registration sent after a reconnect, a restored relay or
+  a subscription removal that is refused that way is logged. A heartbeat restates the topics it
+  names, never a removal the listener refused. An `envoy_unsubscribe` refused that way, the
+  session's or a task subagent's, says in its text that the listener refused it, keeps its topics
+  followed, and is sent again only when it is called again: no resume, parent heartbeat or
+  registration sends it. A resume's release of an unfollowed topic, or a subscription removal's,
+  that is refused that way follows the topic again. A role move whose hand-back of the old role is
+  refused that way says the old role was not released, and only the stop's hand-back names that
+  role again. The stop hands back every role of a session in one unsubscribe that names each of its
+  lanes and this process, a role whose ordinary hand-back is still queued or unanswered included,
+  sent past the session's queue, the sessions side by side, so no two hand-backs of one session
+  race; when that one call fails, the stop warns for each role it named, though the listener may
+  have freed some of them before the failure.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

@@ -5,22 +5,25 @@ body: |-
   through one queue per session that every client of the process shares; only the call's own
   request waits in it, a read takes no queue, and another session's calls do not wait. Each call
   draws its number as it leaves the queue, from one generator per process: the clock in
-  microseconds, or one above the last number issued, and never above 2^53-1. A call still queued at
-  its deadline (`LISTENER_CALL_BUDGET_MS` by default) leaves the queue unsent and throws
+  microseconds, or one above the last number issued, and never above 2^53-1; once a refusal names
+  a stored order of 2^53-1, a call that would draw a number is not sent and throws. No attempt of
+  a call goes out once its deadline (`LISTENER_CALL_BUDGET_MS` by default) has passed: a call still
+  queued at its deadline, or let out of the queue only after it, leaves unsent and throws
   `EnvoyUnreachedError`, the time a call waited counts toward the deadline of the attempts it then
   sends, and a call that the stop or its `fenced` refuses by the time it reaches the head of the
   queue leaves it unsent. The stop's hand-back (`stopHandBack`) and `unregisterSession` take no
-  queue. A `subscribe` sends the last `subscribe` number of its session again unless, since that
-  call, a field that makes the listener take its full path changed (`dir`, `topics`, `title`,
-  `capabilities`, `client_instance_id`, `delivery.consumer` or `delivery.epoch`), an `unsubscribe`
-  or hand-back of that session was sent, or the listener refused that number; then it draws a new
-  number, which the listener stores. So a heartbeat whose `registration_proof`, or whose resume
-  point within the same stream, alone changed leaves the listener free to take its unchanged path,
-  with no interest-row write, while one whose resume point names another stream takes the full
-  path. `SUBSCRIBE_FIELD_TAKES_FULL_PATH` is exported, and a test fails when the fields it marks
-  differ from the listener's list in `packages/contracts/fixtures/subscribe-full-path-fields.json`.
-  Every attempt of one call sends the same number. A `409 interest_order_superseded` is thrown on
-  the call's one send, and the call is not sent again; the client raises its generator to the
+  queue. A `subscribe` sends the last `subscribe` number of its session again, whichever client of
+  the process sent it, unless, since that call, a field that makes the listener take its full path
+  changed (`dir`, `topics`, `title`, `capabilities`, `client_instance_id`, `delivery.consumer` or
+  `delivery.epoch`), an `unsubscribe` or hand-back of that session was sent by any client of the
+  process, or the listener refused that number; then it draws a new number, which the listener
+  stores. So a heartbeat whose `registration_proof`, or whose resume point within the same stream,
+  alone changed leaves the listener free to take its unchanged path, with no interest-row write,
+  while one whose resume point names another stream takes the full path.
+  `SUBSCRIBE_FIELD_TAKES_FULL_PATH` is exported, and a test fails when the fields it marks differ
+  from the listener's list in `packages/contracts/fixtures/subscribe-full-path-fields.json`. Every
+  attempt of one call sends the same number. A `409 interest_order_superseded` is thrown on the
+  call's one send, and the call is not sent again; the client raises its generator to the
   `stored_order` the refusal names, so its next call goes above it. A heartbeat restates the topics
   it names, never a removal the listener refused. `EnvoyApiError.storedOrder` names the stored
   number. `registerWithRelay` drops no topic and tells no outage for a registration refused that

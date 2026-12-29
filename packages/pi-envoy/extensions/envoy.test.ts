@@ -23468,6 +23468,82 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a task subagent's unsubscribe the listener refuses as superseded says so and keeps the topic, the parent's heartbeat does not send it again, and a second unsubscribe sends it", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child-superseded";
+    const removals: number[] = [];
+    let registrations = 0;
+    let storedOrder = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") registrations += 1;
+      if (path === "/v1/interests/unsubscribe") {
+        const order = JSON.parse(init?.body?.toString() ?? "{}").interest_order;
+        if (order < storedOrder) {
+          removals.push(409);
+          return Response.json(
+            {
+              error: `envoy: this session's interest record stores interest order ${storedOrder}`,
+              reason: "interest_order_superseded",
+              stored_order: storedOrder,
+            },
+            { status: 409 }
+          );
+        }
+        removals.push(200);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess(
+      "subagent-superseded-unsubscribe",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const tool = (name: string, topics: string[]) => {
+        const action = child.tools.find((entry) => entry.name === `envoy_${name}`);
+        if (action === undefined) throw new Error(`tool not registered: ${name}`);
+        return action.execute("", { topics }, undefined, undefined, child.context);
+      };
+      await tool("subscribe", [topic]);
+      storedOrder = Date.now() * 1000 + 60_000_000;
+      const refused = await tool("unsubscribe", [topic]);
+      const beat = host.heartbeats[0];
+      if (beat === undefined) throw new Error("the parent's heartbeat was not scheduled");
+      const before = registrations;
+      beat();
+      await until("the parent's heartbeat registration", () => registrations > before);
+      await settle();
+      const afterHeartbeat = [...removals];
+      const again = await tool("unsubscribe", [topic]);
+      const text = refused.content[0]?.text ?? "";
+
+      expect({
+        saysUnsubscribed: text.startsWith(`Unsubscribed: ${topic}`),
+        namesTheRefusal: text.includes("refused") && text.includes(topic),
+        refused: refused.details,
+        afterHeartbeat,
+        again: again.details,
+        removals,
+      }).toEqual({
+        saysUnsubscribed: false,
+        namesTheRefusal: true,
+        refused: expect.objectContaining({ removed: [], refused: [topic] }),
+        afterHeartbeat: [409],
+        again: { removed: [topic] },
+        removals: [409, 200],
+      });
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
     const fixture = transcriptFixture();
     recordingRegistrations();

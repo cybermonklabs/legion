@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
@@ -8,16 +8,19 @@ import {
   rowLogSink,
   rowShutdown,
   sessionContext,
+  settle,
   useExtensionHarness,
 } from "../test/extension-harness";
 import {
   busOutageAnswer,
+  claimGranted,
   currentRow,
   inRow,
   response,
   responseWithRegistration,
   rowScope,
 } from "../test/listener-stand-in";
+import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
@@ -142,6 +145,74 @@ describe("envoy OMP extension", () => {
           interest_order: expect.any(Number),
         },
       ]);
+    })
+  );
+
+  test(
+    "a role move whose hand-back of the old role the listener refuses as superseded says the old role was not released, the next heartbeat sends no hand-back of it, and the stop names it",
+    inRow(async () => {
+      const alpha = "notifications.role.alpha";
+      const handBacks: (readonly string[])[] = [];
+      let registrations = 0;
+      let refusing = true;
+      globalThis.fetch = async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        const body = init?.body === undefined ? {} : JSON.parse(init.body.toString());
+        if (path === "/v1/roles/set") return claimGranted("ses_move", String(body.role));
+        if (path === "/v1/interests/subscribe") registrations += 1;
+        if (path === "/v1/interests/unsubscribe") {
+          handBacks.push(body.topics);
+          if (refusing && body.topics.includes(alpha)) {
+            refusing = false;
+            return Response.json(
+              {
+                error: "envoy: this session's interest record stores a newer interest order",
+                reason: "interest_order_superseded",
+              },
+              { status: 409 }
+            );
+          }
+          return response({});
+        }
+        return responseWithRegistration(input, init, {});
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?superseded-role-move"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const heartbeats: (() => void)[] = [];
+      const context: SessionContext = {
+        ...sessionContext("ses_move"),
+        setInterval: (callback) => heartbeats.push(callback),
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+      const set = fixture.tools.find((tool) => tool.name === "envoy_role_set");
+      if (set === undefined) throw new Error("envoy_role_set was not registered");
+      await set.execute("", { role: "alpha" }, undefined, undefined, context);
+      const moved = await set.execute("", { role: "beta" }, undefined, undefined, context);
+      const beat = heartbeats[0];
+      if (beat === undefined) throw new Error("the heartbeat was not scheduled");
+      const before = registrations;
+      beat();
+      await until("the heartbeat's registration", () => registrations > before);
+      await settle();
+      const alphaBeforeStop = handBacks.filter((topics) => topics.includes(alpha)).length;
+      const beforeStop = handBacks.length;
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      const text = moved.content[0]?.text ?? "";
+
+      expect({
+        saysReleased: text.includes("released role alpha"),
+        namesTheRefusal: text.includes("alpha") && text.includes("refused"),
+        alphaBeforeStop,
+        stopNamesAlpha: handBacks.slice(beforeStop).some((topics) => topics.includes(alpha)),
+      }).toEqual({
+        saysReleased: false,
+        namesTheRefusal: true,
+        alphaBeforeStop: 1,
+        stopNamesAlpha: true,
+      });
     })
   );
   test(

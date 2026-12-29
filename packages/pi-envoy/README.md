@@ -16,6 +16,11 @@ different: the listener arbitrates the core-NATS role lane for the current live 
 forwards the message with its original role topic to the holder's direct agent subject.
 `envoy_unsubscribe` manages only normal topic subscriptions; it does not relinquish a held role,
 and it keeps open, listing them as kept, the subscriptions another plugin holds for that role.
+A removal the listener refuses because a newer call of the session stands (`409
+interest_order_superseded`) is named in the tool's text as refused, and its topics stay followed:
+only a later `envoy_unsubscribe` sends it again, never a heartbeat or a resume. A resume's release
+of a topic the session unfollowed, or a subscription removal's, refused that way follows the topic
+again.
 The stream captures every agent subject, so it stores each forward there, and the holder's own
 consumer delivers it once — also after a restart or a dropped connection (below). No session
 answers a receipt: a message sent through the listener's `POST /v1/messages/publish` waits only
@@ -64,7 +69,11 @@ this session's id neither ends this one's role nor outlasts it. A hand-back the 
 not make — a release its own holder's renewal beat under each of its three conditional deletes,
 which fails the route rather than reporting a release it did not make — is sent again by the
 next heartbeat, so the role is not left standing while this process's registrations renew its
-claim. The transcript's `envoy-role-claim` entry names the session claimed for and this process
+claim. A hand-back the listener refuses because a newer call of the session stands is not sent
+again before the stop, and `envoy_role_set` then says that the role it moved off was not
+released. The stop's one hand-back for each session names every role this process gave up and
+did not hand back, a role whose own hand-back is still queued or unanswered among them. The
+transcript's `envoy-role-claim` entry names the session claimed for and this process
 too: a release another process wrote on the same transcript ends no role here, and a claim
 another process wrote is pressed only while this process holds none. The shared role state
 behind all of this, its two serial queues and the handle each queued task acts through are

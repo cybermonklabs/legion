@@ -102,6 +102,7 @@ import {
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
+  isInterestOrderSuperseded,
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
@@ -935,6 +936,7 @@ export interface FollowResult {
 
 export interface UnfollowResult {
   readonly removed: readonly string[]
+  readonly refused?: readonly string[]
   readonly registrationError?: string
 }
 
@@ -2832,11 +2834,20 @@ function installRelay(
   function unfollowRemovedTopics(topics: readonly string[]): void {
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
       sessionStderr(
-        isBusUnanswered(error)
-          ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
-          : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
+        isInterestOrderSuperseded(error)
+          ? `envoy-channel: the listener refused to drop a removed subscription from the registry, as a newer call of this session stands — ${messageFor(error)}; this session follows it again\n`
+          : isBusUnanswered(error)
+            ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
+            : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
       )
     })
+  }
+
+  function setRelayFollowed(): void {
+    if (vars.relay?.sessionID !== identity.id) return
+    vars.relay.delivery.setFollowed(
+      registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+    )
   }
 
   function dropFromTopicsAndRegistry(
@@ -2844,20 +2855,38 @@ function installRelay(
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
-    if (topics.length > 0) followedTopics.unfollow(topics)
-    if (topics.length > 0 && vars.relay?.sessionID === identity.id) {
-      vars.relay.delivery.setFollowed(
-        registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
-      )
+    if (topics.length > 0) {
+      followedTopics.unfollow(topics)
+      setRelayFollowed()
     }
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
-    return serialized(() => {
+    return serialized(async () => {
       if (exactShortKeys.length > 0 && identity.id !== sessionID) {
         throw new LoggableError("the session changed before unsubscribing")
       }
-      return releaseAtListener(unregistered, exactShortKeys)
+      try {
+        await releaseAtListener(unregistered, exactShortKeys)
+      } catch (error) {
+        if (isInterestOrderSuperseded(error) && identity.id === sessionID) {
+          await followAgain(topics, exactShortKeys)
+        }
+        throw error
+      }
     })
+  }
+
+  async function followAgain(
+    topics: readonly string[],
+    shortKeys: readonly string[] = [],
+  ): Promise<void> {
+    for (const topic of topics) {
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+    }
+    if (topics.length > 0) setRelayFollowed()
+    await ledger.followedChanged()
+    if (shortKeys.length > 0) await ledger.released([], shortKeys)
   }
 
   async function releaseAtListener(
@@ -3019,6 +3048,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     dropFromTopicsAndRegistry,
+    followAgain,
     releaseAtListener,
     inboundOutage,
     registrations,
@@ -3416,6 +3446,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     dropFromTopicsAndRegistry,
+    followAgain,
     releaseAtListener,
     inboundOutage,
     registrations,
@@ -3464,9 +3495,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       try {
         await releaseAtListener(released, exactShortKeys, pendingShortKeys)
       } catch (error) {
-        process.stderr.write(
-          `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
-        )
+        if (isInterestOrderSuperseded(error)) {
+          await followAgain(released, pendingShortKeys)
+          process.stderr.write(
+            `envoy-channel: the listener refused to release the topics this session unfollowed, as a newer call of this session stands (${messageFor(error)}); this session follows them again\n`,
+          )
+        } else {
+          process.stderr.write(
+            `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
+          )
+        }
       }
       return
     }
@@ -3477,8 +3515,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         !topic.startsWith(ROLE_TOPIC_PREFIX) &&
         !followed.has(topic),
     )
-    const released = releasedOnResume(shortReleases, state, userTopics)
-    await releaseAtListener([...drifted, ...released], exactShortKeys, pendingShortKeys)
+    const releasing = [...drifted, ...releasedOnResume(shortReleases, state, userTopics)]
+    try {
+      await releaseAtListener(releasing, exactShortKeys, pendingShortKeys)
+    } catch (error) {
+      if (!isInterestOrderSuperseded(error)) throw error
+      await followAgain(releasing, pendingShortKeys)
+      sessionStderr(
+        `envoy-channel: the listener refused to release ${releasing.join(", ")}, as a newer call of this session stands — ${messageFor(error)}; this session follows them again\n`,
+      )
+    }
   }
 
   let heartbeatInFlight = false
@@ -3722,14 +3768,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
       const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
         () => undefined,
-        messageFor,
+        (error: unknown) => error,
       )
       await ledger.followedChanged(unregistered, exactShortKeys)
-      const registrationError = await unsubscribing
-      if (registrationError !== undefined) return { removed, registrationError }
-      return {
-        removed: registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()],
+      const failure = await unsubscribing
+      const named = registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()]
+      if (failure === undefined) return { removed: named }
+      if (isInterestOrderSuperseded(failure)) {
+        return { removed: [], refused: named, registrationError: messageFor(failure) }
       }
+      return { removed, registrationError: messageFor(failure) }
     },
     onRoleRegained(hook) {
       rememberRegainHook({ vars, hook })
@@ -3868,10 +3916,11 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const { removed, registrationError } = await runtime.session.unfollow(args.topics)
+      const { removed, refused, registrationError } = await runtime.session.unfollow(args.topics)
       return {
         removed,
         kept: [],
+        ...(refused === undefined ? {} : { refused }),
         ...(registrationError === undefined ? {} : { registrationError }),
       }
     }

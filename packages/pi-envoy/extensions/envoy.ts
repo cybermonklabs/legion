@@ -205,6 +205,7 @@ import {
   holderStateOf,
   type Interest,
   isBusUnanswered,
+  isInterestOrderSuperseded,
   isTaskSubagentAddress,
   mayActOnRoleRecord,
   mergeInterestSources,
@@ -323,6 +324,7 @@ import {
   recordEnvoySession,
   resolveEnvoySession,
   resolveSubagentTopicRelay,
+  type SubagentRemoval,
   type SubagentTopicRelay,
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
@@ -746,6 +748,22 @@ class InboundError extends Error {
     super(message, options);
     this.decided = decided;
   }
+}
+
+function warnSupersededRegistration(logger: EnvoyExtensionSetup["logger"], error: unknown): void {
+  const refusal = error instanceof RegistrationError ? error.cause : error;
+  if (!isInterestOrderSuperseded(refusal)) return;
+  logger.warn(
+    "envoy: the listener refused a registration of this session, as a newer call of the session stands; the next heartbeat registers above it",
+    { error: messageFor(refusal) }
+  );
+}
+
+function unsubscribedText(removed: readonly string[], refused: readonly string[]): string {
+  const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
+  return refused.length === 0
+    ? unsubscribed
+    : `${unsubscribed}\nNot unsubscribed, as the listener refused the removal because a newer call of this session stands: ${refused.join(", ")}. They are still followed; call envoy_unsubscribe again to remove them.`;
 }
 
 function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
@@ -4548,6 +4566,10 @@ function installDelivery(
     for (const pending of pendingFollows) pending.subjects.delete(subject);
     return followed.delete(subject);
   };
+  const refollow = (subject: string): void => {
+    followed.add(subject);
+    if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
+  };
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
     let ended = false;
     for (const pending of pendingFollows) {
@@ -4706,13 +4728,21 @@ function installDelivery(
               })
               .then(
                 () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
-                (error: unknown) =>
+                async (error: unknown) => {
+                  const superseded = isInterestOrderSuperseded(error);
+                  if (superseded && sessionOpen(id)) {
+                    for (const topic of removed) refollow(topic);
+                    await ledgerFollowedChanged();
+                  }
                   logger.warn(
-                    isBusUnanswered(error)
-                      ? busUnansweredRemoval("the topics of a subscription removal")
-                      : "envoy: a subscription removal was not taken out of the registry",
+                    superseded
+                      ? "envoy: the listener refused to take a subscription removal out of the registry, as a newer call of the session stands; this session follows its topics again"
+                      : isBusUnanswered(error)
+                        ? busUnansweredRemoval("the topics of a subscription removal")
+                        : "envoy: a subscription removal was not taken out of the registry",
                     { topics: removed, error: messageFor(error) }
-                  )
+                  );
+                }
               );
           },
           later.sharedInterestTurns
@@ -4723,7 +4753,7 @@ function installDelivery(
     if (closed.length === 0) return;
     void Promise.resolve()
       .then(() => registerSession())
-      .catch(() => undefined);
+      .catch((error: unknown) => warnSupersededRegistration(logger, error));
   };
 
   const transcriptSessionID = (): string | undefined => {
@@ -5088,7 +5118,7 @@ function installDelivery(
         () =>
           void Promise.resolve()
             .then(() => registerSession())
-            .catch(() => undefined),
+            .catch((error: unknown) => warnSupersededRegistration(logger, error)),
         () => retryRelay(owner, NATS_RETRY_INTERVAL_MS)
       );
     }, delayMs);
@@ -5104,7 +5134,7 @@ function installDelivery(
     vars.relay.delivery.beginEpoch();
     void Promise.resolve()
       .then(() => registerSession())
-      .catch(() => undefined);
+      .catch((error: unknown) => warnSupersededRegistration(logger, error));
   };
   later.renewRelayEpoch = renewRelayEpoch;
 
@@ -5137,6 +5167,7 @@ function installDelivery(
     followNew,
     follow,
     dropFollow,
+    refollow,
     settlePendingFollows,
     takesFollowedBase,
     unfollow,
@@ -7210,6 +7241,7 @@ function installReconcile(
       (topic) => !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
     const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
+    const refusedRelease: string[] = [];
     if (released.length > 0 || (pendingShortKeys?.length ?? 0) > 0) {
       const id = vars.sessionID;
       const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
@@ -7221,29 +7253,35 @@ function installReconcile(
               !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
           );
           const needsRelease = removal.length > 0 || exactShortKeys.length > 0;
-          if (
-            needsRelease &&
-            !(await handle.unregisterTopics(
-              id,
-              removal,
-              {
-                failed:
-                  "envoy: could not release the topics this session unfollowed; the next resume releases them",
-                busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
-              },
-              { exactTopics: true, shortRegistryKeys: shortKeys, exactShortKeys }
-            ))
-          ) {
-            return;
-          }
+          const outcome = needsRelease
+            ? await handle.unregisterTopics(
+                id,
+                removal,
+                {
+                  failed:
+                    "envoy: could not release the topics this session unfollowed; the next resume releases them",
+                  busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+                },
+                { exactTopics: true, shortRegistryKeys: shortKeys, exactShortKeys }
+              )
+            : "removed";
+          if (outcome === "failed") return;
           handle.check();
-          for (const topic of removal) shortKeys?.delete(topic);
-          for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+          if (outcome === "removed") {
+            for (const topic of removal) shortKeys?.delete(topic);
+            for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+          } else {
+            refusedRelease.push(...removal);
+          }
           if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
             await ledger?.released(removal, pendingShortKeys);
         },
         later.sharedInterestTurns
       );
+    }
+    for (const topic of refusedRelease) {
+      await handle.subscribe(topic);
+      roleTopicFollows.claimOwn(topic);
     }
     const notRememberedAsOwn = new Set(state?.unfollowed);
     for (const [topic, decided] of fates) {
@@ -8130,15 +8168,28 @@ function installSubagentRelays(
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
     topics: readonly string[]
-  ): Promise<string[]> => {
-    if (!subagentTargets.has(target)) return [];
+  ): Promise<SubagentRemoval> => {
+    if (!subagentTargets.has(target)) return { removed: [], refused: [] };
     const parentID = vars.sessionID;
+    const since = new Map(target.topics);
     const removed = topics.filter((topic) => target.topics.delete(topic));
     if (target.topics.size === 0) subagentTargets.delete(target);
-    if (removed.length === 0 || vars.shuttingDown || !sessionOpen(parentID)) return removed;
+    if (removed.length === 0 || vars.shuttingDown || !sessionOpen(parentID)) {
+      return { removed, refused: [] };
+    }
     for (const topic of removed) pendingSubagentRemovals.add(topic);
-    await releaseSubagentInterests(parentID, removed);
-    return removed;
+    try {
+      await releaseSubagentInterests(parentID, removed);
+    } catch (error) {
+      if (!isInterestOrderSuperseded(error)) throw error;
+      if (target.open()) {
+        for (const topic of removed) target.topics.set(topic, since.get(topic) ?? Date.now());
+        subagentTargets.add(target);
+        await ledgerFollowedChanged();
+      }
+      return { removed: [], refused: removed, registrationError: messageFor(error) };
+    }
+    return { removed, refused: [] };
   };
 
   const releaseSubagentInterests = async (
@@ -8164,7 +8215,15 @@ function installSubagentRelays(
         parentID,
         previous === undefined ? removing : Promise.allSettled([previous, removing])
       );
-      await removing;
+      try {
+        await removing;
+      } catch (error) {
+        if (isInterestOrderSuperseded(error) && !vars.shuttingDown && sessionOpen(parentID)) {
+          for (const topic of topics) pendingSubagentRemovals.delete(topic);
+          await ledger?.released(release);
+        }
+        throw error;
+      }
     }
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
@@ -8408,6 +8467,7 @@ function installSessionLifecycle(
 ) {
   const {
     pi,
+    logger,
     notify,
     publishedInterface,
     inbound,
@@ -8522,7 +8582,7 @@ function installSessionLifecycle(
             registered();
           }
         })
-        .catch(() => undefined)
+        .catch((error: unknown) => warnSupersededRegistration(logger, error))
         .finally(() => {
           attempting = false;
         });
@@ -8713,6 +8773,13 @@ function installSessionLifecycle(
     if (parent !== undefined) {
       await parent
         .unsubscribe(subagentTopicTarget, [...subagentTopicTarget.topics.keys()])
+        .then(({ refused, registrationError }) => {
+          if (refused.length === 0) return;
+          scrubbedHostLogger.warn(
+            "envoy: the listener refused to unregister a stopped subagent's topics, as a newer call of the parent session stands",
+            { topics: refused, error: registrationError }
+          );
+        })
         .catch((error: unknown) =>
           scrubbedHostLogger.warn("envoy: could not unregister a stopped subagent's topics", {
             error: messageFor(error),
@@ -9167,6 +9234,7 @@ function installEnvoyToolExecute(
     shortRegistryKeysFor,
     followNew,
     dropFollow,
+    refollow,
     ledger,
     ledgerFollowedChanged,
     sessionLeftDuringClaim,
@@ -9266,11 +9334,15 @@ function installEnvoyToolExecute(
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
               throw new Error("no parent Envoy relay was found");
-            const removed = await vars.parentTopicRelay.unsubscribe(
+            const { removed, refused, registrationError } = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
               topicsFor(parameters, [...subagentTopicTarget.topics.keys()])
             );
-            return toolSuccess(`Unsubscribed: ${removed.join(", ") || "(none)"}`, { removed });
+            return toolSuccess(unsubscribedText(removed, refused), {
+              removed,
+              ...(refused.length === 0 ? {} : { refused }),
+              ...(registrationError === undefined ? {} : { registrationError }),
+            });
           }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
@@ -9304,17 +9376,30 @@ function installEnvoyToolExecute(
               if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
                 await ledgerFollowedChanged(publicRemoved, exactShortKeys);
               let registrationError: string | undefined;
+              let refused: string[] = [];
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
                 try {
                   if (target !== vars.sessionID)
                     throw new LoggableError("the session changed before unsubscribing");
-                  await client.unsubscribe({
-                    sessionID: target,
-                    topics: registryRemoved,
-                    exactTopics: vars.hasRelayedSubagentTopics,
-                    shortRegistryKeys: observed,
-                    exactShortKeys,
-                  });
+                  const superseded = await client
+                    .unsubscribe({
+                      sessionID: target,
+                      topics: registryRemoved,
+                      exactTopics: vars.hasRelayedSubagentTopics,
+                      shortRegistryKeys: observed,
+                      exactShortKeys,
+                    })
+                    .then(
+                      () => undefined,
+                      (error: unknown) => {
+                        if (isInterestOrderSuperseded(error)) return error;
+                        throw error;
+                      }
+                    );
+                  if (superseded !== undefined) {
+                    refused = [...registryRemoved, ...(registryOnly?.keys() ?? [])];
+                    throw superseded;
+                  }
                   if (observed !== undefined) {
                     for (const topic of vars.hasRelayedSubagentTopics
                       ? registryRemoved
@@ -9331,7 +9416,13 @@ function installEnvoyToolExecute(
                   registrationError = messageFor(error);
                 }
               }
-              const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
+              if (refused.length > 0 && target === vars.sessionID) {
+                for (const topic of registryRemoved) refollow(topic);
+                await ledgerFollowedChanged();
+                if (exactShortKeys.length > 0) await ledger?.released([], exactShortKeys);
+              }
+              const shown = removed.filter((topic) => !refused.includes(topic));
+              const unsubscribed = unsubscribedText(shown, refused);
               const held = registrationState.heldRole();
               const lastsFor =
                 held !== undefined
@@ -9342,7 +9433,8 @@ function installEnvoyToolExecute(
                   ? unsubscribed
                   : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
                 {
-                  removed,
+                  removed: shown,
+                  ...(refused.length === 0 ? {} : { refused }),
                   ...(kept.length === 0 ? {} : { kept }),
                   ...(registrationError === undefined ? {} : { registrationError }),
                 }
@@ -9464,6 +9556,7 @@ function installEnvoyToolExecute(
               await registerRoleTopics(handle, target);
               return {
                 released: moving ? held : undefined,
+                releaseRefused: claimed.claimed && claimed.releaseRefused === true,
                 warnings: claimed.claimed ? claimed.warnings : [],
                 following: roleTopicFollows.subjects(),
               };
@@ -9476,11 +9569,13 @@ function installEnvoyToolExecute(
             refuseClaimWhileStopping(role);
             throw sessionLeftDuringClaim(target, role, claimAdopted);
           }
-          const { released, warnings, following } = moved;
+          const { released, releaseRefused, warnings, following } = moved;
           const held =
             released === undefined
               ? `Now holding role: ${role}`
-              : `Now holding role: ${role} (released role ${released})`;
+              : releaseRefused
+                ? `Now holding role: ${role} (role ${released} was not released: the listener refused its hand-back, as a newer call of this session stands; the stop hands it back)`
+                : `Now holding role: ${role} (released role ${released})`;
           return toolSuccess(
             [
               held,
@@ -9493,7 +9588,11 @@ function installEnvoyToolExecute(
             ].join("\n"),
             {
               role,
-              ...(released === undefined ? {} : { released }),
+              ...(released === undefined
+                ? {}
+                : releaseRefused
+                  ? { releaseRefused: released }
+                  : { released }),
               ...(warnings.length === 0 ? {} : { warnings }),
               ...(following.length === 0 ? {} : { following }),
             }

@@ -10,7 +10,7 @@ import {
   type SubscribeResult,
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
-import { createHandBackLedger } from "./hand-back-ledger";
+import { createHandBackLedger, type HandBackOutcome } from "./hand-back-ledger";
 import {
   createListenerReads,
   type InterestRead,
@@ -25,7 +25,11 @@ import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./tas
 export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
 export type RoleClaimOutcome =
-  | { readonly claimed: true; readonly warnings: readonly string[] }
+  | {
+      readonly claimed: true;
+      readonly warnings: readonly string[];
+      readonly releaseRefused?: boolean;
+    }
   | { readonly claimed: false };
 
 export interface RegistrationStateLog {
@@ -221,17 +225,16 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     previousTopic: string | undefined,
     previousHoldID: string | undefined,
     recordClaim?: () => void
-  ): Promise<void> => {
+  ): Promise<HandBackOutcome | undefined> => {
     const movedOff = previousTopic === topic ? undefined : previousTopic;
     if (movedOff !== undefined) endRole();
     landHold(topic, sessionID);
     recordClaim?.();
-    if (movedOff !== undefined && previousHoldID) {
-      await holds.handBackOrAbandon(movedOff, previousHoldID, {
-        topic: movedOff,
-        sessionID: previousHoldID,
-      });
-    }
+    if (movedOff === undefined || !previousHoldID) return undefined;
+    return await holds.handBackOrAbandon(movedOff, previousHoldID, {
+      topic: movedOff,
+      sessionID: previousHoldID,
+    });
   };
 
   const createHandle = (
@@ -399,7 +402,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false };
       }
-      await moveHold(topic, id, previousTopic, previousHoldID, () =>
+      const handedBack = await moveHold(topic, id, previousTopic, previousHoldID, () =>
         deps.appendRoleClaimEntry({
           role: topic.slice(ROLE_TOPIC_PREFIX.length),
           sessionID: id,
@@ -409,7 +412,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
-      return { claimed: true, warnings: result.warnings };
+      return {
+        claimed: true,
+        warnings: result.warnings,
+        ...(handedBack === "superseded" ? { releaseRefused: true } : {}),
+      };
     };
 
     const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
@@ -613,7 +620,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       for (const subject of subjects) roleNoticeSubjects.delete(subject);
     },
     recordClaimAfterDeadline: holds.recordEndedHold,
-    adoptClaimAfterSessionMoved: moveHold,
+    adoptClaimAfterSessionMoved: async (topic, sessionID, previousTopic, previousHoldID) => {
+      await moveHold(topic, sessionID, previousTopic, previousHoldID);
+    },
 
     heldRole,
     holdsRoleTopic: (topic) =>

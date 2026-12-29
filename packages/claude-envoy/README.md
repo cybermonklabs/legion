@@ -227,6 +227,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
 - A resumed server rebuilds the interests its session id already registered. `envoy_list` reports
   the union of live NATS subscriptions and registry interests with each topic's `source` (`live`,
   `registry`, `both`).
+- An `envoy_unsubscribe` the listener refuses because a newer call of the session stands (`409
+  interest_order_superseded`) answers its topics as `refused`, with the refusal as
+  `registrationError`, and keeps them followed: only a later `envoy_unsubscribe` sends it again.
+  A heartbeat's release of a registered topic the session does not follow, or a Dispatch
+  subscription removal's, refused that way follows the topic, and stderr says so, so no heartbeat
+  sends a removal the listener refused.
 - `envoy_role_set` persists the held role in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.json`,
   which names the writing process's client instance beside the session id and the role.
   `claude --resume <session-id>` finds that file and soft-reclaims the role with the saved

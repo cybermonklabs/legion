@@ -720,17 +720,20 @@ One process sends a session's `subscribe` and `unsubscribe` calls, heartbeats in
 through one queue per session that every client of the process shares:
 each call waits until the call before it has settled, its retries included, and only its own request waits in the queue.
 A read (`getInterest`, `getRole`, `listSessions`) takes no queue, and another session's calls do not wait.
-A call still queued at its deadline (each attempt's timeout and the retry delays between them, `LISTENER_CALL_BUDGET_MS` by default)
-leaves the queue unsent and throws `EnvoyUnreachedError`,
+No attempt of a call goes out once its deadline (each attempt's timeout and the retry delays between them, `LISTENER_CALL_BUDGET_MS` by default) has passed:
+a call still queued at its deadline, or let out of the queue only after it, leaves unsent and throws `EnvoyUnreachedError`,
+a retry that would go out after it is not sent, so the call throws what its last attempt got,
 and the time a call waited counts toward the deadline of the attempts it then sends.
 A call that the stop or its `fenced` refuses by the time it reaches the head of the queue leaves it unsent and throws `EnvoyStoppingError`.
 The stop's hand-back (`stopHandBack`) and `unregisterSession` take no queue.
 A call draws its number as it leaves the queue, from one generator per process:
 the clock in microseconds, or one above the last number issued where that is higher, and never above 2^53-1,
 so the numbers rise within the process and order two processes of one session by when they sent.
-A `subscribe` sends the number of the last `subscribe` of its session again,
+Once the generator stands at 2^53-1, which only a `409` naming a stored order that high brings about,
+a call that would draw a number is not sent and throws an `Error` that says so, since no number above it exists.
+A `subscribe` sends the number of the last `subscribe` of its session again, whichever client of the process sent that one,
 unless a field that makes the listener take its full path changed since that call,
-or an `unsubscribe` or hand-back of that session was sent since, or the listener refused that number;
+or an `unsubscribe` or hand-back of that session was sent since, by any client of the process, or the listener refused that number;
 then it draws a new one.
 Those fields are the listener's full-path fields (`subscribeFieldClasses` in `packages/envoy/cmd/listener/registration_memory.go`) less `interest_order` itself:
 `dir`, `topics`, `title`, `capabilities`, `client_instance_id`, `delivery.consumer` and `delivery.epoch`.

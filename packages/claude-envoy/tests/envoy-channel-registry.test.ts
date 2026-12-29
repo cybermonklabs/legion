@@ -1395,6 +1395,142 @@ test("an unsubscribe whose release fails answers its error, and a restart does n
   }
 })
 
+function supersededRemoval(): EnvoyApiError {
+  return new EnvoyApiError({
+    method: "POST",
+    url: "http://listener/v1/interests/unsubscribe",
+    status: 409,
+    responseBody: JSON.stringify({
+      error: "envoy: this session's interest record stores a newer interest order",
+      reason: "interest_order_superseded",
+    }),
+  })
+}
+
+function refusingOnceListener() {
+  const entry = new Set([directSubject])
+  const removals: (readonly string[])[] = []
+  let registrations = 0
+  let refusing = true
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+    subscribe: async (input) => {
+      registrations += 1
+      for (const topic of input.topics) entry.add(topic)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: async (input) => {
+      removals.push([...input.topics])
+      if (refusing) {
+        refusing = false
+        throw supersededRemoval()
+      }
+      for (const topic of input.topics) entry.delete(topic)
+    },
+  })
+  return { entry, removals, client, registrations: () => registrations }
+}
+
+test("an unsubscribe the listener refuses as superseded answers the refusal and keeps the topic followed, the next heartbeats send no removal, and a second unsubscribe sends it", async () => {
+  const listener = refusingOnceListener()
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, scratchState(), { client: listener.client, heartbeatMs: 20 }),
+  )
+  const runtime = toolRuntime(identity, listener.client, session)
+  const topic = "notifications.dispatch.issue.DSP-12"
+  try {
+    await session.follow([topic])
+    const refused = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [topic] })
+    const before = listener.registrations()
+    await waitFor(
+      async () => listener.registrations() >= before + 2,
+      "two heartbeats after the refusal",
+    )
+    const afterHeartbeats = [...listener.removals]
+    const followed = session.topics().includes(topic)
+    const again = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [topic] })
+
+    expect({
+      refused,
+      afterHeartbeats,
+      followed,
+      again,
+      registered: listener.entry.has(topic),
+    }).toEqual({
+      refused: {
+        removed: [],
+        kept: [],
+        refused: [topic],
+        registrationError: expect.stringContaining("interest_order_superseded"),
+      },
+      afterHeartbeats: [[topic]],
+      followed: true,
+      again: { removed: [topic], kept: [] },
+      registered: false,
+    })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a heartbeat whose release of a topic another process registered the listener refuses as superseded follows that topic, and later heartbeats send no release of it", async () => {
+  const listener = refusingOnceListener()
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, scratchState(), { client: listener.client, heartbeatMs: 20 }),
+  )
+  const topic = "notifications.dispatch.issue.DSP-14"
+  try {
+    listener.entry.add(topic)
+    await waitFor(async () => listener.removals.length > 0, "a heartbeat's release of the topic")
+    const before = listener.registrations()
+    await waitFor(
+      async () => listener.registrations() >= before + 2,
+      "two heartbeats after the refusal",
+    )
+
+    expect({
+      removals: listener.removals,
+      followed: session.topics().includes(topic),
+      registered: listener.entry.has(topic),
+    }).toEqual({ removals: [[topic]], followed: true, registered: true })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a Dispatch subscription removal whose registry write the listener refuses as superseded follows the topic again, and the next heartbeats send no release of it", async () => {
+  const listener = refusingOnceListener()
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      connection: nats,
+      client: listener.client,
+      heartbeatMs: 20,
+    }),
+  )
+  const topic = "notifications.dispatch.issue.DSP-15"
+  try {
+    await session.follow([topic])
+    relayRemoval(nats, "remove-superseded", [topic])
+    await waitFor(async () => listener.removals.length > 0, "the removal's registry write")
+    const before = listener.registrations()
+    await waitFor(
+      async () => listener.registrations() >= before + 2,
+      "two heartbeats after the refusal",
+    )
+
+    expect({
+      removals: listener.removals,
+      followed: session.topics().includes(topic),
+      registered: listener.entry.has(topic),
+    }).toEqual({ removals: [[topic]], followed: true, registered: true })
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
   const stateDirectory = scratchState()
   const topic = "notifications.dispatch.issue.DSP-9"

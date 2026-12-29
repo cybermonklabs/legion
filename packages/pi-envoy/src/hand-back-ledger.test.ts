@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { createEnvoyClient, type EnvoyFetch } from "@legion/envoy-client/transport";
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import {
+  createEnvoyClient,
+  type EnvoyFetch,
+  type SubscribeInput,
+} from "@legion/envoy-client/transport";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { createHandBackLedger } from "./hand-back-ledger";
 import { SHUTDOWN_RELEASE_MS } from "./session-shutdown";
 
@@ -40,6 +46,85 @@ function listener(answer: (removal: Removal) => Promise<Response>) {
   };
   const client = createEnvoyClient({ baseUrl: "http://listener", fetch, stopping: () => true });
   return { removals, client };
+}
+
+const SUBSCRIBE_PATH = "/v1/interests/subscribe";
+const UNSUBSCRIBE_PATH = "/v1/interests/unsubscribe";
+
+const REGISTRATION: SubscribeInput = {
+  sessionID: SESSION,
+  directory: "/work",
+  topics: [LANE_A],
+  exactTopics: true,
+  port: 0,
+  title: "",
+  driving: false,
+  delivery: { consumer: true, epoch: "epoch-1", resume: { stream_id: "stream-1", seq: 41 } },
+  plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
+  clientInstanceID: PROCESS,
+};
+
+function sessionListener(options: { readonly supersedes?: (call: number) => boolean } = {}) {
+  let stopping = false;
+  const claims = new Map([[LANE_A, PROCESS]]);
+  const calls: { readonly path: string; readonly topics: readonly string[] }[] = [];
+  const gates = new Map<number, Promise<void>>();
+  const arrivals = new Map<number, PromiseWithResolvers<void>>();
+  const arrival = (call: number): PromiseWithResolvers<void> => {
+    let arrived = arrivals.get(call);
+    if (arrived === undefined) {
+      arrived = Promise.withResolvers<void>();
+      arrivals.set(call, arrived);
+    }
+    return arrived;
+  };
+  const fetch: EnvoyFetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    const body = JSON.parse(String(init?.body)) as {
+      topics: string[];
+      client_instance_id?: string;
+    };
+    const call = calls.length;
+    calls.push({ path, topics: body.topics });
+    arrival(call).resolve();
+    await gates.get(call);
+    if (path === SUBSCRIBE_PATH) {
+      return Response.json({
+        session_id: SESSION,
+        machine_id: "host-a",
+        dir: "/work",
+        topics: body.topics,
+        delivery: consumerDelivery(SESSION),
+      });
+    }
+    if (options.supersedes?.(call) === true) {
+      return Response.json(
+        {
+          error: "envoy: this session's interest record stores a newer interest order",
+          reason: "interest_order_superseded",
+        },
+        { status: 409 }
+      );
+    }
+    for (const topic of body.topics) {
+      if (claims.get(topic) === body.client_instance_id) claims.delete(topic);
+    }
+    return new Response("ok");
+  };
+  return {
+    client: createEnvoyClient({ baseUrl: "http://listener", fetch, stopping: () => stopping }),
+    calls,
+    claims,
+    stop: () => {
+      stopping = true;
+    },
+    hold: (call: number): (() => void) => {
+      const gate = Promise.withResolvers<void>();
+      gates.set(call, gate.promise);
+      return () => gate.resolve();
+    },
+    reached: (call: number): Promise<void> => arrival(call).promise,
+  };
 }
 
 describe("handBackAll", () => {
@@ -144,5 +229,127 @@ describe("handBackAll", () => {
         context: { topic: LANE_B, sessionID: SESSION, error: "envoy: refused" },
       },
     ]);
+  });
+
+  test("a role whose ordinary hand-back waits in the session's queue when the stop begins is named by the stop's one hand-back, which frees it", async () => {
+    const listener = sessionListener();
+    const warned: string[] = [];
+    const ledger = createHandBackLedger({
+      client: () => listener.client,
+      clientInstanceID: PROCESS,
+      warn: (message) => warned.push(message),
+    });
+    const releaseRegistration = listener.hold(0);
+    const registration = listener.client.subscribe(REGISTRATION).then(
+      () => "resolved",
+      (error: unknown) => `threw ${String(error)}`
+    );
+    await settled("the registration reaches the listener", listener.reached(0));
+    const ordinary = ledger.handBackOrAbandon(LANE_A, SESSION, {
+      topic: LANE_A,
+      sessionID: SESSION,
+    });
+    await turn();
+    listener.stop();
+    await settled(
+      "the stop's hand-back",
+      ledger.handBackAll(undefined, (message) => warned.push(message))
+    );
+    const atStop = { calls: [...listener.calls], claims: [...listener.claims.keys()] };
+    releaseRegistration();
+    await settled("the registration ends", registration);
+    await settled("the ordinary hand-back ends", ordinary);
+
+    expect({ atStop, calls: listener.calls, warned }).toEqual({
+      atStop: {
+        calls: [
+          { path: SUBSCRIBE_PATH, topics: [LANE_A] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        ],
+        claims: [],
+      },
+      calls: [
+        { path: SUBSCRIBE_PATH, topics: [LANE_A] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+      ],
+      warned: [],
+    });
+  });
+
+  test("a role whose ordinary hand-back is unanswered when the stop begins is named by the stop's hand-back too, which frees it while the first is unanswered", async () => {
+    const listener = sessionListener();
+    const warned: string[] = [];
+    const ledger = createHandBackLedger({
+      client: () => listener.client,
+      clientInstanceID: PROCESS,
+      warn: (message) => warned.push(message),
+    });
+    const releaseOrdinary = listener.hold(0);
+    const ordinary = ledger.handBackOrAbandon(LANE_A, SESSION, {
+      topic: LANE_A,
+      sessionID: SESSION,
+    });
+    await settled("the ordinary hand-back reaches the listener", listener.reached(0));
+    listener.stop();
+    await settled(
+      "the stop's hand-back",
+      ledger.handBackAll(undefined, (message) => warned.push(message))
+    );
+    const atStop = { calls: [...listener.calls], claims: [...listener.claims.keys()] };
+    releaseOrdinary();
+    await settled("the ordinary hand-back ends", ordinary);
+
+    expect({ atStop, warned }).toEqual({
+      atStop: {
+        calls: [
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        ],
+        claims: [],
+      },
+      warned: [],
+    });
+  });
+});
+
+describe("handBackOrAbandon", () => {
+  test("a hand-back the listener refuses as superseded is not sent again by the next registration's settle, and the stop's hand-back still names it", async () => {
+    const listener = sessionListener({ supersedes: (call) => call === 0 });
+    const warned: string[] = [];
+    const ledger = createHandBackLedger({
+      client: () => listener.client,
+      clientInstanceID: PROCESS,
+      warn: (message) => warned.push(message),
+    });
+
+    const outcome = await ledger.handBackOrAbandon(LANE_A, SESSION, {
+      topic: LANE_A,
+      sessionID: SESSION,
+    });
+    ledger.adoptFor(SESSION);
+    await ledger.settleEnded(
+      () => true,
+      () => false
+    );
+    const afterSettle = listener.calls.length;
+    listener.stop();
+    await ledger.handBackAll(undefined, (message) => warned.push(message));
+
+    expect({
+      outcome,
+      afterSettle,
+      calls: listener.calls,
+      claims: [...listener.claims.keys()],
+      warnings: warned.length,
+    }).toEqual({
+      outcome: "superseded",
+      afterSettle: 1,
+      calls: [
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+      ],
+      claims: [],
+      warnings: 1,
+    });
   });
 });

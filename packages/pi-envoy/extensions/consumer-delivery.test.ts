@@ -529,6 +529,172 @@ describe("consumer delivery", () => {
     })
   );
 
+  const listenerAhead = (): number => Date.now() * 1000 + 60_000_000;
+
+  test(
+    "an unsubscribe the listener refuses as superseded says so in its text, keeps the topic followed, and is sent again when called again",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-unfollow";
+      const registry = interestEntry();
+      const session = await bootConsumer("superseded-unfollow", { registry });
+      await session.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      const refused = await session.unfollow([topic]);
+      await session.tick();
+      const carried = session.registrations.at(-1)?.topics.includes(topic);
+      const again = await session.unfollow([topic]);
+      const text = refused?.content[0]?.text ?? "";
+
+      expect({
+        saysUnsubscribed: text.startsWith(`Unsubscribed: ${topic}`),
+        namesTheRefusal: text.includes("refused") && text.includes(topic),
+        refused: refused?.details,
+        carried,
+        again: again?.details,
+        releases: registry.releases,
+        registered: registry.topics.has(topic),
+      }).toEqual({
+        saysUnsubscribed: false,
+        namesTheRefusal: true,
+        refused: expect.objectContaining({ removed: [], refused: [topic] }),
+        carried: true,
+        again: { removed: [topic] },
+        releases: [[topic], [topic]],
+        registered: false,
+      });
+    })
+  );
+
+  test(
+    "a resume after an unsubscribe the listener refused as superseded releases nothing and carries the topic, and a later unsubscribe sends it",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-resume";
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-resume-a", { registry });
+      await first.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      await first.unfollow([topic]);
+      await first.stop();
+
+      const releasesBefore = registry.releases.length;
+      const second = await bootConsumer("superseded-resume-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const atResume = registry.releases.slice(releasesBefore);
+      const carried = second.registrations.at(-1)?.topics.includes(topic);
+      const again = await second.unfollow([topic]);
+
+      expect({
+        atResume,
+        carried,
+        again: again?.details,
+        registered: registry.topics.has(topic),
+      }).toEqual({
+        atResume: [],
+        carried: true,
+        again: { removed: [topic] },
+        registered: false,
+      });
+    })
+  );
+
+  test(
+    "a resume whose release of a topic the person unfollowed the listener refuses as superseded follows the topic, and the next resume releases nothing",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-release";
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-release-a", { registry });
+      await first.follow(topic);
+      await settle();
+      await unfollowRefused(first, registry, [topic]);
+      await first.stop();
+
+      registry.storedOrder = listenerAhead();
+      const second = await bootConsumer("superseded-release-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const carried = second.registrations.at(-1)?.topics.includes(topic);
+      await second.stop();
+      const releasesBefore = registry.releases.length;
+      const third = await bootConsumer("superseded-release-c", {
+        registry,
+        entries: second.entries(),
+      });
+
+      expect({
+        carried,
+        atNextResume: registry.releases.slice(releasesBefore),
+        carriedAgain: third.registrations.at(-1)?.topics.includes(topic),
+      }).toEqual({ carried: true, atNextResume: [], carriedAgain: true });
+    })
+  );
+
+  test(
+    "a subscription removal whose release the listener refuses as superseded follows the topic again, and a resume releases nothing",
+    inRow(async () => {
+      const issue = "INFRA-559";
+      const topic = legacyDispatchIssueSubject(issue, ">");
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-removal-a", { registry });
+      await first.follow(topic);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      const releasesBefore = registry.releases.length;
+      first.relay(1, removal(issue, topic));
+      await until(
+        "the removal's release",
+        rowProbe(() => registry.releases.length > releasesBefore)
+      );
+      await settle();
+      await first.tick();
+      const carried = first.registrations.at(-1)?.topics.includes(topic);
+      await first.stop();
+      const releasesAtStop = registry.releases.length;
+      const second = await bootConsumer("superseded-removal-b", {
+        registry,
+        entries: first.entries(),
+      });
+
+      expect({
+        carried,
+        atResume: registry.releases.slice(releasesAtStop),
+        carriedAgain: second.registrations.at(-1)?.topics.includes(topic),
+      }).toEqual({ carried: true, atResume: [], carriedAgain: true });
+    })
+  );
+
+  test(
+    "a reconnect's registration the listener refuses as superseded is reported in the log",
+    inRow(async () => {
+      const warned: unknown[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "warn") warned.push(entry.context);
+      });
+      try {
+        const session = await bootConsumer("superseded-reconnect");
+        session.refuse({
+          status: 409,
+          reason: "interest_order_superseded",
+          error: "envoy: this session's interest record stores a newer interest order",
+        });
+        await session.reconnect();
+        await settle();
+
+        expect(
+          warned.filter((context) =>
+            JSON.stringify(context ?? {}).includes("interest_order_superseded")
+          )
+        ).toHaveLength(1);
+      } finally {
+        stopSink();
+      }
+    })
+  );
+
   test(
     "a frame relayed while the host is on another session is refused as switch, which the next frame the host takes names",
     inRow(async () => {

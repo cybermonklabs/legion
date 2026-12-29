@@ -15,6 +15,10 @@ body: |-
   host whose clock is behind; a heartbeat refused that way tells no Envoy outage and drops no
   topic, and `envoy-channel: registry heartbeat failed (…)` goes to stderr once until a heartbeat
   succeeds again. A heartbeat restates the topics it names, never a removal the listener refused.
+  An `envoy_unsubscribe` refused that way answers its topics as `refused`, keeps them followed, and
+  is sent again only when it is called again: no heartbeat sends it. A heartbeat's release of a
+  registered topic the session does not follow, or a Dispatch subscription removal's, that is
+  refused that way follows the topic, and stderr says so.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

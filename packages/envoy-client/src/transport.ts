@@ -131,7 +131,10 @@ let issuedInterestOrder = 0;
 
 const interestQueues = new Map<string, Promise<void>>();
 
-function nextInterestOrder(): number {
+const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
+
+function nextInterestOrder(): number | undefined {
+  if (issuedInterestOrder >= Number.MAX_SAFE_INTEGER) return undefined;
   issuedInterestOrder = Math.min(
     Math.max(Date.now() * 1000, issuedInterestOrder + 1),
     Number.MAX_SAFE_INTEGER
@@ -147,7 +150,7 @@ function raiseInterestFloor(error: unknown): void {
 
 async function inInterestQueue<T>(
   sessionID: string,
-  waitMs: number,
+  endsAt: number,
   waitedTooLong: () => Error,
   send: () => Promise<T>
 ): Promise<T> {
@@ -159,16 +162,16 @@ async function inInterestQueue<T>(
     if (interestQueues.get(sessionID) === line) interestQueues.delete(sessionID);
   });
   try {
-    if (ahead !== undefined && !(await settlesWithin(ahead, waitMs))) throw waitedTooLong();
+    if (ahead !== undefined && !(await settlesBy(ahead, endsAt))) throw waitedTooLong();
     return await send();
   } finally {
     done.resolve();
   }
 }
 
-function settlesWithin(settling: Promise<void>, ms: number): Promise<boolean> {
+function settlesBy(settling: Promise<void>, endsAt: number): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
-  const timer = setTimeout(() => resolve(false), ms);
+  const timer = setTimeout(() => resolve(false), endsAt - performance.now());
   void settling.then(() => {
     clearTimeout(timer);
     resolve(true);
@@ -1023,6 +1026,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const left = (): number =>
       options.endsAt === undefined ? Number.POSITIVE_INFINITY : options.endsAt - performance.now();
     for (let attempt = 0; attempt < tries; attempt += 1) {
+      if (left() <= 0) {
+        if (lastEnd !== undefined) throw lastEnd();
+        throw new EnvoyUnreachedError(
+          `${init.method ?? "GET"} ${shown(url)} was not sent: its deadline passed before it could go out`
+        );
+      }
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
       const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
@@ -1104,7 +1113,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       saidMaybeStored ||= saysMaybeStored;
       if (!lastAttempt) {
         const delay = Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2);
-        if (delay >= left()) throw end();
+        if (delay >= left()) throw lastEnd();
         await waitForRetry(delay, options.signal);
         continue;
       }
@@ -1129,8 +1138,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
-
   const queued = <T>(
     sessionID: string,
     path: string,
@@ -1139,13 +1146,23 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const endsAt = performance.now() + interestCallMs;
     return inInterestQueue(
       sessionID,
-      interestCallMs,
+      endsAt,
       () =>
         new EnvoyUnreachedError(
           `POST ${shown(`${baseUrl}${path}`)} was not sent: an earlier call of session ${sessionID} held it past its ${interestCallMs} ms deadline`
         ),
       () => send(endsAt)
     );
+  };
+
+  const drawOrder = (path: string): number => {
+    const order = nextInterestOrder();
+    if (order === undefined) {
+      throw new Error(
+        `POST ${shown(`${baseUrl}${path}`)} was not sent: this process's interest_order has reached ${Number.MAX_SAFE_INTEGER}, the largest the listener takes, so it has no higher number to send`
+      );
+    }
+    return order;
   };
 
   const removeTopics = async (
@@ -1176,7 +1193,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             ...(input.clientInstanceID === undefined
               ? {}
               : { client_instance_id: input.clientInstanceID }),
-            interest_order: nextInterestOrder(),
+            interest_order: drawOrder("/v1/interests/unsubscribe"),
           },
           {
             actingSession: input.sessionID,
@@ -1199,7 +1216,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       const fullPath = subscribeFullPath(input);
       const answer = await queued(input.sessionID, "/v1/interests/subscribe", async (endsAt) => {
         const last = lastSubscribe.get(input.sessionID);
-        const order = last?.fullPath === fullPath ? last.order : nextInterestOrder();
+        const order =
+          last?.fullPath === fullPath ? last.order : drawOrder("/v1/interests/subscribe");
         lastSubscribe.set(input.sessionID, { fullPath, order });
         try {
           return await post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
