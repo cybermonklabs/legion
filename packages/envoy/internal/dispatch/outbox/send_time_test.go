@@ -523,8 +523,8 @@ func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
 	}
 }
 
-// A record that moves an event to published counts it, and a later record of the same event, by
-// another process, counts nothing. Two records of one event that overlap - a third connection holds
+// A record that moves an event to published counts it once, however many recipient rows it writes
+// beside it, and a later record of the same event, by another process, counts nothing. Two records of one event that overlap - a third connection holds
 // the event's row until both wait on it - count it once between them.
 func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	t.Parallel()
@@ -538,15 +538,23 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
 		})
 	}
-	record := func(event model.Event, counter *metrics.Counter) error {
-		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
+	record := func(event model.Event, counter *metrics.Counter, recipients ...eventRecipient) error {
+		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published, recipients: recipients}}, uuid.New(), graphWrite{})
 		return err
 	}
 	closed := message("closed")
 	firstRegistry, firstCounter := publishedCounter()
 	secondRegistry, secondCounter := publishedCounter()
-	if err := record(closed, firstCounter); err != nil {
+	var recipients []eventRecipient
+	for place, session := range []string{"counted-1", "counted-2", "counted-3"} {
+		recipients = append(recipients, eventRecipient{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: place + 1})
+	}
+	if err := record(closed, firstCounter, recipients...); err != nil {
 		t.Fatalf("the first record: %v", err)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from event_recipients where event_id = $1 and addressee like 'counted-%'`, closed.ID).Scan(&rows); err != nil || rows != len(recipients) {
+		t.Fatalf("the first record wrote %d of its %d recipient rows (%v)", rows, len(recipients), err)
 	}
 	if err := record(closed, secondCounter); err != nil {
 		t.Fatalf("the second record: %v", err)
