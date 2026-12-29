@@ -351,8 +351,14 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 	paragraph := func(content string) json.RawMessage {
 		return json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` + content + `]}]}`)
 	}
-	reasonTree := paragraph(`{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing."}`)
-	quotedTree := paragraph(`{"type":"text","text":"a","marks":[{"type":"emphasis","attrs":{"marker":"_"}}]},{"type":"text","text":" b"}`)
+	const (
+		footer   = `{"type":"html","attrs":{"value":"\u003c!-- legion: {\"session\":\"s\",\"phase\":\"p\"} --\u003e"}}`
+		emphasis = `{"type":"text","text":"a","marks":[{"type":"emphasis","attrs":{"marker":"*"}}]},{"type":"text","text":" b "}`
+	)
+	reasonTree := paragraph(`{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing. "},` + footer)
+	replyTree := paragraph(emphasis)
+	pieceTree := paragraph(`{"type":"text","text":"` + "\uFEFF" + `_a_ b "}`)
+	askPieceTree := paragraph(emphasis + "," + footer)
 	review := model.ArtifactReviewEventPayload{Reason: &reason}
 	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
 	for _, event := range []struct {
@@ -370,22 +376,22 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
 		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
 		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
-			map[string]json.RawMessage{"payload.reply_body": quotedTree}},
+			map[string]json.RawMessage{"payload.reply_body": replyTree}},
 		{"a reply to one block of a message", "message.answered",
 			model.MessageEventPayload{
 				Message:   model.Message{ReplyBlock: &model.ReplyBlock{Node: "message" + item, Text: quoted}},
 				ReplyBody: quoted,
 			},
 			map[string]json.RawMessage{
-				"payload.reply_body":       quotedTree,
-				"payload.reply_block.text": quotedTree,
+				"payload.reply_body":       pieceTree,
+				"payload.reply_block.text": pieceTree,
 			}},
 		{"a reply to one block of a comment", "comment.created",
 			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "comment" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
+			map[string]json.RawMessage{"payload.reply_block.text": pieceTree}},
 		{"a comment on one block of an ask", "comment.edited",
 			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
+			map[string]json.RawMessage{"payload.reply_block.text": askPieceTree}},
 		{"an answer that chose labels", "ask.answered",
 			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
 				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},

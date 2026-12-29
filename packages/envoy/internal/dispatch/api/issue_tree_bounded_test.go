@@ -81,14 +81,14 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		fmt.Fprintf(&definitions, "\n\n[^%s]: Definition %d.", labels[index], index)
 	}
 	footnoted := func(label string) string {
-		return `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Read the note"},{"type":"footnote_reference","attrs":{"label":"` + label + `"}},{"type":"text","text":"."}]}]}`
+		return `{"type":"paragraph","content":[{"type":"text","text":"Read the note"},{"type":"footnote_reference","attrs":{"label":"` + label + `"}},{"type":"text","text":"."}]}`
 	}
 	for _, test := range []struct {
 		name, document, markdown, blockID, tree string
 		wantLabels                              []string
 	}{
-		{name: "called", document: block + "\n\n[^a\\]b]: The indexed definition.", markdown: block, blockID: "r", tree: footnoted("a]b"), wantLabels: []string{"a]b"}},
-		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: footnoted("aaaaa"), wantLabels: labels},
+		{name: "called", document: block + "\n\n[^a\\]b]: The indexed definition.", markdown: block, blockID: "r", tree: `{"type":"doc","content":[{"type":"requirement","attrs":{"blockId":"r"},"content":[` + footnoted("a]b") + `]}]}`, wantLabels: []string{"a]b"}},
+		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: `{"type":"doc","content":[` + footnoted("aaaaa") + `]}`, wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			parsed, err := readFootnoteParse(test.document, true, true)
@@ -130,7 +130,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		if _, stripped := withoutStandInDefinitions(augmented, len(source.labels)); stripped {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
-		const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"An open fence keeps the synthetic definitions inside its code."}]},{"type":"code_block"}]}`
+		const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"An open fence keeps the synthetic definitions inside its code."}]},{"type":"code_block","attrs":{"language":null}}]}`
 		got, fits := boundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want))
 		if !fits || string(got) != want {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)
