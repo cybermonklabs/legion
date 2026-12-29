@@ -149,13 +149,17 @@ head's copy to a step of the rules copy by its name (a step with no name by its 
 uses or its script) and by its `if:` text. A name alone does not carry a step's script: a pull
 request could move `name:`, `if:` and `continue-on-error:` lines between steps, change no script,
 and run the build skipped or tolerated. So a step of the rules copy that sets `continue-on-error`,
-or whose `if:` is other than `always()`, is also matched by its content: its `run`, `uses`, `with`
-and `shell`, compared as YAML nodes in the same order, aliases resolved, quoting, tags and comments
-aside. A head step that sets `continue-on-error` must have the content of a rules step that it
-matches and that sets it, and each conditional step of the rules copy, also one with no name or a
-name expression, must be held with the same `if:` and content. A step's `env`, `id`,
-`timeout-minutes` and other keys are not compared, and the script of a step that may not fail and
-has no `if:` other than `always()` may change. A step whose `if:` holds on every pull request is
+or whose `if:` is other than `always()`, also one with no name or a name expression, must stand in
+the head's copy as the same YAML node: every key of it (`run`, `uses`, `with`, `shell`, `env`,
+`working-directory`, `continue-on-error` and the rest) the same, in the same order, aliases
+resolved, quoting, tags and comments aside. A mapping under the head's steps that sets
+`continue-on-error`, a step or an action's input, must be such a node of the rules copy, of a key
+that no step there holds without it. A step that must run keeps its `if:` and its shell: its own
+`shell:`, else its job's or its workflow's `defaults: run: shell:`, since a shell such as
+`true {0}` runs no script. And a step of the head's copy under an `if:` other than `always()`, that
+the rules copy does not hold as it is, may not have the `run` and `uses` of a step that must run,
+so that step's work cannot go under a condition while its name moves to another step. The script,
+action, inputs and environment of a step that must run may change; the bot does not judge them. A step whose `if:` holds on every pull request is
 skipped as easily as any other by a changed `if:`, so the head's copy may not rename, remove or
 recondition a named step at all. So a removed or skipped reporting step that runs `always()` breaks
 the rules, even where it may fail. Where a name is held both by a step that must run and by a step
@@ -177,13 +181,14 @@ base with the default branch, and passes where it keeps that copy's rules. This 
 that forked before the default branch's copy changed, such as a layer of a stack on an older base:
 its run lacks a step added since. Where the head's copy is the merge base's copy, the branch left
 the file alone, so GitHub ran the copy it merged in, and only the run's listing is judged. So a pull
-request that renames or removes a named step of `ci`, changes its `if:`, changes the content of a
-conditional step or of a step it lets fail, or lets a step fail through a `continue-on-error` that
+request that renames or removes a named step of `ci`, changes its `if:` or the shell it runs
+under, changes a conditional step or a step it lets fail at all, or lets a step fail through a `continue-on-error` that
 the default branch's copy does not hold, does not pass on its own `ci`, and it reaches the default
 branch only by another route. The bot reads the head's and the default branch's copies with two
 calls, and the comparison and the merge base's copy with two more only where the first judgment
-fails, once for each run attempt. A copy that cannot be read, is not YAML or holds more than one
-YAML document, or a default branch's copy without exactly one job named `ci`, leaves the fact
+fails, once for each run attempt. A copy that cannot be read, is not YAML, holds more than one
+YAML document or more than 65,536 YAML nodes once its aliases are resolved, or repeats a mapping
+key, or a default branch's copy without exactly one job named `ci`, leaves the fact
 unread, which never passes. The bot logs such a failed read, does not keep it, and reads again at
 its next poll.
 

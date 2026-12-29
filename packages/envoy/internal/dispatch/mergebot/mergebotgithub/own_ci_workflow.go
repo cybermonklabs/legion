@@ -20,7 +20,7 @@ const ownCITrustedRef = "HEAD"
 
 const ownCIWorkflowDir = ".github/workflows/"
 
-const ownCIContentNodesMost = 1 << 16
+const ownCIWorkflowNodesMost = 1 << 16
 
 func (r Reads) ownCIWorkflowFact(ctx context.Context, token, owner, name string, run delivery.FetchedRun, job delivery.FetchedJob, failed string, passing mergebot.OwnCI) (mergebot.OwnCI, error) {
 	why, err := r.ownCIWorkflowKept(ctx, token, owner, name, run, job, failed)
@@ -85,6 +85,7 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 	rulesCI := kept[0]
 	tolerated := ownCITolerated(rulesCI)
 	required, mustRun := map[string][]ownCIRequired{}, map[string]bool{}
+	var work []ownCIWorkflowStep
 	for _, step := range ownCIFlatSteps(rulesCI.Steps) {
 		name, named := strings.CutPrefix(step.key(), "name:")
 		if !named {
@@ -93,6 +94,9 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 		must := ownCIAlways(step.If)
 		mustRun[name] = mustRun[name] || must
 		required[name] = append(required[name], ownCIRequired{optional: !must, always: step.If.Kind != 0})
+		if must && !ownCITolerates(step.ContinueOnError) && (step.Run.Kind != 0 || step.Uses.Kind != 0) {
+			work = append(work, step)
+		}
 	}
 	for name := range required {
 		if !mustRun[name] {
@@ -116,11 +120,10 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 		if same, found := rules.Jobs[key]; found && ownCISameName(&same.Name, &candidate.Name) {
 			kin = same
 			jobAllowed = jobAllowed || ownCITolerates(same.ContinueOnError)
-			allowed = maps.Clone(tolerated)
-			for stepKey, steps := range ownCITolerated(same) {
-				name, named := strings.CutPrefix(stepKey, "name:")
-				if steps != nil && (!named || required[name] == nil) {
-					allowed[stepKey] = slices.Concat(allowed[stepKey], steps)
+			allowed = slices.Clone(tolerated)
+			for _, step := range ownCITolerated(same) {
+				if name, named := strings.CutPrefix(step.key(), "name:"); !named || required[name] == nil {
+					allowed = append(allowed, step)
 				}
 			}
 		}
@@ -128,11 +131,11 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 			return "tolerated_job", nil
 		}
 		for _, step := range ownCIToleratingSteps(&candidate.tree, map[*yaml.Node]bool{}, nil) {
-			if !slices.ContainsFunc(allowed[step.key()], func(rule ownCIWorkflowStep) bool { return ownCISameContent(rule, step) }) {
+			if !slices.ContainsFunc(allowed, func(rule ownCIWorkflowStep) bool { return ownCISameNode(&rule.tree, &step.tree) }) {
 				return "tolerated_step", nil
 			}
 		}
-		if !ownCIKeepsSteps(kin, candidate) {
+		if !ownCIKeepsSteps(kin, candidate, work) {
 			return "required_step", nil
 		}
 	}
@@ -142,18 +145,21 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 	return "", nil
 }
 
-func ownCITolerated(job ownCIWorkflowJob) map[string][]ownCIWorkflowStep {
-	tolerated := map[string][]ownCIWorkflowStep{}
+// ownCITolerated is each mapping under the job's steps that lets a failure pass, read as the head's
+// copy is read (ownCIToleratingSteps), but those whose key a step of the job also holds without
+// letting a failure pass. A mapping that is an action's input, and not a step, is read the same way
+// on both sides, so it stands in the head's copy as it stands here and matches itself.
+func ownCITolerated(job ownCIWorkflowJob) []ownCIWorkflowStep {
+	held := map[string]bool{}
 	for _, step := range ownCIFlatSteps(job.Steps) {
-		key := step.key()
-		if key == "" {
-			continue
+		if !ownCITolerates(step.ContinueOnError) {
+			held[step.key()] = true
 		}
-		if steps, seen := tolerated[key]; !seen || steps != nil {
-			tolerated[key] = nil
-			if ownCITolerates(step.ContinueOnError) {
-				tolerated[key] = append(steps, step)
-			}
+	}
+	var tolerated []ownCIWorkflowStep
+	for _, step := range ownCIToleratingSteps(&job.tree, map[*yaml.Node]bool{}, nil) {
+		if key := step.key(); key == "" || !held[key] {
+			tolerated = append(tolerated, step)
 		}
 	}
 	return tolerated
@@ -198,20 +204,34 @@ func ownCIRequiredListed(steps []delivery.FetchedStep, required map[string][]own
 	return true
 }
 
-func ownCIKeepsSteps(rules, head ownCIWorkflowJob) bool {
-	held := ownCIFlatSteps(head.Steps)
+// ownCIKeepsSteps is whether the head's job keeps the steps of the rules' job. A step of the rules'
+// job with a literal name, or with an if: other than always(), must stand among the head's steps
+// under the same key, the same condition and the same shell; one whose if: is other than always()
+// must stand there as the same YAML node. The shell is the step's own shell:, else its job's or its
+// workflow's defaults: run: shell:, as it is what runs the script: a shell such as true {0} runs
+// none, and the step passes. The head may hold steps besides those: a step it adds either runs,
+// and fails the job when it fails, or is tolerated, which the tolerance check judges. But a step
+// of the head's that holds an if: other than always(), and is not a step the rules' job holds as
+// it is, must not do the work of a step that must run (work names those): not the same run and
+// uses. Without that, a pull request moves a name: and an if: between two steps, changes no
+// script, and leaves the work of a step that must run under a condition that holds nowhere, with
+// its name on a step that does something else. The script of a step that must run may change; the
+// bot does not judge a script.
+func ownCIKeepsSteps(rules, head ownCIWorkflowJob, work []ownCIWorkflowStep) bool {
+	held, kept := ownCIFlatSteps(head.Steps), ownCIFlatSteps(rules.Steps)
 	keys, conditions, used := make([]string, len(held)), make([]string, len(held)), make([]bool, len(held))
 	for i, step := range held {
 		keys[i], conditions[i] = step.key(), ownCICondition(step.If)
 	}
-	for _, step := range ownCIFlatSteps(rules.Steps) {
+	for _, step := range kept {
 		key, condition, bound := step.key(), ownCICondition(step.If), !ownCIAlways(step.If)
 		if !bound && !strings.HasPrefix(key, "name:") {
 			continue
 		}
 		at := -1
 		for i := range held {
-			if !used[i] && keys[i] == key && conditions[i] == condition && (!bound || ownCISameContent(step, held[i])) {
+			if !used[i] && keys[i] == key && conditions[i] == condition && ownCISameNode(&step.Shell, &held[i].Shell) &&
+				(!bound || ownCISameNode(&step.tree, &held[i].tree)) {
 				at = i
 				break
 			}
@@ -221,26 +241,31 @@ func ownCIKeepsSteps(rules, head ownCIWorkflowJob) bool {
 		}
 		used[at] = true
 	}
-	return true
-}
-
-func ownCISameContent(rules, head ownCIWorkflowStep) bool {
-	budget := ownCIContentNodesMost
-	for _, field := range [][2]*yaml.Node{{&rules.Run, &head.Run}, {&rules.Uses, &head.Uses}, {&rules.With, &head.With}, {&rules.Shell, &head.Shell}} {
-		if !ownCISameNode(field[0], field[1], &budget) {
+	for i, step := range held {
+		if ownCIAlways(step.If) || slices.ContainsFunc(kept, func(rule ownCIWorkflowStep) bool {
+			return rule.key() == keys[i] && ownCISameNode(&rule.tree, &step.tree)
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(work, func(rule ownCIWorkflowStep) bool {
+			return ownCISameNode(&rule.Run, &step.Run) && ownCISameNode(&rule.Uses, &step.Uses)
+		}) {
 			return false
 		}
 	}
 	return true
 }
 
-func ownCISameNode(rules, head *yaml.Node, budget *int) bool {
+// ownCISameNode is whether two YAML trees are the same: the same kinds and values, in the same
+// order, aliases resolved, and comments, quoting and tags aside. A copy that ownCIWorkflowAt read
+// holds no alias that holds itself and no more than its budget of nodes, so the walk ends.
+func ownCISameNode(rules, head *yaml.Node) bool {
 	rules, head = ownCIResolved(rules), ownCIResolved(head)
-	if *budget--; *budget < 0 || rules.Kind != head.Kind || rules.Value != head.Value || len(rules.Content) != len(head.Content) {
+	if rules.Kind != head.Kind || rules.Value != head.Value || len(rules.Content) != len(head.Content) {
 		return false
 	}
 	for i := range rules.Content {
-		if !ownCISameNode(rules.Content[i], head.Content[i], budget) {
+		if !ownCISameNode(rules.Content[i], head.Content[i]) {
 			return false
 		}
 	}
@@ -269,13 +294,62 @@ func ownCIAlways(node yaml.Node) bool {
 }
 
 type ownCIWorkflowFile struct {
-	Jobs map[string]ownCIWorkflowJob `yaml:"jobs"`
+	Jobs map[string]ownCIWorkflowJob
 	text []byte
+}
+
+func (f *ownCIWorkflowFile) UnmarshalYAML(node *yaml.Node) error {
+	var fields struct {
+		Jobs     map[string]ownCIWorkflowJob `yaml:"jobs"`
+		Defaults yaml.Node                   `yaml:"defaults"`
+	}
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	for _, job := range fields.Jobs {
+		shell := ownCIRunShell(&job.Defaults)
+		if shell == nil {
+			shell = ownCIRunShell(&fields.Defaults)
+		}
+		if shell != nil {
+			ownCIShellDefault(job.Steps, *shell)
+		}
+	}
+	f.Jobs = fields.Jobs
+	return nil
+}
+
+// ownCIRunShell is the shell a defaults: mapping gives its run steps, or nil where it gives none.
+func ownCIRunShell(defaults *yaml.Node) *yaml.Node {
+	node := defaults
+	for _, key := range []string{"run", "shell"} {
+		node = ownCIResolved(node)
+		if node.Kind != yaml.MappingNode {
+			return nil
+		}
+		at := slices.IndexFunc(node.Content, func(entry *yaml.Node) bool { text, _ := ownCIScalar(entry); return text == key })
+		if at < 0 || at%2 != 0 {
+			return nil
+		}
+		node = node.Content[at+1]
+	}
+	return node
+}
+
+// ownCIShellDefault gives each run step without a shell: of its own the default shell.
+func ownCIShellDefault(steps []ownCIWorkflowStep, shell yaml.Node) {
+	for i := range steps {
+		if steps[i].Run.Kind != 0 && steps[i].Shell.Kind == 0 {
+			steps[i].Shell = shell
+		}
+		ownCIShellDefault(steps[i].Parallel, shell)
+	}
 }
 
 type ownCIWorkflowJob struct {
 	Name            yaml.Node
 	ContinueOnError yaml.Node
+	Defaults        yaml.Node
 	Steps           []ownCIWorkflowStep
 	tree            yaml.Node
 }
@@ -284,12 +358,13 @@ func (j *ownCIWorkflowJob) UnmarshalYAML(node *yaml.Node) error {
 	var fields struct {
 		Name            yaml.Node `yaml:"name"`
 		ContinueOnError yaml.Node `yaml:"continue-on-error"`
+		Defaults        yaml.Node `yaml:"defaults"`
 		Steps           yaml.Node `yaml:"steps"`
 	}
 	if err := node.Decode(&fields); err != nil {
 		return err
 	}
-	j.Name, j.ContinueOnError, j.tree = fields.Name, fields.ContinueOnError, fields.Steps
+	j.Name, j.ContinueOnError, j.Defaults, j.tree = fields.Name, fields.ContinueOnError, fields.Defaults, fields.Steps
 	if fields.Steps.Kind == 0 {
 		return nil
 	}
@@ -297,8 +372,21 @@ func (j *ownCIWorkflowJob) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type ownCIWorkflowStep struct {
-	ownCIStepFields `yaml:",inline"`
-	Parallel        []ownCIWorkflowStep `yaml:"parallel"`
+	ownCIStepFields
+	Parallel []ownCIWorkflowStep
+	tree     yaml.Node
+}
+
+func (s *ownCIWorkflowStep) UnmarshalYAML(node *yaml.Node) error {
+	var fields struct {
+		ownCIStepFields `yaml:",inline"`
+		Parallel        []ownCIWorkflowStep `yaml:"parallel"`
+	}
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	s.ownCIStepFields, s.Parallel, s.tree = fields.ownCIStepFields, fields.Parallel, *node
+	return nil
 }
 
 type ownCIStepFields struct {
@@ -306,7 +394,6 @@ type ownCIStepFields struct {
 	ID              yaml.Node `yaml:"id"`
 	Uses            yaml.Node `yaml:"uses"`
 	Run             yaml.Node `yaml:"run"`
-	With            yaml.Node `yaml:"with"`
 	Shell           yaml.Node `yaml:"shell"`
 	If              yaml.Node `yaml:"if"`
 	ContinueOnError yaml.Node `yaml:"continue-on-error"`
@@ -347,7 +434,7 @@ func ownCIToleratingSteps(node *yaml.Node, seen map[*yaml.Node]bool, found []own
 			if node.Decode(&fields) != nil {
 				fields = ownCIStepFields{}
 			}
-			found = append(found, ownCIWorkflowStep{ownCIStepFields: fields})
+			found = append(found, ownCIWorkflowStep{ownCIStepFields: fields, tree: *node})
 		}
 	}
 	for _, child := range node.Content {
@@ -370,19 +457,59 @@ func (r Reads) ownCIWorkflowAt(ctx context.Context, token, owner, name, ref, pat
 	if err != nil {
 		return ownCIWorkflowFile{}, err
 	}
-	var file ownCIWorkflowFile
+	var document yaml.Node
 	documents := yaml.NewDecoder(bytes.NewReader(text))
-	if err := documents.Decode(&file); err != nil {
+	if err := documents.Decode(&document); err != nil {
 		return ownCIWorkflowFile{}, fmt.Errorf("%s at %s: %w", path, ref, err)
 	}
 	if err := documents.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return ownCIWorkflowFile{}, errors.New(path + " at " + ref + " holds more than one YAML document")
+	}
+	budget := ownCIWorkflowNodesMost
+	if err := ownCIBounded(&document, &budget); err != nil {
+		return ownCIWorkflowFile{}, fmt.Errorf("%s at %s %w", path, ref, err)
+	}
+	var file ownCIWorkflowFile
+	if err := document.Decode(&file); err != nil {
+		return ownCIWorkflowFile{}, fmt.Errorf("%s at %s: %w", path, ref, err)
 	}
 	if len(file.Jobs) == 0 {
 		return ownCIWorkflowFile{}, errors.New(path + " at " + ref + " holds no jobs")
 	}
 	file.text = text
 	return file, nil
+}
+
+// ownCIBounded is an error where the tree under node, with its aliases resolved, runs out the
+// budget or holds a mapping that repeats a key. A decode of the file builds each node the budget
+// counts, alias by alias, so an alias that holds itself, or one that doubles at each of forty
+// levels, would take the memory of the pod the bot runs in; and it reports each pair of a key's
+// repeats, so a mapping of a thousand repeats of one key would make half a million reports.
+func ownCIBounded(node *yaml.Node, budget *int) error {
+	node = ownCIResolved(node)
+	if *budget--; *budget < 0 {
+		return fmt.Errorf("holds more than %d YAML nodes once its aliases are resolved", ownCIWorkflowNodesMost)
+	}
+	if node.Kind == yaml.MappingNode {
+		type key struct {
+			kind  yaml.Kind
+			value string
+		}
+		seen := map[key]bool{}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			at := key{node.Content[i].Kind, node.Content[i].Value}
+			if seen[at] {
+				return fmt.Errorf("repeats a mapping key at line %d", node.Content[i].Line)
+			}
+			seen[at] = true
+		}
+	}
+	for _, child := range node.Content {
+		if err := ownCIBounded(child, budget); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ownCIResolved(node *yaml.Node) *yaml.Node {

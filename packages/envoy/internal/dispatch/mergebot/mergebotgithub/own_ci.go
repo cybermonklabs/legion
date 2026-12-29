@@ -125,13 +125,14 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // ci of the rules copy, its parallel groups' steps included, a step that sets continue-on-error
 // may fail, and a step with a literal name and no if: other than always() must run. A step's key
 // is its literal name or, for a step with no name, its id, action or script; a step named by an
-// expression has none. The head's steps are matched to the rules copy's by key and if: text, and
-// a rules step that sets continue-on-error, or whose if: is other than always(), also by its
-// content: its run, uses, with and shell, compared as YAML nodes (the same kinds and values in the
-// same order, aliases resolved, quoting, tags and comments aside; a comparison past
-// ownCIContentNodesMost nodes, such as one of an alias that holds itself, counts as different).
-// Its env, id, timeout-minutes and other keys are not compared. So moving name:, if: and
-// continue-on-error: lines between steps cannot run another step's script skipped or tolerated.
+// expression has none. The head's steps are matched to the rules copy's by key and if: text. A
+// rules step that sets continue-on-error, or whose if: is other than always(), must stand in the
+// head's copy as the same YAML node (every key, the same kinds and values in the same order,
+// aliases resolved, quoting, tags and comments aside); a step that must run keeps its shell (its
+// own shell:, else its job's or its workflow's defaults: run: shell:); and no head step under
+// another if:, that the rules copy does not hold as it is, may have the run and uses of a step
+// that must run. So moving name:, if: and continue-on-error: lines between steps cannot run a
+// step's script skipped or tolerated; the script of a step that must run may change.
 // The run keeps the rules when:
 //
 //   - job ci lists each name of a step that must run as often, and in the order, that the rules
@@ -144,16 +145,17 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     name ci, spaces around it aside, or a name expression whose surrounding text does not rule
 //     ci out;
 //   - each mapping under such a job's steps, at any depth, that sets continue-on-error, also by an
-//     alias or a merge key, matches, by key and content, only steps of the rules copy that set it
-//     (tolerated_step). A step with no key matches none. Where the rules copy holds the same job
+//     alias or a merge key, is the same YAML node as one of the rules copy that sets it, of a key
+//     that no step there holds without it (tolerated_step). Where the rules copy holds the same job
 //     key with the same name, that job's tolerances count too, except for the names of steps that
 //     must run;
 //   - each such job holds each step with a literal name of the rules copy's job ci, or of its job
 //     with the same key and name, with the same if: text, one ${{ }} and the spaces around it
-//     aside, and each step of that job whose if: is other than always(), with the same key (or
-//     none), if: text and content (required_step). A step of any if: can be skipped by a changed
+//     aside, each with the same shell, and each step of that job whose if: is other than
+//     always() as the same YAML node, and holds no other step under such an if: with the run and
+//     uses of a step that must run (required_step). A step of any if: can be skipped by a changed
 //     if:, so the head's copy may not rename, remove or recondition one, nor change a conditional
-//     step's content, and a new job whose name expression could form ci must hold job ci's named
+//     step at all, and a new job whose name expression could form ci must hold job ci's named
 //     steps too;
 //   - some job of the head's copy can be named ci (workflow_job).
 //
@@ -161,7 +163,8 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // contents calls (GET .../contents/<path>?ref=), and a comparison and a third contents call only
 // where the first judgment fails; ownCIKept keeps the fact. On the stop, the workflow is judged
 // before the annotation and artifact reads. A copy or comparison that cannot be read, a copy that
-// is not YAML or holds more than one YAML document, or a default branch's copy without exactly one
+// is not YAML, holds more than one YAML document or more than ownCIWorkflowNodesMost nodes once its
+// aliases are resolved, or repeats a mapping key, or a default branch's copy without exactly one
 // job named ci, is mergebot.OwnCIUnread.
 //
 // A read that fails, and a timeout these records do not tie to this pull request, is
