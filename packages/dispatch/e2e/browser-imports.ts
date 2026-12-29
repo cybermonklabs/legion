@@ -79,6 +79,7 @@ export function resolveModule(
 interface Programs {
   readonly optionsOf: OptionsOf;
   readonly programOf: (path: string) => number;
+  readonly options: readonly TypeScript.CompilerOptions[];
 }
 
 function programs(e2e: string, read: Read, scan: Scan): Programs {
@@ -120,7 +121,11 @@ function programs(e2e: string, read: Read, scan: Scan): Programs {
       0,
       parsed.findIndex((program) => program.files.has(path))
     );
-  return { optionsOf: (path) => parsed[programOf(path)].options, programOf };
+  return {
+    optionsOf: (path) => parsed[programOf(path)].options,
+    programOf,
+    options: parsed.map((program) => program.options),
+  };
 }
 
 export function programOptions(e2e: string, read: Read): OptionsOf {
@@ -705,6 +710,15 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
 
 const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
 
+// The index resolves each module with a resolver cache of its own. Classic resolution can answer
+// differently from a cache that earlier modules filled, so a module reuses the index only under these.
+const CACHE_FREE_RESOLUTION = new Set([
+  ts.ModuleResolutionKind.Bundler,
+  ts.ModuleResolutionKind.Node10,
+  ts.ModuleResolutionKind.Node16,
+  ts.ModuleResolutionKind.NodeNext,
+]);
+
 const ROOT = "<root>";
 
 function listingKey(root: string, ...scanned: unknown[]): string {
@@ -740,6 +754,7 @@ export interface ClosureIndex {
   readonly reads: Readonly<Record<string, readonly string[]>>;
   readonly read_files: readonly string[];
   readonly listings: Readonly<Record<string, readonly string[]>>;
+  readonly options: readonly string[];
   readonly modules: Readonly<Record<string, IndexEntry>>;
 }
 
@@ -762,7 +777,12 @@ export function writeIndex(request: IndexRequest, root: string): void {
     const name = relative(root, path);
     if (!texts.has(name)) {
       const file = request.files[name];
-      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+      texts.set(
+        name,
+        file === undefined || statSync(join(root, file)).isDirectory()
+          ? undefined
+          : readFileSync(join(root, file), "utf8")
+      );
     }
     return texts.get(name);
   };
@@ -798,13 +818,16 @@ export function writeIndex(request: IndexRequest, root: string): void {
     reads: request.reads,
     read_files: request.read_files,
     listings,
+    options: shared.options.map((options) => listingKey(root, options)),
     modules,
   };
   writeFileSync(join(root, request.index), JSON.stringify(index));
   const sources: Record<string, readonly [number, string]> = {};
   for (const [name, file] of Object.entries(request.files)) {
     const path = join(root, file);
-    sources[name] = [statSync(path).mode & 0o7777, readFileSync(path).toString("base64")];
+    const stat = statSync(path);
+    if (stat.isDirectory()) continue;
+    sources[name] = [stat.mode & 0o7777, readFileSync(path).toString("base64")];
   }
   writeFileSync(join(root, request.sources), JSON.stringify(sources));
 }
@@ -850,15 +873,22 @@ export function writeGroup(request: GroupRequest, root: string): void {
       ]),
     ];
   });
+  const sameOptions =
+    group.options.length === index.options.length &&
+    group.options.every((options, program) => listingKey(root, options) === index.options[program]);
   const walked = new Map<string, string[]>();
   const cache: ImportCache = {
     get(path) {
       const found = walked.get(path);
       if (found !== undefined) return found;
       const entry = index.modules[relative(root, path)];
+      const resolution = group.optionsOf(path).moduleResolution;
       if (
+        !sameOptions ||
         entry === undefined ||
         entry.program !== group.programOf(path) ||
+        resolution === undefined ||
+        !CACHE_FREE_RESOLUTION.has(resolution) ||
         entry.touched.some(own) ||
         entry.probes.some((name) => request.spec_files[name] !== undefined)
       )

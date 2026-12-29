@@ -820,6 +820,18 @@ _CLOSURE_OF = {
     for group in _BROWSER_GROUPS_RUN
 }
 
+_CLOSURE_SPECS = {_CLOSURE_OF[group["id"]]: group["specs"] for group in _BROWSER_GROUPS_RUN}
+
+[
+    fail("%s: one closure name for the specs %s and %s" % (
+        _CLOSURE_OF[group["id"]],
+        group["specs"],
+        _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]],
+    ))
+    for group in _BROWSER_GROUPS_RUN
+    if group["specs"] != _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]]
+]
+
 _E2E_READ_INPUTS = {
     module: [
         path
