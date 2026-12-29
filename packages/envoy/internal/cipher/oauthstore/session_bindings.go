@@ -501,9 +501,6 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)
 			select r.session, r.principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
-			where not exists (select 1 from oauth_actor_bindings actor
-				where actor.session = r.session and actor.ended_at is null
-					and actor.holder is distinct from r.principal)
 			on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at, pane = false
 			where oauth_session_bindings.principal = excluded.principal or oauth_session_bindings.expires_at <= now()
 			returning session
