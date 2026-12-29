@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -9,9 +10,19 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+type BatchSender interface {
+	Sender
+	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
+	Stop()
+}
+
 const ReconnectRecheck = reconnectRecheck
+
+const LeaderReadTry = leaderReadTry
 
 const (
 	ConnectRetryWait     = connectRetryWait

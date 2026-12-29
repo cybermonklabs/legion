@@ -15,10 +15,20 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor, except to finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)); fix forward instead.
-It is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
+A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
+`legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): cybermonklabs/legion#13801 (`993265ea`) makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+
+The qualified-need floor requires every serving process to support block schema 25.
+The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
+Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
+After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
@@ -30,9 +40,6 @@ It must be a person's own Send or Aside, not one an agent wrote for them, on no 
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
-  One that is killed is replaced once its hold lapses, six seconds after its last renewal;
-  one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy in a scan batch fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, releases the hold too.
-  One that finds its hold lost releases it as well, which stops its renewal and deletes the row only while the row still names it.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -47,15 +54,22 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
+  A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.
   An installation's primary GraphQL points are separate from its REST budget and other installations' points; secondary limits can hold REST and GraphQL together.
   Keep installation tokens in process memory: a shared token would not increase GitHub's budget and would put live credentials in Postgres and its backups.
 
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
-  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
+  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
 
-- Times that one process writes and another compares come from the database's clock, never a host's:
+- A send that failed says when Dispatch first tried it and when it stopped.
+  The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
+  A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
+
+- These times, which one process writes and another compares, come from the database's clock:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
@@ -87,8 +101,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
 
 - **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
-  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
+  Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
+  A compaction or a snapshot, which moves neither, notifies nothing.
+  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch, or closes the room where the stored history was replaced.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -128,6 +143,10 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 
 A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
+The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
+
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 that retires reused HTTP connections, so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
@@ -152,14 +171,26 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
-  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
+  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
+  extending either Rewrite request therefore needs a new route.
+  Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
+  A previous build can accept the write after discarding those fields.
+  Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
+  Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
+
+- **Verified close.**
+  Dispatch can still verify delivery for a task report accepted by a build that did not record GitHub IDs on reports.
+  The report's repository and pull request number must match exactly one pull request attributed to its issue, and Dispatch must have observed both GitHub IDs for that pull request.
+  The background refresh revisits previously checked merged pull requests to collect the IDs.
+  Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
+  A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
@@ -180,7 +211,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
   This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
   The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
+  Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
 - **Stored documents.**
 
@@ -191,6 +224,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
+
+  - This build serves and creates manifest version 25.
+    A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
+    Its `role`, `agent` and `model` are readable from version 25.
+    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
@@ -204,14 +242,26 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
-- **Stored documents: the test of a revoked slow page.**
-  Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
-  Do the test's database work before waiting for a stalled write, and hold that write from returning until the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
-  Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
+- **Stored documents: the two tests of a revoked slow page.**
+  The page of `TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole` connects with a 4096-byte `SO_RCVBUF` and keeps that small receive window for good, because no later `SetReadBuffer` reopens it.
+  So that test measures the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
+  It judges which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
+  `TestARevokeWaitsForTheMessageTheServerHasInFlight` does its database work before it waits for a stalled write, and holds that write from returning until just before the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
+  It gives the close frame the test's give-up (`CloseFrameTimeout`) instead of production's one second, because a loaded runner can take longer than that to drain the stalled frame, and the page would then read `1006`.
 
 - **Stored documents: ygo's encoding.**
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
+
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
+  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
+  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
+  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
 
 - **Stored versions.**
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
@@ -247,6 +297,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
 
 - **Board moves between equal neighbours.**
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
@@ -281,13 +332,11 @@ Bazel's fixed test stamp preserves build caching; reading the checkout's real co
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
-The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, and of `envoy-dispatch-rank-cutover`, the delivery-rank cutover row's stamped build; `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//plugins/pi-dispatch:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd_twobuild` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
-That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
-
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
-  For example, a build from before migration `20261225072844` does not check the lease generation that three loops check before they write ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)), so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
+  For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts

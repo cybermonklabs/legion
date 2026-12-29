@@ -26,7 +26,6 @@ import (
 // composition composed.
 type Server struct {
 	Mux      *routing.RecordingMux
-	Modules  []app.Module
 	Composed []app.ComposedRoute
 }
 
@@ -64,7 +63,7 @@ func New(t testing.TB, options ...Option) Server {
 	mux := &routing.RecordingMux{}
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Composed: composed}
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {
@@ -120,22 +119,23 @@ func (s *memoryPeople) Membership(_ context.Context, email string) (auth.PersonM
 	return membership, found, nil
 }
 
-func (s *memoryPeople) Confirm(_ context.Context, email, refreshToken string) error {
-	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true})
+func (s *memoryPeople) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
+	return s.replaceJudged(email, judged, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: judged.Subject})
 }
 
-func (s *memoryPeople) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: subject})
+func (s *memoryPeople) EndJudged(_ context.Context, email string, judged auth.PersonMembership) (bool, error) {
+	return s.replaceJudged(email, judged, auth.PersonMembership{Subject: judged.Subject})
 }
 
-func (s *memoryPeople) EndSubject(_ context.Context, email, subject string) (bool, error) {
+func (s *memoryPeople) replaceJudged(email string, judged, replacement auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if membership, found := s.people[email]; found && membership.Subject == subject {
-		s.people[email] = auth.PersonMembership{}
-		return true, nil
+	stored := s.people[email]
+	if stored.RefreshToken == "" || stored.RefreshToken != judged.RefreshToken || stored.Subject != judged.Subject {
+		return false, nil
 	}
-	return false, nil
+	s.people[email] = replacement
+	return true, nil
 }
 
 func (s *memoryPeople) End(_ context.Context, email string) error {

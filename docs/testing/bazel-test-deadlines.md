@@ -4,10 +4,18 @@ A target with a `deadline` runs under `bazel/sh/deadline.sh`, which bounds its w
 Its bounds come in this order, so a Go test that hangs inside `m.Run` prints every goroutine's stack before anything kills it:
 
 1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
-   Where the binary has less than 2 minutes, a quarter of its `-test.timeout` takes the place of those 30 s, in Envoy's waits (`testwait.Margin`) and in the daemon module's `Receive` and `Returns`.
+   Where the binary has less than 2 minutes, a quarter of its `-test.timeout` takes the place of those 30 s (`testwait.Margin`).
    Envoy's `Eventually` gives up after a minute, or a second before the alarm where that comes first.
-   To run a target that ran out of time again with `go test`, give `-timeout` what its binary had, not the target's `deadline`: four times the figure in Envoy's `gave up waiting for ... before the test binary's deadline`, where that figure is under 30 s and the wait is no `Eventually`, whose figure is always that 1 s.
+   To run a target that ran out of time again with `go test`, give `-timeout` what its binary had, not the target's `deadline`: four times the figure in `gave up waiting for ... before the test binary's deadline`, where that figure is under 30 s and the binary had no `-testwait.margin`, and the wait is not Envoy's `Eventually`, whose figure is always that 1 s.
    With more time the waits give up later than they did in the failed run, so the run can pass where that one failed.
+   In the daemon module, a binary's `-testwait.margin`, when above 0, takes the place of those 30 s; a quarter of its `-test.timeout` still takes the place of either where that quarter is less.
+   The runtime suite (`internal/runtime/runtimetest`) runs each lifecycle in a child process of its test binary, with a `-test.timeout` 5 to 6 s short of its parent's deadline (`controlMargin`, 5 s, then cut to whole seconds) where that deadline is at least 6 s away, 1 s where it is nearer, and 0 where the parent has no deadline; the parent kills a child still running 2.5 s before its own deadline, after the child's alarm has had time to print its goroutines, and fails in the rest.
+   It gives the child `-testwait.margin=2s` (`childMargin`), which is twice the longest time a measured child took from the end of its cut wait to its exit, rounded up to a whole second.
+   In Bazel's shape, one suite test in each shard of a 60 s small target, over 4 build Jobs, 231 children printed the end of a cut wait and exited at most 0.959 s after it (a tmux Oh My Pi spawn); at least 2 more were cut without printing it, and their run times put their exits within 0.431 s of the cut.
+   Such a child gets a 46 s to 48 s `-test.timeout`, so its waits get 44 s to 46 s, and that room must be at least 1.5 times the longest child body measured in that shape.
+   The longest measured took 26.31 s (the tmux Claude Code lifecycle in build Job run `20261228T193307Z-63aeeae3a142-71c2`), so the room needs 39.47 s; that child ran 26.44 s of its 45 s and left 18.56 s.
+   A local run of several control tests in one process on a loaded host can take longer, and can fail on time there: in two such runs at `a2a08290`, child bodies reached 40.52 s, and one child's cleanup started 11.377 s after its context ended.
+   A child out of time fails at any check that needs time to pass, and can reach an assertion only on a state it reads as true after its time ended.
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
    Within that same end, a stop also waits for each save of a consumer's state that nats-server's shutdown left running, because such a save still writes in the directory that the cleanup removes.
@@ -29,11 +37,10 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 3. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
    `bazel/go/wrapper.sh`, which runs every public Go test's binary, sets `TEST_TIMEOUT` again, to the whole seconds left until `LEGION_DEADLINE_END` less one (at least 1 s), which rules_go makes the binary's `-test.timeout`.
-   Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `testnats.Main`, `cmdtest.Main`).
+   Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `cmdtest.Main`, the daemon's `testnats.Main`).
    `testwait.Run` shortens `-test.timeout` to what is left until `LEGION_DEADLINE_END`.
    `deadline.sh` also exports the budget as `LEGION_DEADLINE_BUDGET`, which nothing shortens: it is the target's deadline less 5 s, whatever the run has spent.
    Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
-   Bazel's `testmainrun` analyzer rejects other uses of `(*testing.M).Run` in each package it compiles, including race builds.
 
 4. `deadline.sh` sends the run's process group TERM at the deadline.
    A rules_go test binary ignores it, and rules_itest's service runner kills its test binary on it, so the TERM itself gives no stacks.

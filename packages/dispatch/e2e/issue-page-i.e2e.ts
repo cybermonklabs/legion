@@ -2435,10 +2435,11 @@ test("the children are one group of rows of the outline @phone", async ({ browse
           message: `/children does not focus the group's first row at ${at}`,
         })
         .toBe(firstChild);
-      expect(
-        await onScreen(childRow(page, firstChild).first()),
-        `/children leaves it off screen at ${at}`
-      ).toBe(true);
+      await expect
+        .poll(() => onScreen(childRow(page, firstChild).first()), {
+          message: `/children leaves it off screen at ${at}`,
+        })
+        .toBe(true);
       await toSecondChild(at);
     }
   });
@@ -3320,6 +3321,93 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
   }
 });
 
+const TAB_ROUND_BOUND = 300;
+
+interface TabStep {
+  readonly id: number | undefined;
+  readonly name: string;
+  readonly place: "the body" | "Skip to content" | "the tree" | "a control";
+}
+
+async function tabRound(page: Page, key: "Tab" | "Shift+Tab"): Promise<TabStep[]> {
+  const shell = await tree(page).elementHandle();
+  const skip = await page
+    .getByRole("link", { exact: true, name: "Skip to content" })
+    .elementHandle();
+  const steps: TabStep[] = [];
+  for (let pressed = 0; pressed < TAB_ROUND_BOUND; pressed += 1) {
+    await page.keyboard.press(key);
+    const step = await page.evaluate(
+      ([outline, start]): TabStep => {
+        const walk = window as typeof window & { tabRoundIds?: Map<Element, number> };
+        const ids = walk.tabRoundIds ?? new Map<Element, number>();
+        walk.tabRoundIds = ids;
+        const active = document.activeElement;
+        if (active === null || active === document.body) {
+          return { id: undefined, name: "the page's body", place: "the body" };
+        }
+        const words = (active.getAttribute("aria-label") ?? active.textContent ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 40);
+        const name = `${active.localName} "${words}"`;
+        const id = ids.get(active) ?? ids.size;
+        ids.set(active, id);
+        if (active === start) return { id, name, place: "Skip to content" };
+        return { id, name, place: outline.contains(active) ? "the tree" : "a control" };
+      },
+      [shell, skip] as const
+    );
+    steps.push(step);
+    if (step.place === "Skip to content") break;
+  }
+  return steps;
+}
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then every stop of the page walked each way
+test("Tab and Shift+Tab from Skip to content go round the whole page, through the tree, and back to it", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { context, page } = await openTree(browser);
+  try {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    const rounds = new Map<"Tab" | "Shift+Tab", TabStep[]>();
+    for (const key of ["Shift+Tab", "Tab"] as const) {
+      await skip.focus();
+      await expect(skip, "Skip to content took no focus").toBeFocused();
+      const steps = await tabRound(page, key);
+      const path = steps.map((step) => step.name);
+      expect(
+        steps.at(-1)?.place,
+        `${key} from Skip to content came back to it in no ${TAB_ROUND_BOUND} presses; its last stops: ${path.slice(-12).join(", ")}`
+      ).toBe("Skip to content");
+      expect(
+        steps.some((step) => step.place === "the tree"),
+        `${key} from Skip to content went round the page past no row of the tree: ${path.join(", ")}`
+      ).toBe(true);
+      const stops = steps.flatMap((step) => (step.id === undefined ? [] : [step.id]));
+      expect(
+        new Set(stops).size,
+        `${key} from Skip to content reached a stop twice before it came back to it: ${path.join(", ")}`
+      ).toBe(stops.length);
+      rounds.set(key, steps);
+    }
+    const back = rounds.get("Shift+Tab")?.find((step) => step.place !== "the body");
+    const last = rounds
+      .get("Tab")
+      ?.filter((step) => step.place !== "the body" && step.place !== "Skip to content")
+      .at(-1);
+    expect(
+      back?.id,
+      `Shift+Tab from Skip to content went first to ${back?.name ?? "nothing"}, not to the page's last stop, ${last?.name ?? "nothing"}`
+    ).toBe(last?.id);
+  } finally {
+    await context.close();
+  }
+});
+
 function focusAgainstRow(row: Locator): Promise<string> {
   return row.evaluate((element) => {
     const focused = document.activeElement;
@@ -4142,7 +4230,8 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     const failure = results
       .find((check) => check.block_id === seeded.checks.failed)
       ?.results?.find((result) => result.verdict === "fail");
-    if (failure === undefined) throw new Error("The fixture did not record its deliberate failure.");
+    if (failure === undefined)
+      throw new Error("The fixture did not record its deliberate failure.");
     await retractCheckResult(
       failure.id,
       { reason: "This failure was seeded for the open issue." },

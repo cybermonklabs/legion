@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -43,10 +43,11 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -67,28 +68,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
-
-func (p *dispatchPair) start(t *testing.T, env map[string]string) {
-	t.Helper()
-	p.startSettling(t, env, 0, 0)
-}
-
-func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
-	t.Helper()
-	p.a = p.startProcessSettling(t, env, settleA)
-	p.b = p.startProcessSettling(t, env, settleB)
-	p.a.waitHealthy(t)
-	p.b.waitHealthy(t)
-}
 
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 	t.Helper()
@@ -109,19 +96,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	return p.startProcessSettling(t, env, 0)
-}
-
-func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
-	t.Helper()
-	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
-	p.proxies[process] = proxy
-	return process
-}
-
-func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
-	return p.proxies[one]
 }
 
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
@@ -305,18 +279,18 @@ const (
 type sessionRig struct {
 	natsURL  string
 	conn     *natsgo.Conn
-	roles    *envoystore.Registry
-	sessions *session.SessionRegistry
+	roles    *roleresolutiontest.Registry
+	sessions *roleresolutiontest.SessionRegistry
 	client   *http.Client
 	writes   context.Context
 }
 
 func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 	t.Helper()
-	conn := bustest.Connect(t, natsURL)
+	conn := envoybustest.ConnectFixture(t, natsURL)
 	t.Cleanup(conn.Close)
-	roles := listenertest.OpenRoleRegistry(t, conn, envoystore.WithRequestWait(testwait.UntilGiveUp(t)))
-	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionRequestWait(testwait.UntilGiveUp(t)))
+	roles := roleresolutiontest.OpenRoleRegistry(t, conn, roleresolutiontest.WithRequestWait(testwait.UntilGiveUp(t)))
+	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = writesInFlight
 	t.Cleanup(transport.CloseIdleConnections)
@@ -332,7 +306,7 @@ func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 
 func (r *sessionRig) registerSession(t *testing.T, id string) {
 	t.Helper()
-	entry := session.SessionEntry{
+	entry := roleresolution.SessionEntry{
 		MachineID:      holderMachineID,
 		Title:          "Multiprocess session " + id,
 		UpdatedAt:      time.Now().UnixMilli(),
@@ -896,10 +870,10 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	}
 
 	waitForBoth([]string{})
-	bustest.RemoveStream(t, js)
-	waitForBoth([]string{bus.Stream})
+	envoybustest.RemoveStream(t, js)
+	waitForBoth([]string{testnatsstream.NotificationsStream})
 	testnats.AwaitStreamDeleteCleanups(t)
-	bustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
 	waitForBoth([]string{})
 }
 
@@ -2234,7 +2208,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 			if published != nil {
 				t.Fatalf("event %s was published though the stream stored no forward of it", event)
 			}
-			return attempts > 0 && failure != nil && strings.Contains(*failure, bus.ErrNotAcknowledged.Error())
+			return attempts > 0 && failure != nil && strings.Contains(*failure, envoybustest.ErrNotAcknowledged.Error())
 		})
 
 		if err := rig.claimRole(role, arriving.id); err != nil {
@@ -2281,7 +2255,7 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 
 func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...string) func() {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
@@ -2291,10 +2265,10 @@ func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...str
 	for _, holder := range holders {
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
-	before := bustest.SetStreamSubjects(t, js, narrowed)
+	before := envoybustest.SetStreamSubjects(t, js, narrowed)
 	var restoreOnce sync.Once
 	restore := func() {
-		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+		restoreOnce.Do(func() { envoybustest.SetStreamSubjects(t, js, before.Subjects) })
 	}
 	t.Cleanup(restore)
 	return restore
@@ -2602,13 +2576,13 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	}
 	requireOneHoldPerDurable(t, pair)
 
-	frozen := holders[bus.DispatchDeliveryDurable]
+	frozen := holders[consumernames.DispatchDeliveryDurable]
 	standby := pair.other(frozen)
 	run := strings.ToLower(uniqueProjectKey(t, ""))
 	before := publishMergedPullRequests(t, js, run, 1, 2, 0)
 	waitForHandled(t, pair, fake, before, frozenHolderHandledWithin)
 	requireHandledBy(t, pair, fake, before, frozen, "before the freeze")
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "before the freeze")
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "before the freeze")
 	reconciledBefore := countLease(pair.a, leaseRan, "delivery-reconcile") + countLease(pair.b, leaseRan, "delivery-reconcile")
 
 	boundBeforeFreeze, standbyBoundBeforeFreeze := map[string]int{}, map[string]int{}
@@ -2630,9 +2604,9 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	waitFrozen(t, frozen, 10*time.Second)
 
 	whileFrozen := publishMergedPullRequests(t, js, run, 3, 3, 0)
-	durable := bus.DispatchDeliveryDurable
+	durable := consumernames.DispatchDeliveryDurable
 	waitUntil(t, frozenHolderTakeOverWithin-time.Since(frozenAt), "the frozen holder's deliveries to be pending", func() bool {
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(testwait.Context(t)))
 		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
 	})
 	for _, durable := range deliveryDurables {
@@ -2653,8 +2627,8 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
 	frozen.waitForLog(t, frozenHolderLossReportWithin,
-		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
-	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
+		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+consumernames.DispatchDeliveryDurable)
+	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", consumernames.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
 	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
 	waitForHandled(t, pair, fake, afterResume, frozenHolderHandledWithin)
@@ -2676,7 +2650,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 			if handling.process == pair.name(frozen) && !handling.at.Before(frozenAt) {
 				t.Errorf("the frozen process handled pull request %d at %s, %v after it was frozen and %v after it resumed, holding no hold of %s by then.\n%s",
 					number, handling.at.Format("15:04:05.000"), handling.at.Sub(frozenAt).Round(time.Millisecond),
-					handling.at.Sub(resumedAt).Round(time.Millisecond), bus.DispatchDeliveryDurable, pair.buffers())
+					handling.at.Sub(resumedAt).Round(time.Millisecond), consumernames.DispatchDeliveryDurable, pair.buffers())
 			}
 		}
 	}
@@ -2707,7 +2681,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
 	}
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "once every published pull request was handled")
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "once every published pull request was handled")
 	requireOneHoldPerDurable(t, pair)
 	pair.requireRunning(t)
 }
@@ -2869,7 +2843,7 @@ func waitForHandled(t *testing.T, pair *dispatchPair, fake *mergedPullRequestFak
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("pull requests %v of %v were not handled within %v: the process holding %s's hold delivers them, and no other does.\n%s",
-				missing, numbers, within, bus.DispatchDeliveryDurable, pair.buffers())
+				missing, numbers, within, consumernames.DispatchDeliveryDurable, pair.buffers())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -2888,7 +2862,7 @@ func requireHandledBy(t *testing.T, pair *dispatchPair, fake *mergedPullRequestF
 		for _, handling := range handlings {
 			if handling.process != want {
 				t.Errorf("pull request %d, published %s, was handled by %s, want %s, the process delivering from %s then.\n%s",
-					number, when, handling, want, bus.DispatchDeliveryDurable, pair.buffers())
+					number, when, handling, want, consumernames.DispatchDeliveryDurable, pair.buffers())
 			}
 		}
 	}
@@ -2919,7 +2893,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	durable := bus.DispatchDeliveryDurable
+	durable := consumernames.DispatchDeliveryDurable
 	const (
 		owner  = "acme"
 		repo   = "widgets"
@@ -3030,7 +3004,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", durable, err)
 			failOnAnswer(t, err)
@@ -3174,7 +3148,7 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	for _, durable := range deliveryDurables {
 		want = append(want, "delivery-intake-"+durable)
 	}
-	for _, durable := range []string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable, bus.DispatchLegionStateDurable} {
+	for _, durable := range []string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable, envoybustest.DispatchLegionStateDurable} {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	slices.Sort(want)
@@ -3195,7 +3169,7 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 
 func readDurableBinding(ctx context.Context, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
 	var binding durableBinding
-	info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+	info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(ctx))
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
 	case err != nil:
@@ -6514,8 +6488,16 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
-	servedBefore := len(p.logLines(served...))
+	servedCount := func() int {
+		count := 0
+		for _, line := range accesslogtest.Lines(p.Output.String()) {
+			if accesslogtest.Field(line, "method") == http.MethodPost && accesslogtest.Field(line, "path") == path {
+				count++
+			}
+		}
+		return count
+	}
+	servedBefore := servedCount()
 	answered := make(chan bool, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
@@ -6531,7 +6513,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
 	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			logged := p.logged(ended...) || servedCount() > servedBefore
 			return logged, logged
 		})
 	}

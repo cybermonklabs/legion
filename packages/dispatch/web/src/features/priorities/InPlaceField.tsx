@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -10,7 +11,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
@@ -65,17 +66,24 @@ export function ChangedMeanwhile({
         <>
           <span className="block">Another person changed this while you wrote. Your text:</span>
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
-          <span className="flex flex-wrap gap-3">
-            <button
-              className="font-semibold underline"
-              {...heldPress(false, () => onUse(mine[0]))}
-              type="button"
+          <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onUse(mine[0]);
+              }}
             >
               Use my text
-            </button>
-            <button className="underline" {...heldPress(false, onKeepTheirs)} type="button">
+            </Button>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onKeepTheirs();
+              }}
+              variant="link"
+            >
               Keep their text
-            </button>
+            </Button>
           </span>
         </>
       ) : (
@@ -86,18 +94,29 @@ export function ChangedMeanwhile({
           {mine.map((text) => (
             <span className="block space-y-1" key={text}>
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
-              <button
-                className="font-semibold underline"
-                {...heldPress(false, () => onUse(text))}
-                type="button"
-              >
-                Use this text
-              </button>
+              <span className="flex items-center xl:any-pointer-coarse:min-h-11">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onUse(text);
+                  }}
+                >
+                  Use this text
+                </Button>
+              </span>
             </span>
           ))}
-          <button className="block underline" {...heldPress(false, onKeepTheirs)} type="button">
-            Keep their text
-          </button>
+          <span className="flex items-center xl:any-pointer-coarse:min-h-11">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onKeepTheirs();
+              }}
+              variant="link"
+            >
+              Keep their text
+            </Button>
+          </span>
         </>
       )}
     </span>
