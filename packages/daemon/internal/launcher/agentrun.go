@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,33 +123,16 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 	return running, nil
 }
 
-// Run runs a command of the role to its end. Its error carries what the command wrote.
+// Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
+// so it leaves the program's home as it is. Its error carries what the command wrote.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
-	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment)
-	if err != nil {
-		return err
-	}
-	process.cmd.Dir = cmd.Directory
 	said := &lastLines{}
-	process.cmd.Stdout, process.cmd.Stderr = said, said
-	if err := process.start(); err != nil {
-		return fmt.Errorf("start %s: %w", cmd.Argv[0], err)
+	if err := h.m.Run(ctx, roleCommand{
+		Argv: cmd.Argv, Env: cmd.Environment, Directory: cmd.Directory, Stdout: said, Stderr: said,
+	}); err != nil {
+		return fmt.Errorf("%w: %s", err, said.text())
 	}
-	done := make(chan error, 1)
-	go func() { done <- process.cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("%s: %w: %s", cmd.Argv[0], err, said.text())
-		}
-		return nil
-	case <-ctx.Done():
-		if process.cmd.Process != nil {
-			_ = process.cmd.Process.Kill()
-		}
-		<-done
-		return ctx.Err()
-	}
+	return nil
 }
 
 // lastLines keeps the end of what a command wrote, for the error of a command that failed.
@@ -220,7 +205,10 @@ func (d *agentDaemon) StartTask(ctx context.Context) (agentrun.StartAnswer, erro
 
 // TurnEnded tells the daemon the end of a turn, and returns when the daemon has saved it.
 func (d *agentDaemon) TurnEnded(ctx context.Context, end journal.End) error {
-	frame := shimwire.LauncherTurnEnded{ID: randomID(), Generation: d.generation, Session: d.session(), End: turnEndOf(end)}
+	frame, err := turnEndedFrame(end)
+	if err != nil {
+		return err
+	}
 	answer, err := d.m.agentCall(ctx, frame.ID, frame)
 	if err != nil {
 		return err
@@ -233,6 +221,32 @@ func (d *agentDaemon) TurnEnded(ctx context.Context, end journal.End) error {
 		return fmt.Errorf("the daemon saved the end of turn %s not: %s", end.Turn, said.Error)
 	}
 	return nil
+}
+
+// turnEndedFrame makes the line of one saved end. The session and the generation are those in which
+// the turn ran, which the end itself names: an end that was saved before a restart, or before the
+// program lost its conversation, goes out under its own run and its own conversation, not under the
+// one that sends it. An end whose run or conversation cannot be read is refused by name.
+func turnEndedFrame(end journal.End) (shimwire.LauncherTurnEnded, error) {
+	generation, err := generationOfRun(end.Run)
+	if err != nil {
+		return shimwire.LauncherTurnEnded{}, fmt.Errorf("the end of turn %s: %w", end.Turn, err)
+	}
+	if end.Conversation == "" {
+		return shimwire.LauncherTurnEnded{}, fmt.Errorf("the end of turn %s names no conversation to send it under", end.Turn)
+	}
+	return shimwire.LauncherTurnEnded{ID: randomID(), Generation: generation, Session: end.Conversation, End: turnEndOf(end)}, nil
+}
+
+// generationOfRun reads the generation out of the key of a run, which the launcher writes with
+// shimwire.GenerationDir when it starts one.
+func generationOfRun(run string) (uint64, error) {
+	spelled := strings.TrimPrefix(run, "g")
+	generation, err := strconv.ParseUint(spelled, 10, 64)
+	if err != nil || generation == 0 || shimwire.GenerationDir(generation) != run {
+		return 0, fmt.Errorf("the run %q is no generation of this launcher", run)
+	}
+	return generation, nil
 }
 
 // turnEndOf is the wire form of a saved end. The journal's own error and next try belong only to a
@@ -256,10 +270,9 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
-// errWaitNotTaken stands in for agentrun.ErrWaitNotTaken until the repaired runner brings it, and is
-// the one place that says it. With this error the runner keeps the wait and lets the ends of turns
-// go on; any other error holds them back for a later try.
-var errWaitNotTaken = errors.New("this launcher's daemon does not take a declared wait")
+// errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
+// the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
+var errWaitNotTaken = agentrun.ErrWaitNotTaken
 
 // DeclareWait takes no wait in the first version.
 func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, string, error) {
