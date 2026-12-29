@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (rig *directPostRig) promisedPost(t *testing.T) string {
@@ -242,5 +246,62 @@ func TestAReceiptAfterTheSettleMovesTheUnconfirmedPromiseToWritten(t *testing.T)
 	}
 	if events := rig.receiptEvents(t, post); events != "[unconfirmed written]" {
 		t.Fatalf("comment.written events = %s, want unconfirmed then written", events)
+	}
+}
+
+func releaseBeforeReceiptStep(proposed string) string {
+	rank := func(value string) string {
+		return "(case " + value + " when 'pending' then 1 when 'written' then 2 else 0 end)"
+	}
+	advances := "(" + rank("("+proposed+")::text") + " > " + rank("write_receipt") + ")"
+	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
+		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end"
+}
+
+// The release before this one serves beside it during a roll, and its step of a receipt
+// (releaseBeforeReceiptStep, its model.WriteReceiptStepSQL) ranks pending 1, written 2 and every
+// other value 0. Its receipt route passes over a stored written alone, so its written report would
+// replace a not_written. The database refuses each move of that step that takes a receipt back,
+// its written report over not_written and its promising take over unconfirmed, and the receipt
+// stays as stored. Its written report over unconfirmed goes forward under both rankings and stands.
+func TestTheReleaseBeforeMovesNoReceiptBack(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	ctx := context.Background()
+	notWritten := rig.promisedPost(t)
+	if reported := rig.reportReceipt(t, "v2", notWritten, "not_written", directSession); reported.Code != http.StatusOK {
+		t.Fatalf("S's not_written report: status=%d body=%s, want 200", reported.Code, reported.Body.String())
+	}
+	unconfirmed := []string{rig.promisedPost(t), rig.promisedPost(t)}
+	for _, post := range unconfirmed {
+		rig.receiptDatedBack(t, post, "1 hour")
+	}
+	rig.listener.answerRegistry(directSession, readAsBeforeEnded)
+	rig.settleReceipts(t)
+
+	for _, refused := range []struct{ name, post, proposed, stored string }{
+		{"its written report over not_written", notWritten, "'written'", "not_written"},
+		{"its promising take over unconfirmed", unconfirmed[0], "case when true then 'pending' end", "unconfirmed"},
+	} {
+		before := rig.readAttempt(t, refused.post)
+		if receiptOf(before) != refused.stored {
+			t.Fatalf("before %s the receipt reads %s, want %s", refused.name, receiptOf(before), refused.stored)
+		}
+		_, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set `+releaseBeforeReceiptStep(refused.proposed)+`
+			where comment_id = $1 and attempt = 1`, refused.post)
+		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.CheckViolation {
+			t.Fatalf("%s: %v, want the database's check_violation", refused.name, err)
+		}
+		after := rig.readAttempt(t, refused.post)
+		if receiptOf(after) != refused.stored || after.WriteReceiptAt == nil || !after.WriteReceiptAt.Equal(*before.WriteReceiptAt) {
+			t.Fatalf("after %s the receipt reads %+v, want %s at %v", refused.name, after, refused.stored, before.WriteReceiptAt)
+		}
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set `+releaseBeforeReceiptStep("'written'")+`
+		where comment_id = $1 and attempt = 1`, unconfirmed[1]); err != nil {
+		t.Fatalf("the written report of the release before over unconfirmed: %v", err)
+	}
+	if got := receiptOf(rig.readAttempt(t, unconfirmed[1])); got != "written" {
+		t.Fatalf("after the written report of the release before the receipt reads %s, want written", got)
 	}
 }
