@@ -63,6 +63,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-migrate: --database-url and --database-url-env cannot be used together")
 		return 2
 	}
+	if !useDatabaseURL && !useDatabaseURLEnv {
+		fmt.Fprintln(stderr, "dispatch-migrate: --database-url or --database-url-env is required")
+		return 2
+	}
 	databaseFlag := "--database-url"
 	if useDatabaseURLEnv {
 		if *databaseURLEnv == "" || strings.ContainsAny(*databaseURLEnv, "=\x00") {
