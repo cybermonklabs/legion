@@ -52,7 +52,7 @@ var MyRepliesOwner = `
 // somebody else writes again (migration 20261105093501), so no read compares the two marks.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
-	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
+	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null`
 	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
 )
 
