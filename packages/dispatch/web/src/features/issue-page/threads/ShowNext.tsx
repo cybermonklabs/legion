@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { PageButton } from "../PageButton";
 import { authorText, pressLine } from "../page-structure";
@@ -8,10 +8,12 @@ export function ShowNext({
   busy,
   left,
   onShow,
+  ref,
 }: {
   readonly busy: boolean;
   readonly left: number;
   readonly onShow: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   if (left <= 0) return null;
   return (
@@ -20,6 +22,7 @@ export function ShowNext({
         count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
         onClick={onShow}
         pending={busy}
+        ref={ref}
         variant="secondary"
       >
         {DASHBOARD_WORDS.next_twenty}

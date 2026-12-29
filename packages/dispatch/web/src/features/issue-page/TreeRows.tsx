@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { focusLost } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -18,6 +20,7 @@ import { rowDepthGuides } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
+import { moveToRow } from "./useTreeKeymap";
 
 export function TreeRows({
   artifacts,
@@ -146,6 +149,13 @@ function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
 }
 
+function openInPlace(control: Element, open: () => void): void {
+  const above = control.closest("[data-branch-more]")?.previousElementSibling;
+  flushSync(open);
+  const opened = above?.nextElementSibling;
+  if (focusLost() && opened instanceof HTMLElement) moveToRow(opened, { preventScroll: true });
+}
+
 function BranchMore({
   held,
   level,
@@ -168,7 +178,7 @@ function BranchMore({
       {rowDepthGuides(depth)}
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
-        onClick={onOpen}
+        onClick={(event) => openInPlace(event.currentTarget, onOpen)}
         tabIndex={-1}
         type="button"
         {...pageChrome}

@@ -39,6 +39,7 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
@@ -85,6 +86,9 @@ import {
   trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
+import { PRESS_SQUARE } from "./design-audits";
+import { afterPress } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   contentsPane,
   detailsClose,
@@ -110,7 +114,14 @@ import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
-import { expectThreadsDrawn, openedRecord, threadsPath } from "./issue-page-threads";
+import {
+  expectThreadsDrawn,
+  openedRecord,
+  SHOW_NEXT_NAME,
+  showNextControl,
+  threadRows,
+  threadsPath,
+} from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -1073,6 +1084,168 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
       }
     }
   });
+});
+
+async function seedQuestions(count: number): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "More questions than one page" });
+  for (let index = 1; index <= count; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  return key;
+}
+
+async function expectLastRowsHandTheFocusOn(
+  page: Page,
+  more: Locator,
+  rows: Locator,
+  by: "key" | "pointer"
+) {
+  const firstNew = rows.nth(await rows.count());
+  if (by === "pointer") await more.click();
+  else await more.press("Enter");
+  await expect(more, `${by}: the last rows take their button away`).toHaveCount(0);
+  await afterPress(page);
+  await expect(firstNew).toBeVisible();
+  const read = await firstNew.evaluate((row) => {
+    const box = row.getBoundingClientRect();
+    const drawnAt = (y: number) =>
+      row.contains(document.elementFromPoint(box.x + box.width / 2, y));
+    return {
+      focused: row.contains(document.activeElement),
+      uncovered: [box.top + 2, box.bottom - 2].map(drawnAt),
+    };
+  });
+  expect(read, `${by}: the first new row has the focus and nothing covers it`).toEqual({
+    focused: true,
+    uncovered: [true, true],
+  });
+}
+
+// SLOW(>=2s): 11 questions seeded, then one load of Dashboard.
+test("Show the next five pressed by key keeps the focus while items are left, and gives it to the first new item once none is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(11),
+    async (page, key) => {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await more.press("Enter");
+      await expect(itemsOf(waiting)).toHaveCount(10);
+      await afterPress(page);
+      await expect(more, "one item is left, so the button keeps the focus").toBeFocused();
+      await expectLastRowsHandTheFocusOn(page, more, itemsOf(waiting), "key");
+      await expect(itemsOf(waiting)).toHaveCount(11);
+      await expect(
+        itemsOf(waiting).last(),
+        "the item itself has the focus, not a control in it"
+      ).toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then two loads of Dashboard and two of Threads.
+test("Show the next 20 of a tile and of Threads gives the focus to the first new row, by key and by pointer", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    const view = issuePage(page);
+    for (const by of ["key", "pointer"] as const) {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
+      await expect(entries).toHaveCount(20);
+      const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+      await expectLastRowsHandTheFocusOn(page, more, entries, by);
+      await expect(entries).toHaveCount(21);
+
+      await gotoIssue(page, threadsPath(key));
+      await expect(threadRows(page)).toHaveCount(20);
+      await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page), by);
+      await expect(threadRows(page)).toHaveCount(21);
+    }
+  });
+});
+
+async function pressedArea(control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  return control.evaluate((element) => {
+    const areaOf = (one: Element) => {
+      const box = one.getBoundingClientRect();
+      const before = getComputedStyle(one, "::before");
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      if (before.position !== "absolute" || !(width > 0) || !(height > 0)) return box;
+      const left = box.x + (box.width - width) / 2;
+      return new DOMRect(left, box.y + (box.height - height) / 2, width, height);
+    };
+    const own = areaOf(element);
+    const line = element.parentElement?.getBoundingClientRect() ?? own;
+    const others = [...document.querySelectorAll("a[href], button")].filter(
+      (other) => other !== element && other.checkVisibility()
+    );
+    const over = others.filter((other) => {
+      const near = areaOf(other);
+      const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
+      const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
+      return across > 0.5 && down > 0.5 && getComputedStyle(other).position !== "fixed";
+    });
+    return {
+      high: Math.round(own.height),
+      others: others.length,
+      over: over.map((other) => other.textContent?.trim() ?? other.tagName),
+      past: Math.max(0, Math.round(line.top - own.top), Math.round(own.bottom - line.bottom)),
+    };
+  });
+}
+
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then one load of each of two views.
+test("on a wide touch screen the press areas of the buttons that show more rows and of New thread stay in their own lines and cover no neighbour", async ({
+  browser,
+}) => {
+  const key = await seedLongLists();
+  for (let index = 1; index <= 6; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    const view = issuePage(page);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "the window has a coarse pointer, so the press areas stand"
+    ).toBe(true);
+    const expectOwnArea = async (control: Locator, name: string, high?: number) => {
+      const read = await pressedArea(control);
+      expect(read.others, `${name}: the page drew controls to read against`).toBeGreaterThan(1);
+      expect(
+        { over: read.over, past: read.past },
+        `${name}: its press area covers a neighbour or leaves its line`
+      ).toEqual({ over: [], past: 0 });
+      if (high !== undefined) expect(read.high, `${name}: its press area`).toBe(high);
+    };
+    await expectOwnArea(nextFive(waitingOf(view)), "Show the next five", PRESS_SQUARE);
+    await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    await expectOwnArea(
+      view.getByRole("button", { name: SHOW_NEXT_NAME }),
+      "Show the next 20 of a tile"
+    );
+
+    await gotoIssue(page, threadsPath(key));
+    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads", PRESS_SQUARE);
+    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    await expectOwnArea(newThread, "New thread", PRESS_SQUARE);
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight

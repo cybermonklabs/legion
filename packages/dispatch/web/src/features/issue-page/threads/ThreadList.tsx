@@ -25,6 +25,7 @@ import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
+import { linkOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
 import { pageChrome, pressLine } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -424,6 +425,7 @@ export function ThreadList({
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(view.rows?.length ?? 0, linkOrRow);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -448,7 +450,7 @@ export function ThreadList({
           </p>
         ) : null
       ) : (
-        <ol className="min-w-0">
+        <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
@@ -461,7 +463,7 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
+      <ShowNext busy={view.busy} left={view.left} onShow={showNext} ref={moreLeft} />
       <div className={`flex ${pressLine}`}>
         <PageButton onClick={onNewThread} variant="secondary">
           {THREADS_WORDS.new_thread}

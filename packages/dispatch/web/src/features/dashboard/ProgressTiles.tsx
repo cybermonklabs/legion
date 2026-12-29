@@ -10,6 +10,7 @@ import {
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
+import { linkOrRow, useFirstNewRow } from "../issue-page/first-new-row";
 import { PageButton } from "../issue-page/PageButton";
 import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -136,9 +137,10 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
+  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(shown.length, linkOrRow);
   return (
     <div className="mt-2 space-y-2">
-      <ul aria-label={name} className="space-y-1 text-sm" id={id}>
+      <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -168,6 +170,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
           <PageButton
             count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
             onClick={() => setPages((count) => count + 1)}
+            ref={moreLeft}
           >
             {DASHBOARD_WORDS.next_twenty}
           </PageButton>

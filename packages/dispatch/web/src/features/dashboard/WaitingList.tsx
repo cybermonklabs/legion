@@ -2,6 +2,7 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { ownStopOf } from "../../components/focus-place";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
@@ -17,6 +18,7 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { PageButton } from "../issue-page/PageButton";
@@ -242,6 +244,7 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(shown.length, ownStopOf);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">
@@ -264,7 +267,7 @@ export function WaitingList({
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
-        <ol className="space-y-3">
+        <ol className="space-y-3" ref={list}>
           {shown.map((item) => (
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
@@ -281,6 +284,7 @@ export function WaitingList({
           <PageButton
             count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
             onClick={onMore}
+            ref={moreLeft}
             variant="secondary"
           >
             {DASHBOARD_WORDS.next_five}
