@@ -391,6 +391,8 @@ An index expression or predicate's columns count as indexed columns when decidin
 
 The queue worker and a search's own drain must each take the same exclusive transaction advisory lock before they read source rows, so a write from an older read cannot overwrite a newer result.
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
+A row that the statement timeout ends even alone moves to the queue's end, under that lock, and fails the worker's pass.
+The move sends no notification, so rows already queued behind it wait for the worker's next retry, up to a minute where no other event wakes it.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 
