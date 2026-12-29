@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -279,16 +280,21 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	}
 }
 
-// A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE in Dispatch's own words,
-// and is asked once within the silence window: the second list answers the kept failure
-// without asking again. The fetch's error reaches the API's own log as structured fields (the
-// code, the operation, error_types and site), and its text reaches neither the answer nor the
-// log. A list after the window asking the listener again is the cache's own rule
-// (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the run
-// however slow the machine's second list is.
+// A listener that refuses its session list with words of its own answers every agents list 503
+// ENVOY_UNAVAILABLE in Dispatch's own words, and is asked once within the silence window: the
+// second list answers the kept failure without asking again. The listener client's error carries
+// the listener's words; they reach neither the answer nor the API's own log, whose line of the
+// conversion names the code, the operation and the error's structured fields. A list after the
+// window asking the listener again is the cache's own rule (issue_route_status_cache_test.go). The
+// window is pastTheRun, so it never closes during the run however slow the machine's second list
+// is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	canary := plantedCanary()
+	refusal, err := json.Marshal(map[string]string{"error": canary})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var lookups atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -296,9 +302,13 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 			return
 		}
 		lookups.Add(1)
-		http.Error(w, canary, http.StatusServiceUnavailable)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write(refusal)
 	}))
 	testcleanup.Add(t, listener.Close)
+	_, err = envoy.New(listener.URL).Sessions(t.Context())
+	requireCarries(t, "the listener client's session list", err, canary)
 	var logs logtest.Buffer
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(),
 		logger: slog.New(slog.NewTextHandler(&logs, nil))})
@@ -315,15 +325,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
-	logged := logs.String()
-	for _, want := range []string{"code=ENVOY_UNAVAILABLE", "operation=", "error_types=", "site="} {
-		if !strings.Contains(logged, want) {
-			t.Errorf("the API's log holds no %s for the fetch's error:\n%s", want, logged)
-		}
-	}
-	if strings.Contains(logged, canary) {
-		t.Errorf("the API's log holds the listener's text:\n%s", logged)
-	}
+	requireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
 // Every read the cache serves shares one session list, so agents lists and issue reads running
@@ -403,8 +405,9 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 
 // An agents list whose request ends while it waits on the shared fetch answers 503
 // ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the request's end reaches the API's own
-// log as structured fields (the code, the operation, error_types, site and the context.Canceled
-// sentinel) and not the answer; the fetch runs on, and the next list is its answer.
+// log as the conversion's line, with the code, the operation, the error's structured fields and
+// the context.Canceled sentinel, and not the answer; the fetch runs on, and the next list is its
+// answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -430,12 +433,8 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
 		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", response.Code, body)
 	}
-	logged := logs.String()
-	for _, want := range []string{"code=ENVOY_UNAVAILABLE", "operation=", "error_types=", "site=", "context.Canceled"} {
-		if !strings.Contains(logged, want) {
-			t.Errorf("the API's log holds no %s for the request's end:\n%s", want, logged)
-		}
-	}
+	requireConversionLog(t, &logs, "", "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"},
+		"context.Canceled")
 
 	release()
 	if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-sre"}) {

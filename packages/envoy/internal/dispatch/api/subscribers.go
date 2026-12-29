@@ -562,7 +562,7 @@ func (s *server) unsubscribeSession(
 	s.deps.Events.Committed(requested...)
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
 		s.log().Warn("dispatch: the Envoy listener did not remove a subscription",
-			append([]any{"operation", r.Method + " " + r.URL.Path, "code", apicode.EnvoyUnsubscribeFailed.String(), "session", sessionID},
+			append([]any{"operation", routeName(r.Context()), "code", apicode.EnvoyUnsubscribeFailed.Name(), "session", sessionID},
 				apirefusal.LogFields(err)...)...)
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, listenerUnsubscribeFailedMessage)
 		return
@@ -591,7 +591,7 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
 		s.log().Warn("dispatch: the Envoy listener did not answer",
-			append([]any{"operation", r.Method + " " + r.URL.Path, "code", apicode.EnvoyUnavailable.String()}, apirefusal.LogFields(err)...)...)
+			append([]any{"operation", routeName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
 		writeError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}

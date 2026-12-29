@@ -55,7 +55,7 @@ func (s *server) plainRewriteBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes))
 	if err != nil {
 		s.log().Warn("dispatch: the body of a plain rewrite could not be read",
-			append([]any{"operation", r.Method + " " + r.URL.Path, "code", apicode.InvalidJSON.String()}, apirefusal.LogFields(err)...)...)
+			append([]any{"operation", routeName(r.Context()), "code", apicode.InvalidJSON.Name()}, apirefusal.LogFields(err)...)...)
 		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {

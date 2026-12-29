@@ -263,14 +263,14 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	subject, err := reviewer.AskSubject(ctx, s.deps.Store, run.askID)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
-		slog.Warn("dispatch: read an ask to rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: read an ask to rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	subject.Reader = run.person.ID
 	record, err := reviewer.BuildRecord(ctx, s.deps.Store, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
-		slog.Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	asking := s.postContext()
@@ -282,7 +282,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		drafts.put(ctx, text)
 	})
 	if err := drafts.writer.Flush(ctx); err != nil {
-		slog.Warn("dispatch: write a rewrite's draft", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: write a rewrite's draft", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 	}
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
@@ -296,7 +296,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	switch {
 	case err != nil:
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
-		slog.Warn("dispatch: write an ask's rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: write an ask's rewrite", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return
 	case reason != "":
 		outcome = "not_applied"
@@ -312,7 +312,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		return
 	}
 	if takes, reason, err := s.refineTakes(ctx, run, applied); err != nil || !takes {
-		slog.Info("dispatch: a rewrite's refine was not made", append([]any{"ask", run.askID, "reason", reason}, apirefusal.LogFields(err)...)...)
+		s.log().Info("dispatch: a rewrite's refine was not made", append([]any{"ask", run.askID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, run.instructions, nil)
@@ -450,13 +450,13 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	target, delivery := "session:"+subject.Writer, "btw"
 	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
 	if _, err := validateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	input.recordWith = func(b *store.WriteBatch, messageID string) {
@@ -464,7 +464,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 	}
 	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
 	if err != nil {
-		slog.Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.askID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})

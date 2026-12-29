@@ -188,20 +188,6 @@ func sourceAccessError(err error) error {
 	return err
 }
 
-func githubAccessWords(err error) string {
-	if !architecture.IsAccessFailure(err) {
-		return ""
-	}
-	cause := err
-	for next := errors.Unwrap(cause); next != nil; next = errors.Unwrap(cause) {
-		cause = next
-	}
-	if !architecture.IsAccessFailure(cause) {
-		return "Dispatch could not confirm its GitHub access"
-	}
-	return cause.Error()
-}
-
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
