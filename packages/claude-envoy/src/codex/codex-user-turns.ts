@@ -17,6 +17,7 @@ import {
   withdrawnTurn,
 } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
+import type { WriteReceipts } from "../write-receipts"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
@@ -29,6 +30,7 @@ export interface CodexUserTurnOptions {
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
   readonly tell?: TellSession
+  readonly receipts?: WriteReceipts | undefined
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -45,9 +47,10 @@ export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
-  const { state, warn } = options
+  const { receipts, state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
   const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
+  void receipts?.serve(options.sessionId(), options.dispatch)
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -83,6 +86,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         handled: state.handled,
         rendered,
         retained,
+        ...(receipts === undefined ? {} : { writeReceipt: "required" as const }),
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
@@ -99,7 +103,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       })
       if (accepted === undefined) return undefined
       if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
-      const { delivery, turn } = accepted
+      const { delivery, turn, writeReceipt } = accepted
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",
@@ -136,6 +140,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         handoff: async (): Promise<void> => {
           startHandoff()
+          if (writeReceipt === "pending") {
+            await receipts?.promise({
+              sessionId: acceptingSessionId,
+              messageId: turn.messageId,
+              attempt: delivery.attempt,
+            })
+          }
           if (retained !== undefined) {
             await retained.handoff(delivery, item)
             checkRecipient()
@@ -144,7 +155,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
-    idle: writes.idle,
+    async idle() {
+      await writes.idle()
+      await receipts?.idle()
+    },
     observe() {},
   }
 }

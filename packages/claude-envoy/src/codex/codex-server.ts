@@ -91,6 +91,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { writeReceipts } from "../write-receipts"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1541,7 +1542,8 @@ function startCodexThreadRuntime(
     })
     const clientInstanceID = newClientInstanceID()
     const runningSession = (): string => record.session_id
-    const takes = codexTakes(stateDirectory, warn)
+    const receipts = writeReceipts(stateDirectory, warn)
+    const takes = codexTakes(stateDirectory, warn, receipts)
     let following: string | undefined
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
@@ -1991,6 +1993,7 @@ function startCodexThreadRuntime(
                     }
                   },
             taken,
+            receipts,
             reply,
             sessionId: () => id.id,
             state,
