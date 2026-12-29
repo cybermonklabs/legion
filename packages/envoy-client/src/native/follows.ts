@@ -27,6 +27,7 @@ export interface ListAt {
 
 export interface SessionNews {
   readonly answered: readonly string[];
+  readonly changes?: readonly TopicChange[];
   readonly list?: {
     readonly topics: readonly string[];
     readonly leavesOut: readonly SessionTopicGap[];
@@ -86,6 +87,7 @@ export interface Follows {
   readonly newsCount: number;
   readonly list?: SessionList;
   readonly savedList?: SessionMailOptions["savedList"];
+  readonly pathChangeSaved?: string;
   readonly whole:
     | "none"
     | "wanted"
@@ -107,6 +109,9 @@ export function newFollows(options: SessionMailOptions): Follows {
         ? {}
         : { base: { log_id: options.savedList.at.logId, list_seq: options.savedList.at.listSeq } }),
       ...(options.savedList === undefined ? {} : { savedList: options.savedList }),
+      ...(options.pathChangeSaved === undefined
+        ? {}
+        : { pathChangeSaved: options.pathChangeSaved }),
       changes: new Map(),
       saved: new Set(),
       isNew: options.isNew,
@@ -208,6 +213,9 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
           : { log_id: state.base.log_id, list_seq: state.base.list_seq },
     topics: restoring?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
     new_session: state.isNew,
+    ...((state.due === "start" || state.due === "whole") && state.pathChangeSaved !== undefined
+      ? { path_change_saved: state.pathChangeSaved }
+      : {}),
     add:
       restoring?.topics ??
       changes.filter((word) => word.kind === "follow").map((word) => word.topic),
@@ -328,6 +336,11 @@ export function takeAnswer(
     if (
       !list.topics.includes(topic) &&
       !takenOff.some((word) => word.topic === topic) &&
+      !(
+        answer.status === "stored" &&
+        (answer.refused.some((word) => word.topic === topic) ||
+          answer.later?.topics.includes(topic))
+      ) &&
       !state.saved.has(topic) &&
       !call.saved.includes(topic) &&
       !state.news.some((entry) => entry.news.takenOff.some((word) => word.topic === topic)) &&
@@ -376,6 +389,16 @@ export function takeAnswer(
   for (const topic of call.saved) saved.delete(topic);
   const changes = new Map(next.changes);
   const answered: string[] = [];
+  const made: TopicChange[] = [];
+  if (restored && answer.later !== undefined) {
+    const until = pause(answer.later.retry_after_ms, now, random).until;
+    for (const topic of answer.later.topics) {
+      const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
+      if (changes.has(topic)) continue;
+      made.push(word);
+      changes.set(topic, { ...word, until, before: [] });
+    }
+  }
   for (const word of call.changes) {
     if (answer.later?.topics.includes(word.topic)) {
       const current = changes.get(word.topic);
@@ -407,8 +430,21 @@ export function takeAnswer(
     },
     {
       answered,
-      refused: answer.refused.filter((refusal) =>
-        call.changes.some((word) => word.topic === refusal.topic && answered.includes(word.id))
+      ...(made.length === 0 ? {} : { changes: made }),
+      refused: answer.refused.filter(
+        (refusal) =>
+          (call.changes.some(
+            (word) => word.topic === refusal.topic && answered.includes(word.id)
+          ) ||
+            (restored && !sameList(state.list, list))) &&
+          !state.news.some((entry) =>
+            entry.news.refused.some(
+              (word) =>
+                word.topic === refusal.topic &&
+                word.reason === refusal.reason &&
+                word.instead === refusal.instead
+            )
+          )
       ),
       takenOff,
       takenOn,
@@ -488,6 +524,9 @@ export function saveNews(state: Follows, id: number): Follows {
     ...(entry.news.list === undefined
       ? {}
       : { savedList: { at: entry.news.list.at, topics: entry.news.list.topics } }),
+    ...(entry.news.pathChangeSaved === undefined
+      ? {}
+      : { pathChangeSaved: entry.news.pathChangeSaved }),
     news: state.news.slice(1),
     ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
@@ -556,6 +595,7 @@ function queueNews(state: Follows, news: SessionNews): Follows {
     news.takenOff.length === 0 &&
     news.takenOn.length === 0 &&
     news.list === undefined &&
+    (news.changes?.length ?? 0) === 0 &&
     news.pathChangeSaved === undefined &&
     !news.followsGone &&
     !news.listAskIsOver

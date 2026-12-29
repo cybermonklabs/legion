@@ -31,15 +31,25 @@ function copy(
   };
 }
 
-test("NF1: a readable envelope goes to the host and malformed and newer envelopes are notices", () => {
+test("NF1: a readable envelope reaches the host", () => {
   const mail = copy();
-  expect(readSessionCopy(session, mail, []).kind).toBe("message");
-  expect(readSessionCopy(session, { ...mail, body: "{" }, [])).toEqual({
+  const read = readSessionCopy(session, mail, []);
+  expect(read.kind).toBe("message");
+  if (read.kind === "message") expect(read.envelope.payload_summary).toBe("mail");
+});
+
+test("NF1: a malformed envelope produces an unreadable notice", () => {
+  const mail = { ...copy(), body: "{" };
+  expect(readSessionCopy(session, mail, [])).toEqual({
     kind: "unreadable",
     messageId: mail.message_id,
     reason: { kind: "unreadable" },
   });
-  expect(readSessionCopy(session, { ...mail, body: JSON.stringify({ format: 999 }) }, [])).toEqual({
+});
+
+test("NF1: a newer envelope produces a notice with its format number", () => {
+  const mail = { ...copy(), body: JSON.stringify({ format: 999 }) };
+  expect(readSessionCopy(session, mail, [])).toEqual({
     kind: "unreadable",
     messageId: mail.message_id,
     reason: { kind: "newer_format", format: 999 },
@@ -62,25 +72,34 @@ test("NF1: a named unreadable copy remains one notice rather than spoiling a pag
   );
 });
 
-test("NF3: only this session's own daemon instruction reaches its host", () => {
+test("NF3: this session's daemon instruction reaches its host", () => {
   const own = copy(agentInputSubject("acme", session, "instruction"));
   expect(readSessionCopy(session, own, []).kind).toBe("message");
-  const cases = [
-    [agentInputSubject("acme", other, "instruction"), "ACME", "other_session"],
-    [agentInputSubject("other", session, "instruction"), "ACME", "project_mismatch"],
-    [
-      `notifications.legion.acme.input.v2.${session}.instruction`,
-      "ACME",
-      "unsupported_version_or_kind",
-    ],
-    [`notifications.legion.acme.input.v1.${session}`, "ACME", "malformed"],
-  ] as const;
-  for (const [origin_subject, origin_project, refusal] of cases)
-    expect(readSessionCopy(session, { ...own, origin_subject, origin_project }, [])).toEqual({
+});
+
+test.each([
+  ["other session", agentInputSubject("acme", other, "instruction"), "other_session"],
+  ["other project", agentInputSubject("other", session, "instruction"), "project_mismatch"],
+  ["malformed subject", `notifications.legion.acme.input.v1.${session}`, "malformed"],
+  [
+    "newer version",
+    `notifications.legion.acme.input.v2.${session}.instruction`,
+    "unsupported_version_or_kind",
+  ],
+  [
+    "newer kind",
+    `notifications.legion.acme.input.v1.${session}.future`,
+    "unsupported_version_or_kind",
+  ],
+] as const)(
+  "NF3: an instruction for %s is refused without a host message",
+  (_name, subject, refusal) => {
+    expect(readSessionCopy(session, copy(subject), [])).toEqual({
       kind: "refused",
       reason: { kind: "agent_input_refused", case: refusal },
     });
-});
+  }
+);
 
 test("NF5: too_large is an ordinary message with fan-out's text", () => {
   const mail = copy();
