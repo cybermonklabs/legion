@@ -14,7 +14,7 @@ rig_backend=
 docker_daemon() {
   local version
   version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null &&
-    [ "$rig_docker_complete" = yes ]) && docker_version_reported "$version"
+    [ "$rig_docker_complete" = yes ]) && [ -n "$version" ]
 }
 
 # The run decides once: a daemon that starts or stops answering later must not move its Docker

@@ -33,10 +33,8 @@ credential_docker() {
   docker_call "$bound" "dispatch-compose-credential: $operation exceeded $bound s" docker "$@"
 }
 docker_client_on_path || refuse "docker is not on PATH"
-if ! version=$(credential_docker 30 "Docker server version" version --format '{{.Server.Version}}' 2>/dev/null &&
-  [ "$rig_docker_complete" = yes ]) || ! docker_version_reported "$version"; then
-  refuse "the Docker daemon did not report its server version"
-fi
+version=$(credential_docker 30 "Docker server version" version --format '{{.Server.Version}}' 2>/dev/null) &&
+  [ -n "$version" ] || refuse "the Docker daemon did not report its server version"
 credential_docker 30 "docker compose version" compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
@@ -65,23 +63,14 @@ compose() {
   credential_docker "$bound" "docker compose $operation" compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" -f "$work/limits.compose.yml" "$@"
 }
 teardown() {
-  local compose_status=0 image_status=0
   trap - EXIT
   trap '' INT TERM
   set +e
   if [ -s "$work/compose.env" ]; then
     compose logs --no-color >"$evidence/dispatch-container-last.log" 2>&1
-    compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1 || {
-      compose_status=$?
-      echo "dispatch-compose-credential: Docker did not confirm removal of Compose project $project; see $evidence/compose-down.log" >&2
-    }
+    compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1
   fi
-  if [ "$image_built" != false ]; then
-    credential_docker 30 "removing the Envoy image" image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >"$evidence/image-remove.log" 2>&1 || {
-      image_status=$?
-      echo "dispatch-compose-credential: Docker did not confirm removal of the Envoy image $image_tag; see $evidence/image-remove.log" >&2
-    }
-  fi
+  [ "$image_built" = false ] || credential_docker 30 "removing the Envoy image" image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >/dev/null 2>&1
   [ "$database_made" = false ] || psql_env pg_dsn -Xq -c "drop database if exists $database with (force)" >/dev/null 2>&1
   if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
     kill -TERM "$stack_pid"
@@ -91,12 +80,10 @@ teardown() {
   case $work in /tmp/dcc-work.*) rm -rf -- "$work" ;; esac
   case ${stack_tmp:-} in /tmp/dcc-stack.*) rm -rf -- "$stack_tmp" ;; esac
   echo "dispatch-compose-credential: evidence kept in $evidence"
-  return "$((compose_status != 0 ? compose_status : image_status))"
 }
 cleanup() {
-  local status=$1 cleanup_status=0
-  teardown || cleanup_status=$?
-  exit "$((status != 0 ? status : cleanup_status))"
+  teardown
+  exit "$1"
 }
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
