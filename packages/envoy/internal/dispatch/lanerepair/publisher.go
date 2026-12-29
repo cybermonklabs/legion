@@ -82,17 +82,26 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, nil)
+	var until func(uint64) (time.Time, bool, error)
+	if claim != nil {
+		until = func(boundary uint64) (time.Time, bool, error) {
+			claimed, err := claim(boundary)
+			return time.Time{}, claimed, err
+		}
+	}
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, until, nil)
 }
 
-// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind].
+// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind], and whose
+// claim also answers the moment the claim ends: the object request's deadline, none where it is
+// zero. A request the deadline ends before it is sent never reaches GitHub.
 func (p *Publisher) ReadInEpochWith(ctx context.Context, o Object, callerKind string, epoch int64,
-	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	claim func(uint64) (time.Time, bool, error), reader Reader) (Read, bool, error) {
 	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, reader)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	claim func(uint64) (time.Time, bool, error), reader Reader) (Read, bool, error) {
 	if reader == nil {
 		reader = p.Readers[o.Kind]
 	}
@@ -123,9 +132,14 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	var attempt *githubreads.Attempt
 	if claim != nil {
-		claimed, err := claim(stream.LastSeq)
+		until, claimed, err := claim(stream.LastSeq)
 		if err != nil || !claimed {
 			return Read{}, false, err
+		}
+		if !until.IsZero() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, until)
+			defer cancel()
 		}
 		ctx, attempt = githubreads.Begin(ctx, githubreads.Read(callerKind))
 	}

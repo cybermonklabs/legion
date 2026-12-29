@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). Five registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,8 +31,11 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
+// before it takes any lock (EarlierRankLockOrder); server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750); and
+// server_process_ci_receipt_repair records whether it repairs CI receipts by their key's proofs,
+// ends and claims (CIReceiptRepair, migration 20261228225830), which the CI receipt repair and
+// the receipt coverage read (EarlierCIReceiptRepair, ci_receipt_repair_drained). admit writes
 // each in the statement that writes the process's server_processes row, and deregister and prune
 // delete each in the statement that deletes it.
 package processes
@@ -240,7 +243,11 @@ const CIReceiptRepair = 1
 // EarlierCIReceiptRepair reports whether a live process of a build before CIReceiptRepair serves,
 // as the database's ci_receipt_repair_drained() answers it.
 func EarlierCIReceiptRepair(ctx context.Context, db store.Queryer) (bool, error) {
-	return false, nil
+	var earlier bool
+	if err := db.QueryRow(ctx, `select not public.ci_receipt_repair_drained()`).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process repairs CI receipts by an earlier rule: %w", err)
+	}
+	return earlier, nil
 }
 
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
@@ -608,6 +615,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
 			select instance, $14::integer from registered
 			on conflict (instance) do nothing
+		), receipts as (
+			insert into server_process_ci_receipt_repair (instance, ci_receipt_repair)
+			select instance, $16::bigint from registered
+			on conflict (instance) do update set ci_receipt_repair = excluded.ci_receipt_repair
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
@@ -626,7 +637,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape,
+		CIReceiptRepair); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -816,6 +828,8 @@ const deregisterStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+	), receipts as (
+		delete from server_process_ci_receipt_repair c using removed where c.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
@@ -854,6 +868,8 @@ const pruneStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+	), receipts as (
+		delete from server_process_ci_receipt_repair c using pruned where c.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), forms as (

@@ -182,7 +182,7 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			Repair: true, Kind: in.Kind, Repo: in.Repo, ObjectID: in.ObjectID, ObjectName: in.ObjectName,
 			Attempt: in.Attempt, Need: in.Need, HeadSHA: in.HeadSHA, Reason: in.Reason, Boundary: in.Boundary,
 			BoundaryEpoch: in.BoundaryEpoch, ReadAt: in.ReadAt.UTC(), Status: in.Status, Phase: in.Phase,
-			TooLarge: in.TooLarge, ListingLast: in.ListingLast,
+			TooLarge: in.TooLarge, ListingLast: in.ListingLast, ClaimGeneration: in.ClaimGeneration,
 		}
 		if in.ListingLast {
 			read.ListingResult = in.ListingResult

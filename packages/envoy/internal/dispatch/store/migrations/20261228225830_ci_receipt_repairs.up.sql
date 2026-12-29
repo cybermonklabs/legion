@@ -172,3 +172,30 @@ returns boolean language sql stable as $$
                 and d.raw_seq between p_from and l.last_seq and d.raw_seq > d.covered_seq
                 and public.ci_receipt_owes(d)), false)
 $$;
+
+-- The view keeps its 16 columns in their order, so its grant and its readers stay as they were.
+create or replace view ci_receipt_uncovered as
+select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch,
+    d.raw_seq, d.received_at, d.claimed_through, d.answered_through, d.receipt_seq, d.recovery_checked, d.raw_stream
+from public.ci_receipt_debts d
+where not public.ci_receipt_covered(d);
+
+-- The read role dispatch_reader reads the new tables, column and view, as it reads the rest of the CI
+-- lane (20261224052013); none holds a credential, a key or a token. ci_receipt_covered runs as the
+-- caller, and the role already reads every table it names.
+do $$
+begin
+    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (instance, ci_receipt_repair) on public.server_process_ci_receipt_repair to dispatch_reader;
+        grant select (covered_seq) on public.ci_receipt_debts to dispatch_reader;
+        grant select (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key, claim_gen,
+            claim_through, claim_until, answer_stored_at, updated_at) on public.ci_receipt_repairs to dispatch_reader;
+        grant select (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, covered_through,
+            covered_status_at, covered_status_id, updated_at) on public.ci_receipt_proofs to dispatch_reader;
+        grant select (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, status_at, status_id,
+            ended_through, ended_reason, unproved_reads, unproved_gen, updated_at) on public.ci_receipt_ends to dispatch_reader;
+        grant select (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+            raw_seq, received_at, receipt_seq, raw_stream, status_created_at, status_id) on public.ci_receipt_owed to dispatch_reader;
+    end if;
+end
+$$;
