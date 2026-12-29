@@ -2,9 +2,13 @@
 
 Each case builds a small disk cache of hand-serialised remote execution protos,
 runs the script, and reads what is left.
+
+A digest of size zero names no blob: Bazel never writes one (CombinedCache's
+uploadFile returns at getSizeBytes() == 0) and never looks for one
+(DiskCacheClient.checkDigestExists). The cases below hold the script to that,
+because a cache Bazel wrote is almost all such digests and the cases that use
+only non-empty ones cannot see the difference.
 """
-import os
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -13,6 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PRUNE = ROOT / ".github/scripts/disk-cache-prune.py"
+# The SHA-256 of no bytes, which every action with no stdout and no stderr names.
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
 def varint(value):
@@ -155,6 +161,36 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(self.names("ac"), set())
         self.assertEqual(self.names("cas"), set())
+
+    def test_an_empty_stderr_digest_does_not_condemn_the_result(self):
+        # Bazel sets stderr_digest whenever the file exists, empty or not
+        # (UploadManifest.setStdoutStderr), and writes no blob for it. Reading that
+        # as a blob the cache does not hold cut 8,281 of 8,282 results on run
+        # 52509505230 and left 5,359,933 bytes of an 11.71 GB cache.
+        kept_blob = self.blob("aa" * 32, 10)
+        kept = self.result(
+            "11" * 32,
+            action_result([("a", "aa" * 32, 10)]) + delimited(8, digest(EMPTY_SHA256, 0)))
+        ran = self.run_prune(100)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(self.names("ac"), {kept})
+        self.assertEqual(self.names("cas"), {kept_blob})
+
+    def test_an_empty_output_file_digest_does_not_condemn_the_result(self):
+        kept_blob = self.blob("aa" * 32, 10)
+        kept = self.result(
+            "11" * 32, action_result([("a", "aa" * 32, 10), ("empty", EMPTY_SHA256, 0)]))
+        ran = self.run_prune(100)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(self.names("ac"), {kept})
+        self.assertEqual(self.names("cas"), {kept_blob})
+
+    def test_a_missing_blob_of_real_size_still_condemns_the_result(self):
+        # The control for the two cases above: the rule they relax must still bite.
+        self.result("11" * 32, action_result([("a", "aa" * 32, 10)]))
+        ran = self.run_prune(100)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(self.names("ac"), set())
 
 
 if __name__ == "__main__":

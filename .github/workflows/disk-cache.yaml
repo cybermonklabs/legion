@@ -1,12 +1,18 @@
 # Write the Bazel disk cache that a pull request's ci job restores.
 #
-# Each push to main builds main's whole graph with ci.yaml's build flags into a disk cache, cuts
-# that cache to BAZEL_DISK_CACHE_BYTES with .github/scripts/disk-cache-prune.py, and saves it. It
-# takes the graph in the parts main-cache.yaml divides it into, one after another on one machine,
-# cutting the cache and deleting the outputs between them, because one machine holds neither the
-# whole graph's outputs nor the whole uncut cache. A pull request restores the result read-only:
-# its ci job sets `cache-mode: read`, so it can never write here, and GitHub scopes a pull
-# request's own saves to the merge ref in any case.
+# A run builds main's whole graph with ci.yaml's build flags into a disk cache, cuts that cache to
+# BAZEL_DISK_CACHE_BYTES with .github/scripts/disk-cache-prune.py, and saves it. It takes the graph
+# in the parts main-cache.yaml divides it into, one after another on one machine, cutting the cache
+# and deleting the outputs between them, because one machine holds neither the whole graph's
+# outputs nor the whole uncut cache. A pull request restores the result read-only: its ci job sets
+# `cache-mode: read`, so it can never write here, and GitHub scopes a pull request's own saves to
+# the merge ref in any case.
+#
+# This workflow runs only when someone starts it. A push trigger on main would start a build of the
+# whole graph, about four hours of a hosted ubuntu-24.04 runner, on each of the roughly six pushes
+# an hour that main takes, and no owner has asked for that spend. Under INFRA-6469 the recurring
+# writer belongs on the build service, not on hosted runners. Start it by hand to fill the cache
+# until that lands.
 #
 # Why a cut and not the whole cache. One whole Legion build holds about 91 GB of output blobs
 # (166,912 of them, measured over the six parts of the 2026-12-29 02:56Z main-cache run). A runner
@@ -24,8 +30,6 @@
 name: Bazel disk cache
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       restore:
@@ -40,7 +44,7 @@ on:
 permissions:
   contents: read
 
-# One writer at a time. A newer push replaces the waiting run, as main-cache.yaml does.
+# One writer at a time per ref. A newer start waits rather than replacing the run before it.
 concurrency:
   group: legion-bazel-disk-cache-${{ github.ref }}
   cancel-in-progress: false

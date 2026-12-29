@@ -74,10 +74,26 @@ def fields(buf, start, end):
 
 
 def digest_hash(buf, span):
+    """The hash of a Digest that names a stored blob, or None.
+
+    A digest of size zero names no blob: CombinedCache.uploadFile returns without
+    writing when getSizeBytes() == 0, and DiskCacheClient.checkDigestExists returns
+    without looking (Bazel 8.9.0). Bazel sets stdout_digest and stderr_digest
+    whenever the file exists, empty or not (UploadManifest.setStdoutStderr), so
+    nearly every action result names the empty digest. Reading those as blobs the
+    cache does not hold condemns nearly every result: on run 52509505230 it cut
+    8,281 of 8,282 results and 11.70 GB of blobs that were all reachable.
+
+    size_bytes is proto3, so an absent field is a size of zero.
+    """
+    name = None
+    size = 0
     for number, wire, value in fields(buf, span[0], span[1]):
         if number == DIGEST_HASH and wire == 2:
-            return bytes(buf[value[0]:value[1]]).decode("ascii", "replace")
-    return None
+            name = bytes(buf[value[0]:value[1]]).decode("ascii", "replace")
+        elif number == DIGEST_SIZE and wire == 0:
+            size = value
+    return name if size else None
 
 
 def directory_hashes(buf, span, out):

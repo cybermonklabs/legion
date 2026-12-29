@@ -508,7 +508,7 @@ harness_test(
 )
 
 # keep
-tool_harness_test(
+harness_test(
     name = "disk_cache_prune_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
