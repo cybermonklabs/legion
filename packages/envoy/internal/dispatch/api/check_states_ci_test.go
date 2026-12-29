@@ -4064,6 +4064,7 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, settledH6)
+		rig.awaitRecordProcessed(t, 70, settledH6)
 		wantCISuccess(t, "the webhook's success at H6", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	}
 	gaveUp := func() {
@@ -4097,7 +4098,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 			}
 		})
 		settle()
-		rig.awaitRecordProcessed(t, 70, settledH6)
 		if marks := rig.countRows(t, `select count(*) from check_states_owed where issue_key = $1`, rig.issue); marks != 0 {
 			t.Fatalf("the settle before the refusal left %d marks of %s, want none: the head was not given up then", marks, rig.issue)
 		}
@@ -4117,7 +4117,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		}
 	}
 	wantFutureMark(t, rig.checkStatesRig, rig.listener.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6).Add(time.Second))
-	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, settledH6)
 	rig.exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
 	wantEvents(t, "k3 at the given-up H6 once its record expired", eventsOfCheck(settleWhenDue(t, rig.checkStatesRig), "k3", settledH6),
