@@ -54,8 +54,7 @@ export async function judgeCommand<WorkItem>(
     return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");
-  const { issue } = dispatchAskTarget(values.item);
-  const project = issue.slice(0, issue.indexOf("-"));
+  const { project } = dispatchAskTarget(values.item);
   if (
     effectiveMode(config, [], "approvals", project) === "off" &&
     effectiveMode(config, [], "questions", project) === "off"
