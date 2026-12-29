@@ -6,7 +6,7 @@ import { field, stringField } from "./json.ts";
 import { prepareJudgeInputs, readJudgeArgument } from "./judge-files.ts";
 import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
 import { judgeDirectory, loadJudgeJob } from "./judge-runtime.ts";
-import { type JudgeVerdict, judgeInStages } from "./judge-stages.ts";
+import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
 import {
   JUDGE_TIMEOUT_MS,
   judgeDue,
@@ -135,11 +135,12 @@ async function runJudge(session: string) {
       final: async (argument, before) => {
         if (facts.cannotRead || before.verdict === "hold") return { verdict: before };
         const output = await activeModel.prompt(
-          `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}The first verdict is fixed. Use the same JSON fields. Change it only if the argument gives a fact absent from your first reads. Quote that fact in new_fact.\n${JSON.stringify({ before, argument, link: item.item })}`
+          `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
         );
         return {
           verdict: parseVerdict(output, config.always_ask),
           new_fact: stringField(output, "new_fact"),
+          new_fact_span: stringField(output, "new_fact_span"),
         };
       },
     });
