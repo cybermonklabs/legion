@@ -55,7 +55,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		return storedText(t, database, what, query, args...)
+		return apitest.StoredText(t, database, what, query, args...)
 	}
 	attribute := func(t *testing.T, kind, id, name string) string {
 		t.Helper()
@@ -188,7 +188,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		body := apitest.PassOf(apitest.ProbeCheck)
 		body["observed"] = sent
 		id := apitest.Stored201(t, specs.Post(t, apitest.SpecResultsProject, specs.Token(nil), body)).ID
-		observed := storedText(t, specs.Database, "what the job observed",
+		observed := apitest.StoredText(t, specs.Database, "what the job observed",
 			`select attestation->'predicate'->>'observed' from spec_check_results where id = $1::uuid`, id)
 		requireLineFeeds(t, "what the job observed", observed, sent)
 	}

@@ -59,6 +59,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", r.PathValue("id"))
+	if err != nil && !core.Unaddressed(err) {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err != nil || message.Target == nil {
 		core.WriteError(w, r, apicode.MessageNotFound, "message not found")
 		return
@@ -262,7 +266,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, core.ErrMessageMissing)
+		if core.Unaddressed(err) {
+			s.WriteHandlerError(w, r, core.ErrMessageMissing)
+			return
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -782,7 +790,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, core.ErrMessageMissing)
+		if core.Unaddressed(err) {
+			s.WriteHandlerError(w, r, core.ErrMessageMissing)
+			return
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -821,7 +833,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
 	if err != nil {
-		core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
+		if core.Unaddressed(err) {
+			core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
+			return
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {

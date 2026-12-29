@@ -658,7 +658,11 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	comment, err := s.LoadComment(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
+		if core.Unaddressed(err) {
+			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
+			return
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if comment.DeletedAt != nil {
@@ -900,7 +904,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	defer tx.Rollback(r.Context())
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
 			return
 		}
@@ -972,7 +976,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
 	if err != nil {
-		core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
+		if core.Unaddressed(err) {
+			core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
+			return
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {

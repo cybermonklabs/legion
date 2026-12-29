@@ -276,6 +276,37 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.
 When the Job stops sooner, as when Go's output does not parse or Go cannot list a package's tests, it copies them as it exits, so each step it began leaves both logs there.
+`step-<n>.log` holds each `go test -json` event on a line of its own.
+The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON object per line, `{"daemon_go_batch":[...]}`, whose list holds the events of at most about one second.
+A batch line is at most 15,000 bytes long before its newline: `daemon_go_run_tests` gives the batcher that limit, and the batcher writes a batch before a line would take it past the limit.
+The key `daemon_go_batch` marks a batch, and no other line of standard output has it: `daemon_go_batch_program` in `scripts/e2e/lib/daemon-go-job-run.sh` is the one place that writes it.
+The cluster's log store keeps a batch as a `jsonPayload` whose one field is `daemon_go_batch`.
+A line that `go test` printed that is not a JSON object is a string in the list.
+A line that does not fit in a batch of 15,000 bytes on its own goes to standard output on its own and unchanged, as each line did before batching.
+The batcher caps its limit at 16,383 bytes, so the container runtime, which splits a log line of 16 KiB or more, never splits a batch.
+A line that the batcher cannot parse as JSON, such as one nested deeper than Python's recursion limit or one that holds `NaN`, is a string in the list.
+When the batcher cannot start, the Job writes each line of `step-<n>.log` to standard output unchanged, as before batching, and prints one warning.
+When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
+The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
+When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
+When the pod is stopped once the runner has started, the Job also uploads a copy of `bootstrap.log` as it stands, while the runner stops its step and uploads the step's logs, so that the bucket holds `bootstrap.log` even if the kubelet's SIGKILL comes before the Job ends.
+The copy is only a fallback: it is uploaded only if no `bootstrap.log` is in the bucket yet, so it never replaces the whole log, nor the log of an earlier pod of the same Job.
+After a stop, the Job ends what is left of the runner's processes, such as a script step, so that none of them keeps the log open, and then uploads the whole `bootstrap.log`, without waiting for the copy.
+A stop that comes once the Job has begun that last upload changes nothing.
+The runner, each step and `go test` start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
+To read a pod's events back from the log store, read the pod's entries in timestamp order, oldest first, and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
+
+```sh
+gcloud logging read --project="$project" --order=asc --format=json \
+  "resource.type=\"k8s_container\" AND resource.labels.pod_name=\"$pod\" AND resource.labels.container_name=\"test\"" |
+  jq -c '.[] | select(.resource.labels.container_name == "test") | (.jsonPayload.daemon_go_batch | arrays | .[] | fromjson? // .) // (.textPayload // .jsonPayload | fromjson? // .)'
+```
+
+It prints one line for each line that `go test` printed, the same whether the store keeps that line in a batch or in an entry of its own, and one line for each other entry of the container, as before batching.
+It unpacks only a `jsonPayload` whose field `daemon_go_batch` is a list, so a `textPayload` that looks like a batch stays one line.
+Without `--order=asc`, `gcloud logging read` prints the newest entry first, and the jq then prints each batch's lines in order but the batches in reverse.
+With `--order=asc`, `gcloud` sets no `--freshness` bound, so the read finds a pod of any day that the log store keeps, not only of the last day.
+
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
