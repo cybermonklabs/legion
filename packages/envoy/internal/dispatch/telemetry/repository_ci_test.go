@@ -187,6 +187,19 @@ func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
 		Delivery: fmt.Sprintf("00000000-0000-4000-8000-%012d", id*10+len(action)), Body: body}
 }
 
+func busInRow(t *testing.T, message telemetrytest.Message) string {
+	t.Helper()
+	stream, _, ok := testnatsstream.DurableOf(testnatsstream.NotificationsFilters, message.Subject)
+	if !ok {
+		t.Fatalf("no durable of the event store reads subject %s", message.Subject)
+	}
+	row, err := json.Marshal(map[string]string{"stream": stream, "subject": message.Subject, "body": string(message.Data)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(row) + "\n"
+}
+
 func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetrytest.Publish) {
 	t.Helper()
 	var rows strings.Builder
@@ -196,19 +209,15 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 			t.Fatal(err)
 		}
 		for _, message := range messages {
-			stream, _, ok := testnatsstream.DurableOf(testnatsstream.NotificationsFilters, message.Subject)
-			if !ok {
-				t.Fatalf("no durable of the event store reads subject %s", message.Subject)
-			}
-			row, err := json.Marshal(map[string]string{"stream": stream, "subject": message.Subject, "body": string(message.Data)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows.Write(row)
-			rows.WriteByte('\n')
+			rows.WriteString(busInRow(t, message))
 		}
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+	insertBusRows(t, store, rows.String())
+}
+
+func insertBusRows(t *testing.T, store *telemetrytest.Store, rows string) {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows); err != nil {
 		t.Fatalf("insert into events.bus_in: %v", err)
 	}
 }

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `events.project_ci_runs` and `events.project_ci_jobs` choose between two rows of a run attempt or a
+  job that have one `action_rank` by the later `received_at`; until now either row could answer. This
+  holds while the store has both rows: a merge keeps the one inserted last.
+  Migration `20261229223000_project_ci_equal_rank`, which Dispatch applies at boot, makes both views
+  again. REFERENCE.md states the order every read of a run's or a job's current status uses, rank
+  first and arrival only between equal ranks, and holds a query of one run's attempts.
+time: 2026-12-29T22:30:00Z
+custom:
+  Issue: INFRA-979

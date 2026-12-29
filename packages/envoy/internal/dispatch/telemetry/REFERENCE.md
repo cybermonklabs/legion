@@ -256,6 +256,7 @@ The columns from `state` to `submitted_at` are the fields a reader of a pull req
 ### events.ci_jobs
 
 GitHub Actions jobs, from the CI stream alone, one row for each job: each `workflow_job` action GitHub sends replaces the row of an earlier action, so a row holds the job's latest state with every time GitHub has given it.
+An action is earlier or later by `action_rank`, not by when it arrived: see "The current status of a run or a job".
 `legion_reader` reads them through `events.ci_jobs_public`, which keeps a row by its repository.
 
 | Column | Type | Meaning |
@@ -289,6 +290,7 @@ GitHub Actions jobs, from the CI stream alone, one row for each job: each `workf
 ### events.ci_runs
 
 GitHub Actions workflow runs, from the CI stream alone, one row for each run attempt: each `workflow_run` action GitHub sends replaces the row of an earlier action of the same attempt, and a new attempt is a row of its own.
+An action is earlier or later by `action_rank`, not by when it arrived: see "The current status of a run or a job".
 `legion_reader` reads them through `events.ci_runs_public`, which keeps a row by its repository.
 
 | Column | Type | Meaning |
@@ -314,6 +316,20 @@ GitHub Actions workflow runs, from the CI stream alone, one row for each run att
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
 | `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+
+### The current status of a run or a job
+
+A read of a run's or a job's current status chooses among the rows the store still holds, in this order:
+
+1. **One object at a time.** A run's status is that of one attempt: (`repository`, `run_id`, `run_attempt`). A job's is that of (`repository`, `run_id`, `run_attempt`, `job_id`). A later numbered attempt is an object of its own, whose rows never answer for attempt 1, nor attempt 1's for it. `run_attempt` 0 is no attempt's number: GitHub's delivery gave none. All such deliveries of a run share one key in `events.ci_runs`, so one unnumbered attempt can hide another there; `events.issue_ci_run_attempts` keeps them apart where their start times differ.
+2. **The largest `action_rank`.** GitHub can deliver, and the bus can deliver again, an earlier action after a later one. So neither `received_at` nor `written_at` orders the states: `argMax(status, received_at)` reads an attempt as queued when its `requested` delivery arrives after its `completed` one.
+3. **Then the later `received_at`,** between two rows of one rank while the store holds both.
+
+Step 3 lasts only until ClickHouse merges the two rows. A merge of `events.ci_runs` or `events.ci_jobs` keeps the row of the largest `action_rank` and, of two rows of one rank, the one inserted last, whatever its `received_at`; so does a read with `FINAL`, and one insert that holds both rows stores only the last. Two receipts of one GitHub delivery carry one body, so either row gives the same status. Two unlike completions of one attempt, inserted in the opposite order to their receipt, do not: the status read before the merge is the later receipt's, and after it the earlier one's, with no new delivery.
+
+A read without `FINAL`, as each read through a public view is, can meet a row for each action. It keeps one with `ORDER BY action_rank DESC, received_at DESC LIMIT 1 BY` the object's columns, as under "Queries", or with `argMax(<column>, (action_rank, received_at))` grouped by them.
+
+A run's outcome is its own row's `conclusion`, never one inferred from its jobs: every job of an attempt can be completed while the store holds no `completed` row of the attempt. Such an attempt is open, or its delivery has not reached the store.
 
 ### events.ci_run_requests
 
@@ -715,7 +731,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.ci_jobs_public
 
-`events.ci_jobs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's jobs here.
+`events.ci_jobs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's jobs here. Until ClickHouse merges them, it shows a row for each action of a job: keep one as "The current status of a run or a job" says.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -747,7 +763,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.ci_runs_public
 
-`events.ci_runs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's runs here.
+`events.ci_runs`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads the CI lane's runs here. Until ClickHouse merges them, it shows a row for each action of a run attempt: keep one as "The current status of a run or a job" says.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4067,7 +4083,7 @@ Each of Dispatch's reads names one project, keeps the rows of the projects the v
 
 - The board reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
 - The project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`, are parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included). No Dispatch page reads them since the project Delivery and Pipeline pages were removed; they stay for other readers.
-- The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
+- The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank` and, of two rows of one rank not yet merged, the later `received_at` (migration `20261229223000_project_ci_equal_rank`), as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
 - The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
 - The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`), and NULL where no value is.
 
@@ -4293,7 +4309,17 @@ ORDER BY received_at
 LIMIT 1 BY fact_key
 ```
 
-Each job of a repository's last day, with the time it waited for a runner and the time it ran, as `legion_reader` reads them: `LIMIT 1 BY` the job, after the latest action first, keeps the row `FINAL` keeps on the table:
+The current status of each attempt of one run, newest attempt first, as `legion_reader` reads it ("The current status of a run or a job" says why in this order):
+
+```sql
+SELECT run_attempt, action, status, conclusion, updated_at, received_at, written_at
+FROM events.ci_runs_public
+WHERE repository = 'acme/widgets' AND run_id = 1234567890
+ORDER BY run_attempt DESC, action_rank DESC, received_at DESC
+LIMIT 1 BY repository, run_id, run_attempt
+```
+
+Each job of a repository's last day, with the time it waited for a runner and the time it ran, as `legion_reader` reads them: `LIMIT 1 BY` the job, after the latest action first, keeps the row of the action `FINAL` keeps on the table:
 
 ```sql
 SELECT run_id, run_attempt, name, action, conclusion,
@@ -4302,7 +4328,7 @@ SELECT run_id, run_attempt, name, action, conclusion,
 FROM (
     SELECT * FROM events.ci_jobs_public
     WHERE repository = 'acme/widgets' AND created_at > now() - INTERVAL 1 DAY
-    ORDER BY action_rank DESC
+    ORDER BY action_rank DESC, received_at DESC
     LIMIT 1 BY repository, run_id, run_attempt, job_id
 )
 ORDER BY created_at
@@ -4314,7 +4340,7 @@ The jobs queued or running now:
 SELECT repository, run_id, job_id, name, action, created_at
 FROM (
     SELECT * FROM events.ci_jobs_public
-    ORDER BY action_rank DESC
+    ORDER BY action_rank DESC, received_at DESC
     LIMIT 1 BY repository, run_id, run_attempt, job_id
 )
 WHERE action != 'completed'
