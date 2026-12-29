@@ -12,6 +12,7 @@ export function focusIsLoose(place: Element | null): boolean {
 }
 
 let focusingPageMain: HTMLElement | null = null;
+const pageMainLandings = new Set<(main: HTMLElement) => void>();
 
 export function focusPageMain(main: HTMLElement | null): void {
   if (main === null) return;
@@ -22,6 +23,16 @@ export function focusPageMain(main: HTMLElement | null): void {
   } finally {
     focusingPageMain = previous;
   }
+  for (const landed of [...pageMainLandings]) landed(main);
+}
+
+export function watchPageMainLandings(
+  landed: (main: HTMLElement) => void,
+  signal: AbortSignal
+): void {
+  if (signal.aborted) return;
+  pageMainLandings.add(landed);
+  signal.addEventListener("abort", () => pageMainLandings.delete(landed), { once: true });
 }
 
 export function isPageMainFocus(element: Node): boolean {
