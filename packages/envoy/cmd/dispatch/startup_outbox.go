@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package main
 
 import (
