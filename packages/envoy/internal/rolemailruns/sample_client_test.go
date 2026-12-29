@@ -637,6 +637,9 @@ func (h *held) readsOn() bool { return len(h.page) == 0 && h.gave() || h.fromSta
 
 func (h *held) readStart() {
 	h.read, h.fromStart, h.reread = true, !h.c.breaks("reads on from its last place at a new hold"), false
+	if h.fromStart {
+		h.next, h.readAll = 0, false
+	}
 }
 
 func (h *held) drop() {
@@ -1062,6 +1065,7 @@ func (h *held) give() {
 			at := h.gap
 			if may {
 				at = first.at
+				h.gaps[0].after = place / 2
 			}
 			h.start(item{gap: at, place: place})
 			continue

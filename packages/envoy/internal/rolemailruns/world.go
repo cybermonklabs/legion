@@ -170,6 +170,7 @@ type role struct {
 
 	turns        int
 	begun        int
+	begunAt      time.Time
 	causes, asks int
 
 	present
@@ -186,6 +187,7 @@ type present struct {
 
 	gapsGiven []uint64
 	gapsKnown map[uint64]uint64
+	gapsDue   []uint64
 	reached   uint64
 	readOver  bool
 	unhanded  map[string]time.Time
@@ -684,7 +686,6 @@ func (w *world) forget() {
 func (w *world) giveUpOpen() {
 	for _, r := range w.of {
 		r.holdOpen, r.mailOpen = nil, nil
-		r.reached, r.readOver = 0, false
 	}
 	clear(w.brought)
 }

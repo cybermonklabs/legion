@@ -538,18 +538,29 @@ func (w *world) spin(key, what string, causes int) {
 	w.sentAt[key] = going{at: now, used: causes}
 }
 
+func (r *role) begin() {
+	r.begun++
+	r.begunAt = time.Now()
+	r.reached, r.readOver = 0, false
+}
+
 func (w *world) moves(l string) { w.of[l].causes++ }
 
 func (w *world) movesAll() {
 	w.reconnects++
 	for _, r := range w.of {
-		r.begun++
+		r.begin()
 		r.causes++
 		r.asks++
 	}
 }
 
 func (w *world) conn0() string { return w.rights + w.rightsAt.String() }
+
+func (w *world) adopts(c call, under string) bool {
+	r := w.of[c.l]
+	return c.epoch == r.heard && under == w.conn0() && !r.noLease && !c.at.Before(r.begunAt) && !r.gaveUp.After(c.at)
+}
 
 func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	r, l, k := w.of[c.l], c.l, c.key()
@@ -641,8 +652,8 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		}
 	case native.RoleCatchupResultPage:
 		r.gapsGiven = append(r.gapsGiven, a.page.GapAt)
-		if _, known := r.gapsKnown[a.page.GapAt]; counts && a.page.GapAt != 0 && !known {
-			r.gapsKnown[a.page.GapAt] = c.after
+		if at := a.page.GapAt; counts && at != 0 && !slices.Contains(r.gapsDue, at) {
+			r.gapsDue = append(r.gapsDue, at)
 		}
 		if a.page.Next > c.after {
 			r.steppedAt = time.Now()
@@ -651,8 +662,11 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if counts {
 			w.owesPage(l, c.after, a.page.Copies)
 		}
-		if c.epoch == r.heard && under == w.conn0() {
+		if w.adopts(c, under) {
 			w.firstPage(l, a.page)
+			if _, known := r.gapsKnown[a.page.GapAt]; a.page.GapAt != 0 && !known {
+				r.gapsKnown[a.page.GapAt] = c.after
+			}
 			r.reached, r.readOver = max(r.reached, a.page.Next), r.readOver || !a.page.More
 			for _, m := range a.page.Copies {
 				w.brought[m.Copy] = append(w.brought[m.Copy], m)
@@ -836,8 +850,7 @@ func (w *world) judgeLate(l string) {
 }
 
 func (w *world) forgetPages(l string) {
-	w.of[l].begun++
-	w.of[l].reached, w.of[l].readOver = 0, false
+	w.of[l].begin()
 	for _, m := range w.of[l].mail {
 		delete(w.brought, m.copy.Copy)
 	}
@@ -973,6 +986,7 @@ func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 		for _, m := range w.of[l].mail {
 			if m.name == c.what && c.begun != w.of[l].begun {
 				delete(w.brought, m.copy.Copy)
+				w.of[l].reached, w.of[l].readOver = 0, false
 				w.readsAnew(l)
 				w.moves(l)
 			}
@@ -1019,12 +1033,12 @@ func (w *world) judgeGap(l, key string, at uint64) {
 		w.fail("order", "the host gets a gap of %s beside its open call", l)
 	}
 	if r := w.of[l]; r.gapsKnown[at] > r.reached && !r.readOver {
-		w.fail("order", "the host gets a gap of %s, and the read has not come as far as the page that named it", l)
+		w.fail("order", "the host gets a gap of %s, and the read has not come as far as its place", l)
 	}
 	if e := w.comesFirst(l, behind(w.of[l].gapsKnown[at]), func(m *stored) bool { return len(w.brought[m.copy.Copy]) > 0 }); e != nil {
 		w.fail("order", "the host gets a gap of %s before %s", l, e.name)
 	}
-	for x := range w.of[l].gapsKnown {
+	for _, x := range w.of[l].gapsDue {
 		older := gapName(l, x)
 		if x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, older) && !w.untaken[older] {
 			w.fail("order", "the host gets a gap of %s, and not an older one that this session knows and the host has not saved", l)
@@ -1192,7 +1206,7 @@ func (w *world) judgeQuiet() {
 		if at := w.of[l].gapAt; at != 0 && !slices.Contains(w.of[l].gapsSaved, at) {
 			w.fail("at the end", "the host has not saved the last gap of role %s", l)
 		}
-		for at := range w.of[l].gapsKnown {
+		for _, at := range w.of[l].gapsDue {
 			if !slices.Contains(w.of[l].gapsSaved, at) {
 				w.fail("at the end", "the host has not saved each gap of role %s that this session knows", l)
 			}
