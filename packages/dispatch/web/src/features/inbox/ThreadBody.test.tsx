@@ -286,7 +286,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
   ]);
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
-  expect(within(turns[1] as HTMLElement).getByText("New")).toBeTruthy();
+  expect(within(turns[1] as HTMLElement).getByRole("img", { name: "Unread" })).toBeTruthy();
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
@@ -932,9 +932,36 @@ test("earlier replies coming into view together ask for their question maps in o
   ]);
 });
 
+test("a thread card in the list draws its reply count and thread order, as the pane's card does", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Raise it to five.", {
+      author: { id: "carol", kind: "user" },
+      created_at: "2026-10-12T02:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  const head = await waitFor(() => {
+    const drawn = body.querySelector<HTMLElement>("[data-thread-head]");
+    if (drawn === null) throw new Error("the card drew no replies head");
+    return drawn;
+  });
+  expect(head.textContent).toContain("2 replies");
+  expect(within(head).getByRole("button", { name: "Thread order: Oldest first" })).toBeTruthy();
+});
+
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
-    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+    (turn) => turn.querySelector("[data-reply-byline]")?.textContent ?? ""
   );
 }
 

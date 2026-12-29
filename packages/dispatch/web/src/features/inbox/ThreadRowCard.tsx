@@ -19,7 +19,7 @@ import { DismissControl } from "./DismissControl";
 import { rowApprovalGate } from "./list-row";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { RowsLeftContext } from "./rows-left";
-import { ThreadBody } from "./ThreadBody";
+import { FramedThread, ThreadBody } from "./ThreadBody";
 import { ThreadPaneHead } from "./ThreadPaneHead";
 import { ThreadTitle } from "./ThreadTitle";
 import { dismissThreadRow } from "./useInboxDismiss";
@@ -112,7 +112,9 @@ export function ThreadRowCard({
           </span>
         </div>
         <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-        <ThreadBody askFrame="inset" quote thread={thread} />
+        <FramedThread value={true}>
+          <ThreadBody askFrame="inset" quote thread={thread} />
+        </FramedThread>
         <ThreadCardControls headed thread={thread} />
       </div>
     </article>

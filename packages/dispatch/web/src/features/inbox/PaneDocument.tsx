@@ -27,7 +27,7 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
-import { PANE_FILL, PaneScrollContext, PaneScroller, type SectionBar } from "./pane-scroll";
+import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -105,7 +105,6 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 export function PaneFrame({
   after,
-  card = false,
   children,
   content,
   head,
@@ -115,7 +114,6 @@ export function PaneFrame({
 }: {
   // biome-ignore lint/plugin/free-element-prop: carries main's after content (DocumentPane's after, AskThreadFrame's after) into the pane; typing it belongs to those main props
   after?: ReactNode;
-  card?: boolean;
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
   head: ReactNode;
@@ -133,14 +131,7 @@ export function PaneFrame({
       {...ARM_ON_PRESS}
     >
       {head}
-      {card ? (
-        <PaneScrollContext value={pane}>{children}</PaneScrollContext>
-      ) : (
-        <PaneScroller inCard={false} pane={pane}>
-          {children}
-          {after}
-        </PaneScroller>
-      )}
+      <PaneScrollContext value={pane}>{children}</PaneScrollContext>
     </section>
   );
 }
@@ -345,7 +336,6 @@ export function DocumentPane({
   after,
   anchoredThread,
   around,
-  aroundScrolls = true,
   artifactId,
   blockId,
   fallback,
@@ -362,7 +352,6 @@ export function DocumentPane({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
-  aroundScrolls?: boolean;
   artifactId: string;
   blockId: string;
   fallback: ReactNode;
@@ -388,7 +377,6 @@ export function DocumentPane({
   const fallsBack =
     failed ||
     (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
-  const card = fallsBack || aroundScrolls;
 
   const body = (): ReactNode => {
     if (fallsBack) {
@@ -413,7 +401,7 @@ export function DocumentPane({
     return paneBody === undefined ? (
       wrapped
     ) : (
-      <div className={card ? PANE_FILL : undefined} data-inbox-pane-body={paneBody}>
+      <div className={PANE_FILL} data-inbox-pane-body={paneBody}>
         {wrapped}
       </div>
     );
@@ -422,7 +410,6 @@ export function DocumentPane({
   return (
     <PaneFrame
       after={after}
-      card={card}
       content={document.content}
       head={head?.(document) ?? null}
       label={label}

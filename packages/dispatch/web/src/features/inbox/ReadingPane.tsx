@@ -154,7 +154,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 
 function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame card head={null}>
+    <PaneFrame head={null}>
       <QuestionCard {...flow} />
     </PaneFrame>
   );
@@ -179,10 +179,11 @@ function useChangeReading(baseline: ComparedRead, version: ComparedRead): Change
           ),
     [after, before, engine]
   );
-  const compared = comparedTexts(baseline, version);
-  if (failed || compared === "failed") return "failed";
-  if (compared === "loading" || engine === undefined) return "reading";
-  return counted ?? "failed";
+  if (failed) return "failed";
+  if (before === undefined || after === undefined) {
+    return comparedTexts(baseline, version) === "failed" ? "failed" : "reading";
+  }
+  return engine === undefined ? "reading" : (counted ?? "failed");
 }
 
 function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string): number {
@@ -320,9 +321,7 @@ function ApprovalBody({
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const leadVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifactQuery.isError || (artifact !== undefined && leadVersion === undefined);
-  const documentFailed =
-    shownQuery.isError || (shownArtifact !== undefined && latestVersion === undefined);
+  const failed = artifact === undefined ? artifactQuery.isError : leadVersion === undefined;
   const versionQuery = useQuery({
     enabled: settled && shownVersion !== undefined,
     queryFn: () => {
@@ -333,6 +332,10 @@ function ApprovalBody({
     },
     queryKey: ["artifact", shownId, "version", shownVersion],
   });
+  const documentFailed =
+    shownQuery.isError ||
+    versionQuery.isError ||
+    (shownArtifact !== undefined && latestVersion === undefined);
   const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
     settled &&
@@ -407,7 +410,7 @@ function ApprovalBody({
   const awaitsDecision = documents.some(({ state }) => state !== "approved");
 
   return (
-    <PaneFrame card content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
         approvalAwaits={awaitsDecision}
         approvalFoot={
@@ -425,77 +428,78 @@ function ApprovalBody({
         ask={ask}
         documentLink={failed}
         documents={
-          failed ? undefined : (
-            <div data-inbox-approval-content="">
-              <ApprovalDocumentFloor per={ask.id} settled={drawn}>
-                {onPhone && documents.length > 1 ? (
-                  <div className="mb-3 flex flex-wrap empty:hidden">
-                    <RequestAwaits documents={documents} />
-                  </div>
-                ) : null}
-                <DocumentTabs
-                  documents={documents.map(({ document }) => document)}
-                  onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
-                  shown={shownId}
+          <div data-inbox-approval-content="">
+            <ApprovalDocumentFloor per={ask.id} settled={drawn || documentFailed}>
+              {onPhone && documents.length > 1 ? (
+                <div className="mb-3 flex flex-wrap empty:hidden">
+                  <RequestAwaits documents={documents} />
+                </div>
+              ) : null}
+              <DocumentTabs
+                documents={documents.map(({ document }) => document)}
+                onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
+                shown={shownId}
+              />
+              {shownVersion === undefined ? null : (
+                <VersionControl
+                  onPick={(picked) =>
+                    setAsked({ artifactId: shownId, askId: ask.id, version: picked })
+                  }
+                  shown={shownVersion}
+                  versions={shownVersions}
                 />
-                {shownVersion === undefined ? null : (
-                  <VersionControl
-                    onPick={(picked) =>
-                      setAsked({ artifactId: shownId, askId: ask.id, version: picked })
-                    }
-                    shown={shownVersion}
-                    versions={shownVersions}
-                  />
-                )}
-                {documentFailed ? (
-                  <QueryError
-                    message={DOCUMENT_READ_FAILED}
-                    onRetry={() => {
+              )}
+              {documentFailed ? (
+                <QueryError
+                  message={DOCUMENT_READ_FAILED}
+                  onRetry={() => {
+                    if (shownQuery.isError || latestVersion === undefined) {
                       void shownQuery.refetch();
-                      void versionQuery.refetch();
-                    }}
-                    retrying={shownQuery.isFetching || versionQuery.isFetching}
+                    }
+                    if (versionQuery.isError) void versionQuery.refetch();
+                  }}
+                  retrying={shownQuery.isFetching || versionQuery.isFetching}
+                />
+              ) : null}
+              {documentFailed && !drawn ? null : opening ? (
+                <div className="min-h-[calc(24rem+3.5rem)]">
+                  <LoadingSkeleton label={`Opening ${shownName}`} />
+                </div>
+              ) : (
+                <>
+                  <MarkingLine
+                    approved={shownMark}
+                    changes={changes}
+                    name={shownName}
+                    onNextChange={offersNextChange ? nextChange : undefined}
+                    version={shownVersion}
                   />
-                ) : opening ? (
-                  <div className="min-h-[calc(24rem+3.5rem)]">
-                    <LoadingSkeleton label={`Opening ${shownName}`} />
-                  </div>
-                ) : (
-                  <>
-                    <MarkingLine
-                      approved={shownMark}
-                      changes={changes}
-                      name={shownName}
-                      onNextChange={offersNextChange ? nextChange : undefined}
-                      version={shownVersion}
-                    />
-                    <VersionView
-                      artifactId={shownArtifact.id}
-                      asks={[]}
-                      changeBaseline={changeBaseline}
-                      createdAt={
-                        (shownArtifact.versions ?? []).find(
-                          (version) => version.number === shownVersion
-                        )?.created_at
-                      }
-                      definePlace={documentPlace(shownArtifact)}
-                      highlight={undefined}
-                      issueKey={shownArtifact.issue_key}
-                      key={`${shownArtifact.id}:${shownVersion}`}
-                      keyScope="inbox"
-                      owner={
-                        shownArtifact.issue_key === null
-                          ? { project: shownArtifact.project, slug: shownArtifact.slug }
-                          : undefined
-                      }
-                      servedAsk={servedAsk}
-                      version={shownVersion}
-                    />
-                  </>
-                )}
-              </ApprovalDocumentFloor>
-            </div>
-          )
+                  <VersionView
+                    artifactId={shownArtifact.id}
+                    asks={[]}
+                    changeBaseline={changeBaseline}
+                    createdAt={
+                      (shownArtifact.versions ?? []).find(
+                        (version) => version.number === shownVersion
+                      )?.created_at
+                    }
+                    definePlace={documentPlace(shownArtifact)}
+                    highlight={undefined}
+                    issueKey={shownArtifact.issue_key}
+                    key={`${shownArtifact.id}:${shownVersion}`}
+                    keyScope="inbox"
+                    owner={
+                      shownArtifact.issue_key === null
+                        ? { project: shownArtifact.project, slug: shownArtifact.slug }
+                        : undefined
+                    }
+                    servedAsk={servedAsk}
+                    version={shownVersion}
+                  />
+                </>
+              )}
+            </ApprovalDocumentFloor>
+          </div>
         }
         head={{
           ...head,

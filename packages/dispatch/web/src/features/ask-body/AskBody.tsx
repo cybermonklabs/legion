@@ -329,7 +329,6 @@ export function AskBody({
     requiresReason,
     refusing,
     selectRealOption,
-    changesRefusal,
     selected,
     sendAnswer,
     sendClarification,
@@ -686,7 +685,7 @@ export function AskBody({
                     focusReasonOnShow.current = true;
                     selectRealOption(label);
                   }}
-                  refusal={changesRefusal}
+                  refusal={null}
                   wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
@@ -945,7 +944,7 @@ export function AskBody({
             bare={framed}
             checked={selected.includes(option.label)}
             form={formId}
-            held={refusing || (changesRefusal !== null && requiresReason(option.label))}
+            held={refusing}
             hotkey={ASK_OPTION_KEYS[index]}
             key={option.label}
             multiple={displayedAsk.multiple}

@@ -197,7 +197,7 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (versionQuery.isError || markdown === undefined) {
+  if (markdown === undefined) {
     return <p>Could not load this document version.</p>;
   }
 
