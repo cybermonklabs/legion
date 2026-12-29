@@ -1,3 +1,4 @@
+import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import type { ChangePlan, PlanRow } from "./run-api";
@@ -21,15 +22,33 @@ export interface ValueChange {
   readonly label: string;
 }
 
-export interface RowView {
-  readonly changes: readonly ValueChange[];
-  readonly needs: readonly number[];
-  readonly newTitle: string | undefined;
-  readonly row: number;
-  readonly sentence: readonly Part[];
+export interface DiffLine {
+  readonly kind: "added" | "removed" | "same";
+  readonly text: string;
 }
 
-export type TitleEdits = Readonly<Record<number, string>>;
+export interface RowBody {
+  readonly label: string;
+  readonly text: string;
+}
+
+export interface RowView {
+  readonly body: RowBody | undefined;
+  readonly changes: readonly ValueChange[];
+  readonly chips: readonly ValueChange[];
+  readonly diff: readonly DiffLine[];
+  readonly kept: boolean;
+  readonly needs: readonly number[];
+  readonly newIssue:
+    | { readonly parent: readonly Part[]; readonly project: string; readonly title: string }
+    | undefined;
+  readonly quote: string | undefined;
+  readonly row: number;
+  readonly sentence: readonly Part[];
+  readonly summary: string | undefined;
+}
+
+export type RowEdits = Readonly<Record<number, string>>;
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -117,12 +136,17 @@ export function planCount(rows: readonly PlanRow[]): string {
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
-    private readonly edits: TitleEdits
+    private readonly edits: RowEdits
   ) {}
 
   newTitle(row: PlanRow): string {
     const title = valuesOf(row.after).title;
     return this.edits[row.row] ?? (typeof title === "string" ? title : "");
+  }
+
+  body(row: PlanRow, label: string): RowBody | undefined {
+    const body = valuesOf(row.after).body;
+    return typeof body === "string" ? { label, text: this.edits[row.row] ?? body } : undefined;
   }
 
   issue(reference: string): Part {
@@ -233,51 +257,125 @@ function text(words: string): Part {
   return { kind: "text", text: words };
 }
 
+const TEXT_ROWS: Readonly<Record<string, { readonly label: string; readonly verb: string }>> = {
+  answer: { label: "The answer", verb: "Answer the ask on" },
+  comment: { label: "The comment", verb: "Comment on" },
+  reply: { label: "The reply", verb: "Reply to a comment on" },
+};
+
+const STATE_VERBS: Readonly<Record<string, string>> = {
+  answered: "Answer",
+  closed: "Close",
+  open: "Reopen",
+  resolved: "Resolve",
+  withdrawn: "Withdraw",
+};
+
+function stateWord(state: string): string {
+  const spaced = state.replaceAll("_", " ");
+  return `${spaced.charAt(0).toUpperCase()}${spaced.slice(1)}`;
+}
+
+function itemNoun(row: PlanRow): string {
+  if (row.tool.includes("comment")) return "a comment";
+  return row.tool.includes("ask") ? "an ask" : "an item";
+}
+
+function textOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function linesOf(words: unknown, kind: DiffLine["kind"]): readonly DiffLine[] {
+  return typeof words === "string" && words !== ""
+    ? words.split("\n").map((line) => ({ kind, text: line }))
+    : [];
+}
+
+export function documentDiff(after: Values): readonly DiffLine[] {
+  if (Array.isArray(after.edits)) {
+    return after.edits.flatMap((edit: unknown, at: number) => {
+      const { after: now, before: was } = valuesOf(edit);
+      const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
+      return [...gap, ...linesOf(was, "removed"), ...linesOf(now, "added")];
+    });
+  }
+  if (typeof after.diff !== "string") return [];
+  const lines: DiffLine[] = [];
+  for (const line of after.diff.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("\\")) continue;
+    if (line.startsWith("@@")) {
+      if (lines.length > 0) lines.push({ kind: "same", text: "…" });
+    } else if (line.startsWith("+")) lines.push({ kind: "added", text: line.slice(1) });
+    else if (line.startsWith("-")) lines.push({ kind: "removed", text: line.slice(1) });
+    else if (line !== "") lines.push({ kind: "same", text: line.slice(1) });
+  }
+  return lines;
+}
+
+function deliveryChip(value: unknown): readonly ValueChange[] {
+  const mode = typeof value === "string" ? deliveryMode(value) : undefined;
+  return mode === undefined
+    ? []
+    : [{ after: [text(MODE_LABELS[mode])], before: [], field: "delivery", label: "Delivery" }];
+}
+
 export function rowView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
-  edits: TitleEdits
+  edits: RowEdits
 ): RowView {
   const reader = new RowReader(plan, edits);
   const after = valuesOf(row.after);
   const before = row.before === null ? null : valuesOf(row.before);
-  const base = { needs: row.needs ?? [], newTitle: undefined, row: row.row };
+  const base: Omit<RowView, "sentence"> = {
+    body: undefined,
+    changes: [],
+    chips: [],
+    diff: [],
+    kept: false,
+    needs: row.needs ?? [],
+    newIssue: undefined,
+    quote: undefined,
+    row: row.row,
+    summary: undefined,
+  };
   const subject = reader.issue(row.issue ?? row.item);
   switch (row.class) {
     case "create_plain": {
-      const changes = NEW_ISSUE_FIELDS.filter(
-        (field) => after[field] !== undefined && (row.created === undefined || field !== "parent")
+      const chips = NEW_ISSUE_FIELDS.filter(
+        (field) => field !== "parent" && after[field] !== undefined
       )
         .map((field) => reader.change(field, null, after))
         .filter((change): change is ValueChange => change !== undefined && change.after.length > 0);
+      const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
+      const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
+      const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
       if (row.created === undefined && row.state === "waiting") {
         return {
           ...base,
-          changes,
-          newTitle: reader.newTitle(row),
+          chips,
+          newIssue: { parent, project: row.item, title: reader.newTitle(row) },
           sentence: [text("File a new issue in"), text(row.item)],
         };
       }
       if (row.created === undefined) {
         return {
           ...base,
-          changes,
+          chips,
           sentence: [
             text(row.state === "done" ? "Filed" : "File"),
             text(`“${reader.newTitle(row)}”`),
-            text(`in ${row.item}`),
+            ...where,
           ],
         };
       }
-      const parent = typeof after.parent === "string" ? after.parent : undefined;
       return {
         ...base,
-        changes,
+        chips,
         sentence: [
           text("Filed"),
           { key: row.created, kind: "new", row: row.row, title: reader.newTitle(row) },
-          text(parent === undefined ? `in ${row.item}` : `in ${row.item}, under`),
-          ...(parent === undefined ? [] : [reader.issue(parent)]),
+          ...where,
         ],
       };
     }
@@ -298,13 +396,73 @@ export function rowView(
       const verb = after.following === false ? "Stop following an ask on" : "Follow an ask on";
       return {
         ...base,
-        changes: [],
         sentence:
           row.issue === undefined ? [text(verb.replace(/ on$/u, ""))] : [text(verb), subject],
       };
     }
-    case "document":
-      return { ...base, changes: [], sentence: [text("Edit a document of"), subject] };
+    case "document": {
+      const title = textOf(after.title);
+      return {
+        ...base,
+        diff: documentDiff(after),
+        sentence: [text(title === undefined ? "Edit a document of" : `${title} on`), subject],
+        summary: textOf(after.summary),
+      };
+    }
+    case "send":
+      return {
+        ...base,
+        body: reader.body(row, "The message"),
+        chips: deliveryChip(after.delivery),
+        kept: true,
+        sentence: [text(`Send a message to ${textOf(after.to) ?? "an agent"} on`), subject],
+      };
+    case "text": {
+      const field = row.fields?.[0] ?? "";
+      const known = TEXT_ROWS[field];
+      if (known !== undefined) {
+        const options = field === "answer" ? words(after.options) : [];
+        return {
+          ...base,
+          body: reader.body(row, known.label),
+          chips: options.map((option) => ({
+            after: [text(option)],
+            before: [],
+            field: "option",
+            label: "Chose",
+          })),
+          quote: field === "answer" ? textOf(before?.question) : undefined,
+          sentence: [text(known.verb), subject],
+        };
+      }
+      if (field === "ask") {
+        const to = textOf(after.to);
+        return {
+          ...base,
+          body: reader.body(row, "The question"),
+          sentence: [text(to === undefined ? "Ask on" : `Ask ${to} on`), subject],
+        };
+      }
+      const was = textOf(before?.state);
+      const now = textOf(after.state);
+      const verb = now === undefined ? undefined : STATE_VERBS[now];
+      return {
+        ...base,
+        body: reader.body(row, "The words"),
+        changes:
+          was === undefined || now === undefined || was === now
+            ? []
+            : [
+                {
+                  after: [text(stateWord(now))],
+                  before: [text(stateWord(was))],
+                  field: "state",
+                  label: "State",
+                },
+              ],
+        sentence: [text(verb === undefined ? "Post on" : `${verb} ${itemNoun(row)} on`), subject],
+      };
+    }
     default: {
       const fields = row.fields ?? Object.keys(after);
       const changes = fields

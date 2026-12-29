@@ -106,7 +106,7 @@ export interface BarBoxProps {
     readonly controls: string;
     readonly expanded: boolean;
   };
-  readonly filter: FilterTriggerProps;
+  readonly filter: FilterTriggerProps | undefined;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly onChange: (value: string) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -134,8 +134,6 @@ export function BarBox({
     box.style.height = "auto";
     if (box.scrollHeight > 0) box.style.height = `${box.scrollHeight + 2}px`;
   }, [inputRef, value]);
-  const count = filter.count ?? 0;
-  const fields = filter.children;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame only hands a press on its padding to the box; the box and the chips take the keys.
     <div
@@ -182,25 +180,39 @@ export function BarBox({
         spellCheck={false}
         value={value}
       />
-      <div className={SIDE}>
-        <PanelTrigger
-          {...filter}
-          appearance={{
-            kind: "class",
-            className: `${FILTER_LOOK} ${count > 0 ? `${borderTransparent} ${tableFilterActive}` : `${borderDefault} ${textMutedOnSurface} ${surfaceMutedHoverBg}`}`,
-          }}
-          count={count > 0 ? count : undefined}
-          label={FILTER_WORD}
-          size="compact"
-        >
-          {(close) => (
-            <>
-              {chips.length === 0 ? null : <PanelChips chips={chips} />}
-              {fields(close)}
-            </>
-          )}
-        </PanelTrigger>
-      </div>
+      {filter === undefined ? null : <FilterButton chips={chips} filter={filter} />}
+    </div>
+  );
+}
+
+function FilterButton({
+  chips,
+  filter,
+}: {
+  readonly chips: readonly FilterChip[];
+  readonly filter: FilterTriggerProps;
+}): ReactNode {
+  const count = filter.count ?? 0;
+  const fields = filter.children;
+  return (
+    <div className={SIDE}>
+      <PanelTrigger
+        {...filter}
+        appearance={{
+          kind: "class",
+          className: `${FILTER_LOOK} ${count > 0 ? `${borderTransparent} ${tableFilterActive}` : `${borderDefault} ${textMutedOnSurface} ${surfaceMutedHoverBg}`}`,
+        }}
+        count={count > 0 ? count : undefined}
+        label={FILTER_WORD}
+        size="compact"
+      >
+        {(close) => (
+          <>
+            {chips.length === 0 ? null : <PanelChips chips={chips} />}
+            {fields(close)}
+          </>
+        )}
+      </PanelTrigger>
     </div>
   );
 }

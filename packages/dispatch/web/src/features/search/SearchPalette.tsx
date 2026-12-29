@@ -1030,6 +1030,7 @@ function PaletteDialog({
     </Suspense>
   ) : null;
   const restRows = rows.length - leadRows.length;
+  const runOpen = changeBar.box !== undefined;
   const listShown = listed && (rows.length > 0 || answer !== null);
   const leadMarked = lead !== undefined && changeBar.marked;
   const showOperators =
@@ -1051,17 +1052,21 @@ function PaletteDialog({
         >
           <div className="shrink-0 p-3">
             <BarBox
-              chips={narrowings.map(({ label, name }) => ({
-                key: name,
-                label,
-                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))}
+              chips={
+                runOpen
+                  ? []
+                  : narrowings.map(({ label, name }) => ({
+                      key: name,
+                      label,
+                      remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+                    }))
+              }
               combobox={{
                 activeId: listed ? activeRow?.id : undefined,
                 controls: leadActive ? NEXT_STEP_ID : RESULTS_ID,
                 expanded: listed && rows.length > 0,
               }}
-              filter={{ ...narrowing, count: narrowings.length }}
+              filter={runOpen ? undefined : { ...narrowing, count: narrowings.length }}
               inputRef={inputRef}
               onChange={
                 changeBar.box?.onChange ??

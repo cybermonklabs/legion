@@ -13,9 +13,12 @@ import { press } from "../../search/offer";
 import type { Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
 
-export type ChangeRun = GoingRunWithPlan;
-export type ChangePlan = GoingPlan;
-export type PlanRow = GoingPlanRow;
+export type PlanRow = Omit<GoingPlanRow, "class"> & {
+  readonly class: GoingPlanRow["class"] | "send" | "text";
+  readonly result?: "sent_not_undone" | "undone";
+};
+export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
+export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
 export type PlanReview = GoingReviewInput;
 export type UndoAnswer = Undo;
 

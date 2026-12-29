@@ -9,7 +9,12 @@ function changeText(change: ValueChange): string {
 
 function shown(row: Parameters<typeof rowView>[0], rows = [row], edits = {}) {
   const view = rowView(row, changePlan(rows), edits);
-  return { changes: view.changes.map(changeText), sentence: partsText(view.sentence), view };
+  return {
+    changes: view.changes.map(changeText),
+    chips: view.chips.map((chip) => `${chip.label}: ${partsText(chip.after)}`),
+    sentence: partsText(view.sentence),
+    view,
+  };
 }
 
 test("a priority row names the issue by its title and key and shows the priority as the issue page does", () => {
@@ -160,7 +165,7 @@ test("a row of several fields says Change and gives a line for each", () => {
   expect(view.changes).toEqual(["Priority: P2 → P1", "Status: Todo → In progress"]);
 });
 
-test("a new issue row names its project, keeps its title to edit, and lists what it sets", () => {
+test("a new issue row names its project and parent, keeps its title to edit, and gives the rest as chips", () => {
   const filed = planRow(0, {
     after: { labels: ["parser"], parent: "DEMO-1", priority: 1, title: "Parse footnotes" },
     before: null,
@@ -171,19 +176,26 @@ test("a new issue row names its project, keeps its title to edit, and lists what
   });
   const waiting = shown(filed);
   expect(waiting.sentence).toBe("File a new issue in DEMO");
-  expect(waiting.view.newTitle).toBe("Parse footnotes");
-  expect(waiting.changes).toEqual([
-    "Parent:  → “Footnotes in documents” DEMO-1",
-    "Labels:  → parser",
-    "Priority:  → P1",
-  ]);
+  expect(waiting.view.newIssue?.title).toBe("Parse footnotes");
+  expect(waiting.view.newIssue?.project).toBe("DEMO");
+  expect(partsText(waiting.view.newIssue?.parent ?? [])).toBe("“Footnotes in documents” DEMO-1");
+  expect(waiting.changes).toEqual([]);
+  expect(waiting.chips).toEqual(["Labels: parser", "Priority: P1"]);
+  expect(shown(filed, [filed], { 0: "Parse the footnotes" }).view.newIssue?.title).toBe(
+    "Parse the footnotes"
+  );
   expect(shown({ ...filed, created: "DEMO-41", state: "done" }).sentence).toBe(
     "Filed “Parse footnotes” DEMO-41 in DEMO, under “Footnotes in documents” DEMO-1"
   );
   const refused = shown({ ...filed, reason: "possible duplicate of DEMO-42", state: "failed" });
-  expect(refused.sentence).toBe("File “Parse footnotes” in DEMO");
-  expect(refused.view.newTitle).toBeUndefined();
-  expect(shown({ ...filed, state: "done" }).sentence).toBe("Filed “Parse footnotes” in DEMO");
+  expect(refused.sentence).toBe(
+    "File “Parse footnotes” in DEMO, under “Footnotes in documents” DEMO-1"
+  );
+  expect(refused.view.newIssue).toBeUndefined();
+  expect(refused.chips).toEqual(["Labels: parser", "Priority: P1"]);
+  expect(shown({ ...filed, after: { title: "Parse footnotes" }, state: "done" }).sentence).toBe(
+    "Filed “Parse footnotes” in DEMO"
+  );
 });
 
 test("a claim row claims or releases, with the holder by name", () => {
@@ -241,4 +253,148 @@ test("parts keep the key apart so it can be linked", () => {
     kind: "issue",
     title: "Export the board as CSV",
   });
+});
+
+const BOARD = { issue: "DEMO-1", item: "DEMO-1" };
+
+test("words to post read as a sentence, with the words in full and a question answered quoted", () => {
+  const comment = planRow(0, {
+    ...BOARD,
+    after: { body: "The drag handle should stay visible." },
+    before: {},
+    class: "text",
+    fields: ["comment"],
+    tool: "dispatch_comment",
+  });
+  expect(shown(comment)).toMatchObject({
+    changes: [],
+    sentence: "Comment on “Footnotes in documents” DEMO-1",
+  });
+  expect(shown(comment).view.body).toEqual({
+    label: "The comment",
+    text: "The drag handle should stay visible.",
+  });
+  expect(shown(comment, [comment], { 0: "Keep the handle." }).view.body?.text).toBe(
+    "Keep the handle."
+  );
+  const reply = planRow(0, {
+    ...BOARD,
+    after: { body: "Yes, split it." },
+    before: {},
+    class: "text",
+    fields: ["reply"],
+    item: "c01",
+    tool: "dispatch_comment",
+  });
+  expect(shown(reply).sentence).toBe("Reply to a comment on “Footnotes in documents” DEMO-1");
+  const answer = planRow(0, {
+    ...BOARD,
+    after: { body: "Each person keeps their own order.", options: ["For each person"], state: "answered" },
+    before: { question: "Is the order saved for each person?", state: "open" },
+    class: "text",
+    fields: ["answer"],
+    item: "a02",
+    tool: "dispatch_answer",
+  });
+  expect(shown(answer)).toMatchObject({
+    chips: ["Chose: For each person"],
+    sentence: "Answer the ask on “Footnotes in documents” DEMO-1",
+  });
+  expect(shown(answer).view.quote).toBe("Is the order saved for each person?");
+  expect(shown(answer).view.body?.label).toBe("The answer");
+  const ask = planRow(0, {
+    ...BOARD,
+    after: { body: "Can you review the handle?", to: "ben@example.com" },
+    before: {},
+    class: "text",
+    fields: ["ask"],
+    tool: "dispatch_ask",
+  });
+  expect(shown(ask).sentence).toBe("Ask ben@example.com on “Footnotes in documents” DEMO-1");
+  expect(shown(ask).view.body?.label).toBe("The question");
+  const resolve = planRow(0, {
+    ...BOARD,
+    after: { state: "resolved" },
+    before: { state: "open" },
+    class: "text",
+    fields: ["state"],
+    item: "c02",
+    tool: "dispatch_resolve_comment",
+  });
+  expect(shown(resolve)).toMatchObject({
+    changes: ["State: Open → Resolved"],
+    sentence: "Resolve a comment on “Footnotes in documents” DEMO-1",
+  });
+  expect(shown(resolve).view.body).toBeUndefined();
+});
+
+test("a message to an agent names who gets it and how, gives its words, and cannot be undone", () => {
+  const send = planRow(0, {
+    ...BOARD,
+    after: {
+      body: "Put the back-link first.",
+      delivery: "aside",
+      session: "session-architect-01",
+      to: "Architect of DEMO-1",
+    },
+    before: {},
+    class: "send",
+    fields: ["message"],
+    tool: "dispatch_send_to_agent",
+  });
+  expect(shown(send)).toMatchObject({
+    chips: ["Delivery: Aside"],
+    sentence: "Send a message to Architect of DEMO-1 on “Footnotes in documents” DEMO-1",
+  });
+  expect(shown(send).view.body).toEqual({ label: "The message", text: "Put the back-link first." });
+  expect(shown(send).view.kept).toBe(true);
+  expect(shown(planRow(0)).view.kept).toBe(false);
+});
+
+test("a document change gives its summary and the lines it takes out and puts in", () => {
+  const edited = planRow(0, {
+    ...BOARD,
+    after: {
+      diff: "--- before\n+++ after\n@@ -1,2 +1,2 @@\n The list.\n-Old line.\n+New line.\n@@ -9 +9 @@\n-Gone.",
+      summary: "Puts the back-link first.",
+      title: "Suggest an edit of spec.md",
+    },
+    before: { version: 3 },
+    class: "document",
+    fields: ["document"],
+    item: "artifact-1",
+    tool: "dispatch_suggest",
+  });
+  const view = shown(edited).view;
+  expect(shown(edited).sentence).toBe(
+    "Suggest an edit of spec.md on “Footnotes in documents” DEMO-1"
+  );
+  expect(view.summary).toBe("Puts the back-link first.");
+  expect(view.diff).toEqual([
+    { kind: "same", text: "The list." },
+    { kind: "removed", text: "Old line." },
+    { kind: "added", text: "New line." },
+    { kind: "same", text: "…" },
+    { kind: "removed", text: "Gone." },
+  ]);
+  const blocks = planRow(0, {
+    ...BOARD,
+    after: {
+      edits: [
+        { after: "New first.", before: "Old first.", block: "b1" },
+        { after: "New second.", before: "", block: "b2" },
+      ],
+      summary: "Two paragraphs.",
+    },
+    before: {},
+    class: "document",
+    item: "artifact-1",
+  });
+  expect(shown(blocks).sentence).toBe("Edit a document of “Footnotes in documents” DEMO-1");
+  expect(shown(blocks).view.diff).toEqual([
+    { kind: "removed", text: "Old first." },
+    { kind: "added", text: "New first." },
+    { kind: "same", text: "…" },
+    { kind: "added", text: "New second." },
+  ]);
 });
