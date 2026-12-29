@@ -300,10 +300,6 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		}
 		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
 		return err
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		envelope := &contracts.Envelope{Source: "github", SourceEventID: deliveryIDOf(ctx), Payload: string(raw)}
-		return applyGitHubAuthority(ctx, r.pool, r.events, slog.Default(), envelope, payload["repo"])
 	default:
 		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
 	}

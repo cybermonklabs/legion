@@ -322,7 +322,8 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if claimed, err := claimEffect(ctx, tx, effectPushHandOff); err != nil {
-		return fmt.Errorf("%w: claim its delivery: %w", errPushNotHandedOver, err)
+		in.tuning.log.Warn("dispatch delivery: a push's delivery could not be claimed", "error", err)
+		return nil
 	} else if !claimed {
 		in.tuning.log.Info("dispatch delivery: a push's delivery was applied before",
 			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
