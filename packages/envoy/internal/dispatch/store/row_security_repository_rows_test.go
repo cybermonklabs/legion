@@ -49,7 +49,7 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 			changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}' where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
-			settleItems(t, database)
+			readWords(t, database, "acme/widgets", 1, "KEYCASE-2")
 		},
 		MoveUnchanged: map[string]string{
 			"merge_window_code_owners":  noPullRequest,
@@ -62,17 +62,37 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 			if phase == "moved" {
 				want = "{SEEDB} f f"
 			}
+			history := "{SEEDA,SEEDB} t t"
+			if phase == "moved" {
+				history = "{SEEDA,SEEDB} f f"
+			}
 			for _, row := range []struct{ table, where, want string }{
 				{"deploys", "commit_sha = 'shared'", want},
 				{"pull_request_reviews", "number = 1", want},
 				{"merge_bot_staging_pushes", "run = 1", want},
 				{"merge_window_merge_groups", "head_sha = 'none'", want},
+				{"merge_window_stack_lending", "lower_issue = 'KEYCASE-1' and lender_issue = 'KEYCASE-2'", history},
+				{"pull_request_attribution_moves", "from_key = 'KEYCASE-1' and to_key = 'KEYCASE-2'", history},
 				{"merge_window_repositories", "true", "{} t f"},
 			} {
 				var held string
 				if err := database.Pool.QueryRow(t.Context(), `select concat_ws(' ', target_project_keys, source_rule_required, words_unread)
 					from public.`+row.table+` where `+row.where).Scan(&held); err != nil || held != row.want {
 					t.Errorf("%s: the row of %s holds %q (%v), want %q", phase, row.table, held, err, row.want)
+				}
+			}
+			for _, projects := range []string{"SEEDA", "SEEDB", "SEEDA,SEEDB", ""} {
+				tx := graphRelationshipViewerOpen(t, database, projects, false)
+				var admitted bool
+				if err := tx.QueryRow(t.Context(), `select admitted from public.pull_request_item_admission('acme/widgets', 1)`).Scan(&admitted); err != nil {
+					t.Fatal(err)
+				}
+				wantAdmitted := phase == "moved" && (projects == "SEEDB" || projects == "SEEDA,SEEDB")
+				if admitted != wantAdmitted {
+					t.Errorf("%s: viewer %q admitted to the pull request=%t, want %t", phase, projects, admitted, wantAdmitted)
+				}
+				if err := tx.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
 				}
 			}
 		},

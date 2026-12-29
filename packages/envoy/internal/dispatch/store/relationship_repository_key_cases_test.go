@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,15 @@ func relationshipRepositoryMappingKeyCase() rowSecurityKeyCase {
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			t.Helper()
+			rows, err := database.Pool.Query(t.Context(), `select concat_ws(' ', repo, project) from public.repo_projects order by repo`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mappings, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			wantMappings := []string{"example/hidden MAPHIDDEN", "example/visible MAPVISIBLE"}
+			if err != nil || !slices.Equal(mappings, wantMappings) {
+				t.Errorf("%s: retained mapping identities=%v (%v), want %v", phase, mappings, err, wantMappings)
+			}
 			var defaults int
 			if err := database.Pool.QueryRow(t.Context(), `select count(*) from repo_projects where is_default`).Scan(&defaults); err != nil {
 				t.Fatal(err)
@@ -38,27 +48,33 @@ func relationshipRepositoryMappingKeyCase() rowSecurityKeyCase {
 			if defaults != wantDefaults {
 				t.Errorf("%s: retained default mappings=%d, want %d", phase, defaults, wantDefaults)
 			}
+			predicate, err := RowSecurityPredicate(RowSecurityClasses, "repo_projects", "t", RowSecurityViewer{
+				Projects: "$1::text[]", Open: "false", Parties: "'{}'::text[]",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, control := range []struct {
-				projects string
+				projects []string
 				want     []string
 			}{
-				{"MAPVISIBLE", []string{"example/visible"}},
-				{"MAPHIDDEN", []string{"example/hidden"}},
-				{"MAPHIDDEN,MAPVISIBLE", []string{"example/hidden", "example/visible"}},
-				{"", nil},
+				{[]string{"MAPVISIBLE"}, []string{"example/visible"}},
+				{[]string{"MAPHIDDEN"}, []string{"example/hidden"}},
+				{[]string{"MAPHIDDEN", "MAPVISIBLE"}, []string{"example/hidden", "example/visible"}},
+				{nil, nil},
 			} {
-				tx := graphRelationshipViewerOpen(t, database, control.projects, true)
+				tx := graphRelationshipViewerOpen(t, database, strings.Join(control.projects, ","), false)
 				var role string
 				if err := tx.QueryRow(t.Context(), `select current_user::text`).Scan(&role); err != nil || role != RequestRole {
-					t.Fatalf("retained mapping request role=%q (%v), want %s", role, err, RequestRole)
+					t.Fatalf("retained mapping predicate role=%q (%v), want %s", role, err, RequestRole)
 				}
-				rows, err := tx.Query(t.Context(), `select repo from repo_projects order by repo`)
+				rows, err := tx.Query(t.Context(), `select t.repo from public.repo_projects t where `+predicate+` order by t.repo`, control.projects)
 				if err != nil {
 					t.Fatal(err)
 				}
 				held, err := pgx.CollectRows(rows, pgx.RowTo[string])
 				if err != nil || !slices.Equal(held, control.want) {
-					t.Errorf("%s: viewer %q reads retained mappings %v (%v), want %v", phase, control.projects, held, err, control.want)
+					t.Errorf("%s: stored-project predicate for viewer %q reads retained mappings %v (%v), want %v", phase, control.projects, held, err, control.want)
 				}
 				if err := tx.Rollback(t.Context()); err != nil {
 					t.Fatal(err)

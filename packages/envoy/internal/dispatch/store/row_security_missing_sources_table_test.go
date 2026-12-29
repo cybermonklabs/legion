@@ -32,6 +32,7 @@ type unstoredSource struct {
 	// reason says why the server never stores this row before its source.
 	reason             string
 	closedBeforeSource bool
+	settleClaims       bool
 }
 
 const (
@@ -75,7 +76,7 @@ var unstoredItems = map[string]columnValues{
 	"going_request_sources": {"request_id": unstoredRowID(51), "kind": "issue", "item_id": "KXB-1"},
 	"search_text_versions":  {"kind": "issue", "id": "KXB-1", "issue_key": "KXB-1", "project_key": "KXB", "event_seq": 9, "body": "late"},
 	"workflow_run_reports":  {"id": unstoredID, "issue_key": "KXB-1"},
-	"graph_nodes":           {"kind": "lens", "id": "late"},
+	"graph_nodes":           {"kind": "lens", "id": unstoredID, "supertag": "lens", "visibility": "project", "state": "live", "made_at": "2026-01-01T00:00:00Z", "source_event": 0},
 }
 
 // storedBeforehand is what the rows find: in each of the projects KXA and KXB an agent and one item of each kind.
@@ -251,10 +252,10 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"issue", unstoredIssue, "issues"}, {"artifact", unstoredID, "artifacts"}, {"artifact", "KXB/late", "artifacts"}, {"document", unstoredID, "artifacts"},
 		{"ask", unstoredID, "asks"}, {"comment", unstoredID, "comments"}, {"message", unstoredID, "messages"}, {"block", "KXB/late#b1", "artifacts"},
 		{"comment_block", "comment/" + unstoredID + "#b1", "comments"}, {"ask_block", "ask/" + unstoredID + "#b1", "asks"}, {"message_block", "message/" + unstoredID + "#b1", "messages"},
-		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", "late", "graph_nodes"},
+		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", unstoredID, "graph_nodes"},
 	} {
 		suggested := add("write_suggestions", "suggested "+item.kind+" "+item.id, with(suggestion, columnValues{"suggested_kind": item.kind, "suggested_id": item.id}), item.source)
-		if item.kind != "session" && item.kind != "lens" {
+		if item.kind != "session" {
 			excused(suggested, "the server stores what its search has just found")
 		}
 	}
@@ -345,6 +346,8 @@ func unstoredSources(tables []string) []unstoredSource {
 	stepped.source, stepped.follows = tableRow{"request_key_steps", columnValues{"login": unstoredLogin, "idempotency_key": "key", "entry": columnValues{"key": "KXB-1"}}}, true
 	add("request_key_steps", "its issue", columnValues{"login": unstoredLogin, "idempotency_key": "key", "entry": columnValues{"key": unstoredIssue}}, "issues")
 
+	rows = append(rows, unstoredRelationshipSources()...)
+
 	named := map[string]bool{}
 	for _, row := range rows {
 		for column, value := range row.row.values {
@@ -366,15 +369,19 @@ func unstoredSources(tables []string) []unstoredSource {
 			if at := fmt.Sprint(table, ".", columns[2], "=", value); found && !named[at] {
 				named[at] = true
 				source := add(table, columns[2], with(homesOf[table], columnValues{columns[2]: value}), edge.Table)
+				source.reason = taskWorkflowKeyReasons[table+"."+columns[2]]
 				switch table + "." + columns[2] {
 				case "events.project_key", "going_runs.continues":
 					source.reason = heldByKey
 				case "user_threads.project_key":
 					source.reason = storedFirst
+				case "merge_bot_staging_left.issue_key":
+					source.reason = "a departure keeps the issue of its stored member rank, which the merge window reads from the issue"
 				}
 			}
 		}
 	}
+	rows = append(rows, taskWorkflowUnstoredSources()...)
 	slices.SortStableFunc(rows, func(a, b unstoredSource) int { return strings.Compare(a.name, b.name) })
 	return rows
 }
@@ -542,8 +549,38 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 		}
 		err = func() error {
 			defer tx.Rollback(ctx)
+			if trial.settleClaims {
+				if _, err := tx.Exec(ctx, `
+					alter table pull_request_heads enable trigger pull_request_heads_item_claims_insert;
+					alter table delivery_pull_requests enable trigger delivery_pull_requests_item_claims_insert;
+					alter table issues enable trigger issues_item_claims_insert`); err != nil {
+					return err
+				}
+			}
+			store := func(row tableRow) (string, error) {
+				var identity string
+				if trial.settleClaims && row.table == "pull_request_items" {
+					encoded, err := json.Marshal(row.values)
+					if err != nil {
+						return "", err
+					}
+					identity = string(encoded)
+				} else {
+					var err error
+					identity, err = s.store(ctx, tx, row)
+					if err != nil {
+						return "", err
+					}
+				}
+				if trial.settleClaims {
+					if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks($1, $2)`, unstoredRepository, unstoredPullRequest); err != nil {
+						return "", err
+					}
+				}
+				return identity, nil
+			}
 			for _, row := range trial.before {
-				if _, err := s.store(ctx, tx, row); err != nil {
+				if _, err := store(row); err != nil {
 					return err
 				}
 			}
@@ -551,11 +588,11 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 				return err
 			}
 			if sourceFirst {
-				if _, err := s.store(ctx, tx, trial.source); err != nil {
+				if _, err := store(trial.source); err != nil {
 					return err
 				}
 			}
-			row, err := s.store(ctx, tx, trial.row)
+			row, err := store(trial.row)
 			if err != nil {
 				return err
 			}
@@ -568,7 +605,7 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 				return nil
 			}
 			got.first = reading
-			if _, err := s.store(ctx, tx, trial.source); err != nil {
+			if _, err := store(trial.source); err != nil {
 				return err
 			}
 			got.later, err = s.read(ctx, tx, trial.row.table, row)
