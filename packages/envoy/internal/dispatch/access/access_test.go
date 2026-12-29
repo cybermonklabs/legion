@@ -374,6 +374,7 @@ func TestAnOwnedRowPassesByItsProjectOrAsPartyClauseOverItsSessionDoes(t *testin
 		from unnest(array['ses_priv', 'ses_pub', 'ses_both', 'ses_priv_other', 'ses_pub_carol', 'ses_new_priv', 'ses_new_pub',
 			'ses_new_mixed', 'ses_new_empty', 'ses_new_none', 'ses_neither', 'ses_newbie']) session, unnest(array['plan', 'deleted']) slug;
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) select id, now(), created_by from artifacts where slug = 'deleted';
+		insert into session_owners (session_id, login) values ('ses_new_empty', 'bob@other.example');
 	`); err != nil {
 		t.Fatalf("seed the owned rows: %v", err)
 	}
