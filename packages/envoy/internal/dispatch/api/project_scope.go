@@ -290,49 +290,14 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
-			caller, broker, err := s.brokerCredentialActor(r)
+			r, covers, admitted, err := s.projectWriteAdmitted(r, s.deps.Store.Pool, route, resolve, second, namesDocumentByID)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if !broker || caller.Project == nil || *caller.Project == "" {
-				handler(w, r)
-				return
-			}
-			covers := *caller.Project
-			r = requestWithViewer(r, caller)
-			viewer, err := s.requestViewer(r.Context())
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
+			if !admitted {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
-			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-					return
-				}
 			}
 			handler(w, r)
 		}
@@ -354,6 +319,46 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	default:
 		return handler
 	}
+}
+
+func (s *server) projectWriteAdmitted(r *http.Request, q queryer, route apiRoute, resolve, second projectResolver, namesDocumentByID bool) (*http.Request, string, bool, error) {
+	caller, broker, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return r, "", false, err
+	}
+	if !broker || caller.Project == nil || *caller.Project == "" {
+		return r, "", true, nil
+	}
+	covers := *caller.Project
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, covers, false, err
+	}
+	resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
+	delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
+	credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+	belongsTo, private, err := resolve(r.Context(), q, r)
+	if err != nil {
+		return r, covers, false, err
+	}
+	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
+	if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
+		return r, covers, false, nil
+	}
+	if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+		return r, covers, false, nil
+	}
+	if second != nil {
+		checkProject, checkPrivate, err := second(r.Context(), q, r)
+		if err != nil {
+			return r, covers, false, err
+		}
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+			return r, covers, false, nil
+		}
+	}
+	return r, covers, true, nil
 }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
