@@ -1748,12 +1748,13 @@ the connection when the budget ended was never sent and never lands. A write the
 after it was sent may still land after the 503: a put rewrites the record the caller's retry
 writes again, and a delete or a claim is conditional on the revision it read
 (`store.Registry.UpsertPlanned`, `Remove`, `SetRoleWithPrevious`, `session.SessionRegistry.PutWithin`
-and `Delete` say why each is safe). A registration's known-session record write is the one store
-write outside that budget: it comes last, on a bound of its own of one second, so a registration
-answers within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`), but for two gaps: each
-read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`),
-and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
-A first attempt that no answer settled, one that ran out of its second or lost its connection, is
+and `Delete` say why each is safe).
+Two writes of a registration are outside that budget.
+Its known-session record write has a bound of its own of one second, so it ends within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`).
+The put of its presence record comes last, with 400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s.
+The delete of a stopped process's presence record is outside the budget too, with the same 400 ms of its own (`presenceWriter.stopped`).
+Two gaps can add to each: each read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
+A first attempt of the known-session record write that no answer settled, one that ran out of its second or lost its connection, is
 sent again within what is left of the budget and that second after it, after 100 ms, then twice
 the pause before, up to 400 ms, and each retry's write ends 250 ms before that window does, so
 the read of the bucket's leader after it has time of its own. A retry is the same
