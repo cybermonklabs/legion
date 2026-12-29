@@ -977,6 +977,8 @@ go_test(
 
 # gazelle:exclude copy_dump_test.go
 # gazelle:exclude copy_private_ids_test.go
+# gazelle:exclude copy_private_oracle_test.go
+# gazelle:exclude copy_private_recursive_test.go
 # gazelle:exclude copy_private_regression_test.go
 # gazelle:exclude copy_value_tuples_test.go
 # gazelle:exclude copy_version_forms_test.go
@@ -1041,6 +1043,8 @@ go_test(
         "copy_kept_test.go",
         "copy_newer_schema_test.go",
         "copy_owned_test.go",
+        "copy_private_oracle_test.go",
+        "copy_private_recursive_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
         "copy_rule_inventory_test.go",
@@ -1205,6 +1209,50 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_workflow_test.go",
+        "testmain_test.go",
+    ],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_login_case_test.go
+# keep
+go_test(
+    name = "loadtest_copy_login_case_test",
+    size = "small",
+    srcs = [
+        "copy_login_case_test.go",
+        "copy_newer_schema_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
         "testmain_test.go",
     ],
     data = glob([
