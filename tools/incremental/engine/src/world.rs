@@ -4,6 +4,7 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::apart::apart;
+use crate::hidden::{Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
@@ -11,7 +12,7 @@ use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -64,6 +65,10 @@ pub struct World {
     not_read: RefCell<HashMap<Question, String>>,
     /// The directories of which it is known whether they left their place ([`World::watch_way`]).
     stays: RefCell<Stays>,
+    /// How the values of variables are hidden, once that is known.
+    hidden: OnceCell<Hidden>,
+    /// The variables that hold no secret, as the host says.
+    plain: Vec<String>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -326,6 +331,8 @@ impl World {
             loads: RefCell::default(),
             not_read: RefCell::default(),
             stays: RefCell::default(),
+            hidden: OnceCell::new(),
+            plain: Vec::new(),
         }
     }
 
@@ -485,6 +492,31 @@ impl World {
         self
     }
 
+    /// Says with which key the values of variables are hidden, where the host has one, and which of its own hold no secret.
+    /// An engine takes the key of its store where the host has none.
+    pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
+        self.hidden = key.map_or_else(OnceCell::new, |key| Hidden::new(key, plain.clone()).into());
+        self.plain = plain;
+        self
+    }
+
+    /// Takes this key where the host named none.
+    pub(crate) fn hide_with(&self, key: impl FnOnce() -> Result<Key>) -> Result<()> {
+        if self.hidden.get().is_none() {
+            let _ = self.hidden.set(Hidden::new(key()?, self.plain.clone()));
+        }
+        Ok(())
+    }
+
+    /// This answer as it may go into a store: without the value where the question is about a variable.
+    pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
+        let (Question::Variable(name), Answer::Found(value)) = (question, &answer) else { return Ok(answer) };
+        // Without an engine there is no store to have a key of, and nothing that it could be the same as.
+        self.hide_with(Key::random)?;
+        let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
+        Ok(hidden.map_or(Answer::Unknown, Answer::Found))
+    }
+
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     pub fn given(&self) -> Option<&[String]> {
         self.given.as_deref()
@@ -563,7 +595,9 @@ impl World {
                 found => found,
             },
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
-            Question::Variable(name) => return Some(self.variable(name)),
+            Question::Variable(name) => {
+                return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
+            }
             Question::Variables(()) => return Some(variables(&environment(self.given.as_deref(), self.root()))),
             Question::Arguments(()) => return Some(arguments(&self.command)),
             Question::Host(name) => {
@@ -783,7 +817,7 @@ pub fn digest(bytes: &[u8]) -> String {
     hex(Sha256::new_with_prefix(bytes))
 }
 
-fn hex(hash: Sha256) -> String {
+pub(crate) fn hex(hash: Sha256) -> String {
     hash.finalize().iter().fold(String::with_capacity(64), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
         text

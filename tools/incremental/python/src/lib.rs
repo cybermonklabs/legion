@@ -10,9 +10,11 @@ mod unchanged;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::hidden::Key;
+use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
+use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
 use incremental::store::{Maker, Store};
 use incremental::world::{self, World};
@@ -308,6 +310,9 @@ struct Asked {
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
     keep_from: Vec<PathBuf>,
+    /// With which the values of variables are hidden ([`World::hiding`]).
+    key: Option<Key>,
+    plain: Vec<String>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -342,7 +347,8 @@ fn whole(
         .map_err(|error| Error::new(format!("{}: {error}", asked.root.display())))?;
     let world = World::new(root)
         .accepting(asked.accepted.clone())
-        .starting(Some(asked.given.clone()), asked.command.clone());
+        .starting(Some(asked.given.clone()), asked.command.clone())
+        .hiding(asked.key.clone(), asked.plain.clone());
     let _lock = world.lock()?;
     for (path, was) in store.put_back(world.root())? {
         eprintln!(
@@ -424,7 +430,7 @@ fn whole(
 ///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -446,6 +452,8 @@ fn settle(
     loaded: Bound<PyAny>,
     loaded_since: (u64, u64),
     keep_from: Vec<PathBuf>,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
 ) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -472,6 +480,8 @@ fn settle(
         version,
         loaded,
         keep_from,
+        key: key_of(key)?,
+        plain,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
@@ -539,6 +549,24 @@ fn noted(
             .collect())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The name of a record's file, that file, and the names of its objects.
+type OnePacked<'py> = (String, Bound<'py, PyBytes>, Vec<String>);
+
+/// The newest record of a good run of this unit, to be carried to another machine: the name of its file, that file, and the
+/// names of the objects of its outputs ([`Store::packed`]).
+#[pyfunction]
+fn packed<'py>(py: Python<'py>, store: PathBuf, unit: String) -> PyResult<Option<OnePacked<'py>>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => store.packed(&unit),
+        None => Ok(None),
+    });
+    let found = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok(found.map(|one| {
+        let objects = one.objects.into_iter().collect();
+        (one.name, PyBytes::new(py, &one.bytes), objects)
+    }))
 }
 
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
@@ -645,31 +673,48 @@ fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<St
 /// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
 /// something that it read changed since, or can have.
 #[pyfunction]
-#[pyo3(signature = (path, asked, *, read, read_since))]
+#[pyo3(signature = (path, asked, *, read, read_since, key = None))]
 fn note_unchanged(
     py: Python,
     path: PathBuf,
     asked: Bound<PyAny>,
     read: Bound<PyAny>,
     read_since: (u64, u64),
+    key: Option<Vec<u8>>,
 ) -> PyResult<bool> {
+    let key = key_of(key)?;
     let (then, at) = moment(read_since);
     let (asked, read) = (depythonize(&asked)?, depythonize(&read)?);
-    py.detach(|| unchanged::note(&path, asked, read, then, at))
+    py.detach(|| unchanged::note(&path, asked, key, read, then, at))
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 /// What the host said of the run that is noted at `path`, where a run now would keep every unit too. It needs no host, and
 /// gives `None` where it can't tell ([`unchanged::unchanged`]).
 #[pyfunction]
-fn unchanged_since(py: Python, path: PathBuf, key: Vec<String>) -> PyResult<Option<String>> {
+#[pyo3(signature = (path, same, *, key = None))]
+fn unchanged_since(
+    py: Python,
+    path: PathBuf,
+    same: Vec<String>,
+    key: Option<Vec<u8>>,
+) -> PyResult<Option<String>> {
+    let key = key_of(key)?;
     profile::begin();
     let began = Instant::now();
-    let said = py.detach(|| unchanged::unchanged(&path, &key));
+    let said = py.detach(|| unchanged::unchanged(&path, &same, key));
     if profile::is_on() {
         profile::write(began);
     }
     said.map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The key that the host gave, which has 32 bytes.
+fn key_of(bytes: Option<Vec<u8>>) -> PyResult<Option<Key>> {
+    let key = |bytes: Vec<u8>| {
+        Key::new(&bytes).ok_or_else(|| PyValueError::new_err("the key has not 32 bytes"))
+    };
+    bytes.map(key).transpose()
 }
 
 /// The moment so many nanoseconds ago, which the system's clock gave as the second number.
@@ -715,55 +760,6 @@ fn is(unit: String, now: Now) -> Told {
     }
 }
 
-fn seen(by: Observer) -> &'static str {
-    match by {
-        Observer::Engine => "nothing that it used changed; the engine saw its run",
-        Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
-        Observer::User => "nothing that it names changed; nobody ran it, the user gave its result",
-    }
-}
-
-fn because(why: &Why) -> String {
-    let is_whole = |question: &Question| {
-        matches!(
-            question,
-            Question::Variables(()) | Question::Arguments(()) | Question::Host(_)
-        )
-    };
-    let short = |question: &Question, answer: &Answer, text: &Option<String>| match (text, answer) {
-        (Some(text), _) => text.clone(),
-        (_, Answer::Found(text)) if text.chars().count() > 20 && !is_whole(question) => {
-            text.chars().take(12).chain("…".chars()).collect()
-        }
-        (_, Answer::Found(text)) => text.clone(),
-        (_, Answer::Absent) => "nothing".to_owned(),
-        (_, Answer::Unknown) => "not known".to_owned(),
-    };
-    match why {
-        Why::NoRecord => "it has no record".to_owned(),
-        Why::Excluded(why) => format!("its record is not used: {why}"),
-        Why::Changed {
-            question,
-            then,
-            now,
-            then_text,
-            now_text,
-        } => {
-            let (then, now) = (
-                short(question, then, then_text),
-                short(question, now, now_text),
-            );
-            format!(
-                "{} was {then}, and is {now}",
-                serde_json::to_string(question).unwrap_or_default()
-            )
-        }
-        Why::OutputLost(name) => {
-            format!("its output {name} is gone, and the store does not have it")
-        }
-    }
-}
-
 /// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
 /// stage starts are not watched.
 #[pyfunction]
@@ -784,6 +780,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
+    module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;

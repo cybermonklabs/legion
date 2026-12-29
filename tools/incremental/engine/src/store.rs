@@ -2,7 +2,8 @@
 //! and checked when it is read.
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
-use crate::file;
+use crate::file::{self, Texts};
+use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
@@ -14,9 +15,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -68,8 +69,6 @@ pub struct Record {
     pub took_ms: u64,
     /// How the unit ended.
     pub ended: Ended,
-    /// How the language says that.
-    pub word: Option<String>,
     /// Whether the notes are all that it rests on.
     pub complete: Complete,
     /// Who vouches for that.
@@ -179,6 +178,16 @@ pub struct Store {
     pub refused: Vec<Error>,
 }
 
+/// A record by itself ([`Store::packed`]).
+pub struct Packed {
+    /// The name of its file, which says what is in it.
+    pub name: String,
+    /// That file.
+    pub bytes: Vec<u8>,
+    /// The names of the objects of its outputs.
+    pub objects: BTreeSet<String>,
+}
+
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
@@ -214,6 +223,24 @@ impl Store {
     /// Opens the store to read it alone, where there is one: none is made.
     pub fn open_there(dir: &Path) -> Result<Option<Self>> {
         if Self::is_whole(dir)? { Self::open(dir).map(Some) } else { Ok(None) }
+    }
+
+    /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
+    /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
+    /// that [`Store::also_from`] reads. The record has no text for a reader, which can show what a plug-in was given.
+    pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
+        let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
+            return Ok(None);
+        };
+        let mut objects = HashSet::new();
+        for kept in record.outputs.values() {
+            if let Kept::Path(_, content) = kept {
+                self.name(content, &mut objects)?;
+            }
+        }
+        let first = Record { of: Some(record.first().to_owned()), ..(**record).clone() };
+        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[first], Texts::Without);
+        Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect() }))
     }
 
     /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
@@ -322,7 +349,7 @@ impl Store {
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
-        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
+        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records, Texts::With);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
         for (place, record) in records.into_iter().enumerate() {
@@ -378,6 +405,11 @@ impl Store {
         let path = scratch_in(&self.clock_dir());
         remove(&path)?;
         Ok(path)
+    }
+
+    /// The key of this store ([`key_in`]).
+    pub fn key(&self) -> Result<hidden::Key> {
+        key_in(&self.dir)
     }
 
     /// Where the store writes what it has not finished, and where [`moment_in`] can learn the time of its file system.
@@ -813,6 +845,31 @@ pub fn remove(path: &Path) -> Result<()> {
     match removed {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).on(path.display()),
         _ => Ok(()),
+    }
+}
+
+/// The key with which the values of variables are hidden in the store in this directory, for a host that has none of its own
+/// ([`hidden`]). The first who asks makes it. Nobody else may read it, and a copy of the store that goes
+/// elsewhere is better made without it.
+pub fn key_in(dir: &Path) -> Result<hidden::Key> {
+    let path = dir.join("key");
+    let read = || match fs::read(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
+    };
+    if let Some(key) = read()? {
+        return Ok(key);
+    }
+    let (scratch, key) = (scratch_in(&dir.join("scratch")), hidden::Key::random()?);
+    let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch);
+    file.and_then(|mut file| file.write_all(key.bytes())).on(scratch.display())?;
+    match fs::hard_link(&scratch, &path) {
+        // Another engine was first, or what is there is no key.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => match read()? {
+            Some(other) => fs::remove_file(&scratch).on(scratch.display()).map(|()| other),
+            None => fs::rename(&scratch, &path).on(path.display()).map(|()| key),
+        },
+        linked => linked.and_then(|()| fs::remove_file(&scratch)).on(path.display()).map(|()| key),
     }
 }
 

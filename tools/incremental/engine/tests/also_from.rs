@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Asks, Complete, Question};
+use incremental::message::{Answer, Asked, Asks, Complete, Question};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use serde_json::json;
@@ -119,4 +119,47 @@ fn a_store_of_its_own_alone_has_no_result() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     assert!(matches!(apart(&scratch, &mut plugin, false), End::Ran(..)));
+}
+
+#[test]
+fn a_record_that_was_carried_to_another_machine_serves_there() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found("digest"),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        scratch.write("out/a/b", &format!("made of {}", scratch.read("in")));
+        let told = Asked::Said(own("k", "v"), Answer::Found("digest".to_owned()), "for a reader".to_owned());
+        with_path(done(name, vec![Asked::Alone(file("in")), told]), "tree", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    let carried = scratch.path("carried");
+    let packed = scratch.store().packed("u").unwrap().unwrap();
+    let holds = |bytes: &[u8]| bytes.windows(12).any(|part| part == b"for a reader");
+    assert!(all(&scratch.store_dir().join("records")).values().any(|bytes| holds(bytes)));
+    assert!(!holds(&packed.bytes));
+    for part in ["records", "objects", "withdrawals"] {
+        fs::create_dir_all(carried.join(part)).unwrap();
+    }
+    fs::write(carried.join("records").join(&packed.name), &packed.bytes).unwrap();
+    let mut serves = |objects: usize| {
+        for object in packed.objects.iter().take(objects) {
+            fs::copy(scratch.store_dir().join("objects").join(object), carried.join("objects").join(object)).unwrap();
+        }
+        fs::remove_dir_all(scratch.path("out")).unwrap();
+        let mut store = Store::open(&scratch.path("other")).unwrap();
+        store.also_from(&carried).unwrap();
+        let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut plugin), Maker::default()).unwrap();
+        drive(&mut engine, &[], 1).unwrap().remove("u").unwrap()
+    };
+    assert_eq!(packed.objects.len(), 3, "the file and two directories");
+    let end = serves(2);
+    assert!(matches!(end, End::Ran(..)), "one is missing: {end:?}");
+    fs::remove_dir_all(scratch.path("other")).unwrap();
+    assert_eq!(serves(3), RESTORED);
+    assert_eq!(scratch.read("out/a/b"), "made of 1");
+    assert!(scratch.store().packed("nobody").unwrap().is_none());
 }

@@ -275,6 +275,7 @@ impl<'a> Engine<'a> {
             world.name_places(plugin.places())?;
             plugin.clock(&Clock::new(store.clock_dir(), world.places().clone()));
         }
+        world.hide_with(|| store.key())?;
         let today = Today::open(&mut store, &maker)?;
         world.remember(store.stamps()?);
         store.clean(world.root())?;
@@ -1100,7 +1101,10 @@ impl<'a> Engine<'a> {
             let of_same = |record: &&Rc<Record>| record.notes[0].starts_with(&before);
             let older = self.store.older(&unit.unit).iter().filter(of_same).take(OLDER);
             let records = self.store.records(&unit.unit).iter().chain(older);
-            let records = records.map(|record| (record.clone(), self.excluded(record, withdrawn))).collect();
+            let records = records.map(|record| (record.clone(), self.excluded(record, withdrawn)));
+            // A run that failed is never kept, and says nothing of what changed since a good one: it is asked last.
+            let (good, failed): (Vec<_>, Vec<_>) = records.partition(|(record, _)| record.ended == Ended::Done);
+            let records = good.into_iter().chain(failed).collect();
             Candidate { unit: &unit.unit, asker, asks, before, standpoint, records }
         });
         Ok(candidates.collect())
@@ -1430,7 +1434,7 @@ impl<'a> Engine<'a> {
 
     fn excluded(&self, record: &Record, withdrawn: &Withdrawn) -> Option<String> {
         if record.ended != Ended::Done {
-            return Some(format!("it failed: {}", record.word.as_deref().unwrap_or("nobody said why")));
+            return Some("it failed".to_owned());
         }
         if let Complete::No(why) = &record.complete {
             return Some(format!("its record may miss something: {why}"));
@@ -1691,7 +1695,15 @@ impl<'a> Engine<'a> {
             Asked::Fact(place) => {
                 *self.facts.get(place).ok_or_else(|| Error::new(format!("no fact has the number {place}")))?
             }
-            Asked::Got(question, answer) => Told::Note(facts.note(question, answer)),
+            Asked::Got(question, answer) => {
+                let answer = self.world.hide(&question, answer)?;
+                Told::Note(facts.note(question, answer))
+            }
+            // A text for a reader would show the value.
+            Asked::Said(question @ Question::Variable(_), answer, _) => {
+                let answer = self.world.hide(&question, answer)?;
+                Told::Note(facts.note(question, answer))
+            }
             Asked::Said(question, answer, text) => {
                 let question = facts.questions.number(question);
                 facts.say(question, answer.clone(), text);
@@ -2005,7 +2017,7 @@ impl<'a> Engine<'a> {
         let standpoint = held.standpoint.filter(is_steady);
         self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved) = (true, moved));
         let (maker, id) = (self.maker.clone(), String::new());
-        let (took_ms, ended, word) = (ran.took_ms, ran.ended, ran.word);
+        let (took_ms, ended) = (ran.took_ms, ran.ended);
         Ok(Record {
             id,
             of: None,
@@ -2016,7 +2028,6 @@ impl<'a> Engine<'a> {
             under,
             took_ms,
             ended,
-            word,
             complete,
             observed_by: ran.observed_by,
             outputs,

@@ -5,8 +5,9 @@
 mod common;
 
 use common::Scratch;
+use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
-use incremental::world::World;
+use incremental::world::{World, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -206,12 +207,15 @@ fn a_variable_that_nobody_gave_when_the_record_was_made() {
 fn a_variable_is_answered_as_the_plug_in_has_it() {
     let world = |given: Option<&[&str]>| {
         let given = given.map(|given| given.iter().map(|name| (*name).to_owned()).collect());
-        World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()])
+        let world = World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()]);
+        world.hiding(Key::new(&[1; 32]), Vec::new())
     };
     let ask = |given: Option<&[&str]>, question: Question| world(given).answer(&question).unwrap();
     let variable = |name: &str| Question::Variable(name.to_owned());
     // Cargo sets this for each test.
-    let (name, value) = ("CARGO_MANIFEST_DIR", Answer::Found(env!("CARGO_MANIFEST_DIR").to_owned()));
+    let name = "CARGO_MANIFEST_DIR";
+    let hidden = Hidden::new(Key::new(&[1; 32]).unwrap(), Vec::new());
+    let value = Answer::Found(hidden.value(name, env!("CARGO_MANIFEST_DIR")));
     assert_eq!(ask(None, variable(name)), value);
     assert_eq!(ask(Some(&[name]), variable(name)), value);
     assert_eq!(ask(Some(&[]), variable(name)), Answer::Absent);
@@ -222,7 +226,7 @@ fn a_variable_is_answered_as_the_plug_in_has_it() {
         list(r#"["CARGO_MANIFEST_DIR", "PATH"]"#)
     );
     assert_eq!(ask(Some(&[]), Question::Variables(())), list(r#"["PATH"]"#));
-    assert_eq!(ask(None, Question::Arguments(())), list(r#"["an argument"]"#));
+    assert_eq!(ask(None, Question::Arguments(())), list(&digest(br#"["an argument"]"#)));
 }
 
 #[test]

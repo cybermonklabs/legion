@@ -129,7 +129,9 @@ pub enum Question {
     OthersIn(String, Vec<String>),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
-    /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it.
+    /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it, with a digest: it can
+    /// hold a password, and an answer goes into the store ([`hidden`](crate::hidden)). Where a plug-in says the value, the
+    /// engine takes the digest of it.
     Variable(String),
     /// `{"variables": null}`: the names of the variables that the plug-in has. The engine answers it, and puts it into the
     /// record of each run that it watched: no other question says that a variable was not there.
@@ -666,7 +668,7 @@ pub enum Kept {
     Text(String),
 }
 
-/// Why a unit runs. This is what is wrong with its newest record.
+/// Why a unit runs. This is what is wrong with its newest record, and with that of its last good run where it has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
