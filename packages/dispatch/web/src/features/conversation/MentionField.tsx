@@ -255,6 +255,13 @@ export function MentionField({
   useLayoutEffect(() => {
     if (open && element.current?.value === body) setHeight(element.current.offsetHeight);
   }, [body, open]);
+  useEffect(() => {
+    const node = element.current;
+    if (!open || node === null) return;
+    const observer = new ResizeObserver(() => setHeight(node.offsetHeight));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [open]);
 
   return (
     <>
@@ -266,10 +273,7 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div
-          className={
-            look ??
-            `mt-1 ${inline ? "" : `[--growing-start:6rem] ${STARTS_BY_TOUCH[rows]}`} ${className ?? ""}`
-          }
+          className={`${look ?? `mt-1 ${inline ? "" : `[--growing-start:6rem] ${STARTS_BY_TOUCH[rows]}`}`} ${className ?? ""}`}
         >
           <PaletteScope name={tooltips ? null : "page"}>
             <GrowingTextarea

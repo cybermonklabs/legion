@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   architectureTree,
   issueCollaborators,
@@ -16,6 +17,7 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { SearchResult } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { RefPickerDoor } from "../refs/ref-picker";
 import { MentionField } from "./MentionField";
@@ -376,6 +378,31 @@ test("with no reader act, a pick places the caret right after the mention", asyn
     expect(field.selectionEnd).toBe(afterMention);
   } finally {
     restore();
+  }
+});
+
+test("with the list open, a field that a new width makes taller brings the highlighted row back into view", async () => {
+  const sizes = installResizeObserver();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => {});
+  const { restore } = renderField();
+  try {
+    const user = userEvent.setup();
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.type(field, "@Plan");
+    const row = await screen.findByRole("option", PLANNER_ROW);
+    expect(placed.mock.lastCall?.[0]).toBe(row);
+    placed.mockClear();
+
+    Object.defineProperty(field, "offsetHeight", { configurable: true, value: 140 });
+    sizes.resize(field);
+    expect(placed.mock.calls.map(([element]) => element)).toEqual([row]);
+
+    sizes.resize(field);
+    expect(placed).toHaveBeenCalledTimes(1);
+  } finally {
+    restore();
+    placed.mockRestore();
+    sizes.restore();
   }
 });
 
