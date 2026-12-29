@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -11,6 +13,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +

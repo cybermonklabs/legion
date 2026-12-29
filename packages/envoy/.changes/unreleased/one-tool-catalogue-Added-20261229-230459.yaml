@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The command bar reads one catalogue of Dispatch API operations, built by the server from the
+  /api/v2 route declarations it mounts and the schemas of the OpenAPI document it serves, so a route
+  is in the catalogue because it exists. A route a person's own sign-in cannot call, one that makes a
+  credential, one whose answer holds a secret and one that takes a file are left out with the reason
+  each states. A route whose body member picks what it does, such as the state of an ask, becomes one
+  operation for each of its arms. Each route says the rest about itself in its own file: that the bar
+  never offers it, that it may run in Auto-review, how to undo it, how to see that the record moved
+  since the row was shown, and which of its values a person may edit at review.
+time: 2026-12-29T23:04:59Z
+custom:
+    Issue: INFRA-1588

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type Versions int
@@ -275,6 +276,7 @@ type routeRow struct {
 	Deadline               Deadline
 	DecisionBlockExempt    string
 	GoingExempt            string
+	Going                  goingapi.Declared
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {

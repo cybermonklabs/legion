@@ -3,12 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Going: goingapi.Declared{LeftOut: "it ends a credential grant"},
 		Sight: sightOpenOnly,
 		Description: "Revoke a credential grant as the caller, as the secrets broker decides: its approver, or the " +
 			"person its enrollment acts for, ends it whatever project it touches, and a revoke has no way back. 204. " +

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -11,6 +13,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/going-requests", Caller: callerRule{Kind: callerAuthor}, Versions: onlyV2,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: sightFiltered,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+

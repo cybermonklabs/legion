@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
@@ -12,6 +14,7 @@ var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing,
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/going-runs", Caller: callerRule{Kind: callerPersonalCredential}, Versions: onlyV2,
+		Going:       goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight:       sightOwn,
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
 		Handler:     s.createGoingRun, Resource: "going-runs", Kind: kindCollection, Key: "{id}",

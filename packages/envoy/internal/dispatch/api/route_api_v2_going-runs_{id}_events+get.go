@@ -3,12 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Going:       goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight:       sightOwn,
 		Description: "Stream the caller's run frames after Last-Event-ID, without those that name an issue or a project the caller cannot see now. An end event whose reason names one keeps its state and loses the reason. The stream closes after the run ends, when the caller's credential ends, or after five minutes with no frame.",
 		Handler:     s.streamGoingRunEvents, Resource: "events", Kind: kindStream,

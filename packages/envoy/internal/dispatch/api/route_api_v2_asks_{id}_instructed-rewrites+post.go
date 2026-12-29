@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -17,6 +19,7 @@ var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstr
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: callerRule{Kind: callerPerson},
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +

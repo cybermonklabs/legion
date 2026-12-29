@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -10,6 +12,7 @@ import (
 var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: callerRule{Kind: callerSignedIn},
+		Going: goingapi.Declared{LeftOut: "a restore a person may make is never one the bar reaches: it always refuses"},
 		Sight: sightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +

@@ -3,11 +3,14 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-actions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: sightDeployment,
 		Read:  s.declaredRead("GET " + goingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
