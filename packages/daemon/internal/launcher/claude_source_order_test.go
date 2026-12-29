@@ -224,7 +224,7 @@ func TestClaudeKeeperFailedSourceSaveCannotRestoreTheOldPrefixAfterARewrite(t *t
 	}
 }
 
-func TestClaudeKeeperAcquisitionMarksAnUnreadableTranscriptIncompleteBeforeRestore(t *testing.T) {
+func TestClaudeKeeperAcquisitionMarksAnUnreadableLocalFileIncompleteBeforeRestore(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unreadable_acquisition")
 	const first = "{\"session\":\"first\",\"complete\":true,\"sources\":[\"first-source\"]}\n"
@@ -232,8 +232,15 @@ func TestClaudeKeeperAcquisitionMarksAnUnreadableTranscriptIncompleteBeforeResto
 	const incomplete = "{\"session\":\"" + claudeSession + "\",\"complete\":false,\"sources\":[]}\n"
 	const original = "{\"n\":1}\n"
 	const replacement = "{\"n\":2,\"text\":\"a newer different transcript\"}\n"
-	for _, unreadable := range []bool{true, false} {
-		t.Run(fmt.Sprintf("unreadable %t", unreadable), func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unreadable func(*keeperRig) string
+	}{
+		{"unreadable transcript", func(c *keeperRig) string { return c.transcript }},
+		{"unreadable list", func(c *keeperRig) string { return c.sources }},
+		{"absent transcript", func(*keeperRig) string { return "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			c := newKeeperRig(t, dsnFile)
 			at := time.Unix(1700000000, 0)
@@ -247,14 +254,20 @@ func TestClaudeKeeperAcquisitionMarksAnUnreadableTranscriptIncompleteBeforeResto
 			if err := os.Remove(c.transcript); err != nil {
 				t.Fatal(err)
 			}
-			if unreadable {
-				if err := os.Mkdir(c.transcript, 0o700); err != nil {
+			unreadable := tc.unreadable(c)
+			if unreadable != "" {
+				if err := os.Remove(unreadable); err != nil && !errors.Is(err, os.ErrNotExist) {
 					t.Fatal(err)
 				}
+				if err := os.Mkdir(unreadable, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := readHead(unreadable, 1); err == nil || errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the read of %s = %v, want a failure other than a missing file", unreadable, err)
+				}
 			}
-			_, _, err = readHead(c.transcript, 1)
-			if err == nil || errors.Is(err, os.ErrNotExist) == unreadable {
-				t.Fatalf("the initial transcript read = %v, want unreadable %t and missing %t", err, unreadable, !unreadable)
+			if _, _, err := readHead(c.transcript, 1); unreadable != c.transcript && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the transcript read = %v, want a missing file", err)
 			}
 			k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
 			if err != nil {
@@ -264,12 +277,15 @@ func TestClaudeKeeperAcquisitionMarksAnUnreadableTranscriptIncompleteBeforeResto
 			t.Cleanup(k.interrupt)
 			k.readLocals()
 			wantWords, wantList := original, first+second
-			if unreadable {
-				if err := os.Remove(c.transcript); err != nil {
+			if unreadable != "" {
+				if err := os.Remove(unreadable); err != nil {
 					t.Fatal(err)
 				}
+				wantList += incomplete
+			}
+			if unreadable == c.transcript {
 				write(t, c.transcript, replacement, at.Add(time.Hour))
-				wantWords, wantList = replacement, wantList+incomplete
+				wantWords = replacement
 			}
 			if err := k.acquire(ctx, c.conn); err != nil {
 				t.Fatal(err)

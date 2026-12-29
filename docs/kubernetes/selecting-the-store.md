@@ -333,7 +333,7 @@ In the acquisition transaction, the keeper saves source evidence before it adds 
 It compares the original saved transcript and list with local bytes read before the transaction.
 A missing or shortened list beside unsaved transcript bytes becomes durably incomplete rather than being restored as whole.
 A transcript or list that diverges from its saved counterpart also makes the list incomplete.
-An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore.
+An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
 An unfenced transcript write invalidates completeness too.
 A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
 These decisions survive a retry or a later takeover.
