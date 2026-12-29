@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -380,6 +379,10 @@ const takeoverRecordRefresh = 15 * time.Minute
 
 const takeoverPlaceAge = 10 * time.Minute
 
+const takeoverPlaceWindow = 10 * time.Second
+
+const takeoverPlaceUnreadLine = "listener takeover copy could not search for the place to save; its record keeps the place that the pass reached"
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -417,6 +420,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, done, err)
 	}
+	reads := bus.WithStreamReach(ctx, stored.Sequence)
 	setBack := func(verdict passVerdict, copied, handed int) (takeoverPassResult, error) {
 		writes := true
 		switch {
@@ -445,7 +449,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		var pending error
 		if verdict == passPending && !record.Finished {
-			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
+			pending = handoverPending(reads, cfg, record, successor, started, lifeFrom.Add(life))
 		}
 		if !writes {
 			result.done = pending == nil
@@ -457,7 +461,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return written(record, true, pending)
 	}
 	bounded := lifeOver && !handover
-	reads := bus.WithStreamReach(ctx, stored.Sequence)
 	var last uint64
 	if bounded {
 		var err error
@@ -607,7 +610,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	record.Next = next
 	record.Finished = reachedEnd && lifeOver
 	if reachedEnd && !record.Finished && changesRecord(record) {
-		record.Next = max(next, scan.mail.settledPlace(ctx, cfg.client, cmp.Or(cfg.placeAge, takeoverPlaceAge)))
+		record.Next = max(next, scan.mail.settledPlace(ctx, cfg, record))
 	}
 	switch {
 	case handover && (copied > 0 || handed > 0 || record.Finished):
