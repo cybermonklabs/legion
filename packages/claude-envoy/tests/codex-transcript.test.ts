@@ -126,15 +126,56 @@ describe("transcriptReader", () => {
     expect(transcriptEvents(line([]))).toEqual([])
   })
 
-  test("a turn the person interrupted ends the turn", () => {
+  test("a turn the person interrupted ends the turn incomplete", () => {
     const line = JSON.stringify({
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       timestamp: "2026-11-14T00:00:00.000Z",
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
     ])
+  })
+
+  test("a Codex child's own rollout gives each turn's start and outcome: completed, failed when the turn has an error, incomplete when it was aborted", () => {
+    const children = join(import.meta.dir, "fixtures", "codex")
+    const turns = (path: string) =>
+      eventsOf(join(children, path)).flatMap((event) =>
+        event.kind === "turn-started"
+          ? [["started", new Date(event.at).toISOString()]]
+          : event.kind === "turn-ended"
+            ? [[event.outcome, new Date(event.at).toISOString()]]
+            : [],
+      )
+    expect(turns("work-0.174.0-late/01a2bf24-7cc2-7122-926c-ba2d17c90e7f.jsonl")).toEqual([
+      ["started", "2026-12-29T00:12:49.230Z"],
+      ["failed", "2026-12-29T00:12:50.792Z"],
+      ["started", "2026-12-29T00:12:52.377Z"],
+      ["completed", "2026-12-29T00:12:52.455Z"],
+    ])
+    expect(turns("work-0.174.0-interrupt/01a2bf85-075c-7732-97b5-63ebf535d035.jsonl")).toEqual([
+      ["started", "2026-12-29T01:58:16.188Z"],
+      ["incomplete", "2026-12-29T01:58:16.715Z"],
+    ])
+    expect(
+      turns("work-0.174.0-multi-agent-v1-close/01a2bf85-0760-7161-9ebb-d16344a30a90.jsonl"),
+    ).toEqual([
+      ["started", "2026-12-29T01:58:16.191Z"],
+      ["incomplete", "2026-12-29T01:58:16.308Z"],
+    ])
+    const ended = (payload: object) =>
+      transcriptEvents(JSON.stringify({ payload, type: "event_msg" })).map((event) =>
+        event.kind === "turn-ended" ? event.outcome : event.kind,
+      )
+    expect(ended({ error: null, turn_id: "t1", type: "task_complete" })).toEqual(["completed"])
+    expect(ended({ error: "text", turn_id: "t1", type: "task_complete" })).toEqual(["completed"])
+    expect(ended({ error: { message: "" }, type: "task_complete" })).toEqual(["failed"])
+    expect(ended({ reason: "replaced", type: "turn_aborted" })).toEqual(["incomplete"])
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
@@ -148,7 +189,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -936,7 +979,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])

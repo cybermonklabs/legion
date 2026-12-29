@@ -20,7 +20,12 @@ import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly outcome: CodexTurnOutcome
+      readonly at: number
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -78,6 +83,8 @@ export type CodexTranscriptEvent =
       readonly endedAt: number | undefined
       readonly at: number
     }
+
+export type CodexTurnOutcome = "completed" | "failed" | "incomplete"
 
 export type CodexAgentStatus =
   | "pending_init"
@@ -754,7 +761,13 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const outcome: CodexTurnOutcome =
+          kind === "turn_aborted"
+            ? "incomplete"
+            : record(payload["error"]) === undefined
+              ? "completed"
+              : "failed"
+        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
