@@ -403,7 +403,7 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, p
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING":
 		fact.State = report.GitHubReadinessNo
 	case !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
-		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet():
 		fact.State = report.GitHubReadinessYes
 	}
 	return fact
