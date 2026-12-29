@@ -93,7 +93,6 @@ The step name comes first.
 It holds at most 184 ASCII letters, digits, `.`, `_` and `-`.
 `loadgen run -name` and its default from the output directory have the same bound.
 That leaves room in Dispatch's 256-byte access-log field for the largest uint64 sequence and the longest user-agent tag without losing the request's join or conditional mode.
-Every flag takes a value but `--heap-samples` and `--replay`, which take none.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

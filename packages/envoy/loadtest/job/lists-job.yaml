@@ -140,8 +140,7 @@ spec:
           capabilities: {drop: [ALL]}
           seccompProfile: {type: RuntimeDefault}
         resources:
-          # cpu: [placeholder] request = limit (timed run). 8-CPU-quota Job (INFRA-592,
-          # "The pod's CPU quota") peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
+          # cpu: [placeholder] request = limit (timed run). 8-CPU-quota Job (INFRA-592) peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
           # loadgen; this run sends 297.4 requests and 20.6 writes a second against its 1x's 60 and
           # 4, and the plan's pod figures put the ten-times /api/v1 agents list alone at about 150 ms
           # of one Dispatch core a request (12.6 a second: about 1.9 cores) and, at the base, about
