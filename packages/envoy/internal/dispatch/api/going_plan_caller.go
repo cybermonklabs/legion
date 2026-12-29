@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -170,7 +169,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	landing := goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}
 	skip := func(why string) (agentwire.CallAnswer, *agentwire.Error) {
-		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, why)}
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: agentBody(apicode.AgentRowSkipped, why)}
 		if err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
 			return none, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -288,7 +287,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if answer.Status < 400 || answer.Status >= 500 || answer.Cut || code.IsZero() {
 		return none, goingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, "the write route refused the approved change"), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: agentBody(code, "the write route refused the approved change"), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 	}

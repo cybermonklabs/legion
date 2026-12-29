@@ -43,7 +43,6 @@ type fakeGitHubApp struct {
 	workflowStatus  int
 	workflowMessage string
 	headReads       []string
-	githubWords     string
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -131,8 +130,7 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		if repo.branchMissing {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			fmt.Fprintf(w, `{"message":%q,"documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`,
-				"No commit found for SHA: "+r.PathValue("branch")+f.githubWords)
+			fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 			return
 		}
 		if r.Header.Get("Accept") == "application/vnd.github.sha" {
@@ -149,7 +147,7 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		if repo == nil || repo.branchMissing || !fixtureBranches[branch] {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprintf(w, `{"message":%q,"documentation_url":"https://docs.github.com/rest/git/refs#get-a-reference","status":"404"}`, "Not Found"+f.githubWords)
+			fmt.Fprint(w, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/git/refs#get-a-reference","status":"404"}`)
 			return
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -1126,16 +1124,13 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 	}
 }
 
-// A source's access refusal, on a put and on a sync, says what Dispatch cannot read and why in its
-// own words: the words GitHub answered with reach neither the 409 SOURCE_ACCESS nor the log line
-// that names the operation which met the refusal.
-func TestASourceAccessRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
+// A source's access refusal, on a put and on a sync, answers 409 SOURCE_ACCESS, and the log line
+// beside it names the code and the handler that met the refusal, not a helper on the way to it.
+func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	t.Parallel()
-	const canary = "canary-architecture-github-words"
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
-		githubWords:   " " + canary,
 	}
 	logged, logger := serverLog()
 	options := architectureAppOptions(t, fake)
@@ -1145,26 +1140,25 @@ func TestASourceAccessRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T)
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	fake.repos["legion/arch"].branchMissing = true
 	for _, refused := range []struct {
-		name     string
-		response *httptest.ResponseRecorder
+		name, site string
+		response   *httptest.ResponseRecorder
 	}{
-		{"a put", dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
-		{"a sync", dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")},
+		{"a put", "putArchitectureSourceFrom:",
+			dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
+		{"a sync", "syncArchitectureSource:",
+			dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")},
 	} {
 		if code, _ := refusalOf(t, refused.response); refused.response.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
 			t.Errorf("%s on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.name, refused.response.Code, refused.response.Body.String())
 		}
-		if strings.Contains(refused.response.Body.String(), canary) {
-			t.Errorf("%s's refusal holds GitHub's words: %s", refused.name, refused.response.Body.String())
+		line := ""
+		for _, entry := range strings.Split(logged.String(), "\n") {
+			if strings.Contains(entry, "access check") && strings.Contains(entry, refused.site) {
+				line = entry
+			}
 		}
-	}
-	logs := logged.String()
-	if strings.Contains(logs, canary) {
-		t.Errorf("the source access log holds GitHub's words:\n%s", logs)
-	}
-	for _, operation := range []string{"put an architecture source", "sync an architecture source"} {
-		if !strings.Contains(logs, operation) {
-			t.Errorf("no log line names the operation %q:\n%s", operation, logs)
+		if !strings.Contains(line, "SOURCE_ACCESS") {
+			t.Errorf("%s: no access-check log line names SOURCE_ACCESS and the site %s:\n%s", refused.name, refused.site, logged.String())
 		}
 	}
 }

@@ -180,7 +180,7 @@ func (a *AgentListener) serve(conn net.Conn) {
 
 func (a *AgentListener) answer(conn net.Conn, call string, body any, refusal *agentwire.Error) {
 	limit := agentwire.AnswerLimit(call)
-	frame, err := apirefusal.AgentFrame(body, refusal, limit)
+	frame, err := agentFrame(body, refusal, limit)
 	if err != nil {
 		return
 	}
@@ -219,7 +219,7 @@ func goingAgentDecoded[T, A any](ctx context.Context, body json.RawMessage, run 
 }
 
 func goingAgentRefusal(code apicode.Code, format string, args ...any) *agentwire.Error {
-	return apirefusal.AgentError(code, fmt.Sprintf(format, args...), "")
+	return agentError(code, fmt.Sprintf(format, args...), "")
 }
 
 func (s *server) goingAgentFailed(call string, err error) *agentwire.Error {
@@ -371,7 +371,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 }
 
 func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Claimed, refusal *agentwire.Error) *agentwire.Error {
-	code := agentRefusalCode(refusal)
+	code := agentFrameCodes[refusal.Code]
 	if code == apicode.AgentStaleLease {
 		return refusal
 	}
@@ -395,15 +395,6 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 		return a.s.goingWorkerError(agentwire.CallClaim, run.ID, err)
 	}
 	return refusal
-}
-
-func agentRefusalCode(refusal *agentwire.Error) apicode.Code {
-	for _, code := range apicode.All() {
-		if name := code.FrameName(); name != "" && name == refusal.Code {
-			return code
-		}
-	}
-	return apicode.Code{}
 }
 
 func (a *AgentListener) storeContext(ctx context.Context) context.Context {

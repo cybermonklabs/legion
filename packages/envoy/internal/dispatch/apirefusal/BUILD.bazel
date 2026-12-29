@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "apirefusal",
     srcs = [
-        "agent.go",
         "apirefusal.go",
         "callersite.go",
         "logfields.go",
@@ -13,7 +12,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -24,7 +22,6 @@ go_test(
     name = "apirefusal_test",
     size = "small",
     srcs = [
-        "agent_test.go",
         "apirefusal_test.go",
         "callersite_test.go",
         "logfields_test.go",
@@ -33,7 +30,6 @@ go_test(
     deps = [
         ":apirefusal",
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",

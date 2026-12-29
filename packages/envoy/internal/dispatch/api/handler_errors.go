@@ -443,6 +443,11 @@ func init() {
 		(*server).goingWorkerError,
 		githubReadRefusal,
 		githubUnanswered,
+		agentError,
+		goingAgentRefusal,
+		(*server).checkSourceAccess,
+		(*server).sourceAccessError,
+		(*server).logSourceAccess,
 	)
 }
 

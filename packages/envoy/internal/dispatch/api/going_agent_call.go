@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,7 +97,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
-		return resolvedCaller{}, apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+		return resolvedCaller{}, agentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 	case errors.Is(err, pgx.ErrNoRows):
 		return resolvedCaller{}, goingAgentRefusal(apicode.AgentGrantEnded, "the run has no grant")
 	case errors.Is(err, identity.ErrSignInUnavailable):
