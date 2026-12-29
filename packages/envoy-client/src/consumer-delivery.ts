@@ -13,6 +13,7 @@ import {
   isFollowedMail,
   isForMainConversation,
   isOwnSubject,
+  type StoredMail,
 } from "./host/follows";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
@@ -23,8 +24,6 @@ import {
   expandSubscriptionTopics,
   type ResumePoint,
 } from "./transport";
-
-export { FOLLOW_CLOCK_ALLOWANCE_MS } from "./host/follows";
 
 export const DELIVER_SUBJECT_PREFIX = "notifications.envoy.deliver.";
 
@@ -108,6 +107,7 @@ export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
   gap(notice: ConsumerGapNotice): void;
   durableGap?(notice: KeyedGapNotice): Promise<void>;
+  isForSubagent?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
 }
 
@@ -601,12 +601,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? frame.reply
         : undefined;
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const unfollowed = !isForMainConversation(
-      sessionID,
-      spansOf(follows.keys()),
-      frame,
-      subscribedPatterns
-    );
+    const unfollowed =
+      !isForMainConversation(sessionID, spansOf(follows.keys()), frame, subscribedPatterns) &&
+      host.isForSubagent?.(frame) !== true;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");

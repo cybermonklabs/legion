@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { z } from "zod";
 import type {
@@ -33,12 +34,17 @@ export const HandledIdentitySchema = z
     dedupeKey: z.string().min(1).optional(),
     publicationDigest: z.string().min(1).optional(),
     sender: z.string().optional(),
-    words: z.string().optional(),
+    wordsDigest: z.string().min(1).optional(),
     silent: z.literal(true).optional(),
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
 export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+
+/** What an identity and its record hold of a session's words: two copies compare by it, and nobody reads the words there. */
+export function digestOfWords(words: string): string {
+  return createHash("sha256").update(words).digest("hex");
+}
 
 export interface Name {
   readonly rule: "publication" | "event" | "attempt" | "message" | "later-attempt";
@@ -56,10 +62,10 @@ export interface Held {
 export const STILL_HELD = Infinity;
 
 export function namesOf(identity: HandledIdentity): readonly Name[] {
-  const { sessionId, source, person, sender, words } = identity;
+  const { sessionId, source, person, sender, wordsDigest } = identity;
   const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
-  if (isSessionMail && (sender === undefined || words === undefined)) return [];
-  const spoken = isSessionMail ? [sender, words] : [];
+  if (isSessionMail && (sender === undefined || wordsDigest === undefined)) return [];
+  const spoken = isSessionMail ? [sender, wordsDigest] : [];
   const origin = isSessionMail ? "session" : source;
   const name = (rule: Name["rule"], ...parts: readonly unknown[]): Name => ({
     rule,
@@ -76,16 +82,15 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
   if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
-    const { id, target, attempt, edited_at } = person;
-    names.push({
-      ...name("attempt", origin, id, target, attempt),
-      editedAt: edited_at === undefined ? undefined : Date.parse(edited_at),
-    });
+    const { id, target, attempt } = person;
+    names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
   } else if (key !== undefined) names.push(name("message", origin, key));
   if (key !== undefined && (person !== undefined || source === "dispatch"))
-    names.push(name("later-attempt", origin, "key", key));
-  else if (person !== undefined) names.push(name("later-attempt", origin, person.id));
+    names.push({ ...name("later-attempt", origin, "key", key), editedAt });
+  else if (person !== undefined)
+    names.push({ ...name("later-attempt", origin, person.id), editedAt });
   return names;
 }
 
