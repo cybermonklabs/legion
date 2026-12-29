@@ -325,6 +325,10 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
+		var missing *workspace.MissingReviewHead
+		if errors.As(err, &missing) {
+			done.MissingHead = missing.Head
+		}
 	default:
 		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove-issue, state and prepare-review", wanted.Act)
 	}
@@ -589,7 +593,7 @@ func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.Wo
 	if wanted.OriginURL != "" {
 		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
 	}
-	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
+	return workspace.PrepareReviewSnapshots(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
 }
 
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {

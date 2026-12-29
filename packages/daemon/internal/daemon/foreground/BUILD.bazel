@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "foreground",
+    srcs = ["foreground.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/foreground",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    deps = [
+        "@org_golang_x_sys//unix",
+        "@org_golang_x_term//:term",
+    ],
+)
+
+go_test(
+    name = "foreground_test",
+    size = "small",
+    srcs = ["foreground_test.go"],
+    embed = [":foreground"],
+    race = "on",  # keep
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testkernel",
+        "//packages/daemon/internal/testwait",
+    ],
+)
