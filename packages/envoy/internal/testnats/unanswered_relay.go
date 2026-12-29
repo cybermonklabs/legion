@@ -68,6 +68,11 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([
 		rewrite:  rewrite,
 	}
 	t.Cleanup(func() { _ = listener.Close() })
+	// A helper that looks into the server of a connection finds it by the address that the connection dialed.
+	if behind := ServerAt(target); behind != nil {
+		registerServer(relayed.Host, behind)
+		t.Cleanup(func() { unregisterServer(relayed.Host) })
+	}
 	go relay.serve(server.Host)
 	return relay
 }

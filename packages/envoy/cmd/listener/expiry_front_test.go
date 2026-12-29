@@ -87,8 +87,10 @@ func TestAWalkThatFallsBehindTheFrontWarnsNoSessionThatLostNothing(t *testing.T)
 	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(recordCostBehind) } })
 	behind := 0
 	for cycle, message := range messages {
+		now := time.Now().Add(walkedAge + time.Duration(cycle)*presenceInterval)
+		rig.setClock(now)
 		budget, cancel := fake.WithTimeout(ctx, expiryWalkBudget)
-		err := rig.walkAt(budget, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+		err := rig.walkAt(budget, now)
 		cancel()
 		place := rig.readPlace(t)
 		t.Logf("cycle %d left the place at %+v (%v)", cycle+1, place, err)
@@ -335,6 +337,7 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			server, url := testnats.Start(t)
+			url = timedURL(t, url)
 			relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax)
 			fake := clocktest.New(time.Now())
 			relay.relays.clock = fake
