@@ -1,0 +1,266 @@
+name: Scratch run
+run-name: 'INFRA-8612 #15760 · B-mainred1 · b6b20b1b8a9f'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-B-mainred1'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b6b20b1b8a9fcb65b4e11cf38016284b86199a88'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          LIST=$'. on-main packages/daemon go test -count=1 -run TestScopedCodexIssue ./internal/runtime/sandbox\npackages/daemon go test -count=1 -run TestScopedCodexIssue ./internal/runtime/sandbox\n. on-main packages/daemon go vet ./internal/daemon\n. on-main . bun scripts/semantic-line-breaks.ts packages/daemon/ARCHITECTURE.md'
+          AT_ONCE=2
+          MAIN_SHA=542802a62f07cfb655bb9eb41ba4c24bcd68087c
+          sudo mkdir -p /work/bin /work/tmp/bin /work/parts && sudo chown -R "$(id -u)" /work
+          printf '#!/bin/sh\nexec "$@"\n' >/work/bin/rt-npm-cache && chmod +x /work/bin/rt-npm-cache
+          out=/work/parts
+          root=$(git rev-parse --show-toplevel)
+          export ROOT=$root MAIN_SHA
+          git fetch -q --depth=1 origin "$MAIN_SHA" || exit 2
+          git diff --name-only --diff-filter=d "$MAIN_SHA" HEAD >/work/tmp/changed
+          echo "PATCHED tree $(git rev-parse 'HEAD^{tree}'), $(git diff --shortstat "$MAIN_SHA" HEAD)"
+          /work/bin/rt-npm-cache bun install --frozen-lockfile >"$out/install.log" 2>&1 || { cat "$out/install.log"; echo 'INSTALL failed'; exit 2; }
+          git status --short | sed -n 1,5p
+          echo "READY $(date -u +%T) bun $(bun --version), $(go version), $(nproc) CPUs"
+          export ROW="--preload @legion/test-fixtures/row-deadline"
+          
+          cat >/work/tmp/bin/types <<'EOF'
+          #!/usr/bin/env bash
+          # types <package folder or project folder from the root>
+          cd "$ROOT/$1" && if grep -q '"typecheck"' package.json 2>/dev/null; then bun run typecheck; else "$ROOT/node_modules/.bin/tsgo" --noEmit -p .; fi
+          EOF
+          cat >/work/tmp/bin/lint-changed <<'EOF'
+          #!/usr/bin/env bash
+          # Biome, markdownlint, the line breaks of guides, shell syntax and gofmt on the files that the part changes.
+          cd "$ROOT" || exit 2
+          code=0
+          mapfile -t code_files < <(grep -E '\.(ts|tsx|js|cjs|mjs|json|jsonc)$' /work/tmp/changed)
+          # The verdict is ci's: errors only. Warnings are counted, since their text would hide the errors.
+          if [ ${#code_files[@]} -gt 0 ]; then
+            node_modules/.bin/biome check --diagnostic-level=error --max-diagnostics=none --colors=off "${code_files[@]}" >/work/tmp/biome.said 2>&1 || { code=1; sed 's/^/error: biome: /' /work/tmp/biome.said; }
+            echo "biome warnings: $(node_modules/.bin/biome check --diagnostic-level=warn --max-diagnostics=none --colors=off "${code_files[@]}" 2>&1 | grep -aoE 'Found [0-9]+ warnings?' | tail -n 1)"
+          fi
+          mapfile -t docs < <(grep -E '\.md$' /work/tmp/changed)
+          if [ ${#docs[@]} -gt 0 ]; then
+            node_modules/.bin/markdownlint-cli2 "${docs[@]}" >/work/tmp/md.now 2>&1
+            git worktree add -q --detach /work/tmp/md-main "$MAIN_SHA" && ln -s "$ROOT/node_modules" /work/tmp/md-main/node_modules
+            (cd /work/tmp/md-main && for f in "${docs[@]}"; do [ -e "$f" ] && echo "$f"; done | xargs -r node_modules/.bin/markdownlint-cli2) >/work/tmp/md.main 2>&1
+            strip() { grep -E ' MD[0-9]+/' "$1" | sed -E 's/:[0-9]+(:[0-9]+)? / /' | sort; }
+            new=$(comm -23 <(strip /work/tmp/md.now) <(strip /work/tmp/md.main))
+            [ -z "$new" ] || { echo "$new" | sed 's/^/error: markdownlint, new: /'; code=1; }
+            for f in "${docs[@]}"; do
+              case $f in *ARCHITECTURE.md | *AGENTS.md) bun scripts/semantic-line-breaks.ts "$f" || { echo "error: line breaks of $f"; code=1; } ;; esac
+            done
+          fi
+          while IFS= read -r f; do bash -n "$f" || code=1; done < <(grep -E '\.sh$' /work/tmp/changed)
+          mapfile -t go_files < <(grep -E '\.go$' /work/tmp/changed)
+          if [ ${#go_files[@]} -gt 0 ]; then unformatted=$(gofmt -l "${go_files[@]}"); [ -z "$unformatted" ] || { echo "error: gofmt $unformatted"; code=1; }; fi
+          exit $code
+          EOF
+          cat >/work/tmp/bin/knip-new <<'EOF'
+          #!/usr/bin/env bash
+          # What Knip finds on the part and not on main below it.
+          cd "$ROOT" || exit 2
+          node_modules/.bin/knip --no-progress --reporter json >/work/parts/knip-part.json 2>/work/parts/knip-part.err
+          git worktree add -q --detach /work/tmp/knip-main "$MAIN_SHA" || exit 2
+          (cd /work/tmp/knip-main && /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 && node_modules/.bin/knip --no-progress --reporter json) >/work/parts/knip-main.json 2>/work/parts/knip-main.err
+          python3 - <<'PY'
+          import json, sys
+          def findings(name):
+              text = open(f'/work/parts/knip-{name}.json').read()
+              data = json.loads(text[text.index('{'):])
+              found = set()
+              for issue in data['issues']:
+                  for kind, rows in issue.items():
+                      if isinstance(rows, list):
+                          for row in rows:
+                              rows_in = row if isinstance(row, list) else [row]
+                              for one in rows_in:
+                                  found.add((kind, issue.get('file', ''), one.get('name', str(one)) if isinstance(one, dict) else str(one)))
+              for name in data.get('files', []):
+                  found.add(('files', name if isinstance(name, str) else str(name), ''))
+              return found
+          now, before = findings('part'), findings('main')
+          print(f'Knip: {len(now)} findings on the part, {len(before)} on main')
+          new = sorted(now - before)
+          for row in new: print('error: knip, new:', *row)
+          for row in sorted(before - now): print('gone:', *row)
+          sys.exit(bool(new))
+          PY
+          EOF
+          cat >/work/tmp/bin/with-bazel <<'EOF'
+          # Sourced: puts the pinned Bazel on the path, once for all lines of the list.
+          cd "$ROOT" || exit 2
+          bin=/work/tmp/bazel-bin home=/work/tmp/bazelisk
+          (
+            flock 9
+            [ ! -e "$bin/ready" ] || exit 0
+            . .github/scripts/ci-tools.sh
+            version=$(ci_tools_field bazel version) digest=$(ci_tools_digest bazel)
+            mkdir -p "$bin" "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
+            ci_tools_fetch bazelisk "$bin/bazel" && ci_tools_fetch bazel "$home/downloads/sha256/$digest/bin/bazel" || exit 1
+            chmod +x "$bin/bazel" "$home/downloads/sha256/$digest/bin/bazel"
+            printf '%s' "$digest" >"$home/downloads/metadata/bazelbuild/bazel-$version-linux-x86_64"
+            echo "$digest" >"$bin/ready"
+          ) 9>/work/tmp/bazel.lock || exit 2
+          export BAZELISK_HOME=$home BAZELISK_VERIFY_SHA256=$(cat "$bin/ready") PATH=$bin:$PATH
+          EOF
+          cat >/work/tmp/bin/inventory <<'EOF'
+          #!/usr/bin/env bash
+          # The first check of ci: the test inventory against main.
+          . /work/tmp/bin/with-bazel
+          # The check has 360 s for each tree. On a busy Job it can pass that and say UNKNOWN, which is no verdict: then once more.
+          for try in 1 2; do
+            LEGION_BASE_SHA=$MAIN_SHA BAZEL=$bin/bazel bash bazel/check-inventory.sh 2>&1 | tee /work/tmp/inventory.said
+            code=${PIPESTATUS[0]}
+            echo "inventory try $try ended with $code"
+            grep -q 'is UNKNOWN' /work/tmp/inventory.said || break
+          done
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/gazelle-drift <<'EOF'
+          #!/usr/bin/env bash
+          # Gazelle in a tree of its own: a BUILD file that it would change is an error. Then Bazel reads the packages that are named.
+          . /work/tmp/bin/with-bazel
+          git worktree add -q --detach /work/tmp/gazelle HEAD && cd /work/tmp/gazelle || exit 2
+          bazel --output_user_root=/work/tmp/gazelle-root run --config=ci //:gazelle 2>&1 | tail -n 15
+          code=${PIPESTATUS[0]}
+          drift=$(git status --short)
+          [ -z "$drift" ] || { echo "error: gazelle changes $drift"; git diff | sed -n 1,80p; code=1; }
+          if [ $# -gt 0 ]; then
+            bazel --output_user_root=/work/tmp/gazelle-root build --nobuild --config=ci "$@" 2>&1 | tail -n 15
+            [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+          fi
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/main-compare <<'EOF'
+          #!/usr/bin/env bash
+          # main-compare <go package>...: main's own tests of packages/daemon/internal on the part's code, against the same tests on main, on this machine.
+          # An error is a test that fails only on the part, or one that passes on main and has no result on the part.
+          said=$(mktemp -d /work/tmp/main-compare.XXXX)
+          main-tests packages/daemon/internal go test -count=1 -v "$@" >"$said/part.log" 2>&1
+          git -C "$ROOT" worktree add -q --detach "$said/main" "$MAIN_SHA" && cd "$said/main/packages/daemon/internal" || exit 2
+          go test -count=1 -v "$@" >"$said/main.log" 2>&1
+          names() { sed -nE "s/^ *--- $2: ([^ ]+) .*/\1/p" "$said/$1.log" | sort -u; }
+          for side in part main; do
+            for end in PASS FAIL SKIP; do names $side $end >"$said/$side.$end"; done
+            echo "$side: $(wc -l <"$said/$side.PASS") passed, $(wc -l <"$said/$side.FAIL") failed, $(wc -l <"$said/$side.SKIP") skipped"
+          done
+          echo " $(wc -l <"$said/part.PASS") pass"
+          echo " $(comm -12 "$said/part.FAIL" "$said/main.FAIL" | wc -l) fail on both"
+          code=0
+          while read -r name; do echo "error: only the part fails $name"; code=1; done < <(comm -23 "$said/part.FAIL" "$said/main.FAIL")
+          while read -r name; do echo "error: passes on main, not on the part: $name"; code=1; done < <(comm -13 "$said/part.PASS" "$said/main.PASS")
+          grep -E '^(panic:|FAIL.*\[(build|setup) failed\])' "$said/part.log" | sed 's/^/error: /' | grep . && code=1
+          [ -s "$said/part.PASS" ] && [ -s "$said/main.PASS" ] || { echo "error: a side has no passed test"; code=1; }
+          echo "both fail: $(comm -12 "$said/part.FAIL" "$said/main.FAIL" | tr '\n' ' ' | cut -c1-1500)"
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/main-tests <<'EOF'
+          #!/usr/bin/env bash
+          # main-tests <folder from the root> <command...>: the part's code with main's own version of each test file and helper under that folder.
+          tree=$(mktemp -d /work/tmp/main-tests.XXXX) folder=$1
+          shift
+          git -C "$ROOT" worktree add -q --detach "$tree/t" HEAD && cd "$tree/t" || exit 2
+          mapfile -t tests < <(git diff --name-only "$MAIN_SHA" HEAD -- "$folder" | grep -E '(\.test\.ts|_test\.go)$|/(tests?|__tests__)/')
+          for f in "${tests[@]}"; do
+            if git cat-file -e "$MAIN_SHA:$f" 2>/dev/null; then git checkout -q "$MAIN_SHA" -- "$f"; echo "main's own: $f"; else rm -- "$f"; fi
+          done
+          [ ! -e package.json ] || case $folder in *daemon*) ;; *) /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 || exit 2 ;; esac
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/extra-tests <<'EOF'
+          #!/usr/bin/env bash
+          # extra-tests <folder from the root> <command...>: the command on the part with the test files of EXTRA laid over it, such as a reviewer's own.
+          tree=$(mktemp -d /work/tmp/extra-tests.XXXX) folder=$1
+          shift
+          [ -s /work/tmp/extra.tgz ] || { echo "error: this run got no EXTRA folder"; exit 2; }
+          git -C "$ROOT" worktree add -q --detach "$tree/t" HEAD && cd "$tree/t" || exit 2
+          tar -xzf /work/tmp/extra.tgz && git status --porcelain --untracked-files=all | sed 's/^/laid over: /' || exit 2
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/on-main <<'EOF'
+          #!/usr/bin/env bash
+          # on-main <folder from the root> <command...>: the same command on main below the part, to see that a red is main's or the Job's.
+          tree=$(mktemp -d /work/tmp/on-main.XXXX) folder=$1
+          shift
+          git -C "$ROOT" worktree add -q --detach "$tree/t" "$MAIN_SHA" && cd "$tree/t" || exit 2
+          case $folder in *daemon*) ;; *) /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 || exit 2 ;; esac
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/bazel-tests <<'EOF'
+          #!/usr/bin/env bash
+          # bazel-tests <query>: the tests that a Bazel query names, in a tree of their own.
+          . /work/tmp/bin/with-bazel
+          git worktree add -q --detach /work/tmp/bazel-tests HEAD && cd /work/tmp/bazel-tests || exit 2
+          run() { bazel --output_user_root=/work/tmp/bazel-tests-root "$@"; }
+          mapfile -t targets < <(run query "$1" 2>/work/parts/bazel-query.err)
+          [ ${#targets[@]} -gt 0 ] || { echo "error: the query names no test"; tail -n 5 /work/parts/bazel-query.err; exit 2; }
+          run test --config=ci --keep_going --local_test_jobs=4 --test_output=errors --test_summary=short "${targets[@]}" 2>&1 | tail -n 400
+          code=${PIPESTATUS[0]}
+          [ "$code" -eq 0 ] || echo "error: Bazel ended with $code"
+          echo " ${#targets[@]} targets"
+          exit "$code"
+          EOF
+          chmod +x /work/tmp/bin/*
+          export PATH=/work/tmp/bin:$PATH
+          
+          cat >/work/tmp/one.sh <<'ONE'
+          n=$1 folder=$2 command=$3
+          name=$(printf '%02d-%s' "$n" "$(echo "$command" | tr -c 'a-zA-Z0-9\n' '-' | cut -c1-50)") out=/work/parts
+          export TMPDIR=/work/tmp/$n
+          mkdir -p "$TMPDIR"
+          cd "$ROOT/$folder" || exit 2
+          begun=$(date +%s)
+          timeout --kill-after=30 4500 bash -c "$command" >"$out/$name.log" 2>&1
+          code=$?
+          counts=$(grep -aE '^ *[0-9]+ (pass|fail|skip)' "$out/$name.log" | tr -s ' \n' ' ')
+          {
+            echo "CMD $n $folder | exit $code | $counts| $(($(date +%s) - begun)) s | ${command:0:200}"
+            [ "$code" -eq 0 ] || grep -aE '^\(fail\)|^ *--- FAIL|^FAIL|^panic:|^error|::error|error TS|^Expected|^Received|# Unhandled|gave up|^packages/|│ [-+] |_test\.go:[0-9]+:' "$out/$name.log" | cut -c1-300 | awk 'NR <= 80; END { if (NR > 80) print "CUT OFF: " NR - 80 " more lines, so this is not the whole list" }' | sed "s/^/  $n: /"
+          } >"$out/$name.said"
+          cat "$out/$name.said"
+          echo "$code" >"$out/$name.exit"
+          ONE
+          [ -z "${EXTRA_PACK:-}" ] || printf %s "$EXTRA_PACK" | base64 -d >/work/tmp/extra.tgz || exit 2
+          mapfile -t lines < <(printf '%s\n' "$LIST" | grep -vE '^\s*(#|$)')
+          n=0
+          for line in "${lines[@]}"; do
+            n=$((n + 1))
+            while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do wait -n; done
+            bash /work/tmp/one.sh "$n" "${line%% *}" "${line#* }" &
+          done
+          wait
+          # Names each test file that a Bun command ran and each case that it skipped, for the table on the pull request. Bun repeats the skipped ones at the end; those are left out.
+          for log in "$out"/[0-9][0-9]-*.log; do
+            sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v n="$(basename "$log" | cut -c1-2)" '
+              /^[0-9]+ tests? (skipped|failed|todo):$/ { exit }
+              /(\.(test|integration)\.tsx?|session-stall\.ts):$/ || /^\((skip|todo|fail)\) / { print "SKIPS " n " " $0 }'
+          done
+          red=$(grep -L '^0$' "$out"/*.exit | wc -l)
+          echo "END ${#lines[@]} lines, $red red, $(ls "$out"/*.exit | wc -l) ended"
+          [ "$red" -eq 0 ] && [ "$(ls "$out"/*.exit | wc -l)" -eq "${#lines[@]}" ]
