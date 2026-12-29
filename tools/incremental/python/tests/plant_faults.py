@@ -172,6 +172,26 @@ FAULTS = {
         "0) left_out",
         "failed_to_make",
     ),
+    "an open that asks for a directory reads the file that is there": (
+        "else if (answer < 0 && (flags & O_DIRECTORY) && ",
+        "else if (0 && ",
+        "asks_for_a_directory",
+    ),
+    "the names from after a change are those from before": (
+        "s.st_size >= LARGE || nanoseconds(s.st_mtim) >= old",
+        "s.st_size >= LARGE || nanoseconds(s.st_mtim) < 0 * old",
+        "noted_once",
+    ),
+    "the names are read before each call": (
+        "if (there != -ENOENT && (there || !replaces)) return;",
+        "if (there != -ENOENT && (there || (0 && !replaces))) return;",
+        "where_none_is_new",
+    ),
+    "the names from before what Python announces are noted too": (
+        "(in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;",
+        "(0 && from)) return;",
+        "what_python_announces_are_not",
+    ),
     "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
         "f && (walking.flags & FTW_CHDIR) ? path + f->base : path",
         "path",

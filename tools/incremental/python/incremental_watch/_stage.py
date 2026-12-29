@@ -178,6 +178,12 @@ class Seen:
             )
             self.names[folder] = _names(folder) if is_known else None
 
+    def had(self, folder: str, names: dict[str, str]) -> None:
+        """What a program found there before it changed it. The stage's own process, where it
+        changed it later, found no names of its begin."""
+        if self.names.get(folder) is None and not _places.is_installed(folder + "/"):
+            self.names[folder] = names
+
     def changed(self) -> set[str]:
         """What it gave a name, or took one from."""
         return self.wrote | self.folders | self.removed
@@ -363,6 +369,10 @@ def _names(folder: str) -> dict[str, str]:
         _hooks.listener = told
 
 
+# As the library notes them.
+_KINDS = {"d": "dir", "l": "link", "f": "file"}
+
+
 def _kind(entry: os.DirEntry[str]) -> str:
     if entry.is_symlink():
         return "link"
@@ -468,6 +478,9 @@ def _merge(seen: Seen, path: str) -> None:
             seen.all_variables()
         elif kind == "N":
             seen.network(())
+        elif kind == "n":
+            folder, *entries = text.split("\0")[:-1]
+            seen.had(normal(folder), {one[1:]: _KINDS[one[0]] for one in entries})
         else:
             _hear_path(seen, kind, normal(text))
     programs.end()
@@ -486,8 +499,8 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     elif kind == "b":
         seen.read(path)
         seen.wrote.add(path)
-    elif kind == "d":
-        seen.list(path)
+    elif kind == "d":  # who changed its names is known only once all notes are heard
+        seen.lists.setdefault(path)
     elif kind == "m":
         seen.folders.add(path)
     else:

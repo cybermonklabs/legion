@@ -12,6 +12,7 @@
 //          32  uint64 first         the offset of the first record
 //          40  uint64 known[4096]   programs and libraries that were looked at: a hash of the stamp of the file or of its
 //                                   build id, whose lowest 3 bits say what was found (`enum verdict`)
+//       32808  int64  began         when the stage began, by the system's clock in nanoseconds
 //
 // Then the records, each at a multiple of 8: uint32 size (of kind and text, without the padding), char kind, text. Bit 31
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
@@ -24,6 +25,9 @@
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
 //   l                      a link or a real path that was read, after the call, where there was an answer
 //   m                      a directory that was made, after the call, where it was
+//   n <directory>\0<entries>
+//                          the names in a directory, before a call that gives one there, where nobody changed them since
+//                          the stage began. An entry is d (a directory), l (a link) or f, then its name and \0
 //   v                      a variable asked for
 //   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
@@ -35,7 +39,7 @@
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
 // A path is whole: one that was relative begins with the directory that it was relative to; where that directory has no
-// path (it was removed), the note is lost. A note is written after the call, but X, C and v before it. What the caller
+// path (it was removed), the note is lost. A note is written after the call, but X, C, v and n before it. What the caller
 // gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
 // that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
 // its forks), a call from the interpreter itself, the main program or libpython, with no directory descriptor is left
@@ -49,7 +53,9 @@
 // Not heard, or not as it should be:
 // - calls that the C library makes to itself (nss, locale, iconv), and those of a library loaded with RTLD_DEEPBIND;
 // - a process that unmaps the notes, which it did not map, is killed by SIGSEGV at its next call of these functions;
-// - a relative path costs a getcwd(2), which a seccomp filter of the program may forbid;
+// - a relative path costs a getcwd(2), and the first new name in a directory a getdents64(2), which a seccomp filter of the
+//   program may forbid;
+// - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's see INCREMENTAL_WATCH and this library in LD_PRELOAD;
 // - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already.
 #define _GNU_SOURCE
@@ -72,6 +78,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <linux/openat2.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
@@ -111,6 +118,7 @@ struct notes {
     char magic[8];
     _Atomic uint64_t used, ready, lost, first;
     _Atomic uint64_t known[KNOWN];
+    int64_t began;
 };
 static const char MAGIC[8] = "WATCH\0\0\1";
 static const char WATCH[] = "INCREMENTAL_WATCH=";
@@ -223,11 +231,11 @@ static void lose(void) {
 static _Atomic(char *) rooms;
 static _Atomic uint64_t rooms_taken;
 
-static char *take_room(void) {
+static char *free_room(void) {
     char *all = atomic_load(&rooms);
     if (!all) {
         char *made = (char *)K6(SYS_mmap, 0, ROOMS * ROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if ((unsigned long)made > -4096ul) return lose(), NULL;
+        if ((unsigned long)made > -4096ul) return NULL;
         if (atomic_compare_exchange_strong(&rooms, &all, made)) all = made;
         else K2(SYS_munmap, made, ROOMS * ROOM);
     }
@@ -235,7 +243,13 @@ static char *take_room(void) {
         int one = __builtin_ctzll(~taken);
         if (atomic_compare_exchange_weak(&rooms_taken, &taken, taken | 1ull << one)) return all + (size_t)one * ROOM;
     }
-    return lose(), NULL;
+    return NULL;
+}
+
+static char *take_room(void) {
+    char *room = free_room();
+    if (!room) lose();
+    return room;
 }
 
 static void give_room(char *room) {
@@ -312,6 +326,11 @@ static int seen_before(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
     if (!hash) hash = 1;
     return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
+}
+
+static int is_seen(uint64_t hash) {
+    _Atomic uint64_t *table = noted_table();
+    return table && atomic_load_explicit(&table[hash >> 48], memory_order_relaxed) == hash;
 }
 
 // The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
@@ -510,9 +529,84 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
      : 'b')
 
-// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new.
+// The names in a directory, from before a call that gives one there.
+
+#define TICK 10000000ll        // how much older than its end a write can look: file systems take the time of the last tick
+#define LARGE (1 << 20)        // in bytes, a directory whose names are not read: it has some 30,000
+#define NAMES (4ul << 20)      // room for the names of one that is smaller
+
+static int64_t nanoseconds(struct timespec t) { return t.tv_sec * 1000000000ll + t.tv_nsec; }
+
+// Reads the names of the open directory into `into`, each as in the note: their size, or -1.
+static long read_names(int fd, char *into) {
+    size_t used = 0;
+    for (;;) {
+        size_t at = (used + 7) & ~7ul;
+        long got = at < NAMES ? K3(SYS_getdents64, fd, into + at, NAMES - at) : -1;
+        if (got <= 0) return got ? -1 : (long)used;
+        // What is kept of an entry is shorter than the entry, so it never reaches the next one.
+        for (size_t end = at + (size_t)got; at < end;) {
+            struct dirent64 *e = (void *)(into + at);
+            const char *name = e->d_name;
+            at += e->d_reclen;
+            if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) continue;
+            if (e->d_type == DT_UNKNOWN) return -1;
+            size_t size = strlen(name) + 1;
+            into[used++] = e->d_type == DT_DIR ? 'd' : e->d_type == DT_LNK ? 'l' : 'f';
+            memmove(into + used, name, size), used += size;
+        }
+    }
+}
+
+// Notes the names of a directory, where they are those from the stage's begin. /tmp and the like, where everybody may write,
+// are left aside.
+static void note_names(const char *folder, size_t size) {
+    struct place *p = enter();
+    if (!p) return;
+    int64_t old = p->notes->began - TICK;
+    leave();
+    struct stat s, after;
+    if (K4(SYS_newfstatat, AT_FDCWD, folder, &s, 0) || !S_ISDIR(s.st_mode) || (s.st_mode & S_ISVTX)) return;
+    if (s.st_size >= LARGE || nanoseconds(s.st_mtim) >= old) return;
+    int fd = (int)K3(SYS_openat, AT_FDCWD, folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    char *all = (char *)K6(SYS_mmap, 0, NAMES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if ((unsigned long)all <= -4096ul) {
+        long names = read_names(fd, all);
+        if (names >= 0 && !K2(SYS_fstat, fd, &after) && nanoseconds(after.st_mtim) == nanoseconds(s.st_mtim))
+            put('n', (struct part[]){{folder, size}, {"", 1}, {all, (size_t)names}}, 3);
+        K2(SYS_munmap, all, NAMES);
+    }
+    K1(SYS_close, fd);
+}
+
+// Before a call that may give `path` a name, or another file (`replaces`): a note of the names in its directory. The first
+// change of the stage gives the directory a new time, so each process looks at a directory once, and one reads its names.
+// Whoever comes while another still reads them reads them too: the first to change them has noted them. What Python's hooks
+// hear is theirs.
+static void names_before(int dir, const char *path, int replaces, const void *from) {
+    if (!listening() || !path || (in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;
+    struct stat s;
+    long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
+    if (there != -ENOENT && (there || !replaces)) return;
+    char *room = free_room();
+    long size = room ? whole_path(dir, path, room) : -1;
+    while (size > 1 && room[size - 1] == '/') size--;
+    while (size > 1 && room[size - 1] != '/') size--;
+    while (size > 1 && room[size - 1] == '/') size--;
+    if (size > 0) {
+        room[size] = 0;
+        uint64_t hash = hash_of(1469598103934665603u ^ 'n', room, (size_t)size);
+        if (!is_seen(hash)) note_names(room, (size_t)size), seen_before(hash);
+    }
+    give_room(room);
+}
+
+// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new. One
+// that asks for a directory and finds none reads nothing: it is a look.
 static long opened(long answer, int flags, int dir, const char *path, const void *from) {
     if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
+    else if (answer < 0 && (flags & O_DIRECTORY) && (errno == ENOTDIR || errno == ENOENT)) note_at('s', OPENS, dir, path, from);
     else took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }
@@ -1211,6 +1305,7 @@ FIRST(posix_spawnp);
 // An open that a started program will make: noted where it was asked for, from the directory of the moment.
 OUT int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict actions, int fd, const char *restrict p, int flags, mode_t mode) {
     REAL(posix_spawn_file_actions_addopen, ENOSYS);
+    if (flags & O_CREAT) names_before(AT_FDCWD, p, 0, FROM);
     int answer = real_(actions, fd, p, flags, mode);
     if (!answer) opened(0, flags, AT_FDCWD, p, FROM);
     return answer;
@@ -1281,37 +1376,41 @@ OUT FILE *popen(const char *command, const char *mode) {
 
 // Files, directories, looks, variables.
 
-#define MODE \
+// The mode of an open that makes a file, and before it the names in the directory `dir`.
+#define MODE(dir) \
     mode_t mode = 0; \
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { \
         va_list a; \
         va_start(a, flags); \
         mode = va_arg(a, mode_t); \
         va_end(a); \
+        names_before(dir, p, 0, FROM); \
     }
 
 OUT int open(const char *p, int flags, ...) {
-    MODE REAL(open, -1);
+    MODE(AT_FDCWD) REAL(open, -1);
     return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 OUT int open64(const char *p, int flags, ...) {
-    MODE REAL(open64, -1);
+    MODE(AT_FDCWD) REAL(open64, -1);
     return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 OUT int openat(int d, const char *p, int flags, ...) {
-    MODE REAL(openat, -1);
+    MODE(d) REAL(openat, -1);
     return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
 }
 OUT int openat64(int d, const char *p, int flags, ...) {
-    MODE REAL(openat64, -1);
+    MODE(d) REAL(openat64, -1);
     return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
 }
 OUT int creat(const char *p, mode_t m) {
     REAL(creat, -1);
+    names_before(AT_FDCWD, p, 0, FROM);
     return (int)opened(real_(p, m), O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, p, FROM);
 }
 OUT int creat64(const char *p, mode_t m) {
     REAL(creat64, -1);
+    names_before(AT_FDCWD, p, 0, FROM);
     return (int)opened(real_(p, m), O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, p, FROM);
 }
 extern int __open_2(const char *, int), __open64_2(const char *, int), __openat_2(int, const char *, int), __openat64_2(int, const char *, int);
@@ -1333,11 +1432,11 @@ OUT int __openat64_2(int d, const char *p, int flags) {
 }
 extern int __open(const char *, int, ...), __open64(const char *, int, ...);
 OUT int __open(const char *p, int flags, ...) {
-    MODE REAL(__open, -1);
+    MODE(AT_FDCWD) REAL(__open, -1);
     return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 OUT int __open64(const char *p, int flags, ...) {
-    MODE REAL(__open64, -1);
+    MODE(AT_FDCWD) REAL(__open64, -1);
     return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 
@@ -1346,24 +1445,31 @@ static int flags_of(const char *mode) {
     if (mode && strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
     return mode && strchr(mode, 'x') ? flags | O_EXCL : flags;
 }
+static void fopens(const char *mode, const char *path, const void *from) {
+    if (mode && *mode != 'r') names_before(AT_FDCWD, path, 0, from);
+}
 static FILE *fopened(FILE *answer, const char *mode, const char *path, const void *from) {
     opened(answer ? 0 : -1, flags_of(mode), AT_FDCWD, path, from);
     return answer;
 }
 OUT FILE *fopen(const char *p, const char *m) {
     REAL(fopen, NULL);
+    fopens(m, p, FROM);
     return fopened(real_(p, m), m, p, FROM);
 }
 OUT FILE *fopen64(const char *p, const char *m) {
     REAL(fopen64, NULL);
+    fopens(m, p, FROM);
     return fopened(real_(p, m), m, p, FROM);
 }
 OUT FILE *freopen(const char *p, const char *m, FILE *f) {
     REAL(freopen, NULL);
+    fopens(m, p, FROM);
     return fopened(real_(p, m, f), m, p, FROM);
 }
 OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
     REAL(freopen64, NULL);
+    fopens(m, p, FROM);
     return fopened(real_(p, m, f), m, p, FROM);
 }
 
@@ -1611,38 +1717,47 @@ OUT char *canonicalize_file_name(const char *p) {
 
 OUT int mkdir(const char *p, mode_t m) {
     REAL(mkdir, -1);
+    names_before(AT_FDCWD, p, 0, FROM);
     return (int)made(real_(p, m), 'm', MAKES, AT_FDCWD, p, FROM);
 }
 OUT int mkdirat(int d, const char *p, mode_t m) {
     REAL(mkdirat, -1);
+    names_before(d, p, 0, FROM);
     return (int)made(real_(d, p, m), 'm', MAKES, d, p, FROM);
 }
 OUT int rename(const char *old, const char *new) {
     REAL(rename, -1);
+    names_before(AT_FDCWD, new, 1, FROM);
     return (int)made(real_(old, new), 'w', RENAMES, AT_FDCWD, new, FROM);
 }
 OUT int renameat(int od, const char *old, int nd, const char *new) {
     REAL(renameat, -1);
+    names_before(nd, new, 1, FROM);
     return (int)made(real_(od, old, nd, new), 'w', RENAMES, nd, new, FROM);
 }
 OUT int renameat2(int od, const char *old, int nd, const char *new, unsigned flags) {
     REAL(renameat2, -1);
+    names_before(nd, new, 1, FROM);
     return (int)made(real_(od, old, nd, new, flags), 'w', RENAMES, nd, new, FROM);
 }
 OUT int link(const char *old, const char *new) {
     REAL(link, -1);
+    names_before(AT_FDCWD, new, 0, FROM);
     return (int)made(real_(old, new), 'w', LINKS, AT_FDCWD, new, FROM);
 }
 OUT int linkat(int od, const char *old, int nd, const char *new, int flags) {
     REAL(linkat, -1);
+    names_before(nd, new, 0, FROM);
     return (int)made(real_(od, old, nd, new, flags), 'w', LINKS, nd, new, FROM);
 }
 OUT int symlink(const char *target, const char *new) {
     REAL(symlink, -1);
+    names_before(AT_FDCWD, new, 0, FROM);
     return (int)made(real_(target, new), 'w', LINKS, AT_FDCWD, new, FROM);
 }
 OUT int symlinkat(const char *target, int nd, const char *new) {
     REAL(symlinkat, -1);
+    names_before(nd, new, 0, FROM);
     return (int)made(real_(target, nd, new), 'w', LINKS, nd, new, FROM);
 }
 
@@ -1706,6 +1821,16 @@ long watched_syscall(long number, ...) {
     switch (number) {
     case SYS_execve: return run_execve(first, (char *const *)a[1], (char *const *)a[2]);
     case SYS_execveat: return run_execveat(dir, second, (char *const *)a[2], (char *const *)a[3], (int)a[4]);
+    case SYS_open: if (a[1] & O_CREAT) names_before(AT_FDCWD, first, 0, from); break;
+    case SYS_openat: if (a[2] & O_CREAT) names_before(dir, second, 0, from); break;
+    case SYS_openat2: names_before(dir, second, 0, from); break;  // its flags are in memory that may not be there
+    case SYS_creat: case SYS_mkdir: names_before(AT_FDCWD, first, 0, from); break;
+    case SYS_mkdirat: names_before(dir, second, 0, from); break;
+    case SYS_rename: names_before(AT_FDCWD, second, 1, from); break;
+    case SYS_link: case SYS_symlink: names_before(AT_FDCWD, second, 0, from); break;
+    case SYS_renameat: case SYS_renameat2: names_before((int)a[2], (const char *)a[3], 1, from); break;
+    case SYS_linkat: names_before((int)a[2], (const char *)a[3], 0, from); break;
+    case SYS_symlinkat: names_before((int)a[1], (const char *)a[2], 0, from); break;
     }
     long answer = kernel_answer(K6(number, a[0], a[1], a[2], a[3], a[4], a[5]));
     int error = errno;
@@ -1892,6 +2017,8 @@ OUT int watch_begin(const char *notes) {
     atomic_store(&n->ready, ready);
     atomic_store(&n->first, first);
     fill_known(n->known);
+    struct timespec now;
+    n->began = clock_gettime(CLOCK_REALTIME, &now) ? 0 : nanoseconds(now);
     atomic_thread_fence(memory_order_release);
     memcpy(n->magic, MAGIC, 8);
     _Atomic uint64_t *table = atomic_load(&noted);
@@ -1914,9 +2041,11 @@ OUT void watch_end(void) {
 }
 
 /// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process.
+/// These tell a new name before it is made.
 OUT void watch_note(char kind, const char *text) {
     if (!listening() || !text) return;
     int before = errno;
+    if (kind == 'w' || kind == 'b' || kind == 'm') names_before(AT_FDCWD, text, kind == 'w', NULL);
     size_t size = strlen(text);
     if (!seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind ^ 0x5a00, text, size)))
         put(kind, &(struct part){text, size}, 1);
