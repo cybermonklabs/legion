@@ -330,10 +330,13 @@ tool_harness_test(
     args = [
         "$(rootpath :held_fixture_import_skeleton)",
         _HELD_FIXTURE,
+        "$(rootpaths //%s:module_files)" % _HELD_FIXTURE,
     ],
     data = [
         "check-go-work-sum.sh",
+        "module-proxy.sh",
         ":held_fixture_import_skeleton",
+        "//bazel/tools:go-module-pinned.sh",
         "//%s:module_files" % _HELD_FIXTURE,
     ],
     tags = ["block-network"],
