@@ -63,7 +63,6 @@ DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
 PR_TOPIC = re.compile(r'github\.([^.]+)\.([^.]+)\.pr\.(\d+)(?:\.|$)', re.I)
-PR_TEXT = re.compile(r'(?:\b(?:pull request|PR)\s*#?\s*|github\.com/[^\s/]+/[^\s/]+/pull/|(?<!\w)#)(\d+)', re.I)
 EPOCH = datetime.datetime(1970, 1, 1)
 PHASE_OF_ROLE = {
     'planner': 'planning',
@@ -213,6 +212,12 @@ def topic_key(topic):
     return topic.removeprefix('notifications.')
 
 
+def envoy_target_topics(targets):
+    for kind, target, _ in targets:
+        if kind == 'envoy':
+            yield from map(topic_key, target.split())
+
+
 def raw_call(row, disposition, legacy):
     tool, at, error, text, cut = row['newest']
     ident = row['call_id']
@@ -299,9 +304,10 @@ def pull_request_key(number):
     return f'pull request {number}'
 
 
-def wait_pr(text):
-    match = PR_TEXT.search(text)
-    return int(match[1]) if match else None
+def wait_prs(text, repository):
+    explicit = r'\b(?:PR|pull request)\s*#?'
+    markers = rf'{re.escape(repository)}#|{explicit}' if repository else explicit
+    return {int(number) for number in re.findall(rf'(?:{markers})([0-9]+)', text, re.I | re.ASCII)}
 
 
 def typed_change(state, at, role):
@@ -504,8 +510,9 @@ class Session:
                         if topic in states:
                             renew, sources = states[topic]
                             states[topic] = (renew, ordered_sources([*sources, source]))
-            elif op == DECLARE and defect is None and (pr := wait_pr(value)) is not None:
-                renewals[pr] = at
+            elif op == DECLARE and defect is None:
+                for pr in wait_prs(value, self.repository):
+                    renewals[pr] = at
         decisions = [Decision('cause_unknown', 'gap', ordered_sources(wildcard), tuple(sorted(PR_PARTS)))] if wildcard else []
         for topic, (renewed, sources) in states.items():
             pr = pr_number(topic, self.repository)
@@ -543,8 +550,8 @@ class Session:
             if text is None:
                 value = gap('declaredWaits', key, 'corrupt', PR_PARTS)
             else:
-                pr = wait_pr(text)
-                value = Decision('agent_wait', '8') if pr is None else self.pull_request(pr, x, '8')
+                prs = wait_prs(text, self.repository)
+                value = strongest(self.pull_request(pr, x, '8') for pr in prs) if prs else Decision('agent_wait', '8')
             decision = value if defect is None else alternative(('declaredWaits', key, defect), value, decision)
         return decision
 
@@ -584,8 +591,8 @@ class Session:
             wait = kinds[(x - a) * len(kinds) // (b - a)]
         if wait in direct:
             return Decision(direct[wait], '6')
-        matching = [(target, call_id) for kind, target, call_id in targets if kind == wait]
         if wait == 'command':
+            matching = [(target, call_id) for kind, target, call_id in targets if kind == wait]
             if not matching:
                 return gap('callClasses', '', 'absent', COMMAND_PARTS) if self.version == OLD else Decision('command_wait', '6')
             decisions = [self.command(target, call_id, a) for target, call_id in matching]
@@ -594,7 +601,7 @@ class Session:
             gaps = [d for d in decisions if d.rule == 'gap']
             return combine_gaps(gaps) if gaps else decisions[0]
         if wait == 'envoy':
-            return strongest(self.topic(topic_key(topic), x, '6') for topic, _ in matching)
+            return strongest(self.topic(topic, x, '6') for topic in envoy_target_topics(targets))
         return None
 
     def legion(self, x, outside):
@@ -826,9 +833,9 @@ class Session:
             if op == SUBSCRIBE:
                 found.update(pr_number(topic,self.repository) for topic in value)
             elif op == DECLARE and value:
-                found.add(wait_pr(value))
+                found.update(wait_prs(value, self.repository))
         for _, _, _, _, targets in intervals:
-            found.update(pr_number(topic_key(target),self.repository) for kind,target,_ in targets if kind == 'envoy')
+            found.update(pr_number(topic, self.repository) for topic in envoy_target_topics(targets))
         return found - {None}
 
     def span(self):

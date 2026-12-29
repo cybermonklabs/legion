@@ -372,6 +372,254 @@
       ]
     },
     {
+      "id": "C-REF1-direct-envoy-pull-request-alias",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [
+                [
+                  "envoy",
+                  "github.example.project.pr.7\tnotifications.github.example.project.pr.7.>",
+                  ""
+                ]
+              ]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "6", []],
+        ["1249999999", "merge_queue_wait", "6", []],
+        ["1250000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "1250000000", "sums_ns.cause_unknown": "750000000" }
+    },
+    {
+      "id": "C-REF2-direct-envoy-dispatch-and-pull-request",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [
+                [
+                  "envoy",
+                  "notifications.dispatch.issue.EXAMPLE-1.> github.example.project.pr.8.> github.example.project.pr.8",
+                  ""
+                ]
+              ]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 8, "queue": [[500, 1500]] }]
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["pullRequests", "pull request 8", "absent"]]],
+        ["500000000", "merge_queue_wait", "6", []],
+        ["1499999999", "merge_queue_wait", "6", []],
+        ["1500000000", "cause_unknown", "gap", [["pullRequests", "pull request 8", "absent"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "1000000000", "sums_ns.cause_unknown": "1000000000" }
+    },
+    {
+      "id": "C-REF3-uncertain-bare-issue-and-explicit-pull-request",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "generic",
+            "newest": [
+              "legion",
+              0,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"another agent\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          },
+          {
+            "call_id": "bare",
+            "newest": [
+              "legion",
+              200,
+              null,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"OPS-4 #7\",\"wake_at\":\"1970-01-01T00:00:00.500Z\"}",
+              false
+            ]
+          },
+          {
+            "call_id": "explicit",
+            "newest": [
+              "legion",
+              600,
+              null,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"PR #7\",\"wake_at\":\"1970-01-01T00:00:01.100Z\"}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1000]] }]
+      },
+      "points": [
+        ["200000000", "agent_wait", "8", []],
+        ["499999999", "agent_wait", "8", []],
+        ["600000000", "cause_unknown", "gap", [["declaredWaits", "explicit", "outcome_unknown"]]],
+        [
+          "1000000000",
+          "cause_unknown",
+          "gap",
+          [
+            ["declaredWaits", "explicit", "outcome_unknown"],
+            ["pullRequests", "pull request 7", "absent"]
+          ]
+        ],
+        ["1100000000", "agent_wait", "8", []]
+      ]
+    },
+    {
+      "id": "C-REF4-generic-and-explicit-pull-request-text",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "foreign",
+            "newest": [
+              "legion",
+              0,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"other/project#7\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          },
+          {
+            "call_id": "url",
+            "newest": [
+              "legion",
+              500,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"https://github.com/example/project/pull/7\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          },
+          {
+            "call_id": "short-marker",
+            "newest": [
+              "legion",
+              1000,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"PR#7\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          },
+          {
+            "call_id": "long-marker",
+            "newest": [
+              "legion",
+              1500,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"pull request #7\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+      },
+      "points": [
+        ["0", "agent_wait", "8", []],
+        ["500000000", "agent_wait", "8", []],
+        ["1000000000", "merge_queue_wait", "8", []],
+        ["1500000000", "merge_queue_wait", "8", []]
+      ],
+      "fields": { "parts.agent_wait": "1000000000", "parts.merge_queue_wait": "1000000000" }
+    },
+    {
+      "id": "C-REF5-declared-pull-requests-use-strongest",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "multiple",
+            "newest": [
+              "legion",
+              0,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"EXAMPLE/PROJECT#8 and PuLl ReQuEsT 7\",\"wake_at\":\"1970-01-01T00:00:02Z\"}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          { "pr": 7, "queue": [[0, 750]], "merged_ats": [750] },
+          { "pr": 8, "active": [[0, 1500]], "merged_ats": [1500] }
+        ],
+        "ciRuns": [
+          {
+            "pull_request": 8,
+            "run_id": "example-run",
+            "run_attempt": 1,
+            "from_ms": 0,
+            "to_ms": 1250
+          }
+        ]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "8", []],
+        ["749999999", "merge_queue_wait", "8", []],
+        ["750000000", "ci_wait", "8", []],
+        ["1249999999", "ci_wait", "8", []],
+        ["1250000000", "cause_unknown", "gap", [["ciRuns", "pull request 8", "absent"]]],
+        ["1500000000", "idle", "10", []]
+      ]
+    },
+    {
+      "id": "C-REF6-declaration-renews-second-pull-request",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.8.>\"]}",
+              false
+            ]
+          },
+          {
+            "call_id": "renew",
+            "newest": [
+              "legion",
+              900,
+              false,
+              "{\"op\":\"declare_wait\",\"waiting_on\":\"PR 7 and PR 8\",\"wake_at\":\"1970-01-01T00:00:01.100Z\"}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          { "pr": 7, "merged_ats": [0] },
+          { "pr": 8, "queue": [[0, 800], [850, 2000]], "close_occurred_ats": [800] }
+        ]
+      },
+      "points": [
+        ["799999999", "merge_queue_wait", "7", []],
+        ["850000000", "idle", "10", []],
+        ["900000000", "merge_queue_wait", "7", []],
+        ["1100000000", "merge_queue_wait", "7", []]
+      ]
+    },
+    {
       "id": "C-MODEL1-failed-request",
       "rows": {
         "intervals": {
