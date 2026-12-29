@@ -244,6 +244,18 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			"forgets a put-off gap when a newer one comes", "order: the host gets *, and a gap that it put off before has not come again",
 		},
 		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a newer gap comes while one is put off, and no message for the host", Steps: []rolemailruns.Step{begins, {At: 5, Do: "gap", Role: "b"}, {At: 6, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 8, Do: "gap", Role: "b"}, {At: 9, Do: "store", Role: "b", Messages: []string{"newer"}}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host answers gap b", "waits for a newer release"},
+			"forgets a put-off gap when a newer one comes", "order: the host gets a gap of *, and not an older one that this session knows and the host has not saved",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a newer gap comes after the host gave the role up with one put off", Steps: []rolemailruns.Step{begins, {At: 5, Do: "gap", Role: "b"}, {At: 6, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 9, Do: "host_release", Role: "b"}, {At: 12, Do: "gap", Role: "b"}, {At: 14, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host answers gap b", "host is told: b held"},
+			"forgets its gaps with the role", "order: the host gets a gap of *, and not an older one that this session knows and the host has not saved",
+		},
+		{
 			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "the program ends behind a claim without an answer", Steps: []rolemailruns.Step{begins, {At: 7, Do: "stop"}}}},
 			[]string{"", quick, slow, beside},
 			nil,
@@ -513,6 +525,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"claims only after an answered heartbeat", "a crash, then fewer rights/heartbeat, never answered", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
 	{"ends the host's claim with the word lost", "the holder changes/read a 3, request_late", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
 	{"never claims again", "the host gives a role up/as it stands", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
+	{"gives a kept gap before the new read has come so far", "gaps/catchup a 3, answer_unavailable", "order: the host gets a gap of *, and the read has not come as far as its place"},
 	{"gives a claim up after three tries", "the program ends in a hurry/claim b 2, answer_unreadable", "at the end: the session holds role *, and its host was last told *"},
 	{"asks only for the roles that it holds", "the host gives a role up/claim b 3, request_late", "at the end: the session still holds role *, which it should not"},
 	{"does not look for a claim that came late", "the rights shrink/claim b 1, answer_late", "at the end: the session still holds role *, which it should not"},

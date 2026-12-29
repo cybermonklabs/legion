@@ -157,23 +157,37 @@ type world struct {
 }
 
 type role struct {
-	lease       *lease
-	mail        []*stored
-	heardBroken int
-	gapAt       uint64
+	lease *lease
+	mail  []*stored
+	gapAt uint64
 
-	wanted  bool
-	forced  time.Time
-	gaveUp  time.Time
-	saved   uint64
-	savedIn string
+	wanted bool
+	forced time.Time
+	gaveUp time.Time
+
+	gapsSaved   []uint64
+	heardBroken int
+
 	answers []answered
 
 	turns        int
 	begun        int
+	period       int
+	reread       int
 	causes, asks int
 
 	present
+}
+
+type reading struct {
+	fromStart bool
+	reached   uint64
+	over      bool
+}
+
+type namedGap struct {
+	after, bound uint64
+	came         bool
 }
 
 type present struct {
@@ -186,9 +200,15 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsKnown map[uint64]namedGap
+	gapsDue   []uint64
+	reading   reading
+	unhanded  map[string]bool
+	savedHere []uint64
 
 	back, taken, carried, onWay int
-	putOff, gapOff              *hostCall
+	putOff                      *hostCall
+	gapsOff                     []*hostCall
 	lastOff                     time.Time
 
 	heard, goes   uint64
@@ -235,6 +255,7 @@ type present struct {
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
 	began              map[string]time.Time
+	besideFrom         time.Time
 	steppedAt          time.Time
 	newerTold          int
 	pushedAt           time.Time
@@ -242,19 +263,16 @@ type present struct {
 
 type known struct {
 	goneAt                time.Time
-	stoppedOn             int
+	stoppedOn             standing
 	stoppedAt             time.Time
 	within                time.Duration
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
-	given                 map[string]bool
-	takenAt               map[string]time.Time
 	decidedAt             map[string]time.Time
 	pages                 int
 	firstPages            map[string]int
 	heldAtStop            map[string]bool
 	brought               map[string][]native.RoleMailCopy
-	paged                 map[string]bool
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
 
@@ -401,6 +419,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
 	r, k, sentAt := w.of[c.l], c.key(), time.Now()
+	c.period, c.reread = r.period, r.reread
 	for _, open := range []map[string]time.Time{r.unanswered, r.owed} {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
@@ -507,6 +526,7 @@ func (w *world) givesUp(l string, handBack bool) {
 	}
 	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
@@ -665,12 +685,16 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 	w.faces(o, f, kind, 0)
 }
 
+type standing struct{ conn, reconnects int }
+
+func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
+
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]bool{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, paged: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

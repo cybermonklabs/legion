@@ -100,9 +100,13 @@ type held struct {
 	toldOf  map[string]bool
 	waits   map[string]time.Time
 	gap     uint64
-	gapDone uint64
+	gaps    []kept
+	readAll bool
+	gapsOff map[uint64]bool
 	gapPage uint64
 }
+
+type kept struct{ at, after uint64 }
 
 type call struct {
 	r      *held
@@ -151,7 +155,7 @@ func (c *sample) breaks(how string) bool { return c.broken == how }
 func (c *sample) role(r rolemailruns.Role) *held {
 	h := c.roles[r]
 	if h == nil {
-		h = &held{c: c, role: r, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, toldOf: map[string]bool{}, waits: map[string]time.Time{}}
+		h = &held{c: c, role: r, gapsOff: map[uint64]bool{}, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, toldOf: map[string]bool{}, waits: map[string]time.Time{}}
 		c.roles[r] = h
 		c.order = append(c.order, h)
 	}
@@ -367,7 +371,7 @@ func (h *held) step() {
 			h.sendClaim()
 		}
 	}
-	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && (len(h.page) == 0 && h.gave() || h.fromStart) {
+	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && h.readsOn() {
 		h.sendRead()
 	}
 	h.give()
@@ -604,7 +608,7 @@ func (h *held) fresh() {
 	if h.c.breaks("gives again from memory after a loss") {
 		return
 	}
-	h.page, h.next = nil, 0
+	h.page, h.next, h.readAll = nil, 0, false
 	h.run++
 	h.put = nil
 	if h.c.breaks("counts the not nows anew at a new hold") {
@@ -617,8 +621,25 @@ func (h *held) fresh() {
 	}
 }
 
+func (h *held) savedGap(at uint64) {
+	h.gaps = slices.DeleteFunc(h.gaps, func(x kept) bool { return x.at == at })
+}
+
+func (h *held) keptGap() (first kept, may bool) {
+	if len(h.gaps) == 0 {
+		return kept{}, false
+	}
+	first = h.gaps[0]
+	return first, (h.next >= first.after || h.readAll || h.c.breaks("gives a kept gap before the new read has come so far")) && (len(h.page) == 0 || h.page[0].Seq > first.after)
+}
+
+func (h *held) readsOn() bool { return len(h.page) == 0 && h.gave() || h.fromStart }
+
 func (h *held) readStart() {
 	h.read, h.fromStart, h.reread = true, !h.c.breaks("reads on from its last place at a new hold"), false
+	if h.fromStart {
+		h.next, h.readAll = 0, false
+	}
 }
 
 func (h *held) drop() {
@@ -629,6 +650,9 @@ func (h *held) drop() {
 	h.held, h.noLease = false, false
 	h.read = false
 	h.fresh()
+	if h.c.breaks("forgets its gaps with the role") {
+		h.gaps = nil
+	}
 	for _, id := range slices.Sorted(maps.Keys(h.ends)) {
 		if h.c.breaks("keeps its receipts after a loss") {
 			break
@@ -962,7 +986,7 @@ func (h *held) sendRead() {
 				if h.leaving || h.stale {
 					break
 				}
-				h.next = a.Next
+				h.next, h.readAll = a.Next, !a.More
 				if after == 0 && !c.breaks("gives again from memory after a loss") {
 					h.page = nil
 				}
@@ -973,8 +997,10 @@ func (h *held) sendRead() {
 				if a.GapAt > h.gap && !(c.breaks("looks at a gap only beside messages") && len(a.Copies) == 0) && !(c.breaks("keeps the first gap alone") && h.gap != 0) {
 					if c.breaks("forgets a put-off gap when a newer one comes") {
 						h.put = slices.DeleteFunc(h.put, func(x item) bool { return x.gap != 0 })
+						h.gaps = nil
 					}
 					h.gap = a.GapAt
+					h.gaps = append(h.gaps, kept{h.gap, after})
 				}
 			}
 			return true
@@ -1019,23 +1045,29 @@ func (h *held) give() {
 		if c.breaks("waits for each receipt") && len(h.ends) > 0 {
 			return
 		}
-		gap := h.gap > h.gapDone || c.breaks("tells of a gap at each page") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next
+		first, may := h.keptGap()
+		gap := may || c.breaks("tells of a gap at each page") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next
 		if len(h.put) > 0 {
 			x := h.put[0]
 			h.put = h.put[1:]
 			h.start(x)
 			continue
 		}
-		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0) {
+		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0 && !(may && h.gapsOff[first.at])) {
 			if c.breaks("gives a gap beside its open call") {
 				c.w.Gap(h.role, h.gap, h.offs, func(rolemailruns.Answer) int { return h.offs })
 			}
 			h.gapPage = h.next
-			place := uint64(1)
+			place := 2*first.after + 1
 			for open := range h.open {
 				place = max(place, open|1)
 			}
-			h.start(item{gap: h.gap, place: place})
+			at := h.gap
+			if may {
+				at = first.at
+				h.gaps[0].after = place / 2
+			}
+			h.start(item{gap: at, place: place})
 			continue
 		}
 		if len(h.page) == 0 {
@@ -1082,7 +1114,7 @@ func (h *held) give() {
 		}
 		h.page = h.page[1:]
 	}
-	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (len(h.page) == 0 && h.gave() || h.fromStart || c.breaks("reads on before the host has the page")) {
+	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (h.readsOn() || c.breaks("reads on before the host has the page")) {
 		h.sendRead()
 	}
 }
@@ -1121,7 +1153,7 @@ func (h *held) start(x item) {
 		}
 		if !c.w.Gap(role, at, number, func(a rolemailruns.Answer) int {
 			defer c.lock()()
-			return h.answered(x, a, func() { h.gapDone = max(h.gapDone, x.gap) })
+			return h.answered(x, a, func() { h.savedGap(x.gap) })
 		}) {
 			h.answered(x, rolemailruns.NotNow, nil)
 		}
@@ -1173,6 +1205,9 @@ func (h *held) answered(x item, a rolemailruns.Answer, done func()) int {
 	}
 	if a == rolemailruns.NotNow {
 		h.offs++
+		if x.gap != 0 {
+			h.gapsOff[x.gap] = true
+		}
 		if c.breaks("drops what was put off") && x.gap == 0 {
 			delete(h.inWork, x.copy.Copy)
 			h.step()
@@ -1182,7 +1217,7 @@ func (h *held) answered(x item, a rolemailruns.Answer, done func()) int {
 			defer func() { h.offs++ }()
 		}
 		if c.breaks("forgets a gap that was put off") && x.gap != 0 {
-			h.gapDone = x.gap
+			h.savedGap(x.gap)
 			return h.offs
 		}
 		delete(h.inWork, x.copy.Copy)
