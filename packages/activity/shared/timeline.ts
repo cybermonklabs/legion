@@ -76,6 +76,18 @@ export const workTimeClassification: {
   },
 };
 
+/** The part of the time split that a work state's time belongs to, under its classifier. */
+export function timePartOf(state: string, classifier: string | null): keyof TimeParts {
+  if (classifier === null && state === "outside_classifier") return "outsideClassifier";
+  if (classifier === null && state === "residual_gap") return "residualGap";
+  const { classifierVersion, stateToPart } = workTimeClassification;
+  return (
+    (classifier === classifierVersion && Object.hasOwn(stateToPart, state)
+      ? stateToPart[state]
+      : undefined) ?? "unknown"
+  );
+}
+
 export function workTimeParts(rows: readonly WorkStateDuration[]): TimeParts | null {
   if (rows.length === 0) return null;
   const parts: TimeParts = {
@@ -87,20 +99,7 @@ export function workTimeParts(rows: readonly WorkStateDuration[]): TimeParts | n
     residualGap: 0,
     unknown: 0,
   };
-  const { classifierVersion, stateToPart } = workTimeClassification;
-  for (const { state, classifier, ms } of rows) {
-    if (classifier === null && state === "outside_classifier") {
-      parts.outsideClassifier += ms;
-    } else if (classifier === null && state === "residual_gap") {
-      parts.residualGap += ms;
-    } else {
-      const part =
-        classifier === classifierVersion && Object.hasOwn(stateToPart, state)
-          ? stateToPart[state]
-          : undefined;
-      parts[part ?? "unknown"] += ms;
-    }
-  }
+  for (const { state, classifier, ms } of rows) parts[timePartOf(state, classifier)] += ms;
   return parts;
 }
 

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import type { Model } from "../../model";
 import type { SurfaceDependencies } from "../../surface-modules";
@@ -523,4 +525,77 @@ test("a session's cost and work reasons are the reader's own words", async () =>
     part: "work",
     reason: "the work recovery read failed for this session",
   });
+});
+
+test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  // One model interval open through the first hour: slope 1 and no change.
+  db.run("INSERT INTO work_hours VALUES (?, ?, ?, 'model', ?, ?, 1, NULL)", [
+    ...measured,
+    day.from,
+    workTimeClassification.classifierVersion,
+    hour,
+  ]);
+  db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'first', 1000, 1)", [
+    ...measured,
+    day.from,
+  ]);
+  db.run(
+    "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'first', '[[0,1000,1]]'), (?, ?, ?, 'last', '[[0,1,1]]')",
+    [...measured, day.from, ...measured, day.from + hour]
+  );
+  const served = await get(model, liveItem, {
+    from: "2026-12-26T00:00:00.000000001Z",
+    to: "2026-12-26T01:00:00.000000001Z",
+    include: "sessions",
+  });
+  expect(served.status).toBe(200);
+  const tools = [
+    { class: "first", ms: 999.999999, work_ms: null, starts: 0 },
+    { class: "last", ms: 0.000001, work_ms: null, starts: 1 },
+  ];
+  const [role] = served.body.roles;
+  for (const [level, row] of [
+    ["session", served.body.sessions[0]],
+    ["role", role],
+    ["total", served.body.total],
+  ] as const) {
+    expect([level, row.parts.work, row.tools]).toEqual([level, 3_599_999.999999, tools]);
+    if (level !== "total")
+      expect([level, row.states]).toEqual([level, { model: 3_599_999.999999 }]);
+  }
+  expect(served.body.sessions[0].open_ms).toBe(3_600_000);
+});
+
+// A cut note says that a session's work figure is not trustworthy without producing a work gap,
+// so a reader that does not select the notes reports such a session's hours and parts as known.
+const noCutNotes = "no cut-note table in this model";
+const cutNotesUnread = "the model has cut notes and the v2 reader does not read them";
+const cutNotesRead = "the model has cut notes and the v2 reader reads them";
+
+function cutNoteVerdict(db: Model["db"], seam: string) {
+  const table = db
+    .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'session_cut_notes'")
+    .get();
+  if (table === null) return noCutNotes;
+  return /\bFROM\s+session_cut_notes\b/.test(seam) ? cutNotesRead : cutNotesUnread;
+}
+
+test("the v2 reader reads the cut notes whenever the read model holds them", () => {
+  const seam = readFileSync(new URL("./v2-reader.ts", import.meta.url), "utf8");
+  // The failing branch, run on purpose: a scratch model that holds the table.
+  using scratch = experimentModel();
+  scratch.db.run("CREATE TABLE session_cut_notes (host TEXT, session_id TEXT)");
+  expect(cutNoteVerdict(scratch.db, "SELECT host FROM session_spans")).toBe(cutNotesUnread);
+  expect(cutNoteVerdict(scratch.db, "SELECT host FROM session_cut_notes")).toBe(cutNotesRead);
+  scratch.db.run("DROP TABLE session_cut_notes");
+  expect(cutNoteVerdict(scratch.db, seam)).toBe(noCutNotes);
+  // The read model that the production migrations build.
+  using model = experimentModel();
+  expect(cutNoteVerdict(model.db, seam)).toBeOneOf([noCutNotes, cutNotesRead]);
 });

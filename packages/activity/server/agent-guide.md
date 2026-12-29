@@ -39,7 +39,7 @@ For one issue's detail, call these with the issue key, the first response's `gen
 
 A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
 
-All durations are in milliseconds. `timeByState` splits a session's time by the classifier's states:
+All durations are in milliseconds. The experiment routes under `/api/v2` send each duration as the exact decimal of its whole nanoseconds, so `0.000001` is one nanosecond. The stored session spans, work and tool times are whole milliseconds, so a duration has a fraction only where the window's `from` or `to` falls inside a millisecond. `timeByState` splits a session's time by the classifier's states:
 
 - `model`: the model producing a reply. `tool_work`: a tool call doing work.
 - `poll_loop`: inside a running poll tool. `message_wait`: inside a running wait-for-message tool. `parked`: between turns.

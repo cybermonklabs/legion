@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { labelExperimentId } from "../../../shared/experiment-label";
-import { type TimeParts, workTimeParts } from "../../../shared/timeline";
+import { type TimeParts, timePartOf } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
-import { readWork, workSumsCurrentSql } from "../../model/work-sums";
+import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, windowedExperimentMembers } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
@@ -104,20 +104,72 @@ const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> 
   unknown: "unknown",
 };
 
-/**
- * The reader's milliseconds as its whole nanoseconds. A read trimmed to the nanosecond keeps
- * integer nanoseconds and divides them by 1e6 into a float; this takes that integer back. A read
- * in whole milliseconds gives whole milliseconds, and so does every reader total it rounds.
- */
-const nsOf = (ms: number) => BigInt(Math.round(ms * 1_000_000));
-
 type PartsNs = Record<keyof TimeParts, bigint>;
-const partsNs = (parts: TimeParts | null, toNs: (value: number) => bigint): PartsNs | null =>
-  parts === null
-    ? null
-    : (Object.fromEntries(
-        Object.entries(parts).map(([part, value]) => [part, toNs(value)])
-      ) as PartsNs);
+const zeroParts = (): PartsNs => ({
+  work: 0n,
+  waiting: 0n,
+  stalled: 0n,
+  interrupted: 0n,
+  outsideClassifier: 0n,
+  residualGap: 0n,
+  unknown: 0n,
+});
+
+/** `workTimeParts` in integer nanoseconds: null when no work is recorded. */
+function partsOfRows(rows: readonly WorkNs[]): PartsNs | null {
+  if (rows.length === 0) return null;
+  const parts = zeroParts();
+  for (const { state, classifier, ns } of rows) parts[timePartOf(state, classifier)] += ns;
+  return parts;
+}
+
+const statesOf = (states: ReadonlyMap<string, bigint>) =>
+  Object.fromEntries([...states].map(([state, ns]) => [state, exactMs(ns)]));
+
+/**
+ * One session of the seam: its answer row, and the integer nanoseconds that its role and the
+ * total add up exactly (the reader rounds its own sums to the millisecond).
+ */
+interface SeamSession {
+  facts: SessionFacts;
+  /** Null when no work is recorded, or when the session's work is not known. */
+  parts: PartsNs | null;
+  workUnknown: boolean;
+  statesNs: ReadonlyMap<string, bigint>;
+  toolRows: readonly ToolRow[] | null;
+  openNs: bigint | null;
+}
+
+/**
+ * The split of `sessions` added in nanoseconds. It is null with the reader's reason where the
+ * reader's own sum is null, or with a session's reason where one session's work is not known.
+ */
+function summedSplit(
+  sessions: readonly SeamSession[],
+  readerParts: TimeParts | null,
+  readerReason: string | null
+): SplitFacts {
+  const unknown = sessions.find((session) => session.workUnknown);
+  if (readerParts === null || unknown !== undefined)
+    return splitOf(
+      null,
+      readerReason ??
+        unknown?.facts.parts_unknown.find(({ part }) => part === "work")?.reason ??
+        null
+    );
+  const sum = zeroParts();
+  for (const { parts } of sessions)
+    if (parts !== null)
+      for (const part of Object.keys(sum) as (keyof TimeParts)[]) sum[part] += parts[part];
+  return splitOf(sum, null);
+}
+
+function summedStates(sessions: readonly SeamSession[]) {
+  const states = new Map<string, bigint>();
+  for (const session of sessions)
+    for (const [state, ns] of session.statesNs) states.set(state, (states.get(state) ?? 0n) + ns);
+  return statesOf(states);
+}
 
 /** The reader's seven parts as the 20 of the answer; a part the reader does not give is null. */
 function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
@@ -143,14 +195,15 @@ function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
 const known = (value: number | null, reason: string | null | undefined): Known =>
   value === null ? { value: null, reason: reason ?? "not known" } : { value, reason: null };
 
-type ToolRow = { class: string; ms: number; starts: number };
+/** A class's tool time in integer nanoseconds, and its starts. */
+type ToolRow = { class: string; ns: bigint; starts: number };
 
 function toolList(rows: readonly ToolRow[] | null, reason: string | null): ToolFacts {
   if (rows === null) return { tools: [], tools_unknown: reason, tools_work_unknown: null };
   const byClass = new Map<string, { ns: bigint; starts: number }>();
   for (const row of rows) {
     const sum = byClass.get(row.class) ?? { ns: 0n, starts: 0 };
-    sum.ns += nsOf(row.ms);
+    sum.ns += row.ns;
     sum.starts += row.starts;
     byClass.set(row.class, sum);
   }
@@ -214,7 +267,7 @@ function readSessions(
   experiment: string,
   item: Experiment,
   window: ExactWindow
-): SessionFacts[] {
+): SeamSession[] {
   const generation = read.receipt.generation;
   const scope = { kind: "experiments" as const, ids: [experiment] };
   const { members, bindings } = experimentScopeSql(db, generation, scope, read.from, read.to);
@@ -246,8 +299,8 @@ function readSessions(
   const workCurrent =
     db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
     1;
-  const work = new Map<string, { state: string; classifier: string | null; ms: number }[]>();
-  for (const entry of readWork(
+  const work = new Map<string, WorkNs[]>();
+  for (const entry of readWorkNs(
     db,
     `WITH ${members}, population AS (
       SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
@@ -285,13 +338,18 @@ function readSessions(
   const callGaps = new Map<string, keyof typeof callGapText>();
   if (callsReason === null) {
     for (const row of db
-      .query<{ host: string; sessionId: string } & ToolRow, Bindings>(
-        `${ids} SELECT host, session_id AS sessionId, class, sum(ms) AS ms, sum(calls) AS starts
+      .query<
+        { host: string; sessionId: string; class: string; ns: string; starts: number },
+        Bindings
+      >(
+        // The sum is read as text: a float could not hold a long, much overlapped class total.
+        `${ids} SELECT host, session_id AS sessionId, class, CAST(sum(ns) AS TEXT) AS ns,
+           sum(calls) AS starts
          FROM (${toolRowsSql("ids")}) GROUP BY host, session_id, class`
       )
       .all(callBindings)) {
       const list = tools.get(sessionKey(row.host, row.sessionId)) ?? [];
-      list.push(row);
+      list.push({ class: row.class, ns: BigInt(row.ns), starts: row.starts });
       tools.set(sessionKey(row.host, row.sessionId), list);
     }
     for (const row of db
@@ -376,12 +434,9 @@ function readSessions(
         openNs += overlapNs(BigInt(lo) * nsPerMs, BigInt(hi) * nsPerMs, window.fromNs, window.toNs);
       }
     const gaps = workGaps.get(key);
-    // Each work row in whole nanoseconds, so that the parts and states add without a float.
-    const workRows = (work.get(key) ?? []).map((row) => ({ ...row, ns: nsOf(row.ms) }));
-    const parts =
-      workCurrent && gaps === undefined
-        ? partsNs(workTimeParts(workRows.map((row) => ({ ...row, ms: Number(row.ns) }))), BigInt)
-        : null;
+    const workRows = work.get(key) ?? [];
+    const workUnknown = !workCurrent || gaps !== undefined;
+    const parts = workUnknown ? null : partsOfRows(workRows);
     const listed = readerTops.get(key);
     const partsReason = !workCurrent
       ? "work sums are unavailable for this read model generation"
@@ -391,7 +446,7 @@ function readSessions(
     const statesNs = new Map<string, bigint>();
     if (parts !== null)
       for (const { state, ns } of workRows) statesNs.set(state, (statesNs.get(state) ?? 0n) + ns);
-    const states = Object.fromEntries([...statesNs].map(([state, ns]) => [state, exactMs(ns)]));
+    const toolRows = callsReason === null ? (tools.get(key) ?? []) : null;
     const cost = costs.get(key);
     const gap = callGaps.get(key);
     const causes = [
@@ -410,7 +465,7 @@ function readSessions(
       callsReason === null
         ? { model_calls: cost?.calls ?? 0, unpriced: cost?.unpriced ?? 0, reason: null }
         : { reason: callsReason };
-    return {
+    const facts: SessionFacts = {
       host: first.host,
       session_id: first.sessionId,
       role: first.role,
@@ -422,14 +477,15 @@ function readSessions(
         ? { value: exactMs(openNs), reason: null }
         : { value: null, reason: noSpanReason },
       ...splitOf(parts, partsReason),
-      states,
-      ...toolList(callsReason === null ? (tools.get(key) ?? []) : null, callsReason),
+      states: statesOf(statesNs),
+      ...toolList(toolRows, callsReason),
       calls,
       usd:
         costReason === null
           ? { value: cost?.usd ?? 0, reason: null }
           : { value: null, reason: costReason },
     };
+    return { facts, parts, workUnknown, statesNs, toolRows, openNs: spanned ? openNs : null };
   });
 }
 
@@ -522,32 +578,28 @@ export function readItemFromExperimentReader(
         item.total.unmeasured === null || item.roles.some(({ unmeasured }) => unmeasured === null)
           ? null
           : item.roles.map((role) => {
-              const own = sessions.filter((session) => session.role === role.role);
-              const callsOf = own.map(({ calls }) => calls);
+              const own = sessions.filter(({ facts }) => facts.role === role.role);
               return {
                 role: role.role,
                 // The reader counts each role's ties as known; a tie it cannot confirm would come
                 // with its reason here, and the role keeps its row either way.
                 sessions: role.sessions,
                 sessions_unknown: null,
-                ...splitOf(partsNs(role.parts, nsOf), role.workMsReason ?? null),
+                ...summedSplit(own, role.parts, role.workMsReason ?? null),
                 states:
-                  role.states === null
+                  role.states === null || own.some(({ workUnknown }) => workUnknown)
                     ? {}
-                    : Object.fromEntries(
-                        Object.entries(role.states).map(([state, ms]) => [state, exactMs(nsOf(ms))])
-                      ),
+                    : summedStates(own),
                 ...toolList(
-                  callsReason === null ? own.flatMap(({ tools }) => tools) : null,
+                  callsReason === null ? own.flatMap(({ toolRows }) => toolRows ?? []) : null,
                   callsReason
                 ),
-                calls: summedCalls(callsOf),
+                calls: summedCalls(own.map(({ facts }) => facts.calls)),
                 usd: known(role.usd, role.usdReason),
                 unmeasured: role.unmeasured ?? 0,
               };
             });
-      const opens = sessions.map(({ open_ms }) => open_ms);
-      const openUnknown = opens.find((open) => open.value === null);
+      const unopened = sessions.find(({ openNs }) => openNs === null);
       const { cost, others, sources } = item;
       return {
         experiment,
@@ -556,20 +608,20 @@ export function readItemFromExperimentReader(
           roles === null
             ? { reason: unmeasuredReason }
             : {
-                sessions,
+                sessions: sessions.map(({ facts }) => facts),
                 roles,
                 total: {
-                  ...splitOf(partsNs(item.total.parts, nsOf), item.total.workMsReason ?? null),
+                  ...summedSplit(sessions, item.total.parts, item.total.workMsReason ?? null),
                   ...toolList(
-                    item.tools.state === "costed"
-                      ? item.tools.classes.map((row) => ({ ...row, starts: row.calls }))
+                    callsReason === null
+                      ? sessions.flatMap(({ toolRows }) => toolRows ?? [])
                       : null,
                     callsReason
                   ),
                   open_ms:
-                    openUnknown ??
+                    unopened?.facts.open_ms ??
                     known(
-                      exactMs(opens.reduce((sum, open) => sum + nsOf(open.value ?? 0), 0n)),
+                      exactMs(sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n)),
                       null
                     ),
                   unmeasured: item.total.unmeasured ?? 0,
@@ -582,7 +634,8 @@ export function readItemFromExperimentReader(
               ? { reason: callsReason ?? "the calls were not read" }
               : {
                   model_calls: sessions.reduce(
-                    (sum, { calls }) => sum + (calls.reason === null ? calls.model_calls : 0),
+                    (sum, { facts: { calls } }) =>
+                      sum + (calls.reason === null ? calls.model_calls : 0),
                     0
                   ),
                   unpriced: cost.unpriced,

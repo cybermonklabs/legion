@@ -40,15 +40,21 @@ const start = `hour + ${startOffset}`;
 const end = `hour + ${endOffset}`;
 const nanosPerMs = 1_000_000;
 
-/** Tool time and starts in the window. Only edge hours unpack their saved intervals. */
+/** An edge hour's tool time in the window, in integer nanoseconds: its slice cut at both bounds. */
+const edgeNs = `(min(${endOffset} * ${nanosPerMs}, ($to - hour) * ${nanosPerMs} - $toTrimNs)
+     - max(${startOffset} * ${nanosPerMs}, ($from - hour) * ${nanosPerMs} + $fromTrimNs))`;
+
+/**
+ * Tool time and starts in the window. Only edge hours unpack their saved intervals. `ns` is the
+ * same time in integer nanoseconds: a whole hour's column holds whole milliseconds, and an edge
+ * hour keeps each nanosecond its window bound cuts, which `ms` holds only as a float.
+ */
 export const toolRowsSql = (scope?: Scope) => `
-  SELECT host, session_id, class, ms, calls FROM experiment_tool_hours
+  SELECT host, session_id, class, ms, calls, ms * ${nanosPerMs} AS ns FROM experiment_tool_hours
   WHERE ${wholeHours("$from")} ${inScope(scope)}
   UNION ALL
-  SELECT host, session_id, class,
-    (min(${endOffset} * ${nanosPerMs}, ($to - hour) * ${nanosPerMs} - $toTrimNs)
-     - max(${startOffset} * ${nanosPerMs}, ($from - hour) * ${nanosPerMs} + $fromTrimNs))
-     / ${nanosPerMs}.0 AS ms,
-    (json_extract(slice.value, '$[2]') = 1 AND ${start} >= ${firstPoint("$from")}) AS calls
+  SELECT host, session_id, class, ${edgeNs} / ${nanosPerMs}.0 AS ms,
+    (json_extract(slice.value, '$[2]') = 1 AND ${start} >= ${firstPoint("$from")}) AS calls,
+    ${edgeNs} AS ns
   FROM experiment_tool_slices, json_each(slices) AS slice
   WHERE ${edgeHours("$from")} AND ${start} < $to AND ${end} > $from ${inScope(scope)}`;
