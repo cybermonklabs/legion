@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type KeyValue struct {
@@ -73,14 +74,19 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	eventline.APIError("openExisting", "STREAM.INFO", err)
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
+	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
+	eventline.APIError("openExisting", "STREAM.INFO", err)
+	return handle, err
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
+	handle, err := wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
+	eventline.APIError("WrapKeyValue", "STREAM.INFO", err)
+	return handle, err
 }
 
 const (
@@ -172,6 +178,7 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -184,6 +191,7 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.WatchFiltered(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchFilteredKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -319,6 +327,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	stream, streamErr := watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+bucket)
 	})
+	eventline.APIError("KeyValue.tooLarge", "STREAM.INFO", streamErr)
 	if streamErr != nil {
 		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
 	}
@@ -375,6 +384,7 @@ type LatestEntry struct {
 
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
 	if err == nil {
 		return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 	}
@@ -966,7 +976,9 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
+			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
@@ -1038,8 +1050,48 @@ func mapKVRevisionMismatch(err error) error {
 }
 
 func isWrongLastSequence(err error) bool {
-	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) {
+		return legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) &&
+		(current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// WrongLastSequenceAtZero reports whether err is JetStream's 10071 refusal naming last sequence 0,
+// "wrong last sequence: 0". Another writer's message on the subject is named by its own sequence,
+// above 0, so a refusal at 0 is no conflict: the leader's read of the subject's last sequence
+// failed and answered "not found" (nats-server v2.15.4 fileStore.LoadLastSeq,
+// nats-io/nats-server#9072), or the delete marker a write was made at expired before it landed.
+func WrongLastSequenceAtZero(err error) bool {
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence {
+		return legacy.Description == wrongLastSequenceZero
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence &&
+		current.Description == wrongLastSequenceZero
+}
+
+const wrongLastSequenceZero = "wrong last sequence: 0"
+
+// ExpectedEmptyRefusal is err for a write that expected stream's subject empty, with the refusal
+// WrongLastSequenceAtZero reads answered as ErrUnreadableSubject: never IsCASConflict, so no writer
+// takes it as another writer's win or as its own write already done, and every writer answers it
+// unavailable. It counts nothing in envoy_unreadable_subject_total, which only the guard's reads
+// confirm (CreateIfAbsent). Any other err is returned as it is.
+func ExpectedEmptyRefusal(stream, subject string, err error) error {
+	if !WrongLastSequenceAtZero(err) {
+		return err
+	}
+	return fmt.Errorf("%w (the stream answered %q)", &UnreadableSubjectError{Stream: stream, Subject: subject}, err.Error())
+}
+
+// ExpectedEmptyRefusal maps a refusal of this bucket's key as ExpectedEmptyRefusal does for a
+// stream subject.
+func (kv KeyValue) ExpectedEmptyRefusal(key string, err error) error {
+	return ExpectedEmptyRefusal("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+key, err)
 }
 
 type HeaderDeletes interface {
@@ -1090,6 +1142,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 
 func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(value []byte) bool) (nats.KeyValueEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.ReadStored", "DIRECT.GET", err)
 	if err != nil || readable == nil || readable(entry.Value()) {
 		return entry, err
 	}
@@ -1429,7 +1482,7 @@ func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_ = watcher.Stop()
+		eventline.APIError("stopAside", "CONSUMER.DELETE", watcher.Stop())
 	}()
 	return stopped
 }

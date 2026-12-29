@@ -10,7 +10,8 @@ and `Subscribe`, each an allow list and a deny list. The grants themselves are `
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
 The [NATS authorization service](nats-hub.md#the-auth-service) uses the same grant builders as
-static users of the same kind.
+static users of the same kind, except for a daemon whose `BROKER_NATS_SERVICES` entry holds `-` for its
+projects: the service narrows the daemon grant to the projects that the exchange maps its account to.
 It adds the private-projects bucket grants described below.
 The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
 A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).
@@ -26,9 +27,13 @@ An id whose durable is the reserved `listener-ci-repairs` is refused by the hub,
 
 At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
 A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.
+`HostPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which subscribe to all of `notifications.>`, also take a subscribe deny of `notifications.envoy.list.>`, a session's list of topics and rights.
+The server still accepts their subscription and leaves the lists out of it.
+Each family's `Level` is the first login level whose record holds its deny.
+A hub at that level or above takes a sign-in from no auth service that lacks the deny ([The login level](nats-hub.md#the-login-level)).
 `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
 
-- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
+- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `list.>`, `fanout.>` and `authority.>`;
 
 - `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
 
