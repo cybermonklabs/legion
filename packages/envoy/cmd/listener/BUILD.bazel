@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
+# gazelle:build_tags testhooks
 
 # keep
 _EVENT_STORE_PARTS = 8
