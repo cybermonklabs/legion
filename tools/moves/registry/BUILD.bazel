@@ -1,18 +1,21 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
-load(":inputs.bzl", "registry_test_files")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load(":inputs.bzl", "registry_format_report", "registry_gazelle_cache", "registry_test_files")
+load(":inputs_test.bzl", "patch_build_files_test", "registry_head_files_test")
 
 FIXTURE_TESTS = [
-    "TestDeclaredRegistryReadsPatchesBaseFromThePack",
+    "TestDeclaredRegistryFixtureExecutionModes",
+    "TestDeclaredRegistryRefusesAPatchesBaseOffMain",
     "TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase",
-    "TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules",
-    "TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules",
     "TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead",
     "TestRegistryReportPreservesRangeHistoryAndReadFailures",
     "TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo",
 ]
 
 registry_test_files(
-    name = "test_files",
+    name = "registry_maps",
     srcs = ["inputs.bzl"],
     registry = glob(
         ["*/**"],
@@ -20,31 +23,79 @@ registry_test_files(
     ),
 )
 
+go_module_proxy(
+    name = "head_modules",
+    srcs = ["@registry_head_bazel//:sums"],
+    mode = "sums",
+)
+
+registry_gazelle_cache(
+    name = "gazelle_cache",
+    bazel = "@registry_head_bazel//:bazel",
+    modules = ":head_modules",
+    packages = ":head_packages",
+    repository_cache = "@registry_head_bazel//:repository_cache",
+    repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
+    tree = "@registry_head_bazel//:tree.tar",
+)
+
+[filegroup(
+    name = "gazelle_cache_" + group,
+    srcs = [":gazelle_cache"],
+    output_group = group,
+) for group in [
+    "disk_cache",
+    "vendor",
+]]
+
+patch_build_files_test(
+    name = "patch_build_files_test",
+    size = "small",
+)
+
+registry_head_files_test(
+    name = "registry_head_files_test",
+    size = "small",
+)
+
+write_file(
+    name = "head_packages",
+    out = "head_packages.txt",
+    content = [package for package, _ in PACKAGES],
+)
+
+_FOLD_TESTS = [
+    "TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules",
+    "TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules",
+]
+
+_FORMAT_TESTS = [
+    "TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph",
+    "TestRegistryHeadTreeHoldsEachHeadPackage",
+]
+
 go_test(
     name = "registry_test",
     size = "small",  # keep
     srcs = [
+        "bazelformat_test.go",
         "declared_maps_test.go",
         "declared_test.go",
+        "formatreport_test.go",
         "registry_test.go",
         "report_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(FIXTURE_TESTS),
+        anchored(_FOLD_TESTS + _FORMAT_TESTS + FIXTURE_TESTS),
     ],  # keep
     data = [
+        ":registry_maps",
         "//bazel/tools:go",
         "//tools/moves/internal/registryinputs",
-        "//tools/moves/internal/registryinputs:fixture_modules",
-        "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
-        "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
-        "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
-        "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
-        "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
-        "@registry_inputs//:modules",
+        "@registry_inputs//:trees.idx",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
@@ -52,9 +103,7 @@ go_test(
     env = {
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
-        "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
         "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
-        "LEGION_REGISTRY_MODULES": "$(rlocationpath @registry_inputs//:modules)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
@@ -64,8 +113,10 @@ go_test(
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
+        "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
+        "@org_golang_x_mod//modfile",
     ],
 )
 
@@ -79,4 +130,102 @@ go_test_part(
     ],
     deadline = 30,
     shared = True,
+)
+
+go_test_part(
+    name = "registry_fold_test",
+    size = "small",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(["TestRegistryMoves"] + _FOLD_TESTS),
+    ],
+    data = [
+        "//tools/moves/internal/registryinputs:fixture_modules",
+        "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+        "@registry_inputs//:modules",
+    ],
+    env = {
+        "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
+        "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
+        "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
+        "LEGION_REGISTRY_MODULES": "$(rlocationpath @registry_inputs//:modules)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+        "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
+    },
+    shared = True,
+)
+
+_COMPARISON_PROGRAMS = {
+    "//bazel/tools:go": "LEGION_REGISTRY_GO",
+    "@com_github_bazelbuild_buildtools//buildifier": "LEGION_REGISTRY_BUILDIFIER",
+    "@com_github_bazelbuild_buildtools//buildozer": "LEGION_REGISTRY_BUILDOZER",
+    "@registry_head_bazel//:bazel": "LEGION_REGISTRY_BAZEL",
+    "@registry_inputs//:bun": "LEGION_REGISTRY_BUN",
+}
+
+_COMPARISON_DATA = {
+    ":gazelle_cache_disk_cache": "LEGION_REGISTRY_GAZELLE_CACHE",
+    ":gazelle_cache_vendor": "LEGION_REGISTRY_GAZELLE_VENDOR",
+    ":head_modules": "LEGION_REGISTRY_BAZEL_MODULES",
+    "@registry_head_bazel//:repository-cache.txt": "LEGION_REGISTRY_REPOSITORY_CACHE",
+    "@registry_inputs//:comparison.json": "LEGION_REGISTRY_COMPARISON",
+    "@registry_inputs//:typescript": "LEGION_REGISTRY_TYPESCRIPT",
+}
+
+registry_format_report(
+    name = "format_report",
+    testonly = True,
+    srcs = [
+        "@registry_head_bazel//:repository_cache",
+        "@registry_inputs//:trees.idx",
+        "@registry_inputs//:trees.pack",
+    ],
+    data = _COMPARISON_DATA | {"@registry_inputs//:modules": "LEGION_REGISTRY_MODULES"},
+    git = "//bazel/tools:git",
+    programs = _COMPARISON_PROGRAMS,
+    test = ":registry_test_inner",
+)
+
+go_test_part(
+    name = "registry_format_test",
+    size = "small",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(["TestRegistryMoves"] + _FORMAT_TESTS),
+    ],
+    data = [
+        ":format_report",
+        ":gazelle_cache_disk_cache",
+        ":gazelle_cache_vendor",
+        ":head_modules",
+        ":head_packages",
+        "@com_github_bazelbuild_buildtools//buildifier",
+        "@com_github_bazelbuild_buildtools//buildozer",
+        "@registry_head_bazel//:bazel",
+        "@registry_head_bazel//:repository-cache.txt",
+        "@registry_head_bazel//:repository_cache",
+        "@registry_head_bazel//:tree.tar",
+    ],
+    deadline = 60,
+    env = {
+        variable: "$(rlocationpath %s)" % label
+        for label, variable in (_COMPARISON_PROGRAMS | _COMPARISON_DATA).items()
+    } | {
+        "LEGION_REGISTRY_BAZEL_TREE": "$(rlocationpath @registry_head_bazel//:tree.tar)",
+        "LEGION_REGISTRY_FORMAT_REPORT": "$(rlocationpath :format_report)",
+        "LEGION_REGISTRY_HEAD_PACKAGES": "$(rlocationpath :head_packages)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+    },
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:1478",
+    ],
 )

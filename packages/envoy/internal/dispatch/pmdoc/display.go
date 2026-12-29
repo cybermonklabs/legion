@@ -14,6 +14,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -41,7 +42,7 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
+	return displayDocument(nulAsReplacement(lineending.ToLF(unmarked)), mode, visit)
 }
 
 type displayVisitor interface {

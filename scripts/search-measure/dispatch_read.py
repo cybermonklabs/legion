@@ -246,10 +246,12 @@ _CLI_STATUSES = {
     "FILE_STORE_UNCONFIGURED": 503, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503,
     "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
     "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
-    "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
-    401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503, "PAYLOAD_TOO_LARGE": 413,
+    "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOTICE_RENDER_FAILED": 500,
+    "NOT_FOUND": 404, "NO_IDENTITY": 401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503,
+    "PAYLOAD_TOO_LARGE": 413,
     "POD_VIEW_UNAVAILABLE": 503, "PROJECT_ACCESS_UNAVAILABLE": 503, "PROOF_STORE_UNAVAILABLE":
-    503, "RATE_LIMITED": 503, "REFERENCES_TIMEOUT": 503, "REQUEST_ENDED": 503,
+    503, "RATE_LIMITED": 503, "RECOVERY_UNREADABLE": 503,
+    "REFERENCES_TIMEOUT": 503, "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503, "REWRITE_NO_MODEL": 503, "SEARCH_BUSY": 503,
     "SEARCH_COVERAGE_FOLD_BEHIND": 503, "SEARCH_COVERAGE_NOT_FILLED": 503,
     "SEARCH_COVERAGE_TIMEOUT": 503, "SEARCH_ITEMS_NOT_FILLED": 503, "SEARCH_TIMEOUT": 503,
@@ -270,9 +272,9 @@ _CLI_RETRY_CODES = frozenset({
     "FILE_STORE_UNAVAILABLE",
 })
 
-# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
-# every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
-# become a refusal this client never tries again.
+# dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
+# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# quietly become a refusal this client never tries again.
 
 
 def _cli_warnings(stream):

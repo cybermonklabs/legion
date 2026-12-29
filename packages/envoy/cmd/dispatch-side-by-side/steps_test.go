@@ -82,13 +82,13 @@ func TestTheBaseIsBuiltWithTheStepsFiles(t *testing.T) {
 			t.Errorf("the base is built with %q as %s (%v), want %q", built, name, err, want)
 		}
 	}
-	if got, want := buildArgs("base.api.test", overlay), []string{"test", "-c", "-o", "base.api.test", "-overlay", overlay, apiPackage}; !slices.Equal(got, want) {
+	if got, want := buildArgs("base.api.test", overlay), []string{"test", hooksTag, "-c", "-o", "base.api.test", "-overlay", overlay, apiPackage}; !slices.Equal(got, want) {
 		t.Errorf("the base is built by go %q, want %q", got, want)
 	}
 	if files, overlay, err := layStepsFiles(nil, root, out); len(files) != 0 || overlay != "" || err != nil {
 		t.Errorf("with no steps file: %v, %q, %v; want nothing laid", files, overlay, err)
 	}
-	if got, want := buildArgs("head.api.test", ""), []string{"test", "-c", "-o", "head.api.test", apiPackage}; !slices.Equal(got, want) {
+	if got, want := buildArgs("head.api.test", ""), []string{"test", hooksTag, "-c", "-o", "head.api.test", apiPackage}; !slices.Equal(got, want) {
 		t.Errorf("a side with no overlay is built by go %q, want %q", got, want)
 	}
 }

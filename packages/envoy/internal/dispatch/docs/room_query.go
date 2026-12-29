@@ -328,7 +328,7 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 		r.service.log().Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
 		return
 	}
-	sending, cancel := r.service.clock.WithTimeout(ctx, roomSyncSendTimeout)
+	sending, cancel := r.service.clock.WithTimeout(ctx, max(roomSyncSendTimeout, r.answerWait()))
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.service.roomSyncSender.Notify(sending, documentAnswerChannel, payload); err != nil {

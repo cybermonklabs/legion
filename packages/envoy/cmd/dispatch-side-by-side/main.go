@@ -128,6 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // notCoveredByDesign is what no run compares.
 var notCoveredByDesign = []notCovered{
 	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's internal/dispatch/api test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
+	{What: "what a build without the test hooks holds in their place", Why: "both servers are built with the tag testhooks, as the worlds and the tour need, so a file that only a deployed server compiles (//go:build !testhooks) is on no side"},
 	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},

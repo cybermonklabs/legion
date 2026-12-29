@@ -38,7 +38,6 @@ func AdmittedSubjects(publish *Rules, subjects []string) []string {
 	return admitted
 }
 
-// admitsRequired reports whether publish admits subject, by AdmittedSubjects' rule.
 func admitsRequired(publish *Rules, subject string) bool {
 	if publish == nil {
 		return true

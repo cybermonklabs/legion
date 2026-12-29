@@ -266,7 +266,7 @@ class TheLocalCommandRoute(unittest.TestCase):
     def _declared():
         """Every code the server declares, with every status it declares for it.
 
-        It reads the server's own two files: a declaration names its code as a quoted word, as two
+        It reads the server's own files: a declaration names its code as a quoted word, as two
         quoted words where /api/v2 renamed it, or as a constant of the contracts package. Missing
         any of those forms is how FILE_STORE_UNCONFIGURED and CHECK_STATES_UNSETTLED went unseen.
         """
@@ -276,10 +276,13 @@ class TheLocalCommandRoute(unittest.TestCase):
             if found is None:
                 raise AssertionError(f"{name} is not beside this test; it is this target's data, "
                                      f"so a missing file is a fault, not a silent pass")
-            return found.read_text()
-        codes = beside("packages/envoy/internal/dispatch/api/apicode/codes.go")
+            return found
+        package = beside("packages/envoy/internal/dispatch/api/apicode")
+        codes = "\n".join(path.read_text() for path in sorted(package.glob("*.go"))
+                          if not path.name.endswith("_test.go"))
         named = dict(re.findall(r'^\s*(?:const\s+)?(\w+)\s*(?::?=)\s*"([A-Z][A-Z0-9_]+)"',
-                                beside("packages/envoy/internal/contracts/generated.go"), re.M))
+                                beside("packages/envoy/internal/contracts/generated.go").read_text(),
+                                re.M))
         statuses = {"ServiceUnavailable": 503, "GatewayTimeout": 504, "InternalServerError": 500,
                     "BadGateway": 502, "NotImplemented": 501, "Conflict": 409, "BadRequest": 400,
                     "RequestEntityTooLarge": 413, "NotFound": 404, "Forbidden": 403,

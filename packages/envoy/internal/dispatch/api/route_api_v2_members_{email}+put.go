@@ -19,11 +19,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"group is not made restricted: 409 MEMBER_OWNS, naming each such project the administrator sees. An email " +
 			"nobody has signed in with is 404 MEMBER_NOT_FOUND, and an email that names nobody or another kind 400 " +
 			"MEMBER_INPUT. Answers the person as the write left them.",
-		Handler:  s.putMember,
-		Body:     requestBody{Kind: bodyJSON, Type: memberInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.Member{}},
-		Scope:    scopeDeployment,
-		Resource: "members", Kind: kindItem, Key: "{email}",
+		Handler:     s.putMember,
+		GoingExempt: goingWriteProjectAccess,
+		Body:        requestBody{Kind: bodyJSON, Type: memberInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: model.Member{}},
+		Scope:       scopeDeployment,
+		Resource:    "members", Kind: kindItem, Key: "{email}",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,

@@ -14,6 +14,7 @@ paths:
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/issuerecords
   - packages/envoy/internal/dispatch/api/apitest
+  - packages/envoy/internal/dispatch/apptest
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---

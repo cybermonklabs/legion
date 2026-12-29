@@ -4,6 +4,7 @@ On a GitHub pull request, `ci` builds what the affected small tests need, runs t
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 After a build that let no test start, `bep.json` holds the build's records.
+If a pull request's first build did not pass, `test-build.json` holds its records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
@@ -13,11 +14,20 @@ The artifact puts `test.log` and `test.xml` for failed attempts under `failed-te
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
+## Slow test cases
+
+After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
+It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
+If Bazel failed the target, the step names such a report and does not judge it.
+This step fails the job on its own, and does not change the result of `Build and test`.
+
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-A pull request's first build has no record, because `bazel test` builds a failed part again and reports it.
-If that second attempt succeeds, the job still fails, and only its log names the failure.
+If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
+`bazel test` builds a failed part again.
+If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
@@ -32,12 +42,23 @@ Readers must match the producer, run and revision and reject versions they do no
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.
 `termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+With `timed_out`, `exit_code` is 124, or 137 if Bazel did not stop within 5 seconds and was killed.
+A client that something else killed is `interrupted` with 137.
 `event_file` is `complete`, `incomplete` or `missing`.
 `complete` describes the event stream, not how many requested targets ran.
 An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
-An interrupted or timed-out client cannot attest its file, so no event in it counts, even if Bazel later appends a failure and a finish event while the runner tears down Docker.
+Bazel can outlive an interrupted or timed-out client and append a failure while the runner tears down Docker.
+So only the events that were in the file when the step ended count.
+If the job did not save the file's size at that moment, no event counts.
+`events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
+The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
+A build failure that `bazel test` repeats has one row, with the phase `test`.
+`first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
+It is null if there is none: Bazel prints no such text for a failed test.
+The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
+A text over 4,000 characters loses its middle.
 `test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
@@ -62,6 +83,7 @@ python3 .github/scripts/ci-failed-targets.py group.bep.json ci-failed-targets.js
 
 The optional XML index maps each `test.xml` URI from the event file to the actual collected file, by a path relative to the index.
 Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
+Then `--stopped-at` gives the event file's size at the stop, and without it no event counts.
 For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
 ## Cache and reruns

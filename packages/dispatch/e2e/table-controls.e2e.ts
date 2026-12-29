@@ -51,6 +51,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -102,6 +103,7 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -903,7 +905,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -940,11 +942,6 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Enter");
   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
   await expect(
-    paneScroller(page),
-    "the Enter key, which leaves the focus on the view"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
     view.locator("[data-ask-answer]"),
     "the Enter key, into the answer box"
   ).toBeFocused();
@@ -954,6 +951,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = view.getByRole("button", { exact: true, name: "More" });
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
+  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -1150,7 +1152,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
@@ -3631,7 +3633,8 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  for (let label = 1; label <= 20; label += 1) {
+  const labelCount = 20;
+  for (let label = 1; label <= labelCount; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
@@ -3698,17 +3701,37 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
     await trigger.focus();
     await page.keyboard.press("Enter");
     const listbox = page.getByRole("listbox", { name: "Labels options" });
-    await expect(listbox.getByRole("option")).toHaveCount(20);
-    for (let step = 0; step < 6; step += 1) {
+    const options = listbox.getByRole("option");
+    await expect(options).toHaveCount(labelCount);
+    const rowHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
+    );
+    expect(
+      await options.evaluateAll((rows) => [
+        ...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height))),
+      ]),
+      `${where}: its options are not each one row of the control height`
+    ).toEqual([rowHeight]);
+    const atTheBottom = async () => {
+      const sight = await activeOptionSight();
+      return sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1;
+    };
+    let presses = 0;
+    while (presses < labelCount && !(await atTheBottom())) {
       await page.keyboard.press("ArrowDown");
       await nextFrames(page);
+      presses += 1;
     }
-    await expect
-      .poll(
-        () => activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-        { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-      )
-      .toBe(true);
+    expect(
+      await atTheBottom(),
+      `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+    ).toBe(true);
+    expect(
+      presses,
+      `${where}: the active option stood at the box's bottom before any ArrowDown`
+    ).toBeGreaterThan(0);
+    expect(presses, `${where}: the box showed every option`).toBeLessThan(labelCount);
     const marked = await activeOptionSight();
     const option = page.locator(`[id="${marked.id}"]`);
     const foot = listbox.locator("xpath=..").getByRole("button", { name: "Clear labels" });

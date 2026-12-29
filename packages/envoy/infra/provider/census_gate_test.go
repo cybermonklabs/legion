@@ -260,6 +260,13 @@ func TestCensusGateRefusesEveryExternalNoReading(t *testing.T) {
 			require.ErrorContains(t, err, "census_output")
 		})
 	}
+	t.Run("a reading of no server", func(t *testing.T) {
+		reading := censusLiteralReading(nil)
+		reading["servers"] = []any{}
+		output := censusLiteralEnvelope(t, reading, nil, "9007199254740993", "2", censusCommit)
+		_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
+		require.ErrorContains(t, err, "server_missing")
+	})
 }
 
 func TestCensusGateOfAReleaseBuildRefusesAnUnlistedBuild(t *testing.T) {

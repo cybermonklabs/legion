@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -20,7 +21,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,23 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// sideBySideKeys holds the key of each broker caller the process made, by its JWK coordinates, so
-// that the recorder can hand the run the key a recorded DPoP proof was signed with.
-var sideBySideKeys = struct {
-	sync.Mutex
-	byID map[string]*ecdsa.PrivateKey
-}{byID: map[string]*ecdsa.PrivateKey{}}
-
-func keepSideBySideKey(key *ecdsa.PrivateKey) {
-	sideBySideKeys.Lock()
-	defer sideBySideKeys.Unlock()
-	sideBySideKeys.byID[sideBySideKeyID(key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32)))] = key
-}
-
-func sideBySideKeyID(x, y []byte) string {
-	return base64.RawURLEncoding.EncodeToString(x) + "." + base64.RawURLEncoding.EncodeToString(y)
-}
 
 // proofKeyID reads the key a DPoP proof names in its header's JWK.
 func proofKeyID(proof string) (string, error) {

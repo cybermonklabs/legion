@@ -86,7 +86,11 @@ async function postToolUse(text: string): Promise<void> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
-  if (!("transcript_path" in input) || rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()) return
+  if (
+    !("transcript_path" in input) ||
+    rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()
+  )
+    return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)

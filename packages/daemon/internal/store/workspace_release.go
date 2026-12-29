@@ -110,7 +110,11 @@ const (
 	NoReaderController NoReaderRecipient = "controller"
 )
 
-const NoReaderDelivered = "delivered"
+const (
+	NoReaderDelivered = "delivered"
+	// NoReaderStored is a notice that waits for its recipient's next session, so it has no time of delivery.
+	NoReaderStored = "stored"
+)
 
 func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecipient, row int64, outcome string, at time.Time) (bool, error) {
 	outcome = strings.TrimSpace(outcome)
