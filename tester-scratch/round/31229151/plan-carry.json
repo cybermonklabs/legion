@@ -1,0 +1,647 @@
+{
+ "head": "312291510aae20e18e8c488d9d318a7d070eb9e3",
+ "carry": [
+  {
+   "label": "m1",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f32",
+   "roots": [
+    "TestALanesCopiesStayBehindATopicPublishThatWasLost"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f33",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f35",
+   "roots": [
+    "TestASendToAnyDestinationCountsItsEventAsSent",
+    "TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f36u",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "n9",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c05",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.publishBatch",
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "tw1",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/stand_in.go: func routedEnvelope"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f32u",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f34w",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "n2",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c23",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c06",
+   "roots": [
+    "TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "j01",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_outbox.go: func startupState.startOutbox"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "tw2",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/stand_in.go: func Deps.replaceRefused"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f32w",
+   "roots": [
+    "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f34c",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "f36m",
+   "roots": [
+    "TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "n4",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "x05",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass",
+    "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c01",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches",
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c02",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.publishBatch"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c04",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func batchMessage"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c08",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.batchGate"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c09",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch",
+    "TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.batchGate"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c10",
+   "roots": [
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func DialReplyPath"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c12",
+   "roots": [
+    "TestALostOutboxConnectionLeavesDispatchReady"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c13",
+   "roots": [
+    "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func openReplyPath"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c14",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "edits": [
+    "internal/bus/async.go: func Client.fencedWindowUntil"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c15",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c16",
+   "roots": [
+    "TestALostOutboxConnectionLeavesDispatchReady"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c17",
+   "roots": [
+    "TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff"
+   ],
+   "edits": [
+    "internal/bus/window_answers.go: func answerSlot.give",
+    "internal/bus/window_answers.go: func answerBook.stop"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c18",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "c19",
+   "roots": [
+    "TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.refused",
+    "internal/bus/reply_path.go: type replyRecord",
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c20",
+   "roots": [
+    "TestEveryEventCommittedBeforeATakeGoesAlone",
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c20b",
+   "roots": [
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: type Outbox",
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c21",
+   "roots": [
+    "TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile"
+   ],
+   "edits": [
+    "internal/dispatch/duty/hold.go: const 2",
+    "internal/dispatch/duty/hold.go: type Hold",
+    "internal/dispatch/duty/hold.go: func TryHold",
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c22",
+   "roots": [
+    "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c26",
+   "roots": [
+    "TestATakeThatCannotReadThePriorSendsSendsNothing"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func Outbox.readPriorSends"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c29",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_message_bus.go: func outboxReplies",
+    "internal/bus/reply_path.go: func ReplyPath.WindowUntil"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "x07",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_message_bus.go: func outboxReplies"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "x08",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.WindowUntil"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "x11",
+   "roots": [
+    "TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.finishClose"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "x12",
+   "roots": [
+    "TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.standby"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "x13",
+   "roots": [
+    "TestALostFastBatchIsEndedWithNoWriteOnItsSubject",
+    "TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.finishClose"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "c30",
+   "roots": [
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "x14",
+   "roots": [
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.applyLocked"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "x15",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.applyLocked"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "x10",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/plan_chains.go: func planChains"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "x04",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.startTurn"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "w1",
+   "roots": [
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.wakeOnConnectionChange"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "s1",
+   "roots": [
+    "TestAnUpdateOfTheStreamKeepsAllowBatched",
+    "TestTheKeeperKeepsAllowBatched",
+    "TestTheSwitchOfRetentionKeepsAllowBatched",
+    "TestAStreamOfTheGenerationBeforeKeepsAllowBatched"
+   ],
+   "edits": [
+    "internal/bus/stream.go: func updateStream"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "s2",
+   "roots": [
+    "TestTheListenerSetsNoAllowBatchedOfItsOwn"
+   ],
+   "edits": [
+    "internal/bus/reconnecting.go: func namedRequests.updateStreamServed"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "s3",
+   "roots": [
+    "TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt"
+   ],
+   "edits": [
+    "internal/bus/stream.go: func Client.connectedDefaultsAnUnsetCap"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "z1",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ],
+   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
+  },
+  {
+   "label": "k1",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "k2",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept",
+    "internal/dispatch/outbox/stop_pass.go: func stopPass"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "k3",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "k4",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "r1",
+   "roots": [
+    "TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "r2",
+   "roots": [
+    "TestAScanAnotherBatchsFailureEndsStillNamesNATSLost"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  },
+  {
+   "label": "g2",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/intents_copy.go: func decideIntentCopy"
+   ],
+   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
+  }
+ ]
+}

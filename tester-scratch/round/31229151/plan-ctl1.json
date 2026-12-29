@@ -1,0 +1,103 @@
+{
+ "head": "312291510aae20e18e8c488d9d318a7d070eb9e3",
+ "tree": "23b5c67bf4c702c302e359848945533131a0f433",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c28",
+   "mutant": "c28",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want it fenced by its record",
+    "the turn whose take was written over ended "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL",
+    "internal/dispatch/outbox/batch_read.go: func readRows",
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "edits batch_read.go",
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "c24",
+   "mutant": "c24",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " single publishes beside its successor"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL",
+    "internal/dispatch/outbox/batch_read.go: func readRows"
+   ],
+   "why": [
+    "edits batch_read.go"
+   ],
+   "fails": [
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers/a_holder_that_sends_fast_batches",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers/a_holder_that_sends_one_publish_at_a_time"
+   ]
+  },
+  {
+   "label": "x06",
+   "mutant": "x06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "the stalled read left the lane unread, and its scan ended "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL"
+   ],
+   "why": [
+    "edits batch_read.go"
+   ]
+  },
+  {
+   "label": "x03",
+   "mutant": "x03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want it fenced by its read",
+    "the turn ending, or a send of it"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: func readRows"
+   ],
+   "why": [
+    "edits batch_read.go"
+   ]
+  }
+ ]
+}

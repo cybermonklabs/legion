@@ -1,0 +1,328 @@
+{
+ "head": "312291510aae20e18e8c488d9d318a7d070eb9e3",
+ "tree": "23b5c67bf4c702c302e359848945533131a0f433",
+ "positive": [
+  {
+   "label": "counts",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ],
+   "laid": "counts"
+  }
+ ],
+ "controls": [
+  {
+   "label": "c03",
+   "mutant": "c03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    ", want each once in order "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ],
+   "why": [
+    "edits batch.go"
+   ]
+  },
+  {
+   "label": "c07",
+   "mutant": "c07",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " items, outcome "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains",
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "why": [
+    "edits batch.go"
+   ],
+   "fails": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend/role_forward"
+   ]
+  },
+  {
+   "label": "x09",
+   "mutant": "x09",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ],
+   "why": [
+    "edits batch.go"
+   ],
+   "fails": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend/lost_answer"
+   ]
+  },
+  {
+   "label": "p2",
+   "mutant": "p2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoredCopyKeepsTheOldFormsIdAndOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the stream holds the batch's copy to "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ],
+   "why": [
+    "edits batch.go"
+   ],
+   "fails": [
+    "TestAStoredCopyKeepsTheOldFormsIdAndOrder/a_batch's_send_stores_every_form_under_the_old_form's_id,_on_one_chain"
+   ]
+  },
+  {
+   "label": "gh1",
+   "mutant": "gh1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the record without the hold states "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/delivered_graph.go: func deliveredGraph"
+   ],
+   "why": [
+    "edits delivered_graph.go"
+   ]
+  },
+  {
+   "label": "c25",
+   "mutant": "c25",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want it unmarked with nothing scheduled"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "x02",
+   "mutant": "x02",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing",
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " reached, want nothing"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "m2",
+   "mutant": "m2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    " send times under owner_topic and "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ],
+   "why": [
+    "edits batch.go"
+   ]
+  },
+  {
+   "label": "f36f",
+   "mutant": "f36f",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    ": neither the forward ",
+    " forwarded and event "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable",
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ],
+   "why": [
+    "its mutant at 1d6e245b was no fault"
+   ]
+  },
+  {
+   "label": "gh2",
+   "mutant": "gh2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the record without the hold states "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "m3",
+   "mutant": "m3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "envoy_dispatch_outbox_events_published_total = "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "x01",
+   "mutant": "x01",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    ", which may have been sent before, went in a fast batch on "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func publishBatch"
+   ],
+   "why": [
+    "edits publisher.go"
+   ]
+  },
+  {
+   "label": "p1",
+   "mutant": "p1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the later event "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/plan_chains.go: func planChains"
+   ],
+   "why": [
+    "no qualifying run was found",
+    "the join changes the case TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe"
+   ]
+  },
+  {
+   "label": "rc1",
+   "mutant": "rc1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ],
+   "why": [
+    "the fault of the new case"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,48 @@
+{
+ "head": "312291510aae20e18e8c488d9d318a7d070eb9e3",
+ "tree": "23b5c67bf4c702c302e359848945533131a0f433",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c11",
+   "mutant": "c11",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ],
+   "why": [
+    "the connection observer fixture changed after the qualifying control"
+   ]
+  },
+  {
+   "label": "c31",
+   "mutant": "c31",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ],
+   "why": [
+    "the connection observer fixture changed after the qualifying control"
+   ]
+  }
+ ]
+}
