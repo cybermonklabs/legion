@@ -320,10 +320,17 @@ type sessionRecord struct {
 	person  string
 }
 
+// sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
+// tied it to, so that a session's later requests write nothing. Another process can tie the
+// session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
+// tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
+// which may have missed one, forget them all (forget). forgotten counts those, so that a tie
+// written before a forget and remembered after it is not remembered.
 type sessionRecords struct {
-	mu    sync.Mutex
-	order list.List
-	items map[string]*list.Element
+	mu        sync.Mutex
+	order     list.List
+	items     map[string]*list.Element
+	forgotten uint64
 }
 
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
@@ -338,6 +345,7 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		records.order.MoveToFront(element)
 		tied = element.Value.(*sessionRecord).person
 	}
+	since := records.forgotten
 	records.mu.Unlock()
 	if tied == person {
 		return nil
@@ -347,7 +355,9 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
-	records.remember(session).person = person
+	if records.forgotten == since {
+		records.remember(session).person = person
+	}
 	return nil
 }
 
@@ -367,6 +377,14 @@ func (records *sessionRecords) remember(session string) *sessionRecord {
 		delete(records.items, oldest.Value.(*sessionRecord).session)
 	}
 	return record
+}
+
+func (records *sessionRecords) forget() {
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.order.Init()
+	clear(records.items)
+	records.forgotten++
 }
 
 func proofStoreFault(err error) string {
