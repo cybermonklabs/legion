@@ -355,7 +355,7 @@ func TestCampaignRefusesARecallHostOutsideItsDryRunTable(t *testing.T) {
 	for _, test := range []struct {
 		dry, one bool
 		host     string
-	}{{false, true, "large-48"}, {true, false, "large-48"}, {true, true, "missing-shape"}} {
+	}{{false, false, "large-48"}, {true, false, "large-48"}, {true, true, "missing-shape"}, {true, true, "large-48,alone-32"}} {
 		tc := newTestCampaign(t, nil)
 		args := slices.Clone(tc.start)
 		if test.dry {

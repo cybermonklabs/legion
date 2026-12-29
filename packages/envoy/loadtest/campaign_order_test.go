@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testShapeJobs(tc *testCampaign, keep func(*campaignJob) bool) []string {
@@ -129,5 +134,379 @@ func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"input-after-mark"}})
 	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
 		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+}
+
+func TestCampaignFirstGateDecisionTable(t *testing.T) {
+	now := testCampaignSnapshot.Add(6 * time.Hour)
+	missed := false
+	for _, test := range []struct {
+		name, kind, verdict, word             string
+		cutoff, review                        time.Duration
+		recall                                *campaignCopyRecall
+		dead, invalid, blocked, manual, holds bool
+	}{
+		{name: "pending before cutoff", kind: "review", cutoff: time.Hour, holds: true},
+		{name: "pass releases before cutoff", kind: "review", verdict: "pass", cutoff: time.Hour},
+		{name: "failed window waits for cutoff", kind: "review", verdict: "fail", cutoff: time.Hour, holds: true},
+		{name: "failed window releases at cutoff", kind: "review", verdict: "fail"},
+		{name: "missing verdict releases at cutoff", kind: "review"},
+		{name: "void window releases immediately", kind: "review", verdict: "unusable", cutoff: time.Hour},
+		{name: "failed Job releases immediately", kind: "review", verdict: "unusable", cutoff: time.Hour},
+		{name: "missing files release immediately", kind: "review", verdict: "unusable", cutoff: time.Hour},
+		{name: "word releases early", kind: "review", word: "dispatch://example/comment/go", cutoff: time.Hour},
+		{name: "repair pause before its review", kind: "pause", cutoff: -time.Hour, review: time.Hour, holds: true},
+		{name: "repair review releases fitting run", kind: "pause", cutoff: -time.Hour},
+		{name: "repair review holds unfit run", kind: "released", blocked: true, holds: true},
+		{name: "common defect before review", kind: "defect", review: time.Hour, holds: true},
+		{name: "common defect review releases nothing", kind: "defect", review: -time.Hour, holds: true},
+		{name: "word ends common defect", kind: "defect", word: "dispatch://example/comment/fixed"},
+		{name: "recall running does not hold cutoff", kind: "review", recall: &campaignCopyRecall{}},
+		{name: "no proof awaiting ruling does not hold cutoff", kind: "review", recall: &campaignCopyRecall{Held: shapeRecallControlNeverFalls}},
+		{name: "recall missed never releases", kind: "review", word: "dispatch://example/comment/go", recall: &campaignCopyRecall{Passed: &missed}, holds: true},
+		{name: "no proof ruled not pass never releases", kind: "review", recall: &campaignCopyRecall{Passed: &missed, DecidedBy: "dispatch://example/comment/miss"}, holds: true},
+		{name: "dead copy never releases", kind: "review", dead: true, holds: true},
+		{name: "released gate never bypasses a missed recall", kind: "released", recall: &campaignCopyRecall{Passed: &missed}, holds: true},
+		{name: "invalid search index never releases", kind: "review", invalid: true, holds: true},
+		{name: "released gate never bypasses an invalid search index", kind: "released", invalid: true, holds: true},
+		{name: "no automatic flag keeps manual hold", kind: "review", verdict: "pass", manual: true, holds: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			blocked := []string{}
+			if test.blocked {
+				blocked = append(blocked, "alone-32")
+			}
+			dead := ""
+			if test.dead {
+				dead = "the prepared copy is void"
+			}
+			var searchIndex any
+			if test.invalid {
+				searchIndex = map[string]any{"breaks": "the search index build failed"}
+			}
+			b, err := json.Marshal(map[string]any{
+				"config":       map[string]any{"first_alone": "n4-48", "first_auto": !test.manual},
+				"first_passed": test.word,
+				"first_gate": map[string]any{"kind": test.kind, "since": now.Add(-time.Hour), "verdict": test.verdict,
+					"cutoff": now.Add(test.cutoff), "review_at": now.Add(test.review), "blocked_shapes": blocked},
+				"dumps": []any{map[string]any{"index": 1, "copies": []any{map[string]any{
+					"key": tableCopyPrepared, "role": campaignRolePrepare, "dead": dead, "recall": test.recall, "search_index": searchIndex}}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &campaign{st: &campaignState{}, now: func() time.Time { return now }}
+			if err := json.Unmarshal(b, c.st); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.firstHolds("alone-32"); got != test.holds {
+				t.Errorf("holds %t, want %t", got, test.holds)
+			}
+		})
+	}
+}
+
+func TestCampaignFirstReviewKeepsItsTimes(t *testing.T) {
+	now := testCampaignSnapshot.Add(6 * time.Hour)
+	at := func(d time.Duration) string { return stampUTC(now.Add(d)) }
+	const reference = "dispatch://example/comment/repair"
+	for _, test := range []struct {
+		name    string
+		gate    campaignFirstGate
+		made    bool
+		frozen  string
+		flags   map[string]string
+		refused string
+		kind    string
+		cutoff  time.Duration
+	}{
+		{name: "earlier cutoff", flags: map[string]string{"first-cutoff": at(time.Hour)}, kind: firstGateReview, cutoff: time.Hour},
+		{name: "later cutoff", flags: map[string]string{"first-cutoff": at(3 * time.Hour)}, refused: at(2 * time.Hour)},
+		{name: "cutoff once the first Job is made", made: true, flags: map[string]string{"first-cutoff": at(time.Hour)}, refused: "c1-first"},
+		{name: "remade Job keeps the cutoff frozen", frozen: "original-first", flags: map[string]string{"first-cutoff": at(3 * time.Hour)}, refused: "original-first"},
+		{name: "pause before the cutoff", flags: map[string]string{"first-pause": reference, "first-review": at(5 * time.Hour)}, kind: firstGatePause, cutoff: 2 * time.Hour},
+		{name: "pause with no review time", flags: map[string]string{"first-pause": reference}, refused: "-first-review"},
+		{name: "pause with a review time gone by", flags: map[string]string{"first-pause": reference, "first-review": at(-time.Hour)}, refused: "-first-review"},
+		{name: "second pause", gate: campaignFirstGate{Kind: firstGatePause, PauseUsed: true, Reference: reference, ReviewAt: testTimeAt(now, 4*time.Hour)},
+			flags: map[string]string{"first-pause": reference, "first-review": at(5 * time.Hour)}, refused: at(4 * time.Hour)},
+		{name: "pause once the cutoff has come", gate: campaignFirstGate{Kind: firstGateReview, Cutoff: testTimeAt(now, -time.Hour)},
+			flags: map[string]string{"first-pause": reference, "first-review": at(5 * time.Hour)}, refused: at(-time.Hour)},
+		{name: "defect once the cutoff has come", gate: campaignFirstGate{Kind: firstGateReview, Cutoff: testTimeAt(now, -time.Hour)},
+			flags: map[string]string{"first-defect": reference, "first-review": at(5 * time.Hour)}, kind: firstGateDefect, cutoff: -time.Hour},
+		{name: "defect after the release", gate: campaignFirstGate{Kind: firstGateReleased, ReleasedAt: testTimeAt(now, -time.Hour)},
+			flags: map[string]string{"first-defect": reference, "first-review": at(5 * time.Hour)}, refused: at(-time.Hour)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			g := test.gate
+			if g.Kind == "" {
+				g.Kind = firstGateReview
+			}
+			g.ComputedCutoff = testTimeAt(now, 2*time.Hour)
+			if g.Cutoff == nil {
+				g.Cutoff = g.ComputedCutoff
+			}
+			if test.frozen != "" {
+				b, err := json.Marshal(map[string]string{"frozen_by": test.frozen})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(b, &g); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := &campaignJob{Name: "c1-first", Role: campaignRoleShape, Dump: 1, Shape: "n4-48", Kind: shapeKindFirst, State: jobQueued}
+			if test.made {
+				first.State = jobRunning
+			}
+			c := &campaign{out: io.Discard, now: func() time.Time { return now }, st: &campaignState{Config: campaignConfig{FirstAlone: "n4-48", FirstAuto: true},
+				FirstGate: &g, Dumps: []*campaignDump{{Index: 1}}, Jobs: []*campaignJob{first}}}
+			given := map[string]bool{}
+			for name := range test.flags {
+				given[name] = true
+			}
+			err := c.resumeFirst(given, test.flags["first-cutoff"], test.flags["first-pause"], test.flags["first-defect"], test.flags["first-review"])
+			if test.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refused) {
+					t.Errorf("ended with %v, want a refusal naming %s", err, test.refused)
+				}
+				if (test.made || test.frozen != "") && err != nil && !strings.Contains(err.Error(), at(2*time.Hour)) {
+					t.Errorf("frozen cutoff refusal %v does not name its time %s", err, at(2*time.Hour))
+				}
+				return
+			}
+			if err != nil || g.Kind != test.kind || !g.Cutoff.Equal(now.Add(test.cutoff)) {
+				t.Errorf("ended with %v, the hold %s and the cutoff %s, want %s and %s", err, g.Kind, g.Cutoff, test.kind, now.Add(test.cutoff))
+			}
+		})
+	}
+}
+
+func testTimeAt(from time.Time, d time.Duration) *time.Time {
+	at := from.Add(d)
+	return &at
+}
+
+func TestCampaignMovesACountedChecksHostToItsNamedFallback(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"n4-48/first": {"job-fails"}})
+	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto", "-one-recall-check", "-recall-host", "n4-48,alone-32", "-no-controls")...)
+	st := tc.stateNow()
+	fallback, prepared := jobOfState(st, "alone-32", shapeKindFirst), copyOfState(st, 1, tableCopyPrepared)
+	if fallback == nil || prepared.Recall == nil || len(prepared.Recall.Attempts) == 0 {
+		t.Fatalf("the campaign whose first host failed ended with %v and ran no check of the prepared copy; it printed:\n%s", err, &tc.out)
+	}
+	if prepared.Recall.Fallback != fallback.Name || prepared.Recall.Attempts[0].Host != fallback.Name {
+		t.Errorf("the check ran on %s with the fallback %q, want alone-32's first run %s", prepared.Recall.Attempts[0].Host, prepared.Recall.Fallback, fallback.Name)
+	}
+	for _, j := range st.Jobs {
+		if hosts := j.Shape == "n4-48" || j.Shape == "alone-32" || j.Shape == "n4-48-inrow"; j.Role == campaignRoleShape && !hosts && slices.Contains(j.Args, "--pause-after-measured") {
+			t.Errorf("%s's %s run pauses for a check that it does not host", j.Shape, j.Kind)
+		}
+	}
+	if made := wave1Shapes(tc, st); len(made) < 2 || made[0] != "n4-48" || made[1] != "ep-32-cache" {
+		t.Errorf("the campaign made %v, want ep-32-cache ahead of the others once n4-48's first run gave nothing", made)
+	}
+}
+
+func TestCampaignAutomaticallyReleasesItsFirstDerivedRunAtTheCutoffAndAfterResume(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(map[bool]string{false: "continuous", true: "resumed after cutoff"}[resume], func(t *testing.T) {
+			outcome := "fail"
+			if resume {
+				outcome = "slow"
+			}
+			tc := newTestCampaign(t, map[string][]string{"n4-48/first": {outcome}})
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				if resume {
+					return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Shape == "n4-48" && j.State == jobCreating })
+				}
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
+					return j.Role == campaignRoleShape && j.Shape != "n4-48" && j.State == jobCreating
+				})
+			}
+			err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto",
+				"-one-recall-check", "-recall-host", "n4-48,alone-32", "-no-controls")...)
+			if !errors.Is(err, errFakeCampaignCrash) {
+				t.Fatalf("automatic first run ended with %v, want its deliberate crash; output:\n%s", err, &tc.out)
+			}
+			st := tc.stateNow()
+			var gate struct {
+				First struct {
+					Cutoff   time.Time `json:"cutoff"`
+					FrozenBy string    `json:"frozen_by"`
+				} `json:"first_gate"`
+			}
+			b, _ := json.Marshal(st)
+			if err := json.Unmarshal(b, &gate); err != nil || gate.First.Cutoff.IsZero() {
+				t.Fatalf("no actual cutoff was recorded: %v %s", err, b)
+			}
+			if gate.First.FrozenBy != jobOfState(st, "n4-48", shapeKindFirst).Name {
+				t.Errorf("cutoff frozen by %q, want the first run's Job", gate.First.FrozenBy)
+			}
+			if resume {
+				if made := testShapeJobs(tc, func(j *campaignJob) bool { return j.State != jobQueued }); !slices.Equal(made, []string{"n4-48/first"}) {
+					t.Fatalf("before cutoff made %v, want only the derived first run", made)
+				}
+				for _, j := range st.Jobs {
+					if j.Role == campaignRoleDerive && j.Copy != "derive-1" {
+						t.Errorf("moved unrelated copy %s before release", j.Copy)
+					}
+				}
+				tc.clock.at = gate.First.Cutoff.Add(time.Minute)
+				tc.cluster.crashWhen = func(st *campaignState) bool {
+					return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
+						return j.Role == campaignRoleShape && j.Shape != "n4-48" && j.State == jobCreating
+					})
+				}
+				if err := tc.run("-state", tc.state, "-resume"); !errors.Is(err, errFakeCampaignCrash) {
+					t.Fatalf("resume past cutoff ended with %v, want the next run's create; output:\n%s", err, &tc.out)
+				}
+				st = tc.stateNow()
+			}
+			made := 0
+			for _, j := range st.Jobs {
+				if j.Role == campaignRoleShape && j.Shape != "n4-48" && j.State != jobQueued {
+					made++
+					if j.CreatedAt.After(tc.clock.now()) {
+						t.Errorf("run recorded in the future: %+v", j)
+					}
+				}
+			}
+			if made == 0 || tc.clock.now().Before(gate.First.Cutoff) {
+				t.Errorf("made %d other runs at %s, cutoff %s", made, tc.clock.now(), gate.First.Cutoff)
+			}
+		})
+	}
+}
+
+func TestCampaignFirstRunReleasesOnItsActualWindowVerdict(t *testing.T) {
+	for _, outcome := range []string{"", "void-cpu", "job-fails", "files-lost"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newTestCampaign(t, map[string][]string{"n4-48/first": {outcome}})
+			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {
+				if job := tc.cluster.jobs[name]; outcome == "files-lost" && job.shape == "n4-48" {
+					for _, file := range []string{campaignMeasuredFile, shapeRunRecordFile} {
+						if err := os.Remove(filepath.Join(dir, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+							t.Fatal(err)
+						}
+					}
+				}
+			}}
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
+					return j.Role == campaignRoleShape && j.Shape != "n4-48" && j.State == jobCreating
+				})
+			}
+			err := tc.runOn(kube, tc.tools, append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto",
+				"-one-recall-check", "-recall-host", "n4-48,alone-32", "-no-controls")...)
+			st := tc.stateNow()
+			if !errors.Is(err, errFakeCampaignCrash) || st.FirstGate == nil || st.FirstGate.ReleasedAt == nil {
+				t.Fatalf("first run %q ended with %v and no release: %s", outcome, err, &tc.out)
+			}
+			if !st.FirstGate.ReleasedAt.Before(*st.FirstGate.Cutoff) {
+				t.Errorf("%q released at %s, want before its cutoff %s", outcome, st.FirstGate.ReleasedAt, st.FirstGate.Cutoff)
+			}
+			first := jobOfState(st, "n4-48", shapeKindFirst)
+			if outcome == "" && !first.Judged {
+				t.Error("a passing first run released the others without recording its judgment")
+			}
+			if outcome != "job-fails" && outcome != "files-lost" && len(st.Reports) == 0 {
+				t.Error("the campaign released the other runs without publishing the first window's report")
+			}
+			if outcome != "" {
+				made := wave1Shapes(tc, st)
+				if len(made) < 2 || made[1] != "ep-32-cache" {
+					t.Errorf("unusable first run made %v, want ep-32-cache next", made)
+				}
+			}
+		})
+	}
+}
+
+func TestCampaignFirstCutoffUsesActualFreshnessAndDeletion(t *testing.T) {
+	now := testCampaignSnapshot.Add(6 * time.Hour)
+	for _, test := range []struct {
+		name           string
+		ready, deleted time.Duration
+		want           time.Duration
+		recall         bool
+	}{
+		{name: "copy deletion", ready: -time.Hour, deleted: 10 * time.Hour, want: 5*time.Hour + 20*time.Minute},
+		{name: "inherited freshness", ready: -23 * time.Hour, deleted: 35 * time.Hour, want: 20 * time.Minute},
+		{name: "host evidence before deletion", ready: -time.Hour, deleted: 10 * time.Hour, want: time.Hour + 12*time.Minute, recall: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			spec := campaignPlannedRun{Shape: "other", Kind: shapeKindFirst}
+			cp := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Job: "copy", Ready: testTimeAt(now, test.ready)}
+			d := &campaignDump{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{cp}}
+			c := &campaign{dir: t.TempDir(), now: func() time.Time { return now }, tools: tc.tools,
+				table: shapeTable{Shapes: []tableShape{{Name: "other"}}, Fleet: tableFleet{Name: "fleet", Places: 2}},
+				st: &campaignState{Dumps: []*campaignDump{d}, Config: campaignConfig{
+					FirstAlone: "first", FirstAuto: true, Clone: campaignDuration(10 * time.Minute), Warmup: campaignDuration(30 * time.Minute),
+					Window: campaignDuration(time.Hour), RunLife: campaignDuration(12 * time.Hour),
+					ScopeBytes: campaignPerShape{All: 3.6e12}, ColdReadRate: campaignPerShape{All: 2e9}},
+					Jobs: []*campaignJob{{Name: "copy", Args: []string{"--delete-after", stampUTC(now.Add(test.deleted))}},
+						{Role: campaignRoleShape, Dump: 1, Shape: "other", State: jobQueued, Planned: &spec}}}}
+			if test.recall {
+				c.st.Config.RecallCommand = "check"
+				c.st.Config.RecallTime = campaignDuration(20 * time.Minute)
+			}
+			latest, err := c.firstLatest(t.Context(), d)
+			if err != nil || !latest["other"].Equal(now.Add(test.want)) {
+				t.Fatalf("latest %s, error %v, want %s", latest["other"], err, now.Add(test.want))
+			}
+		})
+	}
+}
+
+func TestCampaignRepairReviewKeepsUnfitRunsOnTheirExistingCopies(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Shape == "n4-48" && j.State == jobCreating })
+	}
+	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto",
+		"-first-cutoff", stampUTC(testCampaignSnapshot.Add(100*time.Hour)),
+		"-one-recall-check", "-recall-host", "n4-48,alone-32", "-no-controls")...)
+	if !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("ended with %v, want the first run's deliberate crash: %s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	if !st.FirstGate.Cutoff.Equal(*st.FirstGate.ComputedCutoff) || !strings.Contains(tc.out.String(), "-first-cutoff") {
+		t.Fatal("the later requested cutoff replaced the computed cutoff")
+	}
+	prepared := copyOfState(st, 1, tableCopyPrepared)
+	review := prepared.Ready.Add(25 * time.Hour)
+	before := st.Config
+	tc.cluster.crashWhen = nil
+	err = tc.run("-state", tc.state, "-resume", "-first-pause", "dispatch://example/comment/repair", "-first-review", stampUTC(review))
+	st = tc.stateNow()
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "forecast") {
+		t.Fatalf("review ended with %v, want a new forecast: %s", err, &tc.out)
+	}
+	if st.FirstGate.ReleasedAt == nil || !st.FirstGate.ReleasedAt.Equal(review) || len(st.FirstGate.BlockedShapes) != 6 {
+		t.Errorf("review state %+v, want six shapes blocked at %s", st.FirstGate, review)
+	}
+	if made := testShapeJobs(tc, func(j *campaignJob) bool { return j.State != jobQueued }); !slices.Equal(made, []string{"n4-48/first"}) {
+		t.Errorf("review made %v, want no other run", made)
+	}
+	if st.Config.CopyLife != before.CopyLife || st.Config.RunLife != before.RunLife || len(st.Dumps) != 1 {
+		t.Error("the repair review extended a life or created a new dump")
+	}
+}
+
+func TestCampaignFirstReviewKeepsAnInvalidCopyHeld(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"search-build-failed"}})
+	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto")...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits {
+		t.Fatalf("invalid copy ended with %v, want its recorded fix: %s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	if made := testShapeJobs(tc, func(j *campaignJob) bool { return j.State != jobQueued }); len(made) != 0 {
+		t.Errorf("invalid copy made shape runs %v", made)
+	}
+	if st.FirstGate.ReleasedAt != nil {
+		t.Errorf("invalid copy was released at %s", st.FirstGate.ReleasedAt)
 	}
 }
