@@ -361,6 +361,12 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 		watch.inTurn(p.pool.Config().ConnConfig.Database)
 	}
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), request: turnRequestOf(ctx), opening: opening}
+	if w.request == nil {
+		w.request = &turnRequest{committed: true}
+	}
+	if w.request.ownWait == 0 {
+		w.request.ownWait = w.limits.Release
+	}
 	return w.begin(ctx)
 }
 
