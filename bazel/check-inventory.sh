@@ -253,15 +253,28 @@ if [[ $checker_changed == true ]]; then
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
+
+candidate_matches_head() {
+  local extra
+  [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
+    git diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
+      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+}
+
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]]; then
+if [[ $checker_changed == true && $graph_compatible == true ]] && candidate_matches_head; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
 elif [[ $checker_changed == false && -n $base_rules ]]; then
   head_arguments=(--base-rules "$base_rules")
 fi
 run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
+if [[ ${head_arguments[0]:-} == --rules ]] && ! candidate_matches_head; then
+  echo '::error::The candidate changed during inventory. Run the check again.' >&2
+  exit 1
+fi
 head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"

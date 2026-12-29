@@ -46,8 +46,9 @@ if ! cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || [[ ! -d packages/envoy ]]; 
 fi
 read -r -a squawk <<<"${SQUAWK:-squawk}"
 
-tree=$(mktemp) || exit 2
-trap 'rm -f "$tree"' EXIT
+work=$(mktemp -d) || exit 2
+tree=$work/migrations
+trap 'rm -f -- "$tree" "$work/historical.sql"; rmdir -- "$work"' EXIT
 if ! find packages/envoy -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >"$tree"; then
   echo "::error::squawk-migrations: could not list the tree's migrations under packages/envoy" >&2
   exit 2
@@ -89,10 +90,59 @@ if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
   exit 0
 fi
 
+lint_historical_migration() {
+  local file=$1 expected=$2 checksum line rule reason
+  shift 2
+  cp -- "$file" "$work/historical.sql" || return 1
+  checksum=$(sha256sum <"$work/historical.sql") || return 1
+  if [[ ${checksum%% *} != "$expected" ]]; then
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction "$file"
+    return
+  fi
+
+  local -a edits=()
+  while (($# > 0)); do
+    line=$1
+    rule=$2
+    reason=$3
+    shift 3
+    edits+=(-e "${line}s/\$/ -- squawk-ignore ${rule}/")
+    printf 'squawk-migrations: %s:%s: accepting %s: %s\n' "$file" "$line" "$rule" "$reason"
+  done
+  sed "${edits[@]}" "$work/historical.sql" |
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction --stdin-filepath "$file"
+}
+
 status=0
 if ((${#transactional[@]} > 0)); then
   echo "squawk-migrations: linting ${#transactional[@]} transactional migration(s):$(printf ' %q' "${transactional[@]}")"
-  "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${transactional[@]}" || status=1
+  dispatch_migrations=packages/envoy/internal/dispatch/store/migrations
+  ordinary=()
+  for file in "${transactional[@]}"; do
+    case $file in
+      "$dispatch_migrations"/20261225133430_workflow_task_carry_base.up.sql)
+        lint_historical_migration "$file" ebd522c5a2e0271294895e6de439d32a086efadb7232bd5c60b01e87bf41ee2f \
+          1 ban-drop-constraint 'The same release creates this table. The drop commits with the replacement key that includes base_sha.' \
+          2 adding-serial-primary-key-field 'The index build takes ACCESS EXCLUSIVE on a table created in this release, before a build that uses the table starts.' || status=1
+        ;;
+      "$dispatch_migrations"/20261225215433_search_omit_plan_bindings.up.sql)
+        lint_historical_migration "$file" 9f883bad60915d86bc281102fd6ba5761eb5a482e88de0c8c3d4419665472d80 \
+          123 ban-drop-view 'The migration drops its own session-local pg_temp view after the rebuild.' || status=1
+        ;;
+      "$dispatch_migrations"/20261227025657_delivery_rank_delivery_inputs.up.sql)
+        lint_historical_migration "$file" c31e81bebb840d88736db1e22e69b07f82cede187866e9bcd4f1146cae78e04c \
+          9 renaming-object 'The original function becomes a helper and the migration recreates its original name and signature in the same transaction.' || status=1
+        ;;
+      "$dispatch_migrations"/20261228022900_workflow_run_report_refusals.up.sql)
+        lint_historical_migration "$file" d5406b426377eaa375b6ce2f662a3cb2d86dbee3dbc20090bbe15a43ae13cba3 \
+          12 prefer-bigint-over-int 'The column stores HTTP refusal statuses constrained to 400 through 499.' || status=1
+        ;;
+      *) ordinary+=("$file") ;;
+    esac
+  done
+  if ((${#ordinary[@]} > 0)); then
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${ordinary[@]}" || status=1
+  fi
 fi
 if ((${#non_transactional[@]} > 0)); then
   echo "squawk-migrations: linting ${#non_transactional[@]} non-transactional migration(s):$(printf ' %q' "${non_transactional[@]}")"
