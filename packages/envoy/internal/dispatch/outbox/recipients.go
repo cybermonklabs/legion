@@ -88,6 +88,8 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 // records a copy that reached its addressee, so a session's full read lists the event from the
 // row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
 // single-acknowledged subject of the same addressee does not.
+// A send that failed, was held back or waits on a mention writes no row of its addressee until
+// a later batch reaches it, and a destination NATS refused for good never does.
 //
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
 // every session row stays inside event_recipients_session's entry limit and none fails the batch's
@@ -96,6 +98,12 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
+	}
+	alone := event.outcome.reached
+	if len(event.outcome.batched) != 0 {
+		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
+			return slices.Contains(event.outcome.batched, subject)
+		})
 	}
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
@@ -106,11 +114,8 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
-		batchOnly := !recorded && !slices.ContainsFunc(event.outcome.reached, func(subject string) bool {
-			return !slices.Contains(event.outcome.batched, subject) && reachedAddressee([]string{subject}, dest)
-		})
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: batchOnly}
+			Place: index + 1, Batched: !recorded && !reachedAddressee(alone, dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -386,6 +387,10 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 				sent.outcome.batched = sent.outcome.reached
 			}
 			sent.outcome.recipients = deps.lookupPathRecipients(sent)
+			var before string
+			if err := database.Pool.QueryRow(t.Context(), `select xmin::text from events where id = $1`, event.ID).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
 			if held, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
 				t.Fatalf("record the batch: held=%t, err=%v, want held=%t", held, err, !tc.lost)
 			}
@@ -401,6 +406,56 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 				t.Errorf("the event has the rows %+v, the destinations %v and published_at %v, want %+v, %v and published %t",
 					rows, row.destinations, row.publishedAt, want, destinations, tc.kept)
 			}
+			if tc.lost && tc.batched {
+				var after string
+				if err := database.Pool.QueryRow(t.Context(), `select xmin::text from events where id = $1`, event.ID).Scan(&after); err != nil {
+					t.Fatal(err)
+				}
+				if after != before {
+					t.Errorf("the batch-only record after take loss rewrote event %d from xmin %s to %s", event.ID, before, after)
+				}
+			}
 		})
+	}
+}
+
+func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	event := seedRoutedCommentReply(t, database, events.NewBroker())
+	unmark(t, database, event.ID)
+	event.Payload = map[string]any{"id": "reply"}
+	deps := Deps{Store: database}
+	holder := holding(t, deps).instance
+	holding(t, deps)
+	const session = "session-batch-only"
+	subject := contracts.LegacyAgentSubject(session)
+	sent := &batchEvent{
+		pendingEvent: pendingEvent{event: event},
+		destinationsOf: []destination{
+			{subject: roleTopic, role: "reviewer", reason: model.RecipientReasonRoute},
+			{subject: subject, reason: model.RecipientReasonFollower},
+		},
+		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, batched: []string{subject}},
+	}
+	sent.outcome.recipients = deps.lookupPathRecipients(sent)
+	reached := deliveredGraph([]*batchEvent{sent}, &graphReads{}, time.Now())
+	if holds, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
+		t.Fatalf("record the mixed evidence after the take was lost: holds=%t, err=%v", holds, err)
+	}
+	row := readEventRow(t, database, event.ID)
+	if row.publishedAt != nil || !slices.Equal(row.destinations, []string{roleTopic}) {
+		t.Errorf("mixed evidence records %+v, want the role destination alone and the event open", row)
+	}
+	rows := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]
+	want := []storetest.RecipientRow{{
+		Kind: model.RecipientKindRole, Addressee: "reviewer", Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true,
+	}}
+	if !slices.Equal(rows, want) {
+		t.Errorf("mixed evidence has recipient rows %+v, want only the acknowledged role %+v", rows, want)
+	}
+	deliveries := history(t, database, graphstore.KindComment, "reply", graphstore.TupleDeliveredTo)
+	if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindRole || deliveries[0].ToID != "reviewer" {
+		t.Errorf("mixed evidence has deliveries %+v, want the role alone and no session delivery", deliveries)
 	}
 }

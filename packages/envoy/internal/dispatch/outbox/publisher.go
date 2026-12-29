@@ -801,8 +801,8 @@ type outcome struct {
 	// unrecorded are those of reached that the record leaves out of published_destinations
 	// (unrecordedRoles).
 	unrecorded []unrecordedRole
-	// batched are those of reached that a fast batch's answer covered: the record adds them, their
-	// rows and a mark of publication only while the batch's take holds the hold (recordBatch).
+	// batched are those of reached that a fast batch's answer covered; recordBatch decides which
+	// evidence needs the live take.
 	batched []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
@@ -1147,8 +1147,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
 // and leaves its events as they were read. What is true whoever holds the hold is written
 // regardless: the destinations an event reached by a send of its own are added to its
-// published_destinations, except a role's subject too long for that column's index (unrecordedRoles).
-// Destinations NATS refused for good are merged into its refused_destinations
+// published_destinations, except a role's subject too long for that column's index (unrecordedRoles),
+// and destinations NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared. A destination a fast
 // batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
@@ -1185,7 +1185,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // (eventRecipient.Batched) is written only while the batch's take holds the hold. The update takes
 // an event for its other rows whoever holds the hold, as it does for a destination it adds: a role
 // left out of published_destinations is recorded in its row alone. The rows are inserted in the
-// catch-up pass's (event_id, addressee_kind, addressee) order.
+// catch-up pass's (event_id, addressee_kind, addressee) order to avoid opposing recipient-row locks.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
