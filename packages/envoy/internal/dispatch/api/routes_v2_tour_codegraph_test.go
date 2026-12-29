@@ -95,7 +95,7 @@ func codegraphTourSource() codegraphSourceInput {
 func codegraphTourEngine() codegraphEngineInput {
 	engine := codegraphTestEngine(true)
 	version := strings.TrimPrefix(engine.Release, "v")
-	engine.Release += "+" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	engine.Release += "-" + uuid.NewString()
 	engine.Engine = bytes.Replace(engine.Engine, []byte(version), []byte(strings.TrimPrefix(engine.Release, "v")), 1)
 	engine.Hash = fmt.Sprintf("%x", sha256.Sum256(engine.Engine))
 	return engine
