@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
-use incremental::world::files_read;
+use incremental::world::{World, files_read};
 use serde_json::json;
 use std::cell::Cell;
 use std::fs;
@@ -485,4 +485,30 @@ fn a_look_without_a_run_keeps_the_digests_of_the_files_of_a_directory() {
     assert_eq!((look(&scratch), look(&scratch)), ((true, MEMBERS), (true, 0)));
     scratch.write(&member(5), "edited");
     assert_eq!(look(&scratch), (false, 1), "the edited file alone is read");
+}
+
+/// What a look at a directory keeps of a file of it is what a look at that file alone gives: a program stays a program.
+#[test]
+fn a_file_that_a_look_at_its_directory_kept_is_for_a_look_at_it_alone_what_it_is() {
+    let scratch = Scratch::new();
+    scratch.write("out/run.sh", "#!/bin/sh\n");
+    scratch.write("out/plain.txt", "plain");
+    fs::set_permissions(scratch.path("out/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    // No program: only its group and others may run it.
+    scratch.write("out/odd.txt", "odd");
+    fs::set_permissions(scratch.path("out/odd.txt"), fs::Permissions::from_mode(0o655)).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(60);
+    for name in ["out/run.sh", "out/plain.txt", "out/odd.txt"] {
+        fs::File::options().append(true).open(scratch.path(name)).unwrap().set_modified(old).unwrap();
+    }
+    sleep(Duration::from_millis(100));
+    let file = |name: &str| Question::File(name.to_owned());
+    let alone = |name: &str| World::new(scratch.path("")).answer(&file(name));
+    let expected = (alone("out/run.sh"), alone("out/plain.txt"), alone("out/odd.txt"));
+    let world = World::new(scratch.path(""));
+    let tree = world.answer(&Question::Tree("out".to_owned()));
+    assert_eq!(world.seen().len(), 3, "the look at the directory kept each file");
+    assert_eq!(tree, World::new(scratch.path("")).answer(&Question::Tree("out".to_owned())));
+    let of_the_tree = |name: &str| world.answer(&file(name));
+    assert_eq!((of_the_tree("out/run.sh"), of_the_tree("out/plain.txt"), of_the_tree("out/odd.txt")), expected);
 }
