@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -380,7 +381,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case err != nil:
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if bus.LaneMessageRefusal(message) == "" {
+		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" {
 			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
 				return true, nil
 			}

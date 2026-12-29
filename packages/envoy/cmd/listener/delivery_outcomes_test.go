@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -2584,11 +2585,11 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
-		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
-		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
-		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
-		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
-		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
+		"refusal/" + withheldAnotherSessionForm:       {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:              {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
+		"refusal/" + copyrules.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedHeaderBlock)},
+		"refusal/" + copyrules.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedDirectGet)},
+		"refusal/" + copyrules.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedMessageID)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2806,11 +2807,11 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
-		case bus.LaneRefusedHeaderBlock:
+		case copyrules.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
-		case bus.LaneRefusedDirectGet:
+		case copyrules.LaneRefusedDirectGet:
 			header.Set(natsgo.JSStream, bus.Stream)
-		case bus.LaneRefusedMessageID:
+		case copyrules.LaneRefusedMessageID:
 			header = natsgo.Header{natsgo.MsgIdHdr: {"publish." + id.New()}}
 		}
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "outcome-refused-"+id.New())

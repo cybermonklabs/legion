@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -490,12 +491,33 @@ const sendSessionReadTimeout = 1 * time.Second
 
 const senderStampReadTimeout = 1 * time.Second
 
-func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
-	check := d.client.TooLargeToPublish
-	if byKey {
-		check = d.client.TooLargeToPublishByKey
+func finishedBodyTooLarge(item contracts.Envelope) error {
+	size, tooLarge, err := copyrules.FinishedBody(item)
+	if err != nil || !tooLarge {
+		return err
 	}
-	err := check(item)
+	return fmt.Errorf("%w: a message whose finished body in JSON is %d bytes, past the %d bytes a message may hold", bus.ErrTooLarge, size, copyrules.MaxFinishedBody)
+}
+
+func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, byKey bool) error {
+	switch {
+	case d.finishedBodyLimit:
+		return finishedBodyTooLarge(item)
+	case byKey:
+		return d.client.TooLargeToPublishByKey(item)
+	}
+	return d.client.TooLargeToPublish(item)
+}
+
+func (d *listenerDeps) stampedTooLarge(item contracts.Envelope) error {
+	if !d.finishedBodyLimit {
+		return nil
+	}
+	return finishedBodyTooLarge(item)
+}
+
+func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+	err := d.tooLargeToPublish(item, byKey)
 	if err == nil {
 		return false
 	}
@@ -620,7 +642,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" {
+		if item.Role == "" || d.finishedBodyLimit {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
 				return
 			}
@@ -788,6 +810,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			stampSession = senderSession
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+		if err := d.stampedTooLarge(item); err != nil {
+			wake()
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, sought.known)
@@ -1216,6 +1243,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		if err := d.stampedTooLarge(item); err != nil {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -314,7 +315,7 @@ func (s *laneStorer) hostKey(t *testing.T, topic, msgID string) (string, string)
 func (s *laneStorer) directGetAnswer(t *testing.T, lane, topic string, form func(string) (string, error)) laneStored {
 	t.Helper()
 	key, eventID := s.hostKey(t, topic, writersID(t, form))
-	return s.store(t, "the answer of a direct get aimed at the lane", lane, bus.LaneRefusedDirectGet, eventID, func() {
+	return s.store(t, "the answer of a direct get aimed at the lane", lane, copyrules.LaneRefusedDirectGet, eventID, func() {
 		s.request(t, s.srv.host, "$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+key, lane, nil)
 	})
 }
@@ -339,7 +340,7 @@ func (s *laneStorer) plantedAnswer(t *testing.T, lane, topic string, form func(s
 		}
 		return info.State.Subjects[subject], info.State.Subjects[subject] > 0
 	})
-	return s.store(t, "the answer of a direct get of a planted header block aimed at the lane", lane, bus.LaneRefusedHeaderBlock, item.EventID, func() {
+	return s.store(t, "the answer of a direct get of a planted header block aimed at the lane", lane, copyrules.LaneRefusedHeaderBlock, item.EventID, func() {
 		s.request(t, s.client.Conn, "$JS.API.DIRECT.GET.KV_"+s.forger+"."+subject, lane, nil)
 	})
 }
@@ -347,10 +348,10 @@ func (s *laneStorer) plantedAnswer(t *testing.T, lane, topic string, form func(s
 func (s *laneStorer) unidentifiedAnswers(t *testing.T, lane, topic string, form func(string) (string, error)) []laneStored {
 	t.Helper()
 	key, eventID := s.hostKey(t, topic, writersID(t, form))
-	noHeader := s.store(t, "the answer of a direct get sent with no_hdr", lane, bus.LaneRefusedMessageID, eventID, func() {
+	noHeader := s.store(t, "the answer of a direct get sent with no_hdr", lane, copyrules.LaneRefusedMessageID, eventID, func() {
 		s.request(t, s.srv.host, "$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+key, lane, []byte(`{"no_hdr":true}`))
 	})
-	messageGet := s.store(t, "the answer of a STREAM.MSG.GET", lane, bus.LaneRefusedMessageID, "", func() {
+	messageGet := s.store(t, "the answer of a STREAM.MSG.GET", lane, copyrules.LaneRefusedMessageID, "", func() {
 		s.request(t, s.srv.host, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket, lane, []byte(`{"last_by_subj":"`+key+`"}`))
 	})
 	return []laneStored{noHeader, messageGet}
@@ -389,9 +390,9 @@ func laneCases() []laneCase {
 		{"4", func(t *testing.T, s *laneStorer, session string) []laneStored {
 			wake, kept, _, agent := lanes(t, session)
 			return []laneStored{
-				s.underID(t, "the listener's notice id on the broker's lane", wake, bus.LaneRefusedMessageID, agent, writersID(t, native.NoticeKeptMessageID)),
-				s.underID(t, "the broker's wake id on the notice lane", kept, bus.LaneRefusedMessageID, agent, writersID(t, native.BrokerWakeMessageID)),
-				s.underID(t, "a wake id of a 31-digit nonce", wake, bus.LaneRefusedMessageID, agent, "brokerwake."+id.New()[:31]),
+				s.underID(t, "the listener's notice id on the broker's lane", wake, copyrules.LaneRefusedMessageID, agent, writersID(t, native.NoticeKeptMessageID)),
+				s.underID(t, "the broker's wake id on the notice lane", kept, copyrules.LaneRefusedMessageID, agent, writersID(t, native.BrokerWakeMessageID)),
+				s.underID(t, "a wake id of a 31-digit nonce", wake, copyrules.LaneRefusedMessageID, agent, "brokerwake."+id.New()[:31]),
 			}
 		}},
 	}
@@ -417,7 +418,7 @@ func requireLaneRefusals(t *testing.T, met *metrics.Registry, path string, store
 	}
 	recorder := httptest.NewRecorder()
 	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for _, reason := range []string{bus.LaneRefusedHeaderBlock, bus.LaneRefusedDirectGet, bus.LaneRefusedMessageID} {
+	for _, reason := range []string{copyrules.LaneRefusedHeaderBlock, copyrules.LaneRefusedDirectGet, copyrules.LaneRefusedMessageID} {
 		got := max(counterValue(t, recorder.Body.String(), laneRefusedSeries(reason, path)), 0)
 		if perPass && want[reason] > 0 && got >= want[reason] && got%want[reason] == 0 {
 			continue
@@ -721,13 +722,13 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			return s.plantedAnswer(t, noticeLaneOf(t, laneProject, session), contracts.LegacyAgentSubject(session), native.NoticeKeptMessageID)
 		}},
 		{"message_id", func(t *testing.T, s *laneStorer, session string) laneStored {
-			return s.underID(t, "a wake id on the notice lane", noticeLaneOf(t, laneProject, session), bus.LaneRefusedMessageID, contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
+			return s.underID(t, "a wake id on the notice lane", noticeLaneOf(t, laneProject, session), copyrules.LaneRefusedMessageID, contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
 		}},
 		{"bare_lf", func(t *testing.T, s *laneStorer, session string) laneStored {
 			lane := noticeLaneOf(t, laneProject, session)
 			item, data := s.envelope(t, contracts.LegacyAgentSubject(session))
 			block := []byte("NATS/1.0\r\nX: a\nNats-Msg-Id: " + writersID(t, native.NoticeKeptMessageID) + "\r\n\r\n")
-			return s.store(t, "a writer id hidden behind a bare LF", lane, bus.LaneRefusedHeaderBlock, item.EventID, func() {
+			return s.store(t, "a writer id hidden behind a bare LF", lane, copyrules.LaneRefusedHeaderBlock, item.EventID, func() {
 				rawHeaderPublish(t, s.srv.admin, lane, block, data)
 			})
 		}},

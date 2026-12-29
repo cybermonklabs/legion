@@ -3,7 +3,7 @@ package main
 import (
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -35,7 +35,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList}, bus.LaneRefusals()...)
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList}, copyrules.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = "kept_hour"

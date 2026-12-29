@@ -53,6 +53,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	finishedBodyLimit            bool
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
@@ -947,6 +948,8 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	finishedBodyLimit := os.Getenv("ENVOY_LISTENER_FINISHED_BODY_LIMIT") == "1"
+	logger.Info("listener size limit", slog.Bool("finished_body_limit", finishedBodyLimit))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
@@ -1386,7 +1389,7 @@ func main() {
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger, finishedBodyLimit: finishedBodyLimit}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1580,6 +1583,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		finishedBodyLimit:            finishedBodyLimit,
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)

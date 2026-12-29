@@ -532,7 +532,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
-	if err := d.client.TooLargeToPublish(send.item); err != nil {
+	if err := d.tooLargeToPublish(send.item, false); err != nil {
 		send.refused(err)
 		return
 	}

@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "copyrules",
+    srcs = [
+        "cut.go",
+        "doc.go",
+        "finished_body.go",
+        "lane_rule.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/copyrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "copyrules_test",
+    srcs = [
+        "cut_test.go",
+        "finished_body_test.go",
+        "lane_rule_test.go",
+        "no_nats_test.go",
+        "source_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
+    ],
+    embed = [":copyrules"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -49,13 +49,14 @@ type legionHandoffTarget struct {
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
 type legionHandoff struct {
-	client   *bus.Client
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	agents   *legionAgentRegistry
-	logger   *logging.Logger
-	clock    clock.Clock
-	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
+	client            *bus.Client
+	registry          *store.Registry
+	sessions          *session.SessionRegistry
+	agents            *legionAgentRegistry
+	logger            *logging.Logger
+	clock             clock.Clock
+	retain            func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
+	finishedBodyLimit bool
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -121,6 +122,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
+		if h.finishedBodyLimit {
+			if err := finishedBodyTooLarge(handoff.Envelope); err != nil {
+				return nil, err
+			}
+		}
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {
