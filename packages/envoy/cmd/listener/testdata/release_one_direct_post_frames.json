@@ -352,10 +352,7 @@
             }
           ],
           "deliveries": [],
-          "reply_block": null,
-          "reply_with": {
-            "command": "dispatch message --in-reply-to 3d0a9c0a-07c9-4246-bba9-2352a699c962 --body '…'"
-          }
+          "reply_block": null
         }
       },
       "delivery": {
