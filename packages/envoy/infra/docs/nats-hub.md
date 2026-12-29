@@ -60,7 +60,7 @@ and `instanceGroup`, the group's name.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `users` | none | The NATS server's nkey users. See [The hub's users](#the-hubs-users). At least one is required unless the hub has a `listener`. |
-| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses [`gcp:ClusteredNatsHub`](clustered-nats-hub.md). |
+| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses `gcp:ClusteredNatsHub`. |
 | `tailnetAuthKey` | required | A secret: the Tailscale auth key the VM joins the tailnet with. Use a single-use, pre-approved key: the hub's service account can read it for as long as the hub exists, and so can root on the VM, the NATS container included, until the node has joined, so a reusable key would let either add devices with the hub's tags. The tailnet must let it advertise `tags`. May come from another resource or stack. |
 | `hostname` | required | The VM's name on the tailnet and `natsUrl`'s host: 2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen (`^[a-z][a-z0-9-]{0,24}[a-z0-9]$`). It also names every child. |
 | `tags` | required | The tailnet tags the VM advertises when it joins, each `tag:<name>`. At least one. |
@@ -231,8 +231,7 @@ service of the auth service ([The auth service](#the-auth-service)), so the hub 
 for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
 `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
 the declared streams and their declared consumers by name, and a create or update carries a
-configuration of its holder's choosing (Permission sets says what
-that reaches).
+configuration of its holder's choosing.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
@@ -256,10 +255,9 @@ The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_
 `DispatchPermissions` alone.
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
-Each is granted to every one of these users, and
-Permission sets says what that lets a session on a host write.
+Each is granted to every one of these users.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
-until the grant reaches it (Permission sets).
+until the grant reaches it.
 
 `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which hold
 the session consumers' calls, and `DispatchPermissions` beside them, hold the read of a page of
@@ -282,13 +280,11 @@ on a reply subject that names the session, `<reply inbox>.<session id>.<random t
 bits). Each relay frame's reply subject has the same shape under the relay's one reply inbox. The
 probe waits only on the subject it made for that session, and the relay moves a frame only on a
 reply whose subject names the session the frame was sent to.
-It needs no rule of its own; Permission sets names the entries
-that carry it.
+It needs no rule of its own.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
-The topology service keeps its declared store's provisioning calls
-(Permission sets).
+The topology service keeps its declared store's provisioning calls.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote: a host's listener reads it from there
@@ -375,7 +371,7 @@ reload leaves a server on, refuses all four to every static user. No hub refuses
 three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
-([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+(`envoy-infra barrier-read` and `step-read`).
 
 ### The auth service
 
@@ -830,7 +826,7 @@ with a `Nats-Rollup: all` write to a key it may write
 and change either bucket's configuration through `$JS.API.STREAM.UPDATE`.
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
-The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
+The listener's user also has the refusal-history grant of the listener's user.
 It can request a read or write of its own machine's refusal records by key. A shared host
 user cannot create or update the bucket, and an edge listener has no access to it. The grant
 does not open the bucket or change which subjects the notification stream stores.
@@ -1427,7 +1423,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -1932,7 +1928,7 @@ account, no step and no held marker: the step rides the callout annotation (abov
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
 of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+ConfigMap holds (`envoy-infra barrier-read` and `step-read`).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
@@ -1990,7 +1986,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
-`envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
 ### The held render
@@ -2719,7 +2715,7 @@ for a required copied bucket; otherwise 200 `starting` from its first answer, be
 opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
 every consumer call (`startingSelectionHealth` in `cmd/listener`).
 The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
-[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+waits for it. The pod-down alert below names this pod
 and its container.
 
 ### Metrics and alerts
