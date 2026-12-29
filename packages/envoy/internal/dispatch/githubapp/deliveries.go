@@ -548,7 +548,7 @@ const shownBodyRunes = 512
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
-//     body at the end of such a text (api's gitHubErrorText) finds it as this shows it.
+//     body at the end of such a text (ErrorText) finds it as this shows it.
 //   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
 //     alone, with the value's size. The error still names the layout, or the field and the type
 //     (ShownErr). The reason of a time parse error quotes the text after a valid time, and it is
