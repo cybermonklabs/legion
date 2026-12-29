@@ -1217,6 +1217,9 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	owner.join(t, expirySession)
 	follower := expiryRigOn(t, expiryRelay(t))
 	began := time.Now()
+	// The lease is judged by the server's time, which goes on while a walk asks for it.
+	const margin = 10 * time.Second
+	taken := expiryWalkLease + margin
 	storeAt := func(after time.Duration, subject string) uint64 {
 		t.Helper()
 		owner.setClock(began.Add(after))
@@ -1224,8 +1227,8 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	}
 	first := storeAt(0, owner.inbox())
 	second := storeAt(time.Second, owner.inbox())
-	third := storeAt(expiryWalkLease+500*time.Millisecond, owner.inbox())
-	stuck := storeAt(expiryWalkLease+2*time.Second, contracts.LegacyAgentSubject(other))
+	third := storeAt(taken+5*time.Second, owner.inbox())
+	stuck := storeAt(taken+20*time.Second, contracts.LegacyAgentSubject(other))
 	// The walk passes a message at 48 hours: at start the first one, and each later one between two of the walks below.
 	start := owner.storedAt(t, first).Add(48 * time.Hour)
 	walk := func(rig *expiryRig, after time.Duration) error { return rig.walkAt(ctx, start.Add(after)) }
@@ -1237,7 +1240,7 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	}
 	requirePlace := func(when string, through uint64, saved time.Duration) {
 		t.Helper()
-		if place := owner.readPlace(t); place.Through != through || place.StoredAt != start.Add(saved).UnixMilli() {
+		if place := owner.readPlace(t); place.Through != through || time.UnixMilli(place.StoredAt).Sub(start.Add(saved)).Abs() >= margin {
 			t.Fatalf("%s: the place is %+v, want it through %d and saved %s after the first walk", when, place, through, saved)
 		}
 	}
@@ -1245,13 +1248,13 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	requireWalk("the owner's walk", owner, 0)
 	requirePlace("after the owner's walk", first, 0)
 
-	requireWalk("the follower's walk under the owner's lease", follower, expiryWalkLease-time.Millisecond)
+	requireWalk("the follower's walk under the owner's lease", follower, expiryWalkLease-margin)
 	requirePlace("under the owner's lease", first, 0)
-	requireWalk("the follower's walk at the lease's end", follower, expiryWalkLease)
-	requirePlace("at the lease's end", second, expiryWalkLease)
+	requireWalk("the follower's walk after the lease's end", follower, taken)
+	requirePlace("after the lease's end", second, taken)
 
-	requireWalk("the first owner's walk under the new lease", owner, expiryWalkLease+time.Second)
-	requirePlace("under the new lease", second, expiryWalkLease)
+	requireWalk("the first owner's walk under the new lease", owner, taken+margin)
+	requirePlace("under the new lease", second, taken)
 
 	probe.set(func() {
 		probe.beforeSend = func(_, key string) error {
@@ -1262,13 +1265,13 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 		}
 	})
 	for cycle := range 2 {
-		if walk(owner, 2*expiryWalkLease+time.Duration(cycle)*presenceInterval) == nil {
+		if walk(owner, 2*taken+time.Duration(cycle)*presenceInterval) == nil {
 			t.Fatalf("UNKNOWN: walk %d of the owner that cannot write a record met no refusal", cycle+1)
 		}
-		requirePlace("behind a record its owner cannot write", third, 2*expiryWalkLease)
+		requirePlace("behind a record its owner cannot write", third, 2*taken)
 	}
-	requireWalk("the follower's walk past the stuck owner", follower, 3*expiryWalkLease)
-	requirePlace("past the stuck owner", stuck, 3*expiryWalkLease)
+	requireWalk("the follower's walk past the stuck owner", follower, 3*taken)
+	requirePlace("past the stuck owner", stuck, 3*taken)
 	if owed := expirySequences(owner.readExpiry(t, other).Owed); !slices.Equal(owed, []uint64{stuck}) {
 		t.Fatalf("the follower passed the message at %d with %v owed to its recipient, want that message", stuck, owed)
 	}
@@ -1282,7 +1285,7 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 		t.Fatalf("the owner's walk once the first message has expired: %v", err)
 	}
 	saved := owner.readPlace(t).StoredAt
-	if err := follower.walkAt(ctx, time.UnixMilli(saved).Add(expiryWalkLease-time.Millisecond)); err != nil {
+	if err := follower.walkAt(ctx, time.UnixMilli(saved).Add(expiryWalkLease-margin)); err != nil {
 		t.Fatalf("the follower's walk under the owner's last lease: %v", err)
 	}
 	if place := owner.readPlace(t); place.StoredAt != saved {

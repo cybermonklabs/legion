@@ -366,6 +366,18 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 	}
 }
 
+const earlyWalk = 2 * time.Hour
+
+// earlyRelayOn is a relay rig whose server answers with a time that is too late by earlyWalk. Beside a listener whose
+// clock is as far ahead, the walk passes mail that is still young. So does the walk of an older listener, which asks its
+// own clock alone.
+func earlyRelayOn(t *testing.T, url string, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
+	server.AnswerAhead(earlyWalk)
+	return expiryRelayOn(t, before(t, url, server.URL()), options...)
+}
+
 // One walk serves the sessions of every machine. A listener whose clock runs ahead takes it over and passes mail that is
 // still young to the listener of the session: it records the first message for both, and the session answers that one.
 // While the session runs, its relay knows the second message as unanswered and records it once it is old, so the open
@@ -373,7 +385,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
-	ahead := unwalkedExpiryRigOn(t, expiryRelay(t))
+	ahead := unwalkedExpiryRigOn(t, earlyRelayOn(t, expiryURL(t)))
 	old := rig.store(t, rig.inbox())
 	rig.store(t, contracts.LegacyAgentSubject("ses_expiry_bystander"))
 	rig.times.pass(walkedAge)
@@ -395,7 +407,7 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 
 	rig.times.pass(46*time.Hour + 30*time.Minute)
 	rig.setClock(rig.now())
-	early := rig.now().Add(2 * time.Hour)
+	early := rig.now().Add(earlyWalk)
 	ahead.ahead.set(early)
 	if place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early); err != nil || place.Through < waits {
 		t.Fatalf("UNKNOWN: the walk whose clock is two hours ahead stands at %d (%v), want it past %d", place.Through, err, waits)
@@ -428,15 +440,15 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	t.Parallel()
 	url := timedURL(t, testnats.StartCluster(t, 3).URLs()[0])
-	listen := func() *expiryRig {
+	listen := func(relayOn func(*testing.T, string, ...bus.ConnectOption) *relayRig) *expiryRig {
 		t.Helper()
-		return unwalkedExpiryRigOn(t, expiryRelayOn(t, url, bus.WithReplicas(3)), session.WithKnownSessionReplicas(3))
+		return unwalkedExpiryRigOn(t, relayOn(t, url, bus.WithReplicas(3)), session.WithKnownSessionReplicas(3))
 	}
-	rig := &agingRig{expiryRig: listen()}
+	rig := &agingRig{expiryRig: listen(expiryRelayOn)}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, rig.harness.client.JS(), bus.Stream).Cluster); copies != 3 {
 		t.Fatalf("UNKNOWN: %d servers hold a copy of the stream, want 3", copies)
 	}
-	ahead := listen()
+	ahead := listen(earlyRelayOn)
 	rig.pass(t, 0)
 	rig.join(t, expirySession)
 	last := rig.keep(t, rig.inbox())
@@ -451,7 +463,7 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	hourPasses := func() {
 		t.Helper()
 		rig.hourPasses(t)
-		early := rig.now().Add(2 * time.Hour)
+		early := rig.now().Add(earlyWalk)
 		ahead.ahead.set(early)
 		place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early)
 		if age := rig.now().Sub(time.UnixMilli(place.PassedAt)); err != nil || age >= 47*time.Hour {

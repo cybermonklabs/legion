@@ -179,7 +179,8 @@ type expiryCycle struct {
 }
 
 func (c *expiryCycle) due() bool {
-	return c.next.Sequence != 0 && !c.next.Time.After(c.now.Add(-c.stream.MaxAge/3*2))
+	old := c.next.Time.Add(c.stream.MaxAge / 3 * 2)
+	return c.next.Sequence != 0 && !old.After(c.now) && !old.After(c.stream.At)
 }
 
 // behind reports whether a message that is due, or a number that nobody has read, is next.
@@ -263,7 +264,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 			c.savedFrom = held.KnownFrom
 		}
 		owned := found && revision == m.expiry.revision
-		c.walks = !placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease
+		c.walks = !placed || owned || c.stream.At.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease
 		if err := m.readBehindExpiry(ctx, c); err != nil || !c.walks {
 			return false, err
 		}
@@ -282,7 +283,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 }
 
 func (m *sessionRelays) saveExpiryWalk(ctx context.Context, c *expiryCycle, revision uint64) (bool, error) {
-	c.walk.StoredAt = c.now.UnixMilli()
+	c.walk.StoredAt = c.stream.At.UnixMilli()
 	written, stored, err := m.cfg.known.WriteExpiryWalk(ctx, c.walk, revision)
 	if !stored {
 		return false, err

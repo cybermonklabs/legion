@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A listener whose clock runs ahead no longer reads mail for expiry before it is two thirds of the
+  stream's `max_age` old, and no longer takes that reading from another listener again and again:
+  both are judged by the NATS server's time too.
+time: 2026-12-29T04:30:00Z
+custom:
+    Issue: INFRA-8612

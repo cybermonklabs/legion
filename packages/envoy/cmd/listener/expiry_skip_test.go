@@ -272,7 +272,7 @@ func TestARestartedListenerTellsTheAgeOfTheMessageItWaitsBefore(t *testing.T) {
 		name  string
 		after time.Duration
 		want  error
-	}{{"beside the listener that walks", presenceInterval, nil}, {"once its lease has ended", expiryWalkLease, errExpiryUnreadable}} {
+	}{{"beside the listener that walks", presenceInterval, nil}, {"once its lease has ended", expiryWalkLease + 10*time.Second, errExpiryUnreadable}} {
 		restarted := newRelayRigUnownedOn(t, relayRigClient(t, misses.url, bus.WithKeepInterval(backgroundReadsHeld)), rig.url, relayPauseFirst, relayPauseMax)
 		restarted.relays.clock = clocktest.New(start.Add(row.after))
 		met := countOutcomes(restarted)

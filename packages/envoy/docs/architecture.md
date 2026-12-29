@@ -1098,7 +1098,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What ends the state is a leader with a good copy, or a purge through that message, which comes last, since it can delete mail that another server still has.
 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
-  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
+  Another listener leaves the walk to it until the place is one presence interval and one budget old by the server's time (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
   Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
@@ -1192,16 +1192,17 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **When an open set closes:** once the session has caught up, which is where no old message waits for its answer and the position has passed all old mail.
   For mail that lives 72 hours, three times belong together, and all three scale with the stream's `max_age`:
-  - The walk passes a message at 48 hours.
+  - The walk passes a message at 48 hours, by its listener's clock and by the server's time in the stream's answer (`expiryCycle.due`).
   - A message counts as old at 47 hours, an hour before. A listener's clock can be off by as much of that hour as the next time leaves.
   - "Caught up" is written only within 10 minutes of the server's time on the position (`session.ExpiryRead.WrittenAt`), since it ages: young mail grows old, the walk records it, and once the first of it is answered the open set alone stands for the rest.
     The listener compares the clocks after it has read the record, at each try of the write, so after a sleep of the machine it says no more that the session has caught up, and the next cycle asks anew.
     A clock that is further off the server's closes no set.
   It is not written either where the walk has passed a message that the judgement counts as young and the session has not answered all that the walk has passed (`sessionRelays.writtenExpiry`).
-  One listener walks for the sessions of every machine, and one whose clock runs more than an hour ahead takes that over: `leadExpiryWalk` compares its clock with a time that the other listener wrote.
-  It passes mail early and records the first message of a set for all behind it.
+  One listener walks for the sessions of every machine, and a listener whose clock alone is wrong neither passes mail early nor takes that walk from another: the saved place and its lease hold the server's time.
+  Mail is passed early only where the listener's clock and the server's are both more than an hour ahead, or by a listener of an earlier release, which asks its own clock alone.
+  Such a walk records the first message of a set for all behind it.
   The walk's saved place names when its last message was stored, so the session's own listener sees that and keeps the set open.
-  Two moments stay outside, and both need a clock that is wrong by more than that hour: before the listener's copy has the walk's new place, and on a virtual machine whose clock stood still with its host and is not set right yet.
+  Two moments stay outside: an early walk before the listener's copy has the walk's new place, and a virtual machine whose clock stood still with its host and is more than an hour behind.
   The server has dropped the connection of such a machine long before, so its write should not arrive.
   The listener knows a sequence that all old mail lies before: the stream's last one of up to 36 hours ago.
   This rests on one fact: a message that is stored after that sequence is young, because the stream stores each message with the server's own stamp and takes over none from elsewhere, and a restored stream has another identity.
