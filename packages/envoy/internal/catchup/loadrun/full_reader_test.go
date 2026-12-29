@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"sort"
@@ -270,6 +271,33 @@ func (r *fullReader) forget(w *fullWaiting) {
 	delete(r.waiting, w.sid)
 }
 
+// spare forgets the sessions with the longest way still to go while the reader holds more copies than it may. One that is
+// fetched for always stays: a page is ready only at the end of a way, so without it nothing would go out any more.
+func (r *fullReader) spare() {
+	for r.c.OldHeld != 0 && r.held > r.c.OldHeld {
+		var last *fullWaiting
+		farthest, fetching := uint64(0), 0
+		for _, w := range r.waiting {
+			if w.arrived() {
+				continue
+			}
+			way := w.next - max(w.have, w.gone)
+			if w.missed {
+				way = math.MaxUint64
+			} else {
+				fetching++
+			}
+			if len(w.texts) != 0 && way > farthest {
+				farthest, last = way, w
+			}
+		}
+		if last == nil || !last.missed && fetching < 2 {
+			return
+		}
+		r.forget(last)
+	}
+}
+
 // sweep forgets the sessions that ask no more, and counts those that still wait for a copy.
 func (r *fullReader) sweep() (fetching int) {
 	for _, w := range r.waiting {
@@ -346,6 +374,7 @@ func (r *fullReader) serve(ctx context.Context) {
 		taken := r.take(ctx, from, until)
 		r.mu.Lock()
 		r.pass.passed(until)
+		r.spare()
 		held := r.held
 		r.mu.Unlock()
 		r.rows.row("stretches", from, until, began, time.Now(), taken, fetching, held)

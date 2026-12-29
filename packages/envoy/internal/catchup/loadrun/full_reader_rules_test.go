@@ -388,6 +388,40 @@ func TestFullReaderTurn(t *testing.T) {
 	})
 }
 
+// TestFullReaderLimit has three sessions need more copies than the reader may hold. The one with the longest way is
+// forgotten for the others, and has its copies before these are forgotten themselves.
+func TestFullReaderLimit(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		d.reader.c.OldHeld = 150
+		var numbers [3][]uint64
+		for range 100 {
+			for session, number := range d.store("a", 0, 1, 2) {
+				numbers[session] = append(numbers[session], number)
+			}
+		}
+		var asking sync.WaitGroup
+		for session, has := range []int{0, 30, 60} {
+			asking.Go(func() {
+				place := uint64(0)
+				if has != 0 {
+					place = numbers[session][has-1]
+				}
+				got, gone, took := d.all(session, place)
+				d.want("a session at the memory limit", got, numbers[session][has:])
+				if gone != 0 || took >= fullOldForgets {
+					t.Errorf("session %d has its copies after %s, and is told that %d has gone", session, took, gone)
+				}
+			})
+		}
+		asking.Wait()
+		for session, want := range []int{2, 1, 1} {
+			if reads := d.reads(numbers[session][80]); reads != want {
+				t.Errorf("a copy of session %d was fetched %d times, want %d", session, reads, want)
+			}
+		}
+	})
+}
+
 // TestFullReaderWaits has the wait follow how far the reader still has to go.
 func TestFullReaderWaits(t *testing.T) {
 	r := newFullReader(fullConfigOf(1, 1, 1), nil)

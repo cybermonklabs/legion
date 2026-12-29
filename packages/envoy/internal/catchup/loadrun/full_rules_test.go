@@ -45,6 +45,7 @@ func TestFullFlags(t *testing.T) {
 		"quick cached loads without slow ones":         func(c *fullConfig) { c.DiskOnly = true },
 		"a gate that opens later than it has to":       func(c *fullConfig) { c.GateLeast, c.GateMost = 2*time.Second, time.Second },
 		"a later gate that opens later than it has to": func(c *fullConfig) { c.GateLater, c.GateMost = 2*time.Second, time.Second },
+		"a reader that holds less than nothing":        func(c *fullConfig) { c.OldHeld = -1 },
 		"a gate that queues hold back longer":          func(c *fullConfig) { c.GateQueued, c.GateMost = 2*time.Second, time.Second },
 		"two gates that are always open":               func(c *fullConfig) { c.Gates = 2 },
 		"a third gate":                                 func(c *fullConfig) { c.Gates, c.GateMost = 3, time.Second },
