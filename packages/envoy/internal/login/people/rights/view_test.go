@@ -248,3 +248,31 @@ func TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedMemberIsTheOnlyColleagueEvidence(t *testing.T) {
+	t.Parallel()
+	view := rights.New(sourceList())
+	for _, row := range []struct {
+		name      string
+		member    rights.Member
+		project   string
+		admitted  bool
+		dependent bool
+	}{
+		{"full-public", rights.MemberFull, "MOTH", true, false},
+		{"limited-public-unnamed", rights.MemberLimited, "MOTH", false, true},
+		{"limited-private-named", rights.MemberLimited, "KITE", true, true},
+		{"old-public", rights.MemberUnknown, "MOTH", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			subject := rights.Subject{Person: ana, Member: row.member, Scope: rights.ScopePerson, Granted: []string{row.project}}
+			if err := view.Check(subject); (err == nil) != row.admitted {
+				t.Errorf("member %q with %s: verdict %v, admitted want %t", row.member, row.project, err, row.admitted)
+			}
+			if got := view.Dependent(subject); got != row.dependent {
+				t.Errorf("member %q with %s: dependent %t, want %t", row.member, row.project, got, row.dependent)
+			}
+			requireNoLoss(t, view.Losses(view, subject), "unchanged authority")
+		})
+	}
+}
