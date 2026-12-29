@@ -1,0 +1,15 @@
+# nats-callout-reads-a-bad-request-as-an-outage: a stored request that does not read counts as a database that did not answer.
+# package: ./internal/cipher/oauth/
+# must fail: TestARecordThatDoesNotReadIsNoAnswerThatIsMissing/a-request-of-no-shape
+# must fail: TestARecordThatDoesNotReadIsNoAnswerThatIsMissing/a-client-not-known
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -94,7 +94,7 @@
+ 			return oauthwire.Introspection{}, nil
+ 		}
+ 		err = brokerFailure(err)
+-		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
++		if false && errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
+ 			read(fmt.Errorf("%w: %w", ErrStoredClaimMalformed, err))
+ 		} else {
+ 			read(err)
