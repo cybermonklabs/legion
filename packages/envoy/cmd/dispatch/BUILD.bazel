@@ -110,6 +110,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",

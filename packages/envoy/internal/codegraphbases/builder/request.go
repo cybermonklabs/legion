@@ -75,6 +75,9 @@ func (r Request) Validate(kind jobspec.Kind) error {
 			}
 		}
 	}
+	if r.Bundle != nil && (r.Bundle.Bucket == "" || r.Bundle.Object == "") {
+		return errors.New("a source bundle needs a bucket and object name")
+	}
 
 	switch kind {
 	case jobspec.Update, jobspec.Full:
@@ -87,12 +90,10 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		if r.Predecessor != "" && !canonicalUUID(r.Predecessor) {
 			return errors.New("predecessor must be a canonical UUID")
 		}
-		if r.Bundle != nil && (r.Bundle.Bucket == "" || r.Bundle.Object == "") {
-			return errors.New("a source bundle needs a bucket and object name")
-		}
 	case jobspec.FetchProbe:
-		if !commitID.MatchString(r.Commit) || r.BrokerURL == "" || r.Bundle != nil {
-			return errors.New("fetch probe needs a full commit id and broker URL")
+		if !r.Test || !commitID.MatchString(r.Commit) || (r.BrokerURL == "") == (r.Bundle == nil) ||
+			r.Bundle != nil && r.BrokerProfile != "" {
+			return errors.New("fetch probe needs a test Job, full commit id and exactly one source transport")
 		}
 	case jobspec.Withdraw:
 		if !canonicalUUID(r.WithdrawGeneration) {

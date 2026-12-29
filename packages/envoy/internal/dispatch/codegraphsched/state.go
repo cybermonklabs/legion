@@ -100,13 +100,16 @@ type attemptRow struct {
 	jobCreated *time.Time
 }
 
-func insertAttempt(ctx context.Context, tx pgx.Tx, run runRow, number int, now time.Time) (attemptRow, error) {
+func insertAttempt(ctx context.Context, tx pgx.Tx, run runRow, number int, bucket string, now time.Time) (attemptRow, error) {
 	request := run.request
 	request.RunID = run.id
 	request.Attempt = number
 	request.Name = "cgb-" + string(request.Kind) + "-" + strings.ReplaceAll(run.id, "-", "") + "-" + strconv.Itoa(number)
 	if request.ChainID == "" {
 		request.ChainID = run.id
+	}
+	if err := request.setSourceBundle(bucket); err != nil {
+		return attemptRow{}, err
 	}
 	if request.Kind != KindList {
 		list, err := sources(ctx, tx, request.Test)
@@ -201,8 +204,12 @@ func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemp
 					return nil
 				}
 			}
+			var bucket string
+			if s.bundles != nil {
+				bucket = s.bundles.BundleBucket(run.request)
+			}
 			var err error
-			a, err = insertAttempt(ctx, tx, run, previous+1, now)
+			a, err = insertAttempt(ctx, tx, run, previous+1, bucket, now)
 			return err
 		})
 		if err != nil {

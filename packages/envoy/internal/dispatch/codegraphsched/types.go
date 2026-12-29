@@ -157,6 +157,7 @@ type JobRequest struct {
 	ExpectedCluster string
 	List            SourceList
 	Fault           Fault
+	Bundle          *SourceBundle `json:",omitempty"`
 }
 
 type ProbeStatus struct {

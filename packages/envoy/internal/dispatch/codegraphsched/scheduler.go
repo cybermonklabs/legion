@@ -14,6 +14,8 @@ type Scheduler struct {
 	ports    Ports
 	now      func() time.Time
 	testOnly bool
+	bundles  SourceBundles
+	sweptAt  time.Time
 }
 
 func New(db DB, ports Ports, now func() time.Time) *Scheduler {
@@ -27,7 +29,7 @@ func NewTestOnly(db DB, ports Ports, now func() time.Time) *Scheduler {
 
 // Tick reconciles durable attempts before starting further work. Its caller holds the role lease.
 func (s *Scheduler) Tick(ctx context.Context) error {
-	return errors.Join(s.tick(ctx), s.refreshFailures(ctx))
+	return errors.Join(s.tick(ctx), s.sweepSourceBundles(ctx, s.now().UTC()), s.refreshFailures(ctx))
 }
 
 func (s *Scheduler) refreshFailures(ctx context.Context) error {
@@ -242,20 +244,19 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 			return s.settle(ctx, attempt, nil, "disabled", now)
 		}
 	}
-	var open bool
-	if err := s.db.QueryRow(ctx, `select exists (select 1 from codegraph_attempts where job_name = $1 and finished_at is null and job_created_at is null)`, request.Name).Scan(&open); err != nil || !open {
+	if open, err := submissionPending(ctx, s.db, request.Name); err != nil || !open {
 		return err
 	}
 	if request.Kind == KindFetchProbe && request.Target == "" {
-		prepared, err := s.ports.PrepareProbe(ctx, request)
+		probe, err := s.ports.PrepareProbe(ctx, request)
 		if err != nil {
 			return s.submissionError(ctx, attempt, err, now)
 		}
-		if !commitPattern.MatchString(prepared.Target) || prepared.ComputeClass == "" || prepared.ExpectedCluster == "" {
+		if !commitPattern.MatchString(probe.Target) || probe.ComputeClass == "" || probe.ExpectedCluster == "" {
 			err := fmt.Errorf("%w: fetch probe needs a full commit, pinned compute class and expected cluster", ErrJobRefused)
 			return s.submissionError(ctx, attempt, err, now)
 		}
-		open, allowed, err := s.sealProbe(ctx, &attempt, prepared)
+		open, allowed, err := s.sealProbe(ctx, &attempt, probe)
 		if err != nil || !open {
 			return err
 		}
@@ -264,6 +265,24 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		}
 		request = attempt.request
 	}
+	if request.Bundle != nil {
+		if s.bundles == nil {
+			return fmt.Errorf("source-bundle storage is unavailable for sealed attempt %s", request.Name)
+		}
+		if err := s.bundles.StageBundle(ctx, request); err != nil {
+			return s.submissionError(ctx, attempt, err, now)
+		}
+		allowed, err := submissionAllowed(ctx, s.db, request)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return s.settle(ctx, attempt, nil, "disabled", now)
+		}
+		if open, err := submissionPending(ctx, s.db, request.Name); err != nil || !open {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -271,6 +290,14 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		return s.submissionError(ctx, attempt, err, now)
 	}
 	return s.markJobCreated(ctx, attempt, now)
+}
+
+func submissionPending(ctx context.Context, db queries, name string) (bool, error) {
+	var open bool
+	err := db.QueryRow(ctx, `select exists (
+		select 1 from codegraph_attempts a join codegraph_runs r using (run_id)
+		where a.job_name = $1 and a.finished_at is null and a.job_created_at is null and r.state = 'open')`, name).Scan(&open)
+	return open, err
 }
 
 func submissionAllowed(ctx context.Context, db queries, request JobRequest) (bool, error) {
@@ -282,11 +309,11 @@ func submissionAllowed(ctx context.Context, db queries, request JobRequest) (boo
 		select s.enabled and s.default_branch = $3 and e.state in ('preparing','active') and e.version = $4
 		from codegraph_chains c join codegraph_sources s using (test, repo)
 		join codegraph_engines e on (c.test, c.engine_hash) = (e.test, e.hash)
-		where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID, request.Source.DefaultBranch, request.Engine.Version).Scan(&allowed)
+		where c.test = $1 and c.chain_id = $2 and s.repo = $5`, request.Test, request.ChainID, request.Source.DefaultBranch, request.Engine.Version, request.Source.Repo).Scan(&allowed)
 	return allowed, err
 }
 
-func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, prepared JobRequest) (open, allowed bool, err error) {
+func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, probe JobRequest) (open, allowed bool, err error) {
 	err = writeTenant(ctx, s.db, true, func(tx pgx.Tx) error {
 		var request JobRequest
 		err := tx.QueryRow(ctx, `
@@ -305,9 +332,14 @@ func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, prepared
 			return err
 		}
 		if request.Target == "" {
-			request.Target = prepared.Target
-			request.ComputeClass = prepared.ComputeClass
-			request.ExpectedCluster = prepared.ExpectedCluster
+			request.Target = probe.Target
+			request.ComputeClass = probe.ComputeClass
+			request.ExpectedCluster = probe.ExpectedCluster
+			if s.bundles != nil {
+				if err := request.setSourceBundle(s.bundles.BundleBucket(request)); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.Exec(ctx, `update codegraph_attempts set request = $2 where job_name = $1`, request.Name, request); err != nil {
 				return err
 			}

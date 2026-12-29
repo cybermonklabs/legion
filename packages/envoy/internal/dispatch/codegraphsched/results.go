@@ -3,6 +3,7 @@ package codegraphsched
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -58,6 +59,7 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 		}
 	}
 	var failed *Chain
+	closed := false
 	err := writeTenant(ctx, s.db, request.Test, func(tx pgx.Tx) error {
 		updated, err := tx.Exec(ctx, `
 			update codegraph_attempts set finished_at = $2, outcome = $3, result = $4
@@ -65,6 +67,7 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 		if err != nil || updated.RowsAffected() == 0 {
 			return err
 		}
+		closed = true
 		if !buildKind(request.Kind) {
 			return finishAuxiliary(ctx, tx, attempt, outcome, state, now)
 		}
@@ -80,6 +83,14 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 	})
 	if err == nil && failed != nil {
 		s.ports.ObserveFailure(*failed, outcome)
+	}
+	if err == nil && closed && request.Bundle != nil && s.bundles != nil {
+		if object := SourceBundleObjectName(request.RunID, request.Attempt); object == "" || object != request.Bundle.Object {
+			return errors.Join(errors.New("closed attempt has an invalid source bundle address"), readErr)
+		}
+		if deleteErr := s.bundles.DeleteBundle(ctx, *request.Bundle, 0); deleteErr != nil {
+			err = fmt.Errorf("delete closed attempt's source bundle: %w", deleteErr)
+		}
 	}
 	return errors.Join(err, readErr)
 }

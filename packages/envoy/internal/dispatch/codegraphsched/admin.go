@@ -406,7 +406,7 @@ func (a *Admin) EnqueueFetchProbe(ctx context.Context, repo, worker string) (str
 		if err != nil {
 			return err
 		}
-		attempt, err := insertAttempt(ctx, tx, run, 1, now)
+		attempt, err := insertAttempt(ctx, tx, run, 1, "", now)
 		name = attempt.request.Name
 		return err
 	})

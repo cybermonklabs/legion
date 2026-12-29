@@ -187,6 +187,14 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 			brokerProfile = b.config.brokerProfile
 		}
 	}
+	var bundle *builder.SourceBundle
+	if request.Bundle != nil {
+		if err := b.validateSourceBundle(request); err != nil {
+			return nil, err
+		}
+		bundle = &builder.SourceBundle{Bucket: request.Bundle.Bucket, Object: request.Bundle.Object}
+		brokerURL, brokerProfile = "", ""
+	}
 	sources := make([]codegraphbases.Source, 0, len(request.List.Sources))
 	for _, source := range request.List.Sources {
 		if source.Test != request.Test {
@@ -201,7 +209,7 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 		Buckets: buckets, Test: request.Test, TestBuckets: b.config.test, ProductionBuckets: b.config.production,
 		DefaultBranch: request.Source.DefaultBranch, Commit: request.Target, Run: request.RunID, RunSequence: request.RunSequence,
 		Predecessor: request.Predecessor, WithdrawGeneration: request.Generation, ArchiveSHA256: request.Engine.ArchiveSHA256,
-		BrokerURL: brokerURL, BrokerProfile: brokerProfile,
+		Bundle: bundle, BrokerURL: brokerURL, BrokerProfile: brokerProfile,
 	}
 	body, err := json.Marshal(input)
 	if err != nil {

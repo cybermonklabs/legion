@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
@@ -37,6 +38,8 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: codegraphSetting + "BROKER_PROFILE", Description: "Broker profile for private-source builds and probes."},
 		{Name: codegraphSetting + "BROKER_EGRESS_LABEL", Description: "Pod label key that grants builder Jobs access to the private-source broker."},
 		{Name: codegraphSetting + "PROBE_WORKERS", Description: "JSON array of worker names, cluster names and pinned compute classes used for source fetch probes."},
+		{Name: codegraphSetting + "SOURCE_BUNDLE_BUCKET", Description: "Exact name of the dedicated source bucket. Never use a build output bucket."},
+		{Name: codegraphSetting + "SOURCE_BUNDLE_FALLBACK", Description: "Comma-separated private sources to fetch through staged bundles. Unset uses the broker. Enable for a repository only after the live source-bucket deny proof and a failed broker fetch on a real worker."},
 		{Name: codegraphSetting + "PRIVATE_SOURCES", Description: "Comma-separated normalized repositories whose reviewed grants permit the builder to use the broker."},
 	},
 })
@@ -50,6 +53,8 @@ type codegraphConfig struct {
 	production, test                                          codegraphbases.BucketPair
 	probeWorkers                                              map[string]codegraphProbeWorker
 	privateSources                                            []string
+	sourceBundleBucket                                        string
+	sourceBundleFallback                                      []string
 	testOnly                                                  bool
 }
 
@@ -129,6 +134,17 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	config.privateSources = splitCodegraphSetting(get("PRIVATE_SOURCES"))
 	if len(config.privateSources) != 0 && config.brokerURL == "" {
 		problems.invalid(codegraphSetting+"BROKER_URL", fmt.Errorf("%sBROKER_URL is required for private sources", codegraphSetting))
+	}
+	config.sourceBundleBucket = get("SOURCE_BUNDLE_BUCKET")
+	config.sourceBundleFallback = splitCodegraphSetting(get("SOURCE_BUNDLE_FALLBACK"))
+	if config.sourceBundleBucket != "" || len(config.sourceBundleFallback) > 0 {
+		problems.invalid(codegraphSetting+"SOURCE_BUNDLE_BUCKET", config.validateSourceBundleBucket())
+	}
+	for _, repo := range config.sourceBundleFallback {
+		if !validCodegraphBundleRepo(repo) || !slices.Contains(config.privateSources, repo) {
+			problems.invalid(codegraphSetting+"SOURCE_BUNDLE_FALLBACK", fmt.Errorf("%sSOURCE_BUNDLE_FALLBACK must name only normalized repositories in %sPRIVATE_SOURCES", codegraphSetting, codegraphSetting))
+			break
+		}
 	}
 	return config
 }

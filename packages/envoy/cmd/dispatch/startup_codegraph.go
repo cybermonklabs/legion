@@ -146,6 +146,9 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 				scheduler = codegraphsched.NewTestOnly(database, backend, time.Now)
 			} else {
 				scheduler = codegraphsched.New(database, backend, time.Now)
+				if config.sourceBundleBucket != "" {
+					scheduler.WithSourceBundles(backend)
+				}
 			}
 			stats.ready.Store(true)
 		}

@@ -144,11 +144,20 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 		t.Fatalf("builder pod labels=%v account=%q", job.Spec.Template.Labels, job.Spec.Template.Spec.ServiceAccountName)
 	}
 	pod := job.Spec.Template.Spec
-	if len(pod.Containers) != 1 || len(pod.Containers[0].Args) != 4 || pod.Containers[0].Args[1] != "update" {
-		t.Fatalf("unexpected builder command in %+v", pod.Containers)
+	if len(pod.Containers) != 1 {
+		t.Fatalf("unexpected builder containers: %+v", pod.Containers)
+	}
+	args := pod.Containers[0].Args
+	bucketArgs := []string{
+		"--test-buckets", "us-central1=proof-test-central,us-west1=proof-test-west",
+		"--production-buckets", "us-central1=proof-central,us-west1=proof-west",
+	}
+	if len(args) != 8 || !slices.Equal(args[:3], []string{"build", "update", "--request"}) ||
+		!slices.Equal(args[4:], bucketArgs) {
+		t.Fatalf("unexpected builder command: %v", args)
 	}
 	var wire builder.Request
-	if err := json.Unmarshal([]byte(pod.Containers[0].Args[3]), &wire); err != nil {
+	if err := json.Unmarshal([]byte(args[3]), &wire); err != nil {
 		t.Fatal(err)
 	}
 	if err := wire.Validate(jobspec.Update); err != nil {

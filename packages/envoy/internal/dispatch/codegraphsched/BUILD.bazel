@@ -7,6 +7,7 @@ go_test(
         "maintenance_test.go",
         "probe_test.go",
         "scheduler_test.go",
+        "source_bundle_test.go",
     ],
     embed = [":codegraphsched"],
     services = ["postgres_dispatch"],  # keep
@@ -23,6 +24,7 @@ go_library(
         "maintenance.go",
         "results.go",
         "scheduler.go",
+        "source_bundle.go",
         "state.go",
         "types.go",
     ],

@@ -41,6 +41,9 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 			if pin := job.Spec.Template.Annotations["theorem.dev/cluster"]; pin != "fixture-cluster" {
 				t.Errorf("dry-run fetch probe pins cluster %q, want fixture-cluster", pin)
 			}
+			if class := pod.NodeSelector["cloud.google.com/compute-class"]; class != "example-spot" {
+				t.Errorf("dry-run fetch probe uses compute class %q, want example-spot", class)
+			}
 			if pod.RuntimeClassName != nil {
 				t.Errorf("dry-run fetch probe changed the native runtime to %q", *pod.RuntimeClassName)
 			}
@@ -74,7 +77,7 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 			production: codegraphbases.BucketPair{"us-west1": "fixture-prod-west", "us-central1": "fixture-prod-central"},
 			test:       codegraphbases.BucketPair{"us-west1": "fixture-test-west", "us-central1": "fixture-test-central"},
 			probeWorkers: map[string]codegraphProbeWorker{
-				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "fixture-pinned"},
+				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "example-spot"},
 			},
 		},
 	}
