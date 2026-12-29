@@ -300,3 +300,27 @@ test("a page keeps every recorded row when a link is missing and a row repeats",
     live.runner.stop()
   }
 })
+
+const OTHER_SESSION = "6c87e9eb-71fd-4d2e-a0e2-299edbd550f4"
+
+test("a page asked for before a pane changes session does not answer after it", async () => {
+  const { options } = await record(lines([childRow("c-0", null, 100, "only row")]))
+  const live = running(undefined, SESSION, { ...options, followsSessionId: false })
+  try {
+    live.mod.moveSession(SESSION)
+    const cursor = await cursorFor(live)
+    await live.control(SESSION, historyRequest(cursor), "_INBOX.moved")
+    expect(live.answered("_INBOX.moved")).toBeUndefined()
+    live.mod.moveSession(OTHER_SESSION)
+    live.mod.moveSession(SESSION)
+
+    const next = await until("the cursor after the move back", () => {
+      const minted = cursorOf(live.frames(SESSION))
+      return minted === undefined || minted === cursor ? undefined : minted
+    })
+    expect(drawn(await page(live, next, "_INBOX.back"))).toEqual([said("only row")])
+    expect(live.answered("_INBOX.moved")).toBeUndefined()
+  } finally {
+    live.runner.stop()
+  }
+})

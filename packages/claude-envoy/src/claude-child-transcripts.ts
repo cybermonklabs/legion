@@ -132,6 +132,7 @@ export class ClaudeChildPages {
   readonly #children = new AgentStreamChildren()
   readonly #sources = new Map<string, AgentStreamHistorySource<unknown>>()
   #record: { readonly transcript: string; readonly sessionId: string } | undefined
+  #generation = 0
 
   constructor(options: ClaudeChildPagesOptions) {
     this.#options = options
@@ -166,11 +167,14 @@ export class ClaudeChildPages {
     return this.#children.owns(before)
   }
 
-  history(sessionId: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
-    return this.#children.history(sessionId, before)
+  async history(sessionId: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
+    const generation = this.#generation
+    const page = await this.#children.history(sessionId, before)
+    return this.#generation === generation ? page : undefined
   }
 
   clear(): void {
+    this.#generation += 1
     this.#children.clear()
     this.#sources.clear()
     this.#record = undefined
