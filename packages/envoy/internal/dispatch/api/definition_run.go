@@ -165,6 +165,10 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
+	projectToken := model.Actor{Kind: "session", Owner: &run.person, Credential: &model.Credential{Projects: []string{run.project}}}
+	if where.subject.Viewer, err = access.Resolve(ctx, s.deps.Store.Pool, projectToken); err != nil {
+		return nil, err
+	}
 	record, err := reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
 	return &record, err
 }
