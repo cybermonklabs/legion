@@ -108,6 +108,7 @@ async function acquireGuard(): Promise<void> {
       return
     }
     const errnoPtr = getErrno()
+    if (errnoPtr === null) throw new Error("guard errno function returned null pointer")
     errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
   } finally {
     try {
