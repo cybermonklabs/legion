@@ -187,7 +187,9 @@ It publishes to:
   limits each purge to one key, up to the revision it read, so a newer generation stays.
   The listener with the GitHub webhook route creates `envoy_merge_state` when it first opens it,
   as it creates `legion_agents`: no listener keeps a watcher-fed copy of it, so `envoy-infra buckets`
-  does not create it. Apply the bucket's nine calls above to every listener's and Dispatch's user,
+  does not create it. With `ENVOY_STREAMS_OPERATOR_MADE=1` it creates neither: the topology Job makes the
+  first and the hub's session listener the second.
+  Apply the bucket's nine calls above to every listener's and Dispatch's user,
   and this purge to the listener users, before a listener or an `envoy-dispatch` that reads merge
   states deploys: a `DispatchPermissions` update gives no listener user the purge, and the
   webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
@@ -347,10 +349,12 @@ messages to any subject. The auth service and the GCP hubs deny it each of those
 apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
-own durable alone; the server refuses its consumer calls, so it refuses every registration that
-asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
-episode), writing nothing, and a session registering through it is not registered at all and
-receives nothing until that user's grant carries the session consumers.
+own durable alone, and answers every registration that asks for consumer delivery `503 no_grant`,
+writing nothing. A host's listener learns it from the server, which refuses its consumer calls (one
+probe and one refusal per ten-minute episode). A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`,
+as `gcp:Dispatch` runs it beside Dispatch, makes no call. A session registering through either is not
+registered at all and receives nothing until that user's grant carries the session consumers, and
+until that setting is unset where it was set.
 `PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
 the old relay's pull request can still reach the server, and a reset gives back what the old
 relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
@@ -362,13 +366,13 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store (see [Topology](topology.md)).
 
-The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+The topology provisioner creates `envoy_private_projects`, which holds one key per Dispatch project that is private or turns private, and the completion marker `synced`.
 Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
 The topology service receives the stream's info, create and update calls from the table.
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
 Static serving users receive neither grant.
 Each Dispatch process writes without a lease and retries when the provisioned bucket is missing.
-Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown.
+Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown, and with `ENVOY_STREAMS_OPERATOR_MADE=1` so is a missing or unsynced bucket.
 After a synced listing, a missing, unsynced or refused bucket is unknown until another synced listing.
 The provisioner, Dispatch, auth service and listeners may roll out in any order; see
 [Private projects rollout](../../deploy/README.md#private-projects-rollout) for states and checks.
@@ -784,8 +788,8 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
+`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -807,11 +811,17 @@ the drill consumer push copies to a subject of its choosing. Any subscriber to t
 receive those copies, and a stream that captures the subject can store them while a client
 subscribes. Use a separate account only for the drill and remove its entry afterwards.
 
+`session-move/-/*=<account>` names the account of the tool that moves sessions between mail paths, as a
+caller of the broker's `/v1/nats/sessions` routes. The kind has no grant, so the auth service refuses its
+sign-in at the hub.
+
 A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
-must be allowed to read message bodies from the whole notification stream. List at most one
+must be allowed to read message bodies from the whole notification stream. `audit-read`,
+`audit-drill` and `audit-drill-control` entries are described under
+[Audit reader and drills](#audit-reader-and-drills). List at most one
 `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
@@ -819,7 +829,8 @@ answered with `natsgrant.ClickHouse`. A hub with static users admits the reader 
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
+or `audit-drill-control` for a drill entry of that name, and
 `service` for the other service entries.
 
 ### Operator grant
@@ -828,7 +839,8 @@ Before enabling it, [audit access to the operator identity](writer-hold.md#audit
 
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
-hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
+hold's row holds and the auth service reads at each decision. The row stands in the login's database,
+which `BROKER_NATS_LOGIN_DATABASE_URL` names, or in the secrets broker's own where that is unset. Each
 phase holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
@@ -1000,6 +1012,27 @@ Use the grant only on a patched NATS hub. A broker built before this grant does 
 naming the entry. So add the entry only once a broker with this grant is running, and remove it
 before rolling back to a broker without it.
 
+### Audit reader and drills
+
+nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
+It publishes none for some answers, among them a pull, a direct get, a consumer reset and a stored message that a get hands out.
+`natsgrant.AuditRead()` is the grant of the reader of those events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under its own inbox prefix, `_INBOX_envoy._audit_read.>`.
+The reader sends no request.
+The publish entry is there because nats-server reads an empty allow list as every subject.
+An event holds a request, its answer and, in most events, a client's user, host and connection name, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
+No other grant subscribes to the subject.
+
+`natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the alert on a stream's write.
+Each publishes `$JS.API.STREAM.DELETE.audit/drill` and under its own inbox prefix (`_INBOX_envoy._audit_drill`, `_INBOX_envoy._audit_drill_control`), and subscribes to that prefix alone.
+nats-server refuses the stream name `audit/drill` at a create and at a restore, since it holds a path separator, so the delete changes nothing: the hub answers it with "stream not found" (10059) and publishes its audit event.
+A deployment lists the control's name in the reader's set of makers and leaves the other one out, so one delete opens the alert and the other does not.
+A client sends the delete as a plain request, because nats.go's `jetstream` package refuses the name before it sends the call.
+Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the drills can also hold a `service` and a `capture-read` entry.
+
+Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service account.
+Each step of [the account layout](nats-hub.md#the-account-layout) places them in `CLIENTS`, which holds no stream, so the reader covers no step.
+A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one, so deploy a broker that knows them before you add an entry.
+
 ### Leader step-down
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
@@ -1020,7 +1053,7 @@ entry takes no machine id and `*` alone, and the broker refuses one with a machi
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
 connect and each renewal probe) beside its platform token. An account can have separate
-`stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
+`stepdown`, `capture-read`, `audit-drill`, `audit-drill-control` and `service` entries. Each connection gets only the grant
 selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
 user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 

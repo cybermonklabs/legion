@@ -179,7 +179,10 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     const texts: Record<string, string> = {};
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
-      texts[id] = (texts[id] ?? "") + (element.textContent ?? "");
+      const copy = element.cloneNode(true) as Element;
+      // Another reader's caret in the marked text draws their name inside the mark.
+      for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+      texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
     return texts;
   });
@@ -515,12 +518,28 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
-/**
- */
 export async function documentTransport(
   page: Page,
-  { holding = false }: { holding?: boolean } = {}
+  { holding = false, deleteCountZeroFor }: { holding?: boolean; deleteCountZeroFor?: string } = {}
 ): Promise<DocumentTransport> {
+  if (deleteCountZeroFor !== undefined) {
+    await page.addInitScript((documentId) => {
+      window.WebSocket = new Proxy(window.WebSocket, {
+        construct(target, args, newTarget) {
+          const url = new URL(String(args[0]), window.location.href);
+          if (
+            url.host !== window.location.host ||
+            url.pathname !== `/ws/doc/${documentId}` ||
+            url.searchParams.has("delete_count")
+          ) {
+            return Reflect.construct(target, args, newTarget);
+          }
+          url.searchParams.set("delete_count", "0");
+          return Reflect.construct(target, [url.toString(), ...args.slice(1)], newTarget);
+        },
+      });
+    }, deleteCountZeroFor);
+  }
   interface Socket {
     readonly id: number;
     readonly route: WebSocketRoute;

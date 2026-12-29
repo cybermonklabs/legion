@@ -1,7 +1,7 @@
+import { IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -74,7 +74,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
     <span className={`font-semibold tabular-nums ${textSecondaryOnCanvas}`}>{item.order}</span>
   );
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex flex-col items-start gap-1 xl:any-pointer-coarse:gap-2">
       {actions.canWrite && actions.canReorder ? (
         <button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
@@ -99,15 +99,14 @@ function OrderCell({ item }: { item: PriorityItem }) {
       ) : (
         place
       )}
-      <button
-        aria-expanded={open}
-        aria-label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
-        className={`-ml-1 rounded p-0.5 ${textMutedOnCanvas} ${focusVisibleRing}`}
-        onClick={() => actions.onOpen(item)}
-        type="button"
-      >
-        <ChevronIcon expanded={open} />
-      </button>
+      <span className="-ml-1 flex not-any-pointer-coarse:-my-1 xl:any-pointer-coarse:ml-0">
+        <IconButton
+          aria-expanded={open}
+          icon={open ? "chevron-down" : "chevron-right"}
+          label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
+          onClick={() => actions.onOpen(item)}
+        />
+      </span>
     </div>
   );
 }

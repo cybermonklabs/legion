@@ -3,15 +3,19 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -361,4 +365,230 @@ func TestBothVersionAPIsPreserveMalformedBoundaryRefusals(t *testing.T) {
 			}
 		}
 	}
+}
+
+const (
+	noFillKept      = ":::plan_task{#keep steps=\"tester\"}\nKeep this task.\n:::\n"
+	noFillMalformed = ":::unknown\nThe plan_task history cannot be parsed.\n:::\n"
+)
+
+func noFillRestartedPlan(t *testing.T, handler http.Handler) model.Artifact {
+	t.Helper()
+	plan := createIssueDocument(t, handler, createArtifactIssue(t, handler).Key, "plan.md", noFillKept+"\n"+noFillTask)
+	for i, op := range []map[string]any{
+		{"op": "replace", "find": "Keep this task.", "with": "Keep the first task."},
+		{"op": "delete", "block": "review"},
+		{"op": "replace", "find": "Keep the first task.", "with": "Keep the only task."},
+		{"op": "insert", "after": "end", "markdown": noFillTask},
+		{"op": "replace", "find": "Review the draft.", "with": "Review the edit."},
+	} {
+		editToVersion(t, handler, plan.ID, i+2, op)
+	}
+	return plan
+}
+
+func noFillReviewedPlan(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
+	t.Helper()
+	plan := createIssueDocument(t, handler, issueKey, name, noFillTask)
+	editToVersion(t, handler, plan.ID, 2, map[string]any{"op": "replace", "find": "the draft", "with": "the edit"})
+	editToVersion(t, handler, plan.ID, 3, map[string]any{"op": "replace", "find": "the edit", "with": "the result"})
+	return plan
+}
+
+func noFillStampFromOtherBuilds(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	seedExec(t, database, "stamp each version before 6 from another renderer", `
+		update artifact_versions set renderer_version = case when number = 2 then $2::int + 1 else $2::int - number end
+		where artifact_id = $1 and number < 6`, document, pmdoc.RendererVersion)
+	seedExec(t, database, "leave the schema version of the stamped versions 1, 2, 3 and 5 undeclared", `
+		update artifact_version_forms f set schema_version = null
+		from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number in (1, 2, 3, 5)`, document)
+}
+
+func noFillHoldReads(t *testing.T, handler http.Handler, trace *noFillHistoryReads, plan model.Artifact, version int, starts map[string]int, wantNumbers []int, wantPages bool) {
+	t.Helper()
+	want := make(map[string]string, len(starts))
+	for id, start := range starts {
+		want[id] = fmt.Sprintf("%s#%s@%d", plan.RefKey, id, start)
+	}
+	for _, path := range noFillVersionPaths(plan.ID, version) {
+		reply := countedGet(t, handler, path)
+		statements := trace.take()
+		numbers, _ := trace.takeExact()
+		if reply.Code != http.StatusOK {
+			t.Fatalf("%s: HTTP %d: %s", path, reply.Code, reply.Body)
+		}
+		answer := decodeBody[versionBlocksAnswer](t, reply)
+		got := make(map[string]string, len(*answer.Blocks))
+		for _, block := range *answer.Blocks {
+			got[block.ID] = block.BlockID
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: identities %v, want %v", path, got, want)
+		}
+		slices.Sort(numbers)
+		if !slices.Equal(numbers, wantNumbers) {
+			t.Errorf("%s read the text of versions %v, want %v", path, numbers, wantNumbers)
+		}
+		if pages := noFillHistorySQL(statements); pages != wantPages {
+			t.Errorf("%s paged through the version texts=%t, want %t", path, pages, wantPages)
+		}
+	}
+}
+
+func TestBothVersionAPIsReadOnlyTheRestartBoundaryOfAnIndexedHistoryFromOtherRenderers(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	plan := noFillRestartedPlan(t, handler)
+	noFillClearMaps(t, database, plan.ID)
+	noFillStampFromOtherBuilds(t, database, plan.ID)
+	want := map[string]int{"keep": 1, "review": 5}
+	noFillHoldReads(t, handler, trace, plan, 6, want, []int{4}, false)
+	seedExec(t, database, "omit the stamp of version 2", `
+		update artifact_versions set renderer_version = null, document_token = null where artifact_id = $1 and number = 2`, plan.ID)
+	noFillHoldReads(t, handler, trace, plan, 6, want, []int{2, 4}, false)
+	seedExec(t, database, "leave only the current version indexed", `
+		delete from document_indexed_versions where artifact_id = $1 and version < 6`, plan.ID)
+	noFillHoldReads(t, handler, trace, plan, 6, want, nil, true)
+}
+
+func TestBothVersionAPIsReadNoEarlierTextWhereTheSavedStartsAndTheIndexAgree(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	plan := noFillRestartedPlan(t, handler)
+	noFillStampFromOtherBuilds(t, database, plan.ID)
+	seedExec(t, database, "omit the stamp of version 2", `
+		update artifact_versions set renderer_version = null, document_token = null where artifact_id = $1 and number = 2`, plan.ID)
+	noFillHoldReads(t, handler, trace, plan, 6, map[string]int{"keep": 1, "review": 5}, nil, false)
+	noFillHoldReads(t, handler, trace, plan, 4, map[string]int{"keep": 1}, nil, false)
+}
+
+func TestBothVersionAPIsReadTheTextWhereTheSavedStartsAndTheIndexDiffer(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	plan := noFillRestartedPlan(t, handler)
+	seedExec(t, database, "save a run of review that continues through its removal", `
+		update artifact_version_forms f set task_run_starts = '{"keep":1,"review":1}'
+		from artifact_versions v where v.id = f.version_id and v.artifact_id = $1`, plan.ID)
+	noFillHoldReads(t, handler, trace, plan, 6, map[string]int{"keep": 1, "review": 5}, []int{4}, true)
+}
+
+func TestBothVersionAPIsReadARestartBoundaryWhoseSavedStartsDoNotRuleOutTheTask(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	issue := createArtifactIssue(t, handler)
+	for _, fixture := range []struct {
+		name     string
+		boundary any
+	}{
+		{name: "no-saved-starts"},
+		{name: "saved-starts-with-the-task", boundary: `{"review":1}`},
+	} {
+		plan := noFillReviewedPlan(t, handler, issue.Key, fixture.name+".md")
+		seedExec(t, database, "save a restart at version 3", `
+			update artifact_version_forms f set task_run_starts = case when v.number = 3 then '{"review":3}' else $2::jsonb end
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number > 1`, plan.ID, fixture.boundary)
+		seedExec(t, database, "index version 2 with no blocks", `
+			update document_block_texts set text = null where artifact_id = $1 and block_id = 'review' and version = 2`, plan.ID)
+		noFillHoldReads(t, handler, trace, plan, 3, map[string]int{"review": 1}, []int{2}, true)
+	}
+}
+
+func TestBothVersionAPIsStartATaskAfterAnUnreadableVersionThatHeldNoTask(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: trace, browserPeers: true, settle: time.Hour})
+	documentService := deps.Docs.(*docs.Service)
+	plan := createIssueDocument(t, handler, createArtifactIssue(t, handler).Key, "plan.md", "Intro.\n\nfoo <div>x</div> bar\n")
+	edit := func(find, with string) {
+		t.Helper()
+		if edited := editDocument(t, handler, plan.ID, map[string]any{
+			"ops": []map[string]any{{"op": "replace", "find": find, "with": with}},
+		}); edited.Code != http.StatusOK {
+			t.Fatalf("replace %q: HTTP %d: %s", find, edited.Code, edited.Body)
+		}
+	}
+	replaceTextAsABrowserDoes(t, documentService, plan.ID, "foo ", "")
+	edit("Intro.", "Start.")
+	writeBrowserDocument(t, documentService, plan.ID, noFillTask)
+	edit("the draft", "the edit")
+
+	var newest, first int
+	var before, starts string
+	var indexed bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select task.newest, task.first, v.markdown, f.task_run_starts::text,
+			exists (select from document_indexed_versions m where m.artifact_id = $1 and m.version = v.number)
+		from (
+			select max(number) as newest, min(number) filter (where markdown like '%plan_task%') as first
+			from artifact_versions where artifact_id = $1
+		) as task
+		join artifact_versions v on v.artifact_id = $1 and v.number = task.first - 1
+		join artifact_version_forms f on f.version_id = v.id`, plan.ID).Scan(&newest, &first, &before, &starts, &indexed); err != nil {
+		t.Fatalf("read the version before the task: %v", err)
+	}
+	if _, err := pmdoc.VersionSource(before); err == nil || starts != "{}" || !indexed {
+		t.Fatalf("version %d before the task: text %q reads with error %v, saved starts %s, indexed=%t; want unreadable text, {} and an index",
+			first-1, before, err, starts, indexed)
+	}
+	noFillHoldReads(t, handler, trace, plan, newest, map[string]int{"review": first}, nil, false)
+}
+
+func TestBothVersionAPIsRefuseAnUnreadableVersionInsideARun(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	for _, fixture := range []struct {
+		name, seed string
+		savedMaps  bool
+		code       string
+	}{
+		{name: "unstamped", code: "DOC_SCHEMA", seed: `
+			update artifact_versions set renderer_version = null, document_token = null where artifact_id = $1 and number = 2`},
+		{name: "saved run across a version with no starts", code: "DOC_SCHEMA", savedMaps: true, seed: `
+			update artifact_version_forms f set task_run_starts = null
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = 2`},
+		{name: "newer schema", code: "DOC_NEWER_CONTENT", seed: `
+			update artifact_version_forms f set schema_version = 1000000
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = 2`},
+		{name: "newer schema with saved starts", code: "DOC_NEWER_CONTENT", savedMaps: true, seed: `
+			update artifact_version_forms f set schema_version = 1000000
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = 2`},
+	} {
+		plan := noFillReviewedPlan(t, handler, issue.Key, strings.ReplaceAll(fixture.name, " ", "-")+".md")
+		noFillMakeVersionTwoUnreadable(t, database, plan.ID)
+		if !fixture.savedMaps {
+			noFillClearMaps(t, database, plan.ID)
+		}
+		seedExec(t, database, fixture.name, fixture.seed, plan.ID)
+		for _, path := range noFillVersionPaths(plan.ID, 3) {
+			reply := countedGet(t, handler, path)
+			if got := responseCode(t, reply); reply.Code != http.StatusConflict || got != fixture.code {
+				t.Errorf("%s %s: expected 409 %s: HTTP %d %s", fixture.name, path, fixture.code, reply.Code, reply.Body)
+			}
+		}
+	}
+}
+
+func TestBothVersionAPIsTrustTheIndexForAStampedUnreadableVersionThatTheTaskWriterRefuses(t *testing.T) {
+	t.Parallel()
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	plan := noFillReviewedPlan(t, handler, createArtifactIssue(t, handler).Key, "plan.md")
+	noFillMakeVersionTwoUnreadable(t, database, plan.ID)
+	noFillClearMaps(t, database, plan.ID)
+	noFillHoldReads(t, handler, trace, plan, 3, map[string]int{"review": 1}, nil, false)
+}
+
+func noFillMakeVersionTwoUnreadable(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	seedExec(t, database, "store a version 2 that no parser reads", `
+		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 2`, document, noFillMalformed)
+	seedExec(t, database, "leave the schema version of version 2 undeclared", `
+		update artifact_version_forms f set schema_version = null
+		from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = 2`, document)
 }

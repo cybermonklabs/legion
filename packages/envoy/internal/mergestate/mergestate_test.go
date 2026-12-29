@@ -3,7 +3,9 @@ package mergestate
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,23 +159,29 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 		t.Fatalf("an answer read before the push cleared the push's read: %+v", r)
 	}
 	r = Record{}
+	now := t0
+	answerUnknown := func(after string, waits ...time.Duration) {
+		t.Helper()
+		for i, wait := range waits {
+			r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Unknown, Seq: r.Take(now).Seq}, now)
+			if early := now.Add(wait - time.Millisecond); r.Due(early) || !r.Due(now.Add(wait)) {
+				t.Fatalf("unknown answer %d after %s: %+v, want a read due in %s", i+1, after, r, wait)
+			}
+			now = now.Add(wait)
+		}
+	}
+	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait}
+	for range 20 {
+		ladder = append(ladder, LadderWait)
+	}
 	r.Owe("main")
-	for i := range 25 {
-		if !r.Owed {
-			t.Fatalf("the read was given up after %d unknown answers", i)
-		}
-		now := t0.Add(time.Duration(i) * LadderWait)
-		if !r.Due(now) {
-			t.Fatalf("the read is not due %s after the last unknown answer", LadderWait)
-		}
-		r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Unknown, Seq: r.Take(now).Seq}, now)
-		if r.Due(now.Add(LadderWait - time.Second)) {
-			t.Fatal("a read is due before LadderWait after an unknown answer")
-		}
-	}
-	if !r.Owed {
-		t.Fatal("the read was abandoned before GitHub computed the merge state")
-	}
+	answerUnknown("a trigger", ladder...)
+	r.Owe("main")
+	answerUnknown("a second trigger", ladder[:2]...)
+	r.Take(now)
+	r.Fail(now, LadderWait)
+	now = now.Add(LadderWait)
+	answerUnknown("a read that failed", ladder[:2]...)
 	r.Owe("")
 	r.Apply(Answer{PullRequest: testPR, State: "MERGED", Head: "h", Seq: r.Take(t0).Seq}, t0)
 	if !r.Closed || r.Due(t0.Add(time.Hour)) {
@@ -182,75 +190,151 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 }
 
 func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
-	numbers := []string{"4206", "4230", "6058"}
-	query := Query(numbers)
-	for _, n := range numbers {
-		if !strings.Contains(query, "p"+n+": pullRequest(number: "+n+") { "+pullFields+" }") {
-			t.Fatalf("the query %q reads no alias of %s", query, n)
+	merged := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6932"}
+	missing := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "2147483647"}
+	elsewhere := PullRequest{Owner: "cybermonklabs", Repo: "no-such-repo", Number: "1"}
+	pulls := []PullRequest{merged, elsewhere, missing}
+	query, variables := Query(pulls)
+	want := map[string]any{"o0": "cybermonklabs", "n0": "legion", "o1": "cybermonklabs", "n1": "no-such-repo"}
+	if !maps.Equal(variables, want) {
+		t.Fatalf("variables %v, want %v", variables, want)
+	}
+	for _, part := range []string{
+		"r0: repository(owner: $o0, name: $n0) { p6932: pullRequest(number: 6932) { " + pullFields + " } p2147483647: pullRequest(number: 2147483647) { " + pullFields + " } }",
+		"r1: repository(owner: $o1, name: $n1) { p1: pullRequest(number: 1) { " + pullFields + " } }",
+	} {
+		if !strings.Contains(query, part) {
+			t.Fatalf("the query %q lacks %q", query, part)
 		}
 	}
-	body := []byte(`{"data":{"repository":{"p4206":{"number":4206,"state":"OPEN","headRefOid":"d03c37e174","baseRefName":"main","mergeable":"CONFLICTING"},"p4230":null,"p6058":{"number":6058,"state":"OPEN","headRefOid":"8f59019a90","baseRefName":"main","mergeable":"UNKNOWN"}}},"errors":[{"message":"not found","path":["repository","p4230"]}]}`)
-	answers, err := ParseAnswer("cybermonklabs", "legion", numbers, body)
+	if strings.Contains(query, "cybermonklabs") || strings.Contains(query, "legion") || strings.Contains(query, "no-such-repo") {
+		t.Fatalf("the query's text names an owner or a repository: %q", query)
+	}
+
+	body := []byte(`{"data":{"r0":{"p6932":{"number":6932,"state":"MERGED","headRefOid":"ffa1fd7d725ae40aa2236e81bd762ef752b05bd9","baseRefName":"main","mergeable":"UNKNOWN"},"p2147483647":null},"r1":null},"errors":[{"type":"NOT_FOUND","path":["r1"],"locations":[{"line":1,"column":262}],"message":"Could not resolve to a Repository with the name 'cybermonklabs/no-such-repo'."},{"type":"NOT_FOUND","path":["r0","p2147483647"],"locations":[{"line":1,"column":170}],"message":"Could not resolve to a PullRequest with the number of 2147483647."}]}`)
+	answers, err := ParseAnswer(pulls, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(answers) != 2 || answers["4206"].Mergeable != Conflicting || answers["4206"].Head != "d03c37e174" || answers["6058"].Mergeable != Unknown {
-		t.Fatalf("answers %+v", answers)
+	if got := answers[merged]; got.Err != nil || got.PullRequest != merged || got.State != "MERGED" || got.Head != "ffa1fd7d725ae40aa2236e81bd762ef752b05bd9" || got.Base != "main" {
+		t.Errorf("#6932 = %+v, want it merged at its head", got)
 	}
-	if _, err := ParseAnswer("cybermonklabs", "legion", numbers, []byte(`{"data":{"repository":null},"errors":[{"message":"Could not resolve"}]}`)); err == nil {
-		t.Fatal("a refused repository answered no error")
+	for p, message := range map[PullRequest]string{missing: "PullRequest with the number of 2147483647", elsewhere: "Repository with the name"} {
+		if got := answers[p]; got.Err == nil || !strings.Contains(got.Err.Error(), message) || got.State != "" {
+			t.Errorf("%s#%s = %+v, want GitHub's own reason %q and no state", p.Repo, p.Number, got, message)
+		}
 	}
-	for _, bad := range [][]string{nil, {"1", "2", "3", "4", "5", "6"}, {"1) { x } p2: y(number: 2"}} {
-		if CheckNumbers(bad) == nil {
-			t.Errorf("CheckNumbers(%q) refused nothing", bad)
+	if answers, err := ParseAnswer(pulls, []byte(`{"data":null,"errors":[{"message":"Something went wrong"}]}`)); err == nil || answers != nil || !strings.Contains(err.Error(), "Something went wrong") {
+		t.Errorf("a refused query answered %v, %v; want GitHub's error and no answers", answers, err)
+	}
+	for name, tc := range map[string]struct {
+		errors  string
+		refused bool
+	}{
+		"each does not exist": {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r0","p2147483647"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, false},
+		"one is refused":      {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"RESOURCE_LIMITS_EXCEEDED","path":["r0","p2147483647"],"message":"too much"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+		"one has no error":    {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+	} {
+		answers, err := ParseAnswer(pulls, []byte(`{"data":{"r0":{"p6932":null,"p2147483647":null},"r1":null},"errors":[`+tc.errors+`]}`))
+		if refused := err != nil && answers == nil; refused != tc.refused || !refused && len(answers) != len(pulls) {
+			t.Errorf("no pull request can be read and %s: %v, %v; want the query to fail: %t", name, answers, err, tc.refused)
+		}
+	}
+
+	tooMany := make([]PullRequest, QueryChunk+1)
+	for i := range tooMany {
+		tooMany[i] = PullRequest{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(i + 1)}
+	}
+	if err := CheckPulls(tooMany[:QueryChunk]); err != nil {
+		t.Errorf("CheckPulls refused %d pull requests: %v", QueryChunk, err)
+	}
+	for name, bad := range map[string][]PullRequest{
+		"none": nil, "one too many": tooMany, "a number that is a query": {{Owner: "acme", Repo: "widgets", Number: "1) { x } p2: y(number: 2"}},
+	} {
+		if CheckPulls(bad) == nil {
+			t.Errorf("CheckPulls accepted %s", name)
 		}
 	}
 }
 
-func TestTheReaderReadsDueRecordsFiveToAQuery(t *testing.T) {
+func TestTheReaderReadsDueRecordsAHundredToAQuery(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 3, 54, 33, 0, time.UTC)
 	b := newMemBucket()
-	var numbers []string
-	for n := 1; n <= 12; n++ {
-		p := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: strconv.Itoa(n)}
-		numbers = append(numbers, p.Number)
+	other := PullRequest{Owner: "acme", Repo: "widgets", Number: "1"}
+	pulls := []PullRequest{other}
+	for n := 1; n <= QueryChunk+1; n++ {
+		repo := "legion"
+		if n%2 == 0 {
+			repo = "infra"
+		}
+		pulls = append(pulls, PullRequest{Owner: "cybermonklabs", Repo: repo, Number: strconv.Itoa(n)})
+	}
+	for _, p := range pulls {
 		if _, _, err := update(b, p, true, func(r *Record) error { r.Owe("main"); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	gh := &countingGitHub{fail: numbers[0]}
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
-	reader.Pass(context.Background())
-	if !slices.Equal(gh.sizes, []int{5, 5, 2}) {
-		t.Fatalf("query sizes %v, want [5 5 2]", gh.sizes)
+	unanswered := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "1"}
+	gh := &countingGitHub{fail: unanswered}
+	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	for range 4 {
+		now = now.Add(PassInterval)
+		reader.Pass(context.Background())
 	}
-	failed, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[0]})
-	if !failed.Owed || failed.Due(now) || !failed.Due(now.Add(LadderWait)) || failed.Claim != nil {
+	sizes := []int{}
+	for _, asked := range gh.asked {
+		sizes = append(sizes, len(asked))
+		for _, p := range asked {
+			if p.Owner != asked[0].Owner {
+				t.Errorf("one query names %s and %s, which have an installation each", asked[0].Owner, p.Owner)
+			}
+		}
+	}
+	slices.Sort(sizes)
+	if !slices.Equal(sizes, []int{1, 1, QueryChunk}) {
+		t.Fatalf("query sizes %v, want one of %d and two of 1", sizes, QueryChunk)
+	}
+	failed, _ := readRecord(t, b, unanswered)
+	if !failed.Owed || failed.NextReadAt == 0 || failed.Claim != nil {
 		t.Fatalf("the record GitHub did not answer: %+v", failed)
 	}
-	read, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[1]})
+	read, _ := readRecord(t, b, other)
 	if read.Owed || read.First == nil || read.Claim != nil {
 		t.Fatalf("a record GitHub answered CONFLICTING: %+v", read)
 	}
 }
 
 type countingGitHub struct {
-	sizes []int
-	fail  string
+	asked [][]PullRequest
+	fail  PullRequest
 }
 
-func (g *countingGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	if err := CheckNumbers(numbers); err != nil {
-		return nil, err
+func (g *countingGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
+	if err := CheckPulls(pulls); err != nil {
+		return Read{}, err
 	}
-	g.sizes = append(g.sizes, len(numbers))
-	out := map[string]Answer{}
-	for _, n := range numbers {
-		if n != g.fail {
-			out[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "h" + n, Base: "main", Mergeable: Conflicting}
-		}
+	g.asked = append(g.asked, slices.Clone(pulls))
+	read := readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting})
+	delete(read.Answers, g.fail)
+	return read, nil
+}
+
+func ownerID(owner string) int64 {
+	sum := fnv.New32a()
+	_, _ = sum.Write([]byte(strings.ToLower(owner)))
+	return int64(sum.Sum32()) + 1
+}
+
+func byOwner(_ context.Context, owner, _ string) (int64, error) { return ownerID(owner), nil }
+
+func readEach(pulls []PullRequest, answer Answer) Read {
+	read := Read{Answers: make(map[PullRequest]Answer, len(pulls)), Sent: true}
+	for _, p := range pulls {
+		answer.PullRequest = p
+		read.Answers[p] = answer
 	}
-	return out, nil
+	return read
 }
 
 func TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy(t *testing.T) {

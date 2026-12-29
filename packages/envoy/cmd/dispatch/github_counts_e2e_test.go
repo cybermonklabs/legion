@@ -378,7 +378,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Errorf("envoy_dispatch_github_requests_total counts %v calls of the rate reading under %s, want its first pass's installation list at least", reading, app)
 		}
 	})
-
 }
 
 func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
