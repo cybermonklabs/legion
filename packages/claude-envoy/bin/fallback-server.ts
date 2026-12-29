@@ -222,9 +222,11 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 
 let stopping = false
 let cancelRetry: (() => void) | undefined
+let retryTimer: ReturnType<typeof setTimeout> | undefined
 
 const stop = (): void => {
   stopping = true
+  clearTimeout(retryTimer)
   cancelRetry?.()
   server.shutdown()
   relay?.close().catch(() => {})
@@ -266,15 +268,17 @@ try {
         registered = true
         break
       } catch (error: unknown) {
+        if (stopping) break
         const message = error instanceof Error ? error.message : "unknown"
         if (attempt < REGISTRATION_RETRIES) {
           const delay = REGISTRATION_BASE_DELAY_MS * 2 ** attempt
           warn(`registration attempt ${attempt + 1} failed: ${message}; retrying in ${delay}ms`)
           const { promise: wait, resolve: go } = Promise.withResolvers<void>()
           cancelRetry = go
-          setTimeout(go, delay)
+          retryTimer = setTimeout(go, delay)
           await wait
           cancelRetry = undefined
+          retryTimer = undefined
           if (stopping) break
         } else {
           warn(`registration failed after ${REGISTRATION_RETRIES + 1} attempts: ${message}`)
@@ -291,9 +295,10 @@ try {
     if (registered) warn("registered with Envoy")
   }
 
-  if (stopping) return
-  warn("ready")
-  await mcpServer.connect(new StdioServerTransport())
+  if (!stopping) {
+    warn("ready")
+    await mcpServer.connect(new StdioServerTransport())
+  }
 } catch (error) {
   const message = error instanceof Error ? error.message : "unknown failure"
   warn(`failed to start: ${message}`)

@@ -4304,8 +4304,16 @@ describe("built binary with scripted relay", () => {
     expect(countBeforeSignal).toBeGreaterThan(0)
 
     proc.kill("SIGTERM")
-    const exitCode = await proc.exited
+    const exitCode = await Promise.race([
+      proc.exited,
+      Bun.sleep(2000).then(() => "timeout" as const),
+    ])
 
+    if (exitCode === "timeout") {
+      proc.kill("SIGKILL")
+      await proc.exited
+      throw new Error("process did not exit within 2s of SIGTERM (retry timer is 5s)")
+    }
     expect(exitCode).not.toBeUndefined()
     expect(subscribeCount).toBe(countBeforeSignal)
     const fullStderr = stderr + await new Response(proc.stderr).text()
