@@ -80,6 +80,7 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
+	defer testwait.ProbeSince(t, "setup", "newPairOn NATS", time.Now())
 	server, url := multiprocessNATS(t)
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
 }
@@ -116,6 +117,7 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
+	defer testwait.ProbeSince(t, "stop", "stop", time.Now())
 	for _, p := range processes {
 		p.Terminate(t)
 	}

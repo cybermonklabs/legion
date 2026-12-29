@@ -2091,6 +2091,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := startOutboxPair(t)
+	t.Cleanup(func() { // PROBE
+		if t.Failed() {
+			probeLockDump(t, pair.database, "at failure")
+			probeOwed(t, pair.database, "at failure")
+		}
+	})
 	scene := newOutboxScene(t, pair, 3, 1, 1)
 	publisher, _ := waitForPublisher(t, pair)
 	standby := pair.other(publisher)
@@ -2101,7 +2107,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	}
 	scene.waitDelivered(t)
 
+	probeOwed(t, pair.database, "before SIGSTOP") // PROBE
 	stopped := publisher.signal(t, syscall.SIGSTOP)
+	probeLockDump(t, pair.database, "after SIGSTOP") // PROBE
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
