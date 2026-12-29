@@ -714,7 +714,7 @@ func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
 			current.header["Vary"] = row.vary
-			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
+			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})
