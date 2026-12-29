@@ -4921,11 +4921,14 @@ function installDelivery(
           }
         },
         attached: () => route.target?.open() === true,
-        write: async () => {
+        write: async (writtenLate) => {
           if (route.target === undefined || !route.target.open()) {
             throw new Error("the task subagent could not take its direct Envoy message");
           }
-          await route.target.deliver(frame, rendered);
+          await route.target.deliver(frame, rendered, () => {
+            void ledger?.recordDeliveredFor(owner.sessionID, message.identity);
+            writtenLate();
+          });
           await ledger?.recordDeliveredFor(owner.sessionID, message.identity);
         },
       },
