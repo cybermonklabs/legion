@@ -150,7 +150,7 @@ export class ClaudeWork {
     if (this.#subagents.stop(at)) this.publish()
   }
 
-  reset(): void {
+  reset(startedAt?: number): void {
     this.#calls.clear()
     this.#notices.clear()
     this.#agents.clear()
@@ -159,7 +159,7 @@ export class ClaudeWork {
     this.#tasks = new Map()
     this.#todos = []
     this.#family = "tasks"
-    this.#subagents.clear()
+    this.#subagents.clear(startedAt)
     this.#changed = false
     this.publish()
   }

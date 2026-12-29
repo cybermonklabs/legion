@@ -573,7 +573,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
       publishCommands()
     }
-    work.reset()
+    work.reset(now())
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
     follow()

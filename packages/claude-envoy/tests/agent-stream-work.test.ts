@@ -223,6 +223,43 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
   }
 })
 
+test("a Claude Code host that moves back to an earlier session shows a subagent with no recorded end as incomplete", async () => {
+  const lines = fixture("claude/work-2.1.311-tasks.jsonl")
+  const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
+  let clock = BEFORE_ROWS
+  const live = running(undefined, SESSION, {
+    now: () => clock,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the running background subagent",
+      () => shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "running",
+    )
+    live.mod.moveSession(CLEARED)
+    clock = AFTER_ROWS
+    const before = live.nats.published.length
+    live.mod.moveSession(SESSION)
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the first session's subagents again",
+      () => (shown(workFrames(live.nats, SESSION, before - 1)).subagents?.length ?? 0) > 1,
+    )
+    expect(shown(workFrames(live.nats, SESSION, before - 1)).subagents?.[1]).toEqual({
+      agent: "general-purpose",
+      id: "toolu_msg_007_1",
+      startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
+      state: "incomplete",
+      title: "Check the summary",
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("a Claude Code host that reads its transcript while a viewer watches sends each list once, as it stands after the read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

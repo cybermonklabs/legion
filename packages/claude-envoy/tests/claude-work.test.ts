@@ -528,6 +528,23 @@ test("publish sends the current lists, and reset empties both", () => {
   expect(view.last().subagents).toEqual([])
 })
 
+test("after a reset from a later time, the same rows read as they do for a host that started then", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks)
+  view.work.reset(AFTER_ROWS)
+  const fresh = watching(AFTER_ROWS)
+  view.feed(tasks.slice(0, QUEUED))
+  fresh.feed(tasks.slice(0, QUEUED))
+  expect(view.last()).toEqual(fresh.last())
+  expect(fresh.last().subagents.find(({ id }) => id === CHECK.id)?.state).toBe("incomplete")
+  view.feed(tasks.slice(QUEUED))
+  fresh.feed(tasks.slice(QUEUED))
+  expect(view.last()).toEqual(fresh.last())
+  expect(fresh.last().subagents).toEqual([
+    { ...CHECK, endedAt: at("21:24:18.361"), state: "completed", toolCount: 2 },
+  ])
+})
+
 test("an interrupted foreground subagent is incomplete, and the interruption starts no turn", () => {
   const view = watching(BEFORE_ROWS)
   view.feed(interrupted)

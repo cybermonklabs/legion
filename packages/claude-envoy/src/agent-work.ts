@@ -82,7 +82,7 @@ export interface SubagentEnd {
 }
 
 export class Subagents {
-  readonly #startedAt: number
+  #startedAt: number
   readonly #rows = new Map<string, AgentStreamSubagent>()
   readonly #endedIn = new Map<string, number>()
   #turn = 0
@@ -105,7 +105,8 @@ export class Subagents {
     return row !== undefined && agentStreamSubagentEnded(row) && row.endedAt !== undefined
   }
 
-  clear(): void {
+  clear(startedAt = this.#startedAt): void {
+    this.#startedAt = startedAt
     this.#rows.clear()
     this.#endedIn.clear()
     this.#turn = 0
