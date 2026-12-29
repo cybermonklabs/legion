@@ -46,6 +46,12 @@ var keptFurtherReadRuns = map[string]func(*keptRun, record.OutboxRow){
 	"what a refused catch-up gave back is told before its second end": func(r *keptRun, row record.OutboxRow) {
 		r.hearASecondEndAfterTheNextTelling(row, listenerwire.ReasonRecipientRefused)
 	},
+	"a late report follows the end of an expired catch-up at once": func(r *keptRun, row record.OutboxRow) {
+		r.reportsLateAtOnce(row, listenerwire.ReasonExpired)
+	},
+	"a late report follows the end of a refused catch-up at once": func(r *keptRun, row record.OutboxRow) {
+		r.reportsLateAtOnce(row, listenerwire.ReasonRecipientRefused)
+	},
 	"the child moves after a telling whose settlement failed": func(r *keptRun, row record.OutboxRow) {
 		r.act(r.toggleForget)
 		told := r.tellTheChildsDecision(row)
@@ -60,18 +66,35 @@ var keptFurtherReadRuns = map[string]func(*keptRun, record.OutboxRow){
 	"the child moves, and a catch-up of the old tree whose answer was lost is read": func(r *keptRun, row record.OutboxRow) {
 		lost := r.sendsAnswered(row, keptLosesAnswer, keptLost)
 		r.tellInTheChildsOwnTree(lost)
+		r.advance("nothing else is left to run", lost.row, func() bool { return len(r.drainingSteps(lost.row)) == 0 })
 		r.advance(fmt.Sprintf("the catch-up of row %d is replaced", lost.row), 0, func() bool { return r.isReplaced(lost) })
 		r.act(func() { r.readStored(lost) })
+	},
+	"the child moves, and two stored catch-ups of the old tree are read": func(r *keptRun, row record.OutboxRow) {
+		first := r.sendsAnswered(row, keptStores, keptStored)
+		second := r.sendsAnswered(r.queueInTheNextRun(first), keptStores, keptStored)
+		r.tellInTheChildsOwnTree(second)
+		r.act(func() { r.readStored(first) })
+		r.act(func() { r.readStored(second) })
+	},
+	"the child moves after two tellings, the write of the first and the settlement of the second failed": func(r *keptRun, row record.OutboxRow) {
+		r.records.failsToldMark.Store(true)
+		first := r.tellTheChildsDecision(row)
+		next := r.queueInTheNextRun(first)
+		r.act(r.toggleForget)
+		second := r.tellTheChildsDecision(next)
+		r.act(r.toggleForget)
+		r.tellInTheChildsOwnTree(second)
 	},
 }
 
 func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) {
-	for name, further := range keptFurtherReadRuns {
+	drive := func(name string, further func(*keptRun)) {
 		for seed := int64(1); seed <= keptFurtherReadSeeds; seed++ {
 			t.Run(fmt.Sprintf("%s/seed-%d", name, seed), func(t *testing.T) {
 				t.Parallel()
 				run := newKeptRun(t, seed, 0)
-				further(run, run.queueTheChildsCatchUp())
+				further(run)
 				run.quiesce()
 				run.held()
 				run.report()
@@ -79,6 +102,19 @@ func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) {
 			})
 		}
 	}
+	for name, further := range keptFurtherReadRuns {
+		drive(name, func(r *keptRun) { further(r, r.queueTheChildsCatchUp()) })
+	}
+	drive("the child moves while the old tree's start waits for its turn, and that task is taken back", func(r *keptRun) {
+		r.keepTheChildsDecision()
+		r.act(r.readmit)
+		r.advance("the root's start with the child's decision waits for its turn", 0, func() bool {
+			return r.deathEnabled(r.root) && r.namesKeptDecisions(r.root)
+		})
+		r.act(r.parkClosed)
+		r.act(r.handOverChild)
+		r.act(func() { r.deathInTheTasksTurn(r.root) })
+	})
 }
 
 func (r *keptRun) sendsAnswered(row record.OutboxRow, mode keptPublishMode, want keptFateState) *keptFate {
@@ -107,10 +143,25 @@ func (r *keptRun) tellInTheNextRun(fate *keptFate) {
 	r.advance("the next run's architect is told "+fate.refs[0], 0, func() bool { return !r.holderOf(fate.refs[0]).kept })
 }
 
-func (r *keptRun) hearASecondEndAfterTheNextTelling(row record.OutboxRow, reason string) {
+func (r *keptRun) queueInTheNextRun(fate *keptFate) record.OutboxRow {
+	r.act(r.parkClosed)
+	return r.queueACatchUpFor(fate.refs[0])
+}
+
+func (r *keptRun) hearsTheEndOf(row record.OutboxRow, reason string) *keptFate {
 	told := r.tellTheChildsDecision(row)
 	r.act(func() { r.endUnreadAs(told, reason) })
 	r.act(func() { r.hearEnd(told) })
+	return told
+}
+
+func (r *keptRun) reportsLateAtOnce(row record.OutboxRow, reason string) {
+	told := r.hearsTheEndOf(row, reason)
+	r.act(func() { r.reportLate(told) })
+}
+
+func (r *keptRun) hearASecondEndAfterTheNextTelling(row record.OutboxRow, reason string) {
+	told := r.hearsTheEndOf(row, reason)
 	r.tellInTheNextRun(told)
 	r.act(func() { r.hearEnd(told) })
 }
@@ -118,7 +169,7 @@ func (r *keptRun) hearASecondEndAfterTheNextTelling(row record.OutboxRow, reason
 func (r *keptRun) tellInTheChildsOwnTree(fate *keptFate) {
 	r.act(r.parkClosed)
 	r.act(r.handOverChild)
-	r.advance("the child's own architect is told "+fate.refs[0], 0, func() bool {
+	r.advance("the child's own architect is told "+fate.refs[0], fate.row, func() bool {
 		return r.standingOf(fate.refs[0], keptChild, fate.row) == keptStandsConfirmed
 	})
 }

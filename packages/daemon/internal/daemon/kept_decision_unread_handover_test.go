@@ -179,13 +179,20 @@ func (r *keptRun) handOverBesideACatchUp(over keptUnreadHandOver) *keptFate {
 }
 
 func (r *keptRun) queueTheChildsCatchUp() record.OutboxRow {
+	return r.queueACatchUpFor(r.keepTheChildsDecision())
+}
+
+func (r *keptRun) keepTheChildsDecision() string {
 	r.advance("the root's architect has nothing left to do", 0, func() bool { return len(r.drainingSteps(0)) == 0 })
 	r.act(r.parkClosed)
 	r.act(r.decideChild)
 	if len(r.tracked) != 1 {
 		r.fatalf("%d decisions of the child are kept, want one", len(r.tracked))
 	}
-	ref := r.tracked[0].ref
+	return r.tracked[0].ref
+}
+
+func (r *keptRun) queueACatchUpFor(ref string) record.OutboxRow {
 	r.act(r.readmit)
 	r.act(r.parkClosed)
 	r.act(r.readmit)

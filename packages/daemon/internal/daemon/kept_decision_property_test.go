@@ -2752,36 +2752,40 @@ func (r *keptRun) held() {
 	for _, tracked := range r.tracked {
 		owedTo, stands := r.owedTree[tracked.ref], r.treeOf(tracked.issue)
 		var owed int
-		var elsewhere, overheard, further []string
-		readElsewhere := func(tree string, row int64, line string) {
-			if r.leftBefore(tracked.issue, tree, row) {
-				overheard = append(overheard, line)
-				return
-			}
-			elsewhere = append(elsewhere, line)
-		}
-		for _, telling := range r.told[tracked.ref] {
+		var elsewhere, overheard, further, formerly []string
+		read := func(tree string, row int64, cause, line string) {
 			switch {
-			case telling.tree != owedTo:
-				readElsewhere(telling.tree, telling.row, fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
-					telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree))
-			case owed > 0 && telling.retold:
-				further = append(further, keptReadTakenBack)
-			case owed > 0 && telling.afterFailedWrite:
-				further = append(further, keptReadAfterFailure)
-			default:
+			case tree != owedTo && !r.leftBefore(tracked.issue, tree, row):
+				elsewhere = append(elsewhere, line)
+			case tree != owedTo && cause == "":
+				overheard = append(overheard, line)
+			case tree != owedTo:
+				formerly = append(formerly, cause)
+			case cause == "":
 				owed++
+			default:
+				further = append(further, cause)
 			}
 		}
-		for _, read := range r.untold[tracked.ref] {
-			if read.tree == owedTo {
-				further = append(further, keptUntoldReads[read.was])
-				continue
+		told := map[string]bool{}
+		for _, telling := range r.told[tracked.ref] {
+			cause := ""
+			switch {
+			case told[telling.tree] && telling.retold:
+				cause = keptReadTakenBack
+			case told[telling.tree] && telling.afterFailedWrite:
+				cause = keptReadAfterFailure
 			}
-			readElsewhere(read.tree, read.row, fmt.Sprintf("at step %d by the catch-up of row %d, %s, the architect of %s", read.step, read.row, read.was, read.tree))
+			told[telling.tree] = true
+			read(telling.tree, telling.row, cause, fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
+				telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree))
+		}
+		for _, untold := range r.untold[tracked.ref] {
+			read(untold.tree, untold.row, keptUntoldReads[untold.was],
+				fmt.Sprintf("at step %d by the catch-up of row %d, %s, the architect of %s", untold.step, untold.row, untold.was, untold.tree))
 		}
 		if owed == 1 && len(elsewhere) == 0 && len(overheard) <= 1 {
-			r.heldReads(tracked.ref, owedTo, further, overheard)
+			r.heldReads(tracked.ref, owedTo, further, append(overheard, formerly...))
 			continue
 		}
 		r.fatalf("%s, an ask of %s, which stands in the tree of %s and owes its answer to the architect of %s, was told %d times to that "+

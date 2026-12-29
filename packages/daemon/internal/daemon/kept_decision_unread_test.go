@@ -85,6 +85,7 @@ const (
 	keptRowWaits        = "ends heard while the catch-up waits for its next send"
 	keptCopyWaits       = "ends heard while a copy waits for its send"
 	keptReportedLate    = "ended catch-ups that a late report asked to send again"
+	keptReportedInTime  = "ended catch-ups that a late report asked to send again while their launch stood"
 	keptReplacedRead    = "replaced catch-ups whose answer was lost, read"
 	keptReplacedEnded   = "replaced catch-ups whose answer was lost, ended unread"
 
@@ -93,6 +94,7 @@ const (
 	keptReadTakenBack     = "of a start's task that the machine took back and sent again"
 	keptReadAfterFailure  = "after a telling whose write failed"
 	keptReadInTheTreeLeft = "by the architect of a tree that the issue left"
+	keptReadAgainThere    = "after another one by the architect of a tree that the issue left"
 )
 
 var (
@@ -109,10 +111,10 @@ func keptUnreadElsewhere(stands keptStanding, settled bool) string {
 func (c keptCounts) unreached() []string {
 	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
 		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
-	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft) {
+	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft, keptReadAgainThere) {
 		reached["further reads "+cause] = c.reads[cause]
 	}
-	for _, what := range []string{keptReportedLate, keptReplacedRead, keptReplacedEnded} {
+	for _, what := range []string{keptReportedInTime, keptReplacedRead, keptReplacedEnded} {
 		reached[what] = c.unread[what]
 	}
 	for _, reason := range keptUnreadReasons {
@@ -244,6 +246,9 @@ func (r *keptRun) unreadSteps() []func() {
 	}
 	if ends := r.unheardEnds(); len(ends) > 0 {
 		steps = append(steps, func() { r.hearEnd(ends[r.rng.IntN(len(ends))]) })
+	}
+	if late := r.unreportedEnds(); len(late) > 0 {
+		steps = append(steps, func() { r.reportLate(late[r.rng.IntN(len(late))]) })
 	}
 	if stored := r.storedUnread(); len(stored) > 0 {
 		steps = append(steps, func() { r.readStored(stored[r.rng.IntN(len(stored))]) })
@@ -448,22 +453,26 @@ func (r *keptRun) readsOf(ref, current string) (byTheCurrent, byOthers int) {
 	return byTheCurrent, byOthers
 }
 
-func (r *keptRun) heldReads(ref, current string, further, overheard []string) {
+func (r *keptRun) heldReads(ref, current string, further, formerly []string) {
 	for _, read := range r.untold[ref] {
 		if slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return !telling.prompt && telling.row == read.row }) {
 			r.fatalf("%s was read twice in the catch-up of row %d and its copies", ref, read.row)
 		}
 	}
 	byTheCurrent, byOthers := r.readsOf(ref, current)
-	if byTheCurrent != 1+len(further) || byOthers != len(overheard) {
+	if byTheCurrent != 1+len(further) || byOthers != len(formerly) {
 		r.fatalf("%s was read %d times by the architect of %s, want once and %d times more (%s), and %d times by the architect of a tree that its issue left, want %d (%s)",
-			ref, byTheCurrent, current, len(further), keptElsewhere(further), byOthers, len(overheard), keptElsewhere(overheard))
+			ref, byTheCurrent, current, len(further), keptElsewhere(further), byOthers, len(formerly), keptElsewhere(formerly))
 	}
 	for _, cause := range further {
 		r.counts.reads.note(cause, 1)
 	}
-	if len(overheard) > 0 {
-		r.counts.reads.note(keptReadInTheTreeLeft, len(overheard))
+	for at := range formerly {
+		cause := keptReadInTheTreeLeft
+		if at > 0 {
+			cause = keptReadAgainThere
+		}
+		r.counts.reads.note(cause, 1)
 	}
 }
 
@@ -633,16 +642,41 @@ func (r *keptRun) hearEnds(heard int) bool {
 }
 
 func (r *keptRun) reportEachEndLate() bool {
-	late := r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && !fate.reported })
+	late := r.unreportedEnds()
 	for _, fate := range late {
-		fate.reported = true
-		report := laneReport{fmt.Sprintf("kept-late:%d", fate.row), "delivery_failed", fate.sent.topic, fate.sent.message, fate.sent.payload, fate.sent.key, ""}
-		if err := r.runner.rehold(r.ctx, report.envelope(r.t)); err != nil {
-			r.fatalf("apply the listener's late report of the catch-up of row %d: %v", fate.row, err)
-		}
-		r.counts.unread.note(keptReportedLate, 1)
-		r.tracef("report-late row %d last-row=%d", fate.row, r.lastRow())
+		r.reportLate(fate)
 	}
-	r.heldAfterEachEnd()
 	return len(late) > 0
+}
+
+func (r *keptRun) unreportedEnds() []*keptFate {
+	return r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && fate.heard > 0 && !fate.reported })
+}
+
+func (r *keptRun) reportLate(fate *keptFate) {
+	fate.reported = true
+	r.counts.unread.note(keptReportedLate, 1)
+	if r.isOfTheLaunchThatStands(fate) {
+		r.counts.unread.note(keptReportedInTime, 1)
+	}
+	report := laneReport{fmt.Sprintf("kept-late:%d", fate.row), "delivery_failed", fate.sent.topic, fate.sent.message, fate.sent.payload, fate.sent.key, ""}
+	if err := r.runner.rehold(r.ctx, report.envelope(r.t)); err != nil {
+		r.fatalf("apply the listener's late report of the catch-up of row %d: %v", fate.row, err)
+	}
+	r.tracef("report-late row %d last-row=%d", fate.row, r.lastRow())
+	r.heldAfterEachEnd()
+}
+
+func (r *keptRun) isOfTheLaunchThatStands(fate *keptFate) bool {
+	tree := r.treeTopic(fate.sent.topic)
+	notice, ok := fate.sent.payload.(record.Notice)
+	if tree == nil || !ok || notice.CatchUp == nil {
+		return false
+	}
+	machine, found := r.sup.Machine(tree.token)
+	if !found {
+		return false
+	}
+	held := machine.View()
+	return holdsRole(held) && !catchUpSuperseded(*notice.CatchUp, held.Claim, r.issueRecord(tree.key))
 }
