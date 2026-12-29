@@ -220,6 +220,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":        {"invalid-secret", nil},
 	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":       {"invalid-secret", nil},
+	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
+	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},

@@ -151,6 +151,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
+	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
 	return boot
 }
 
