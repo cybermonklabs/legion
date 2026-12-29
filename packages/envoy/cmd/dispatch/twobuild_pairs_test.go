@@ -15,11 +15,6 @@ func newTwoBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openPreviousBuild(t))
 }
 
-func newRankFirstBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openRankFirstBuild(t))
-}
-
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	current := twoBuildCurrentBeside(t, build)

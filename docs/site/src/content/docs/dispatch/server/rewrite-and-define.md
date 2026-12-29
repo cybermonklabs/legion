@@ -22,6 +22,9 @@ A read from an older server without a state cannot finish a request that was alr
 The write that settles a side question runs on the server's lifetime, because the Define's deadline can end the send.
 
 The worker can no longer change the definition once a new worker claims it.
+The write that takes the run goes on when its request ends, so an attempt that is counted is also run when the page closes or drops its stream at that moment.
+That write ends with the server's own stop, or after 5 s without the database's answer, so the new run's first heartbeat comes before its claim expires.
+If the write fails, a keyed repeat still answers the pending definition, and the stream or the sweep tries again.
 Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
 
 For a provider error status, Define omits the provider's response text because it can contain an address or credential.

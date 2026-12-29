@@ -6,6 +6,11 @@ By default, `run_search.py` sends `keywords_only=true`, as the command bar does 
 This measures the keyword path without an embedding call, even if the server has an embedder.
 With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
 A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
+Both runners also record an answer's `rerank_fallback` (`timed_out` or `failed`), which a server build that reranks search answers adds when reranking did not finish and the answer keeps the fused order.
+The scorer counts each full-mode answer that carries it, printed as `rerank_fallback N` beside the `degraded` count.
+The runners record an answer without the field as `null`, not as reranked: a reranked answer, a keyword-only search, an answer from a server with no reranker set and an answer from a build before the field all leave it out, so a count of 0 does not show that the answers were reranked.
+Copy runs keep the field's value, and the version 3 answers that `score`, `gate` and `production` upload keep only whether the answer fell back.
+From set version 3, both leave the field out where it was not recorded; a copy run of an older set keeps the saved answer as it is.
 
 The measurement scripts harvest and measure the server through its read API, with `GET` and no other method.
 
@@ -126,7 +131,7 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 `--limit N` collects from 1 to 50 results per query; the default is 50.
 `--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
-From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason as a boolean and a nonnumeric server time as `null`.
+From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason or rerank fallback as a boolean and a nonnumeric server time as `null`.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -297,7 +302,7 @@ The cases reader skips controls and numbers each scored case's wordings `<case i
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
-From set version 3, excluded queries also contribute no candidate pairs, judge calls, fallback counts or agreement totals.
+From set version 3, excluded queries also contribute no candidate pairs, judge calls, `degraded` or `rerank_fallback` counts or agreement totals.
 The ranked answer artifacts retain the full saved runs.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
 From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
@@ -311,7 +316,7 @@ For held-out queries, it prints only the counts and checksum.
 
 From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
-`gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
+`gate` and `outcome` print the `degraded` and `rerank_fallback` counts and judge agreement for each side in each mode.
 Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
 The gate stores these counts with the whole-change and step comparisons.
 
@@ -434,7 +439,7 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
@@ -506,7 +511,7 @@ The command leaves these placeholders for the Job:
 
 | Field | Value |
 | --- | --- |
-| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
+| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night; its restore leaves `search_items` empty, so do not measure keyword search on it. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
 | `record_issue` | Issue key for the run record. |
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit this field or use `null` for a run without a set. Set `"half":"tuning"` for candidate measurement. |
@@ -629,6 +634,7 @@ There are three exceptions for files the Job provides:
 - `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
 
 Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The Job builds the server of a commit with `-tags testhooks` when a build of that commit has a `DISPATCH_TEST_*` row.
 The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
 It also refuses a sum above 39,600 seconds.
 A whole embedding with nonzero estimated time selects the on-demand class.

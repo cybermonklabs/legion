@@ -58,6 +58,7 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 		{"the project of a workflow record", `select ` + workflowRecordProjectSQL + ` from events e left join issues i on i.key = e.issue_key where e.id = $1`, []any{int64(1)}},
 		{"the root of an ask's issue", `select ` + historyRoot("coalesce(a.issue_key, ar.issue_key)", false) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
 		{"the last seen ancestor of an ask's issue", `select ` + historyRoot("coalesce(a.issue_key, ar.issue_key)", true) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
+		{"the issues that the rows of a list name", issueKeysSeenQuery, []any{[]string{"SRCH-1", "SRCH-2"}}},
 		{"an issue at a past time", `select ` + asof.IssueAtCut("(entry.kept->>'issue_key')", "now()") + ` from (select $1::jsonb as kept offset 0) entry`, []any{`{"issue_key":"SRCH-1"}`}},
 	} {
 		if scans := unsearched(read.name, read.statement, read.arguments...); len(scans) != 0 {

@@ -494,8 +494,20 @@ take_in_release_refusal() {
   sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }
   while IFS= read -r session; do
     [ -n "$session" ] || continue
-    response=$(grep -F "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/$issue_adopted " "$evidence/logs/dispatch.log" |
-      grep -F "caller=$session " | grep -F 'status=403 ' | grep -F 'credential=shared-token') || continue
+    response=$(bun -e '
+      const [parser, log, issue, session] = process.argv.slice(-4);
+      const { dispatchRequestLine, requestNumber } = await import(parser);
+      for (const line of (await Bun.file(log).text()).split("\n")) {
+        const request = dispatchRequestLine(line);
+        if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
+            request.path === `/api/v1/issues/${issue}` && request.caller === session &&
+            requestNumber(request.status) === 403 && request.credential === "shared-token") {
+          console.log(line);
+          process.exit(0);
+        }
+      }
+      process.exit(1);
+    ' "$root/scripts/e2e/lib/dispatch-request-line.ts" "$evidence/logs/dispatch.log" "$issue_adopted" "$session") || continue
     jq -cn --arg session "$session" --arg response "${response%%$'\n'*}" '{session: $session, response: $response}'
     return
   done <<<"$sessions"

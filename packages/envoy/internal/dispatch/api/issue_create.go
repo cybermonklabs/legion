@@ -6,24 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -117,170 +113,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	waits, err := resolveIssueWaits(input.waits)
+	create, err := s.readIssueCreate(r, caller, input, outage != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	blockers := waits.targets
-	advances, err := normalizeIssueAdvances(input.Advances)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if create.existing != "" {
+		s.respondWithExistingExternalIssue(w, r, create.existing, input.Project, actor)
 		return
 	}
-	var assignee *string
-	if input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if assignee != nil {
-			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-			return
-		}
-	}
-	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
-	parentKey := ""
-	if input.Parent != nil {
-		parentKey = strings.TrimSpace(*input.Parent)
-	}
-
-	var externalRepo, externalNumber string
-	if input.External != "" {
-		if input.Project == "" {
-			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
-			return
-		}
-		externalRepo, externalNumber, err = externalRef(input.External)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	callerProject := caller.callerProject
-	if projectKeyPattern.MatchString(input.Project) {
-		viewer, resolved := resolvedViewer(r.Context(), true)
-		if !resolved {
-			var err error
-			if viewer, err = s.callerViewer(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
-				s.writeHandlerError(w, r, pgx.ErrNoRows)
-				return
-			}
-		}
-		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	namesTargets := parentKey != "" || len(blockers) > 0
-	if callerProject != "" && namesTargets {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if input.External != "" {
-		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
-		if err == nil {
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
-			return
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if input.Title == "" {
-			input.Title = input.External
-		}
-	}
-	if !projectKeyPattern.MatchString(input.Project) {
-		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
-		return
-	}
-	if input.Title == "" {
-		writeError(w, r, apicode.InvalidIssue, "title is required")
-		return
-	}
-	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
-		return
-	}
-	warnOfALoneCR(r, "labels", input.Labels...)
-	labels, err := normalizeIssueLabels(input.Labels)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	priority, _, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// A create that names priority 0 makes its new issue's own priority P0. It needs
-	// the p0 scope or the written project's controller authority (p0_scope.go).
-	// Check after answering an external ref Dispatch already imported, which makes
-	// no new issue and changes no priority, and before the near-copy gate, which writes a
-	// near_copy_checks row at its 409, and before everything else the create writes.
-	if outage == nil {
-		if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that inherits P0 also permits the parent's architect. Ask first on the
-	// pool, before the near-copy gate; only the check in the transaction grants authority.
-	if parentKey != "" && priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that did not request unassignment retains the existing assignee parsing order,
-	// including an already-imported external issue's early return.
-	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	components, componentsProvided, err := parseIssueComponents(input.Components)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	repo, _, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	dueDate, _, err := parseIssueDueDate(input.DueDate)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var refusedTarget error
-	if callerProject == "" && namesTargets && viewerHidesRows(r.Context()) {
-		_, refusedTarget = foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey)
-		if refusal := (*apiError)(nil); refusedTarget != nil && !errors.As(refusedTarget, &refusal) {
-			s.writeHandlerError(w, r, refusedTarget)
-			return
-		}
-	}
+	input.Title = create.title
+	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
+	parentKey, labels, priority := create.parentKey, create.labels, create.priority
+	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
+	callerProject, refusedTarget := caller.callerProject, create.refusedTarget
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -364,11 +210,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	defer tx.Rollback(r.Context())
 	if input.External != "" {
-		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(create.externalRepo, create.externalNumber)}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, create.externalRepo, create.externalNumber)
 		switch {
 		case err == nil:
 			if err := tx.Rollback(r.Context()); err != nil {
@@ -626,7 +472,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(externalRepo, externalNumber)); err != nil {
+		`, key, externalURL(create.externalRepo, create.externalNumber)); err != nil {
 			if !isExternalImportCollision(err) {
 				s.writeHandlerError(w, r, err)
 				return
@@ -635,7 +481,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, create.externalRepo, create.externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -700,7 +546,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, issueOwner(key), actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

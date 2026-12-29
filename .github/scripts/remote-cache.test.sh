@@ -16,7 +16,7 @@ export BAZEL_REMOTE_WAIT_SECONDS=20
 export GITHUB_RUN_ID=12 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=ci
 unset GITHUB_REF_NAME GITHUB_EVENT_NAME
 mkdir -p "$RUNNER_TEMP" "$HOME"
-trap 'bash "$cache" stop; rm -rf "$work"' EXIT
+trap 'RUNNER_TEMP="$work/temp" bash "$cache" stop; rm -rf "$work"' EXIT
 
 read -r BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS < <(python3 - <<'PY'
 import socket
@@ -99,7 +99,7 @@ BAZEL_REMOTE_SIZE_SECONDS=1 PATH="$work/bin:$PATH" drain
 check "drain passes when the folder's size takes too long" "$(is "$status" 0)"
 check "drain stops measuring at its time limit" "$([ "$SECONDS" -lt 10 ] && echo true || echo false)"
 check "drain says that it did not measure the folder" \
-  "$(is "$output" "::warning::$refusals 2"$'\n'"setup-bazel: bazel-remote's folder: not measured within 1 s")"
+  "$(is "$output" "::warning::$refusals 2"$'\n'"setup-bazel: bazel-remote's folder: not measured")"
 
 RUNNER_TEMP="$work/no-proxy" drain
 check "drain passes in a job with no proxy" "$(is "$status" 0)"

@@ -44,7 +44,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	}
 	earlierHasRequestRole := bytes.Contains(earlier, []byte(issueRLSMigration))
 	currentExecutable := currentTwoBuildExecutable(t)
-	database := laneDatabase(t, "issue RLS proof from "+build.dir+" to "+currentExecutable.path, build.executable(), currentExecutable)
+	database := laneDatabaseAfter(t, build, currentExecutable)
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentExecutable}
 	requireEarlierBuildFirst(t, builds.database, build.commit)
 	dispatchSlots.reserve(t, 2)

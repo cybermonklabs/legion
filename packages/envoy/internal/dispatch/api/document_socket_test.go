@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -203,7 +204,7 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 			if !reflect.DeepEqual(connection, written[0]) {
 				t.Fatalf("the room registered the socket as %+v, want the author %+v the API write with the same token recorded", connection, written[0])
 			}
-			encoded, _ = graphstore.ActingCredential(connection).([]byte)
+			encoded, _ = graphstore.ActingCredential(connection).(json.RawMessage)
 			var credential struct {
 				Author struct{ Kind, ID string } `json:"author"`
 			}
@@ -258,12 +259,12 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	rig.createSpec(t)
 	logged := captureLog(t)
 	caller := newBrokerCaller(t)
-	path := "path=/ws/doc/" + rig.artifactID
+	path := "/ws/doc/" + rig.artifactID
 	socketLines := func(t *testing.T) []string {
 		t.Helper()
 		var lines []string
 		for _, line := range accessLines(t, logged) {
-			if strings.Contains(line, path) {
+			if accesslogtest.Field(line, "path") == path {
 				lines = append(lines, line)
 			}
 		}
@@ -289,11 +290,7 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 				t.Fatalf("the socket's request wrote %d access-log lines, want one:\n%s", len(lines)-before, strings.Join(lines[before:], "\n"))
 			}
 			line := lines[before]
-			for _, want := range []string{"caller_kind=session", "caller=" + brokerTestSession + " ", "credential=broker-token:" + token.writer} {
-				if !strings.Contains(line, want) {
-					t.Errorf("the socket's access-log line %q does not carry %q", line, want)
-				}
-			}
+			carries(t, line, "caller_kind=session", "caller="+brokerTestSession, "credential=broker-token:"+token.writer)
 		})
 	}
 }

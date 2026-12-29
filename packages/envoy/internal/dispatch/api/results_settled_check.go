@@ -279,7 +279,7 @@ var approvedCheckCandidateSQL = `
 	where not exists (
 		select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = approved.version
 	) or coalesce((
-		select t.text is not null from document_block_texts t
+		select t.present from document_block_history t
 		where t.artifact_id = a.id and t.block_id = $2 and t.version <= approved.version
 		order by t.version desc limit 1
 	), false)`
@@ -304,14 +304,14 @@ func approvedVerificationVersion(ctx context.Context, q queryer, artifactID stri
 }
 
 const approvedCheckHistorySQL = `
-	select ids.block_id, held.changed_version as version, encode(sha256(convert_to(held.text, 'UTF8')), 'hex')
+	select ids.block_id, held.changed_version as version, held.text_sha256
 	from unnest($3::text[]) as ids(block_id)
 	cross join lateral (
-		select version as changed_version, text from document_block_texts
+		select version as changed_version, present, text_sha256 from document_block_history
 		where artifact_id = $1 and block_id = ids.block_id and version <= $2
 		order by version desc limit 1
 	) held
-	where held.text is not null`
+	where held.present`
 
 const approvedCheckIndexSQL = approvedCheckHistorySQL + `
 	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`

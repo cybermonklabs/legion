@@ -15,13 +15,23 @@ in your cluster, from one published worker image, and every agent of that issue 
 | Piece | What Legion needs from it |
 | --- | --- |
 | A Kubernetes cluster | Agent Sandbox installed, a gVisor runtime class, a namespace and a storage class ([below](#the-cluster)). |
-| A host for the daemon | Reachable from the pods on two ports: the API (`port`, 13370 by default) and the worker stream (`worker_stream_port`, the API port plus one). |
+| A host for the daemon | Agent Sandbox pods reach the API (`port`, 13370 by default) and the TCP worker stream (`worker_stream_port`, the API port plus one). |
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
 | Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
+
+To serve HTTPS and the secure WebSocket worker stream on the API port, set `tls_cert_file` and
+`tls_key_file` in `legion.yaml` to the PEM certificate chain and private key. Set `daemon_url` to
+the HTTPS address with the certificate's host name, and make the signing authority trusted by
+your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled.
+A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
+and verifies the daemon's name and certificate with the PEM certificate bundle at
+`LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
+Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
+used by Agent Sandbox pods or the Unix socket used by tmux.
 
 ## The project's repositories
 
@@ -415,8 +425,12 @@ answers it counts. Their sum is the largest used count the daemon's answers name
 it bounds the points of every call of the daemon's that GitHub charged up to that answer. An error
 line carries neither field.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
+The used count is the largest that the daemon's answers named for the line's own exact reset, not
+necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+one counter's reset a second apart across answers, and each such reset keeps its own count. The
+established window below decides only the conflict diagnostic, the own-call counts and the
+last-minute schedule.
+An answer with used zero is idle: it starts no window and moves none. A live window
 accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
@@ -495,7 +509,8 @@ it for ClickHouse to read; no session reads it. The set is:
 
 An installation that leaves the set, one whose last release is more than 7 days old or that the
 App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
-installation's live rate windows as the daemon's own answers from GitHub named them, the daemon's
+installation's live rate windows as the daemon's own answers from GitHub named them, one for each
+resource and reset with the largest used count those answers gave for that reset, the daemon's
 calls since that scope's last message by caller kind (each kind of the rate reading's list above,
 `other` among them, and `token_mint`, each with no calls where it made none), rate resource and
 status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary

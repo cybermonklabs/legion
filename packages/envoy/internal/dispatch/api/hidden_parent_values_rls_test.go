@@ -7,12 +7,15 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -453,6 +456,181 @@ func TestAPageOfThreadsReadsItsPrioritiesOnce(t *testing.T) {
 			if objects == 0 || calls != reader.calls {
 				t.Errorf("%s: %s reads its priorities at %d places and asks %d times for the values above hidden parents, want one place or more and %d", reader.name, path, objects, calls, reader.calls)
 			}
+		}
+	}
+}
+
+const (
+	hiddenParentTitle    = "Hidden parent of a visible child"
+	hiddenParentQuestion = "Which way for the hidden parent?"
+	hiddenParentMove     = " moved from `triage` to `done` (`include_children`)"
+	hiddenParentIntro    = "Dispatch changed these issues.\n\n"
+)
+
+type readsBelowAHiddenParent struct {
+	*privateProjectRig
+	hidden, document, ask, status, quoting string
+}
+
+func newReadsBelowAHiddenParent(t *testing.T, options testServerOptions) readsBelowAHiddenParent {
+	t.Helper()
+	rig := newPrivateProjectRig(t, options)
+	hidden := rig.issue(t, privateTestProject, hiddenParentTitle, map[string]any{"priority": 1})
+	visible := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": hidden})
+	for issue, question := range map[string]string{hidden: hiddenParentQuestion, visible: "Which way for the child?"} {
+		createSessionAsk(t, rig.handler, issue, question)
+		for _, person := range []string{brokerTestPerson, unlistedPerson} {
+			root := createThreadComment(t, rig.handler, issue, map[string]any{"body": "Is it urgent?"}, person)
+			sessionComment(t, rig.handler, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+		}
+	}
+	document := createIssueDocument(t, rig.handler, visible, "choices.md", ":::ask{#fork}\nLeft or right?\n:::\n").ID
+	awaitSettled(t, rig.database, document)
+	ask := requireBlockAsk(t, rig.handler, visible, document, "fork")
+	status := storeLegacyStatusComment(t, rig, visible, hiddenParentIntro+contracts.DispatchStatusCommentBulletPrefix+hidden+hiddenParentMove)
+	indexed := rig.asPerson(t, http.MethodGet, "/api/v2/comments/"+status+"/body", nil)
+	requireTaken(t, "read the status comment's blocks", indexed, http.StatusOK)
+	blocks := decodeBody[commentBodyV2](t, indexed).Blocks
+	if len(blocks) != 2 {
+		t.Fatalf("the status comment has %d blocks, want its intro and its list: %s", len(blocks), indexed.Body)
+	}
+	comments := "/api/v1/issues/" + visible + "/comments"
+	quoting := sessionComment(t, rig.handler, comments, map[string]any{"body": "Noted.", "reply_to": status, "reply_to_block": blocks[1].ID}).ID
+	replied := sessionComment(t, rig.handler, comments, map[string]any{"body": "Left, as before.", "ask_id": ask}).ID
+	seedExec(t, rig.database, "have the ask's reply quote the status comment",
+		`update comments set replies_to_block = (select replies_to_block from comments where id = $1) where id = $2`, quoting, replied)
+	awaitBackgroundWrites(t, rig.served)
+	return readsBelowAHiddenParent{privateProjectRig: rig, hidden: hidden, document: document, ask: ask, status: status, quoting: quoting}
+}
+
+func (reads readsBelowAHiddenParent) answer(t *testing.T, path string, request *http.Request) any {
+	t.Helper()
+	response := reads.serve(request)
+	requireTaken(t, "read "+path, response, http.StatusOK)
+	answer := decodeBody[any](t, response)
+	dropMember(answer, []string{"as_of"})
+	dropMember(answer, []string{"asks", "*", "age_seconds"})
+	return answer
+}
+
+func (reads readsBelowAHiddenParent) as(t *testing.T, person, path string) any {
+	t.Helper()
+	return reads.answer(t, path, newDispatchRequest(t, http.MethodGet, path, nil, person))
+}
+
+func withoutRowsOf(answer any, issue string) any {
+	switch held := answer.(type) {
+	case map[string]any:
+		for name, member := range held {
+			held[name] = withoutRowsOf(member, issue)
+		}
+	case []any:
+		return slices.DeleteFunc(held, func(row any) bool {
+			text := jsonOf(row)
+			return strings.Contains(text, `"key":"`+issue+`"`) || strings.Contains(text, `"issue_key":"`+issue+`"`)
+		})
+	}
+	return answer
+}
+
+func differencesOf(got, before any) []string {
+	var found []string
+	walkDifferences("", got, before, func(path string, got, before any) {
+		have, counts := got.(float64)
+		had, counted := before.(float64)
+		if counts && counted {
+			path += fmt.Sprintf(" %v to %v", had, have)
+		}
+		found = append(found, path)
+	})
+	slices.Sort(found)
+	return slices.Compact(found)
+}
+
+// One reader keeps the hidden parent's project and one loses it. Each answer is compared with what the
+// same person read while every project was public, now and at a past time, so a row or a value that is
+// lost fails as one that is shown does. No route lets a reply in an ask's thread quote a comment of
+// another thread, so the fixture writes that one quote into the row.
+func TestReadsBelowAHiddenParentWithholdTheParentAlone(t *testing.T) {
+	t.Parallel()
+	reads := newReadsBelowAHiddenParent(t, testServerOptions{})
+	past := "as_of=" + url.QueryEscape(databaseCut(t, reads.database).String())
+	open := "/api/v1/asks/open?author_session=" + sessionActor()["id"].(string)
+	stored := len(hiddenParentIntro + contracts.DispatchStatusCommentBulletPrefix + reads.hidden + hiddenParentMove)
+	shown := len(hiddenParentIntro + contracts.DispatchStatusCommentHiddenMove)
+	oneAskFewer := []string{".asks[].priority_from", ".count 2 to 1", ".waiting_on_human 2 to 1"}
+	paths := []struct {
+		path     string
+		withheld []string
+	}{
+		{"/api/v2/asks?include=thread", []string{".count 3 to 2", ".items[].thread.replies[].reply_block.text", ".total 3 to 2", ".waiting_on_human 3 to 2"}},
+		{"/api/v2/asks?include=thread&source=artifact:" + reads.document, []string{".items[].thread.replies[].reply_block.text"}},
+		{"/api/v2/me/threads", []string{".items[].priority_from", ".total 2 to 1"}},
+		{"/api/v2/comments/" + reads.status + "?include=blocks", []string{
+			".blocks.blocks[].text", fmt.Sprintf(".blocks.blocks[].to %d to %d", stored, shown), ".body", ".replies[].reply_block.text",
+		}},
+		{open, oneAskFewer},
+		{open + "&" + past, oneAskFewer},
+		{"/api/v1/inbox", []string{"[].priority_from", "[].thread.replies[].reply_block.text"}},
+		{"/api/v1/inbox?" + past, []string{"[].priority_from"}},
+		{"/api/v1/asks/" + reads.ask, []string{".replies[].reply_block.text"}},
+		{"/api/v1/asks/" + reads.ask + "?" + past, nil},
+		{"/api/v1/comments/" + reads.status, []string{".comment.body", ".replies[].reply_block.text"}},
+		{"/api/v1/comments/" + reads.status + "?" + past, []string{".comment.body"}},
+		{"/api/v1/comments/" + reads.quoting, []string{".comment.reply_block.text"}},
+		{"/api/v1/comments/" + reads.quoting + "?" + past, nil},
+	}
+	people := []string{brokerTestPerson, unlistedPerson}
+	public := map[string]any{}
+	for _, read := range paths {
+		for _, person := range people {
+			public[person+read.path] = reads.as(t, person, read.path)
+		}
+	}
+	reads.makePrivate(t)
+	for _, read := range paths {
+		for _, person := range people {
+			got, before, want := reads.as(t, person, read.path), public[person+read.path], []string(nil)
+			if person == unlistedPerson {
+				before, want = withoutRowsOf(before, reads.hidden), read.withheld
+				for _, name := range []string{reads.hidden, hiddenParentTitle, hiddenParentQuestion} {
+					if strings.Contains(jsonOf(got), name) {
+						t.Errorf("GET %s as %s names %q: %s", read.path, person, name, cutBody(jsonOf(got)))
+					}
+				}
+			}
+			if found := differencesOf(got, before); !slices.Equal(found, want) {
+				t.Errorf("GET %s as %s differs from its answer while every project was public at %q, want %q: %s", read.path, person, found, want, cutBody(jsonOf(got)))
+			}
+		}
+	}
+}
+
+// A read whose caller loses a project between its gates and its snapshot starts again, so its gates and
+// its snapshot agree. Here the read may not start again, and only its snapshot knows of the loss.
+func TestReadsBelowAHiddenParentGoByTheReaderOfTheirSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	reads := newReadsBelowAHiddenParent(t, testServerOptions{tracer: hook})
+	give := func(visibility string) {
+		seedExec(t, reads.database, "make the parent's project "+visibility, `update projects set owner = $2, visibility = $3 where key = $1`,
+			privateTestProject, brokerTestPerson, visibility)
+	}
+	hook.act = func() { give(model.ProjectPrivate) }
+	for _, path := range []string{"/api/v2/asks?include=thread", "/api/v1/inbox", "/api/v2/me/threads"} {
+		give(model.ProjectPublic)
+		var late atomic.Int64
+		request := newDispatchRequest(t, http.MethodGet, path, nil, unlistedPerson)
+		ctx := context.WithValue(request.Context(), expectsLateSnapshots{}, &late)
+		ctx = context.WithValue(ctx, readAttemptKey{}, &readAttempt{began: true})
+		hook.ran.Store(false)
+		hook.armed.Store(true)
+		got := reads.answer(t, path, request.WithContext(ctx))
+		if !hook.ran.Load() || late.Load() != 1 {
+			t.Fatalf("GET %s lost the project after its gates: %t, and opened %d snapshots after that, want one", path, hook.ran.Load(), late.Load())
+		}
+		if found := differencesOf(got, reads.as(t, unlistedPerson, path)); len(found) != 0 {
+			t.Errorf("GET %s, whose caller lost the project before its snapshot, differs from the answer without the project at %q: %s", path, found, cutBody(jsonOf(got)))
 		}
 	}
 }

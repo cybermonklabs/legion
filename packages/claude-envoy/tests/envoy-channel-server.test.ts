@@ -28,8 +28,8 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js"
+import { nkeys } from "@nats-io/nats-core"
 import type { Server, Subprocess } from "bun"
-import { nkeys } from "nats"
 import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
@@ -63,6 +63,7 @@ import {
 } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
+import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
@@ -85,6 +86,7 @@ import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -493,6 +495,7 @@ async function paneSendHarness(
                   },
                 })
               : createUserTurnRouter({
+                  ...NO_TRANSCRIPT,
                   ...shared,
                   effortPicked: () => undefined,
                   inbox: notifier.notification,
@@ -678,7 +681,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 
 // If this test fails because it is brittle, delete it.
 test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
-  const { commentReplies, nats, stop } = await paneSendHarness({
+  const { commentReplies, nats, stateDirectory, stop } = await paneSendHarness({
     host: "Codex",
     acceptedBody: "/compact",
   })
@@ -707,6 +710,11 @@ test("a Codex session answers a person's direct post that is a command at the di
         },
       },
     ])
+    await waitFor(
+      async () =>
+        (await readTakenMessages(stateDirectory, "ses_claude", new Set([DIRECT_POST]))).size === 1,
+      "the command's take",
+    )
   } finally {
     await stop()
   }
@@ -3258,3 +3266,103 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
     }
   })
 }
+
+test("a resolved receipt positively acknowledges the relayed frame exactly once", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-ok"))
+    await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    receipts[0]!.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame's done")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
+    expect(delivered).toEqual(["evt-receipt-ok"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a rejected receipt releases the claim and negatively acknowledges without settling", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-fail"))
+    await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    receipts[0]!.reject(new Error("transcript row never appeared"))
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
+    expect(delivered).toEqual(["evt-receipt-fail"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("redelivery after a rejected receipt reaches the notifier under the same identity", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-retry"))
+    await waitFor(async () => receipts.length === 1, "the first notification's receipt")
+    receipts[0]!.reject(new Error("transcript row never appeared"))
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the first frame's nak")
+
+    relayed(nats, 2, listenerSend("receipt-retry"), "ses_claude", 2)
+    await waitFor(async () => receipts.length === 2, "the redelivery's receipt")
+    receipts[1]!.resolve()
+    expect(await nats.settled("_INBOX.2")).toBe("done")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
+    expect(delivered).toEqual(["evt-receipt-retry", "evt-receipt-retry"])
+  } finally {
+    await session.shutdown()
+  }
+})

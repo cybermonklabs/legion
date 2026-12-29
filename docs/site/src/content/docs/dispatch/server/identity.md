@@ -26,6 +26,7 @@ A refresh token stored in plain text can be redeemed with a copy of the row and 
 
 Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer, or its refusal of Dispatch's own client, which lasts until the client's settings are corrected.
 A refresh whose claims name another email, or no longer an admitted member, ends them too.
+Neither ends a session once the refresh token it judged is no longer the stored one, as after a newer sign-in.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
 A token removed from `people` by a logout, or by a sign-in that did not revoke it (a sign-in revokes only a token stored in plain text), remains redeemable at the issuer until it expires or is revoked there.
@@ -34,7 +35,7 @@ If a sign-in logs that it replaced a refresh token the pool did not revoke, have
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
 (a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
-Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
+Do not first rotate in the release that introduces key sets: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.
 After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person.
 Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), delete every push subscription (`delete from push_subscriptions`), and have each person revoke any machine login that they did not make.
