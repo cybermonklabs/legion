@@ -32,20 +32,16 @@ import (
 // default.
 const placementAccount = envoyAccount
 
-// The tags a server's render writes for each step this release carries, written by hand apart from
-// natslayout.StepTag, so the test holds StepTag to them.
-const (
-	firstHoldTag   = "envoy-layout-first-hold"
-	containmentTag = "envoy-layout-containment"
-)
+// containmentTag is the tag a server's render writes for the step this release carries, written by
+// hand apart from natslayout.StepTag, so the test holds StepTag to it.
+const containmentTag = "envoy-layout-containment"
 
 // stepTags are the step tags of the steps this release carries, by the step's name.
-var stepTags = map[string]string{"first-hold": firstHoldTag, "containment": containmentTag}
+var stepTags = map[string]string{"containment": containmentTag}
 
 // storeOperatorUsers are the operator users of each step's store accounts, with the account each
 // sits in, written by hand apart from the declaration.
 var storeOperatorUsers = map[string]map[string]string{
-	"first-hold": {"operator-notifications": "JETSTREAM"},
 	"containment": {
 		"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
 		"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",
@@ -186,11 +182,11 @@ func audience(user *jwt.UserClaims) string {
 
 // The step that a request's server names in its tags chooses where its client is placed. With no
 // step tag, or with the private-projects tag alone, the client is placed in the configured
-// account. Beside the private-projects tag, a step tag places the client as that step
-// declares: a JetStream reader in CLIENTS at the first hold, and in JETSTREAM's reader account at
-// the containment cut. A tag under the step prefix that names no step this release carries, and two
-// step tags, are refused layout_unknown whatever the client: no server is answered under a step
-// that its render does not declare.
+// account. A step tag, alone or beside the private-projects tag, places the client as that step
+// declares: a JetStream reader in JETSTREAM's reader account, and the others in CLIENTS. A tag under
+// the step prefix that names no step this release carries, and two step tags, are refused
+// layout_unknown whatever the client: no server is answered under a step that its render does not
+// declare.
 func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	t.Parallel()
 	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
@@ -199,6 +195,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	everyone := func(account string) map[natslayout.Occupant]string {
 		return map[natslayout.Occupant]string{listener: account, jsread: account, sessionOccupant: account}
 	}
+	contained := map[natslayout.Occupant]string{listener: "CLIENTS", jsread: "READER_JETSTREAM", sessionOccupant: "CLIENTS"}
 	for _, row := range []struct {
 		name string
 		tags []string
@@ -207,10 +204,10 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}{
 		{"no-tag", nil, everyone(placementAccount)},
 		{"only-private-projects", []string{natsgrant.PrivateProjectsServerTag}, everyone(placementAccount)},
-		{"private-projects-beside-first-hold", []string{natsgrant.PrivateProjectsServerTag, firstHoldTag}, everyone("CLIENTS")},
-		{"containment", []string{containmentTag}, map[natslayout.Occupant]string{listener: "CLIENTS", jsread: "READER_JETSTREAM", sessionOccupant: "CLIENTS"}},
+		{"private-projects-beside-containment", []string{natsgrant.PrivateProjectsServerTag, containmentTag}, contained},
+		{"containment", []string{containmentTag}, contained},
 		{"unknown-step", []string{"envoy-layout-serving"}, nil},
-		{"two-step-tags", []string{firstHoldTag, containmentTag}, nil},
+		{"two-step-tags", []string{containmentTag, containmentTag}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
@@ -228,7 +225,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
-// the source rows of the first hold's moves out of the global account that Operator(held) lacks
+// the source rows of the step's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. The one exception is the hold's census user, placed in the system account
 // while the hold row reads held and refused otherwise.
@@ -280,7 +277,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
 // client of: the static users, which the hub's render places, and fan-out's and catch-up's kinds,
 // which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-census", "catchup-answer"}
+var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-answer"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -324,11 +321,11 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 // Each store account's operator user, operator-<account word>, is admitted only from a server whose
 // tag names a step that declares its store account, and only while the hold row reads held: into
 // that store account, under the operator entry's one name, with the held operator's rows of the
-// streams that account holds and its side of the step's moves (storeOperatorGrant), and expiring
-// as the operator's user does.
-// While the row reads released or prepare, or cannot be read, it is refused operator_user_not_held,
-// and so is a user of another step's store account, and every one with no step tag. A user under
-// the operator prefix that no step declares asks for no entry, and is refused as unlisted.
+// streams that account holds and the destination rows of the step's moves into it
+// (storeOperatorGrant), and expiring as the operator's user does. While the row reads released or
+// prepare, or cannot be read, it is refused operator_user_not_held, and so is every one with no
+// step tag. A user under the operator prefix that no step declares asks for no entry, and is
+// refused as unlisted.
 func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -370,16 +367,6 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 			}
 		}
 	})
-	t.Run("another-steps-user", func(t *testing.T) {
-		t.Parallel()
-		r := newPlacementRig(t, config.NATSOperator)
-		r.setPhase(t, natsgrant.OperatorPhaseHeld)
-		for user := range storeOperatorUsers["containment"] {
-			if _, both := storeOperatorUsers["first-hold"][user]; !both {
-				r.refusedAs(t, "operator_user_not_held", natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, firstHoldTag)
-			}
-		}
-	})
 	t.Run("no-tag", func(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
@@ -418,7 +405,7 @@ var holdCensusGrant = natsgrant.Permissions{
 // as operator_user_not_held (live).
 func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	t.Parallel()
-	tagged := [][]string{nil, {firstHoldTag}, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
+	tagged := [][]string{nil, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
 	t.Run("held", func(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
@@ -508,7 +495,7 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 // the hold row reads held it is answered with the prepare phase's grant and none of the rows only
 // the held phase adds: those go to each store account's operator user. With no step tag, its held
 // grant is the full list (natsgrant.Operator), as before any step, with the global account's side
-// of the first hold's moves (noTagOperatorGrant).
+// of the step's moves (noTagOperatorGrant).
 func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	t.Parallel()
 	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
@@ -593,7 +580,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 
 // During a roll from the default render to a step's, each server's requests are placed by that
 // server's own tag: on a server that names no step, in the configured account;
-// on a server whose render names the first hold, in that step's CLIENTS. The two servers carry
+// on a server whose render names the containment cut, in that step's CLIENTS. The two servers carry
 // their own configuration, as the pods of a rolling hub do, and the auth service's replicas decide
 // with the same Decide and BROKER_NATS_ACCOUNT, $G, for both.
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
@@ -602,7 +589,7 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	beforeURL := testnats.StartWithCallout(t, before)
 	after := testnats.NewCalloutKeys(t)
 	_, afterURL := testnats.StartConfig(t,
-		"server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
+		"server_tags: ["+fmt.Sprintf("%q", containmentTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
 	for _, server := range []struct {
@@ -666,14 +653,11 @@ func admits(grant natsgrant.Permissions, subject string) bool {
 	return matchesAny(grant.Publish, subject, false) && !matchesAny(grant.PublishDeny, subject, false)
 }
 
-// ungranted are the subjects of the operations at step that no grant of their kind among grants
-// admits, whether or not they cross.
-func ungranted(operations []reviewed.SupportedOperation, grants map[string][]natsgrant.Permissions, step string) []string {
+// ungranted are the subjects of the operations that no grant of their kind among grants admits,
+// whether or not they cross.
+func ungranted(operations []reviewed.SupportedOperation, grants map[string][]natsgrant.Permissions) []string {
 	var subjects []string
 	for _, operation := range operations {
-		if !operation.AppliesTo(step) {
-			continue
-		}
 		if !slices.ContainsFunc(grants[operation.Kind], func(grant natsgrant.Permissions) bool { return admits(grant, operation.Subject) }) {
 			subjects = append(subjects, operation.Subject)
 		}
@@ -682,8 +666,8 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 }
 
 // Each store operation that the reviewed supported operations (natslayout/reviewed, written apart
-// from the grants and the declaration) assign to a kind this auth service admits, at each step the
-// row holds at, is admitted by that kind's grant and crosses from the account the auth service
+// from the grants and the declaration) assign to a kind this auth service admits is, at each step,
+// admitted by that kind's grant and crosses from the account the auth service
 // places the kind in into the store account that holds what it names, through a service import. A
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
@@ -732,7 +716,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
-			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
+			require.ElementsMatch(t, barriers, ungranted(operations, grants), "operations that their kind's grant does not admit")
 			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 			require.NoError(t, err)
 			var streams []string
@@ -744,9 +728,6 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				placed[kind] = r.account(t, occupant, tag)
 			}
 			for _, operation := range operations {
-				if !operation.AppliesTo(step) {
-					continue
-				}
 				account, admitted := placed[operation.Kind]
 				require.True(t, admitted, "the supported operation %+v names a kind this auth service admits no client of", operation)
 				via := crossings(layout, account, operation.Subject)
@@ -780,7 +761,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(dropped, entry) })
 				narrowed[kind] = append(narrowed[kind], grant)
 			}
-			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed, "containment"), kind)
+			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed), kind)
 		}
 	})
 }
@@ -801,12 +782,12 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
 		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
-		natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natslayout.KindSession, natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))
 	}
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range carriedSteps {
 		layout, err := natslayout.Declared(step, natslayout.Inputs{})
 		require.NoError(t, err)
 		require.NotEmpty(t, layout.Placements, "%s places nothing", step)

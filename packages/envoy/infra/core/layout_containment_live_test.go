@@ -207,13 +207,13 @@ func accountNames(l natslayout.Layout) []string {
 	return names
 }
 
-// In a hold the census reads three servers started from the first hold's render: a connection in
+// In a hold the census reads three servers started from the containment render: a connection in
 // CLIENTS, in CLICKHOUSE and in JETSTREAM, each on its own server, comes back in its account, and
 // each declared account's graph is read; a KICK of a sacrificial connection is answered and closes
 // it. kick-outside-hold: released, the census user is refused; held, its LDM is refused.
 func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepFirstHold)
+	h := newRigHub(t, natslayout.StepContainment)
 	l := h.layout(t, nil)
 	c := startRigCluster(t, h.text(t, l))
 	callout := h.startCallout(t, c.urls(), "held")
@@ -343,17 +343,15 @@ func streamInfoName(t *testing.T, data []byte) string {
 	return info.Config.Name
 }
 
-// The intake account: at each step INTAKE holds no JetStream, and a static user there under the
+// The intake account: INTAKE holds no JetStream, and a static user there under the
 // receiver's grant (natsgrant.IntakeReceiver) has each of its stored publishes, a GitHub delivery, a
 // Slack delivery, a body chunk and a body metadata record, stored with its PubAck, and its
 // STREAM.INFO, CONSUMER.INFO, STREAM.MSG.GET and STREAM.PURGE requests answered once with no error,
 // through INTAKE's same-name imports; its publish of the deliveries' fence, which its grant allows,
 // draws the server's no-responders status and stores nothing. A client allowed every subject has
-// each of those publishes refused the same way from CLIENTS, from fan-out's account, and at the
-// containment cut from LEGACY, a store account that holds neither store: the exports reach INTAKE
-// alone. CLIENTS's info of either store draws no responders at the containment cut; at the first
-// hold its whole-API import from JETSTREAM still answers it, which the test records as such, and
-// only a client's own grant refuses there.
+// each of those publishes refused the same way from CLIENTS, from fan-out's account, and from
+// LEGACY, a store account that holds neither store: the exports reach INTAKE alone. CLIENTS's info
+// of either store draws no responders.
 func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 	t.Parallel()
 	deliveries, bodies := bus.IntakeDeliveriesStream, "OBJ_"+bus.IntakeBodiesBucket
@@ -376,9 +374,7 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 			others := []*rigStatic{
 				{name: "fixture-clients-everything", account: natslayout.ClientsAccount, grant: adminGrant},
 				{name: "fixture-fanout-everything", account: natslayout.FanoutAccount, grant: adminGrant},
-			}
-			if step == natslayout.StepContainment {
-				others = append(others, &rigStatic{name: "fixture-legacy-everything", account: natslayout.LegacyAccount, grant: adminGrant})
+				{name: "fixture-legacy-everything", account: natslayout.LegacyAccount, grant: adminGrant},
 			}
 			r := startStepRig(t, step, nil, "", slices.Concat(added, []*rigStatic{receiver}, others)...)
 			side := static(t, r.s.url, sides[deliveries].name, sides[deliveries].seed)
@@ -421,10 +417,6 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 			}
 			clients := static(t, r.s.url, others[0].name, others[0].seed)
 			for _, stream := range []string{deliveries, bodies} {
-				if step == natslayout.StepFirstHold {
-					requireAPIAnswer(t, clients.Conn, "$JS.API.STREAM.INFO."+stream, nil)
-					continue
-				}
 				requireNoRespondersTo(t, clients.Conn, "$JS.API.STREAM.INFO."+stream, nil)
 			}
 		})
@@ -449,9 +441,9 @@ func accountStreams(t *testing.T, data []byte) int {
 	return info.Streams
 }
 
-// The catch-up storage account, rendered from the fixture input (catchupInputs): at each step
+// The catch-up storage account, rendered from the fixture input (catchupInputs):
 // CATCHUP_STORE holds no JetStream and catch-up's storage alone, and catch-up's three stores sit in
-// JETSTREAM at the first hold and in STORE at the containment cut. A static user in CATCHUP_STORE
+// STORE. A static user in CATCHUP_STORE
 // under a grant that allows the input's calls makes each through the account's same-name imports,
 // from the account that holds its store: each stored publish and put gets a PubAck that names its
 // stream and is stored, each direct get returns the stored value, each info names its stream or
@@ -490,12 +482,8 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 					require.Equal(t, natsgrant.KindCatchupStore, p.Kind, "CATCHUP_STORE holds %s/%s", p.Kind, p.User)
 				}
 			}
-			stores := natslayout.JetStreamAccount
-			if step == natslayout.StepContainment {
-				stores = natslayout.StoreAccount
-			}
 			for _, stream := range []string{topology.CatchupRequestsStream, "KV_" + native.TransfersBucket, "KV_" + topology.SenderBudgetBucket} {
-				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
+				require.Equal(t, natslayout.StoreAccount, holderOf(t, l, stream), "the holder of %s", stream)
 			}
 
 			sides, added := storeSides(t, l, catchupStoreStreams()...)

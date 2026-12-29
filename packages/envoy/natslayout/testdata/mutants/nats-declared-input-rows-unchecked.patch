@@ -1,10 +1,7 @@
 # nats-declared-input-rows-unchecked: Declared no longer checks the context-source stream rows and fan-out readers a caller hands it, so it declares a stream row with no subject, a reader of a stream that is neither the presence nor the position bucket's, and a reader whose durable is two tokens.
 # package: ./natslayout/
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/first-hold
 # must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/first-hold
 # must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/first-hold
 # must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go

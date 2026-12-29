@@ -3,11 +3,11 @@
 # must fail: TestEachStoreAccountsOperatorUserReachesOnlyItsAccount/jetstream
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -312,6 +312,7 @@
- 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
- 		}
- 		disjoint = flowControlPair(in.ContextSourceServices)
-+		b.service(storeAccounts[1], storeAccounts[0], jsAPI+"STREAM.DELETE.>", Response{})
+@@ -371,6 +371,7 @@
+ 	for _, source := range in.ContextSourceStreams {
+ 		b.stream(holder(contextStream), JetStreamAccount, source.Subject)
  	}
++	b.service(storeAccounts[1], storeAccounts[0], jsAPI+"STREAM.DELETE.>", Response{})
  	if b.err != nil {
  		return Layout{}, b.err
+ 	}
