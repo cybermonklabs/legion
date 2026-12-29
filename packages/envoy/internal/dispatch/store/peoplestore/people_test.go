@@ -740,11 +740,11 @@ func TestPgPeopleStoreConfirmJudgedKeepsWhatReplacedTheSignIn(t *testing.T) {
 	}
 }
 
-// EndJudged ends a sign-in only while the row holds the refresh token it was given: it leaves the
-// row and the sessions of a later sign-in, one sealed under a signing key the store does not hold
-// included, and of a sign-out. A confirmation that kept the token sealed it again, to other bytes,
-// and is the same sign-in: its end advances the generation and forgets the token with its
-// confirmation, keeping the subject.
+// EndJudged ends a sign-in only while the row holds the sign-in it was given: it leaves the row and
+// the sessions of a later sign-in, one sealed under a signing key the store does not hold included,
+// and of a sign-out. A confirmation that kept the token sealed it again, to other bytes, and is the
+// same sign-in: its end advances the generation and forgets the token with its confirmation,
+// keeping the subject.
 func TestPgPeopleStoreEndJudgedEndsOnlyTheSignInThatHoldsItsToken(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -792,11 +792,19 @@ func TestPgPeopleStoreEndJudgedEndsOnlyTheSignInThatHoldsItsToken(t *testing.T) 
 			t.Fatalf("EndJudged after %s moved the generation from %d to %d", since.name, generation, got)
 		}
 	}
-	if _, err := people.SignInSubject(ctx, email, judged.Subject, judged.RefreshToken, "", "", nil); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-4", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
+	judged, _, err = people.Membership(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := storedRefreshToken(t, database, email)
 	if confirmed, err := people.ConfirmJudged(ctx, email, judged, judged.RefreshToken, ""); err != nil || !confirmed {
 		t.Fatalf("a confirmation that kept the token: confirmed %t, %v; want true", confirmed, err)
+	}
+	if resealed := storedRefreshToken(t, database, email); resealed == nil || reflect.DeepEqual(resealed, sealed) {
+		t.Fatal("the confirmation that kept the token left the same sealed bytes, want the token sealed again")
 	}
 	if ended, err := people.EndJudged(ctx, email, judged, auth.EndForget); err != nil || !ended {
 		t.Fatalf("EndJudged of the token the row holds: ended %t, %v; want true", ended, err)

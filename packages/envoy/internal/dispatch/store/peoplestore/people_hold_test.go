@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -150,6 +151,60 @@ func TestEndJudgedWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	}
 	if row := readPeopleRow(t, database, ada); !row.held() {
 		t.Fatalf("ada after Google refused the token the row holds: held_since %v, signed_in_at %s; want held", row.HeldSince, row.SignedInAt)
+	}
+}
+
+// A sign-in of the same account that stores the same refresh token is still a newer sign-in: a
+// refresh that read the row before it confirms nothing and ends nothing, in any mode, and the newer
+// sign-in keeps its token, hosted domain, hold and sessions.
+func TestJudgedWritesLeaveANewerSignInWithTheSameToken(t *testing.T) {
+	t.Parallel()
+	requirePeopleDatabase(t)
+	ctx := context.Background()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	sessions := NewPgSessionStore(database.Pool)
+	for _, tc := range []struct {
+		name  string
+		email string
+		write func(email string, read auth.PersonMembership) (bool, error)
+	}{
+		{"a confirmation", "confirm@example.com", func(email string, read auth.PersonMembership) (bool, error) {
+			return people.ConfirmJudged(ctx, email, read, "refresh-late", "late.example")
+		}},
+		{"an end that holds", "hold@example.com", func(email string, read auth.PersonMembership) (bool, error) {
+			return people.EndJudged(ctx, email, read, auth.EndHold)
+		}},
+		{"an end that forgets", "forget@example.com", func(email string, read auth.PersonMembership) (bool, error) {
+			return people.EndJudged(ctx, email, read, auth.EndForget)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signInSubject(t, people, tc.email, "subject-ada", "refresh-1", "example.com", nil)
+			read := readMembership(t, people, tc.email)
+			signInSubject(t, people, tc.email, "subject-ada", "refresh-1", "example.org", nil)
+			generation, err := sessions.EnsureSession(ctx, tc.email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer := readPeopleRow(t, database, tc.email)
+			if !newer.SignedInAt.After(read.SignedInAt) {
+				t.Fatalf("the second sign-in wrote signed_in_at %s, want later than the first's %s", newer.SignedInAt, read.SignedInAt)
+			}
+			if got := readMembership(t, people, tc.email); got.RefreshToken != read.RefreshToken || got.Subject != read.Subject {
+				t.Fatalf("the second sign-in holds %#v, want the refresh token and the account the refresh read", got)
+			}
+			wrote, err := tc.write(tc.email, read)
+			if err != nil || wrote {
+				t.Errorf("%s of the sign-in the refresh read: wrote %t, err %v; want nothing written", tc.name, wrote, err)
+			}
+			if row := readPeopleRow(t, database, tc.email); !reflect.DeepEqual(row, newer) {
+				t.Errorf("%s of the sign-in the refresh read changed the newer sign-in's row to %+v, want %+v", tc.name, row, newer)
+			}
+			if got, _ := sessionGeneration(t, sessions, tc.email); got != generation {
+				t.Errorf("%s of the sign-in the refresh read moved the session generation from %d to %d", tc.name, generation, got)
+			}
+		})
 	}
 }
 

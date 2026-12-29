@@ -417,13 +417,16 @@ var endWrites = map[auth.EndMode]string{
 		where email = $1`,
 }
 
-// judgedStands locks email's row in tx and reports whether it still holds the refresh token and the
-// Google account of judged, so no sign-in lands between the comparison and what tx then writes. It
-// opens the stored value to compare it, since two seals of one token differ. judged's token opened
-// when it was read, so a stored value that does not open was written since.
+// judgedStands locks email's row in tx and reports whether it still holds the sign-in judged was
+// read from: the same signed_in_at, which every sign-in writes, and judged's refresh token and
+// Google account, so no sign-in lands between the comparison and what tx then writes. A newer
+// sign-in of the same account that stores the same refresh token is another sign-in. It opens the
+// stored value to compare it, since two seals of one token differ. judged's token opened when it
+// was read, so a stored value that does not open was written since.
 func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email string, judged auth.PersonMembership) (bool, error) {
 	var stored, subject string
-	err := tx.QueryRow(ctx, `select coalesce(refresh_token, ''), coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored, &subject)
+	var signedInAt time.Time
+	err := tx.QueryRow(ctx, `select coalesce(refresh_token, ''), coalesce(sub, ''), signed_in_at from people where email = $1 for update`, email).Scan(&stored, &subject, &signedInAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -431,7 +434,7 @@ func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email strin
 		return false, fmt.Errorf("read the sign-in a membership check judged: %w", err)
 	}
 	token, err := s.seal.open(email, stored)
-	return err == nil && token == judged.RefreshToken && subject == judged.Subject, nil
+	return err == nil && token == judged.RefreshToken && subject == judged.Subject && signedInAt.Equal(judged.SignedInAt), nil
 }
 
 // EndJudged ends email's sign-in, under a group or a domain, only while its row still holds the
