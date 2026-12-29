@@ -298,6 +298,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
+	built.KeywordHelperConnections = boot.KeywordHelperConnections
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true

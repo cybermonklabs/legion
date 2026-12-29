@@ -150,6 +150,7 @@ type DispatchArgs struct {
 	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
 	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
 	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
+	KeywordHelperConnections  *int               `pulumi:"keywordHelperConnections,optional"`
 	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
 	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
@@ -693,6 +694,7 @@ type dispatchSettings struct {
 	meaningGraphBuildWorkers                    *int
 	meaningVectorArms                           *bool
 	meaningSlots                                *int
+	keywordHelperConnections                    *int
 	meaningPrewarmScope                         *string
 	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
@@ -944,7 +946,12 @@ const (
 	dispatchGraphBuildMemoryCeilingKB = 44 << 20
 	dispatchMaintenanceWorkMemMaxKB   = 2147483647
 	dispatchMeaningSlotsMin           = 2
+	dispatchMeaningSlotsDefault       = 4
 	dispatchMeaningSlotConnections    = 5
+	dispatchKeywordSearchHelpers      = 2
+	dispatchGraphBuildReserve         = 3
+	dispatchGraphBuildConnections     = 4
+	dispatchDeferredMigrationReserve  = 2
 )
 
 var (
@@ -988,6 +995,52 @@ func refuseDispatchMeaning(args *DispatchArgs) error {
 	if args.MeaningSlots != nil && *args.MeaningSlots < dispatchMeaningSlotsMin {
 		return core.InputErrorf("meaningSlots", "meaningSlots %d must be at least %d: the related-item checks leave one slot to searches", *args.MeaningSlots, dispatchMeaningSlotsMin)
 	}
+	if helpers := args.KeywordHelperConnections; helpers != nil && (*helpers < 0 || *helpers%dispatchKeywordSearchHelpers != 0) {
+		return core.InputErrorf("keywordHelperConnections", "keywordHelperConnections %d must be 0 or an even positive integer: a search takes both of its helper connections or none", *helpers)
+	}
+	return nil
+}
+
+func dispatchSearchPool(s dispatchSettings) (shared dispatchPoolRow, size int, besideWorker bool) {
+	shared = dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
+	size, besideWorker = shared.defaultSize, true
+	for _, role := range s.roles {
+		if !role.hasAPI() {
+			continue
+		}
+		besideWorker = role.runsWorker()
+		if override := shared.override(role.poolSizes); override != nil {
+			size = *override
+		}
+	}
+	return shared, size, besideWorker
+}
+
+func refuseDispatchKeywordHelperConnections(s dispatchSettings) error {
+	if s.keywordHelperConnections == nil || *s.keywordHelperConnections == 0 {
+		return nil
+	}
+	shared, size, besideWorker := dispatchSearchPool(s)
+	free := shared.floor
+	if besideWorker {
+		cpus := 1
+		if s.meaningGraphBuildCPUs != nil {
+			cpus = *s.meaningGraphBuildCPUs
+		}
+		free = dispatchGraphBuildReserve + dispatchGraphBuildConnections*cpus
+		if !s.migrateStep {
+			free += dispatchDeferredMigrationReserve
+		}
+	}
+	slots := dispatchMeaningSlotsDefault
+	if s.meaningSlots != nil {
+		slots = *s.meaningSlots
+	}
+	held := slots * dispatchMeaningSlotConnections
+	if left := size - held - free; *s.keywordHelperConnections > left {
+		return core.InputErrorf("keywordHelperConnections", "keywordHelperConnections %d is too many for the %d connections of pool %s (%s) where api runs: %d meaning slots can hold %d and %d stay free for the process's other work, so set at most %d",
+			*s.keywordHelperConnections, size, shared.name, shared.setting, slots, held, free, max(left-left%dispatchKeywordSearchHelpers, 0))
+	}
 	return nil
 }
 
@@ -995,13 +1048,7 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 	if s.meaningSlots == nil {
 		return nil
 	}
-	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
-	size := shared.defaultSize
-	for _, role := range s.roles {
-		if override := shared.override(role.poolSizes); role.hasAPI() && override != nil {
-			size = *override
-		}
-	}
+	shared, size, _ := dispatchSearchPool(s)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
 		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
@@ -1106,6 +1153,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
 		{"meaningVectorArms", args.MeaningVectorArms != nil},
 		{"meaningSlots", args.MeaningSlots != nil},
+		{"keywordHelperConnections", args.KeywordHelperConnections != nil},
 		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
 		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
@@ -2086,7 +2134,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
 	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
-	s.meaningSlots = args.MeaningSlots
+	s.meaningSlots, s.keywordHelperConnections = args.MeaningSlots, args.KeywordHelperConnections
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2212,6 +2260,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchKeywordHelperConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {

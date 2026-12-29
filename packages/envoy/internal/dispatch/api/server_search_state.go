@@ -41,6 +41,8 @@ type serverSearchState struct {
 	meaningMissingLeftOut       bool
 	meaningSlots                meaningSlots
 	meaningSlotsOnce            sync.Once
+	keywordHelpersHeld          atomic.Int64
+	beforeKeywordHelperOpen     func(string) string
 	suggestionTimeout           time.Duration
 	beforeCrossProjectRead      func(ctx context.Context) error
 	crossProjectWait            time.Duration
