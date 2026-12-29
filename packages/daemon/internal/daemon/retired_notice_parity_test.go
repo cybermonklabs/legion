@@ -117,6 +117,52 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	}
 }
 
+func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		keep bool
+	}{
+		{name: "retained", keep: true},
+		{name: "evicted", keep: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const issue = "LEGION-208"
+			publisher := &holderPublisher{}
+			runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
+			st := openClaimsStore(t, pool)
+			onTheClaimsStore(sup, st, tc.keep)
+			token := mustClaimToken(t, issue, claim.RoleTester)
+			pr, payload := recordConflictDelivery(t, runner, token)
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
+			row := soleConflictNoticeRow(t, runner, issue)
+			if row.ID == int64(pr.Number) {
+				t.Fatalf("fixture: outbox row ID %d equals pull request number %d", row.ID, pr.Number)
+			}
+			putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+				Role: claim.RoleTester, Session: "ses_fixed", Generation: 2})
+			loadOverMachine(t, sup, token)
+			requireOverMachines(t, sup, tc.keep)
+
+			drainAt(t, runner, 0, "settle the over tester's saved conflict notice")
+			if rows := roleMessageRows(t, pool, issue); len(rows) != 0 {
+				t.Fatalf("terminal conflict row %d left %+v pending, want the exact row settled with no successor", row.ID, rows)
+			}
+			if attempts, _ := publisher.snapshot(); attempts != 0 {
+				t.Fatalf("terminal conflict row %d made %d publish attempts, want zero", row.ID, attempts)
+			}
+			if got, want := readConflictNoticeState(t, runner, pr), *pr.ConflictNotice; got != want {
+				t.Fatalf("terminal conflict row %d left notice %+v, want %+v without delivery or launch credit", row.ID, got, want)
+			}
+			lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")
+			if len(lines) != 1 || lines[0]["row"] != float64(row.ID) || lines[0]["issue"] != issue ||
+				lines[0]["role"] != string(claim.RoleTester) || lines[0]["head"] != pr.HeadSHA {
+				t.Fatalf("conflict end lines = %v, want one for row %d on %s naming the tester and head %s", lines, row.ID, issue, pr.HeadSHA)
+			}
+		})
+	}
+}
+
 func overNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
