@@ -54,7 +54,7 @@ begin
     values (new.id, new.published_at, new.attempt_count, new.next_attempt_at, new.published_destinations,
             new.publish_error, new.refused_destinations, new.owed_keys, new.owed_seq)
     on conflict (id) do nothing;
-    if tg_op = 'INSERT' and found then
+    if tg_op = 'INSERT' then
         return null;
     end if;
     if tg_op = 'UPDATE' then
