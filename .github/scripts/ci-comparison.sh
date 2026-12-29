@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 
+ci_comparison_verify_bazel() {
+  local digest=${BAZELISK_VERIFY_SHA256:-} checksum
+  if [[ $digest =~ ^[0-9a-f]{64}$ &&
+        ${BAZELISK_HOME:-} == "$RUNNER_TEMP/bazelisk" &&
+        ${BAZEL:-} == "$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel" &&
+        $BAZEL == "${LEGION_TARGET_BAZEL:-}" && -x $BAZEL ]] &&
+     checksum=$(sha256sum -- "$BAZEL") && [[ ${checksum%% *} == "$digest" ]]; then
+    return 0
+  fi
+  printf '::error::Cannot verify the installed Bazel executable for Main cache.\n' >&2
+  return 1
+}
+
 ci_comparison_matches() {
-  local origin trusted_origin range first digest checksum
+  local origin trusted_origin range first
   [[ -z ${LEGION_SELECT_ALL:-} && -n ${LEGION_TARGET_BAZEL:-} &&
      ${BAZEL:-} == "$LEGION_TARGET_BAZEL" && -x $LEGION_TARGET_BAZEL &&
      $(git rev-parse --verify HEAD) == "$TESTED_SHA" ]] || return 1
@@ -11,21 +24,16 @@ ci_comparison_matches() {
          $(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD) == "$LEGION_BASE_SHA" ]] || return 1
       ;;
     push:merged-range)
-      digest=${BAZELISK_VERIFY_SHA256:-}
       [[ ${LEGION_MAIN_COMPARISON:-} == true && ${GITHUB_REF_PROTECTED:-} == true &&
          ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_SHA:-} == "$TESTED_SHA" &&
          ${GITHUB_WORKFLOW_SHA:-} == "$TESTED_SHA" &&
          ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/main-cache.yaml@refs/heads/main" &&
          $(git rev-parse --verify refs/remotes/origin/main) == "$TESTED_SHA" &&
          $(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD) == "$TESTED_SHA" &&
-         $LEGION_BASE_SHA =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ &&
-         ${BAZELISK_HOME:-} == "$RUNNER_TEMP/bazelisk" &&
-         $BAZEL == "$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel" ]] || return 1
+         $LEGION_BASE_SHA =~ ^[0-9a-f]{40}$ ]] || return 1
       range=$(git rev-list --first-parent --parents --reverse "$LEGION_BASE_SHA..$TESTED_SHA") || return 1
       read -r _ first _ <<< "$range"
       [[ $first == "$LEGION_BASE_SHA" ]] || return 1
-      checksum=$(sha256sum -- "$BAZEL") || return 1
-      [[ ${checksum%% *} == "$digest" ]] || return 1
       ;;
     *) return 1 ;;
   esac
@@ -43,6 +51,7 @@ ci_comparison_paths() {
 
 ci_comparison_clean() {
   local actual changes git_dir trusted_git_dir
+  [[ -d $comparison_tree ]] || return 1
   actual=$(git -C "$comparison_tree" rev-parse --verify HEAD) || return 1
   changes=$(git -C "$comparison_tree" status --porcelain=v1 --untracked-files=all --ignored=matching) || return 1
   git_dir=$(git -C "$comparison_tree" rev-parse --path-format=absolute --git-common-dir) || return 1
@@ -176,10 +185,13 @@ PY
 }
 
 ci_comparison_close() {
-  local pid= stamp= status=0 reap_status=0 remove_status=0
+  local pid= stamp= status=0 verify_status=0 reap_status=0 remove_status=0
   ci_comparison_stop_client
   ci_comparison_paths || return 0
   [[ -d $comparison_tree ]] || return 0
+  if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+    ci_comparison_verify_bazel || verify_status=$?
+  fi
   if [[ -d $comparison_output ]]; then
     if [[ -f $comparison_output/server/server.pid.txt ]]; then
       pid=$(<"$comparison_output/server/server.pid.txt") || return
@@ -187,9 +199,11 @@ ci_comparison_close() {
         stamp=$(<"$comparison_output/server/server.starttime") || return
       fi
     fi
-    (cd "$comparison_tree" && timeout --kill-after=1s 6s "$LEGION_TARGET_BAZEL" "--output_base=$comparison_output" shutdown) || status=$?
-    if (( status != 0 )); then
-      printf '::error::Comparison Bazel shutdown exited %s.\n' "$status" >&2
+    if (( verify_status == 0 )); then
+      (cd "$comparison_tree" && timeout --kill-after=1s 6s "$LEGION_TARGET_BAZEL" "--output_base=$comparison_output" shutdown) || status=$?
+      if (( status != 0 )); then
+        printf '::error::Comparison Bazel shutdown exited %s.\n' "$status" >&2
+      fi
     fi
     # Shutdown can return zero when the server is alive but unresponsive.
     if [[ -z $pid && -f $comparison_output/server/server.pid.txt ]]; then
@@ -207,7 +221,7 @@ ci_comparison_close() {
     fi
   fi
   git -C "$GITHUB_WORKSPACE" worktree remove --force "$comparison_tree" || remove_status=$?
-  return "$(( status != 0 ? status : remove_status ))"
+  return "$(( verify_status != 0 ? verify_status : (status != 0 ? status : remove_status) ))"
 }
 
 ci_comparison_hash() {

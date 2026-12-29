@@ -371,6 +371,7 @@ jobs:
             fi
             if [[ -z $shared ]]; then
               export BAZEL=$comparison_bazel LEGION_TARGET_BAZEL=$comparison_target_bazel
+              if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
               if [[ "$GITHUB_EVENT_NAME" == push ]]; then
                 printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$BAZEL" "$LEGION_TARGET_BAZEL" >> "$GITHUB_ENV"
               fi
@@ -382,6 +383,7 @@ jobs:
               ci_comparison_capture || capture_status=$?
               case $capture_status in
                 0)
+                  if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
                   ci_comparison_run env BAZEL="$inventory_bazel" LEGION_INVENTORY_BAZEL="$BAZEL" \
                     bash -c 'cd -- "$1" && exec bash bazel/check-inventory.sh --base-rules "$2"' \
                     inventory "$tree" "$LEGION_CI_COMPARISON/rules"
@@ -396,6 +398,9 @@ jobs:
             fi
           fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+              BAZEL="$comparison_bazel" LEGION_TARGET_BAZEL="$comparison_target_bazel" ci_comparison_verify_bazel
+            fi
             exec bash bazel/check-inventory.sh
           fi
           (
@@ -445,6 +450,9 @@ jobs:
             base_hashes() {
               local tree=$1
               shift
+              if [[ -n ${LEGION_CI_COMPARISON:-} && ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+                ci_comparison_verify_bazel
+              fi
               "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
                 --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
                 --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
@@ -469,6 +477,9 @@ jobs:
                 trap 'exit 143' TERM
                 base_hashes "$base_tree" bazel-diff
               )
+            fi
+            if [[ -n ${LEGION_CI_COMPARISON:-} && ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+              ci_comparison_verify_bazel
             fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
