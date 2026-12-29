@@ -2,10 +2,12 @@ package delivery
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -261,6 +263,71 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			t.Fatalf("approval with an open review request: %+v, want NO", got)
 		}
 	})
+	t.Run("required_checks_with_merge_window_pending", func(t *testing.T) {
+		const ciCheck = "ci-ok"
+		branchRules := &mergewindow.GitHubReadinessRules{
+			Ref: "main", Required: []string{ciCheck, checknames.MergeWindowCheck},
+			Checks: mergewindow.BranchRules{Read: true},
+		}
+		pull := windowGitHubPull{Number: number, Head: currentHead, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
+		merge := strings.Repeat("c", 40)
+		firstRead := windowTestStart.Add(10 * time.Second)
+		mergeWindow := mergewindow.GitHubCheckEvidence{
+			Name: checknames.MergeWindowCheck, App: 8, Run: 23, State: "IN_PROGRESS", At: firstRead,
+		}
+		for i, tc := range []struct {
+			name, state, conclusion string
+			openReviewRequests      int
+			want                    string
+		}{
+			{"missing_required_check", "", "", 0, "UNKNOWN"},
+			{"running_required_check", "IN_PROGRESS", "", 0, "UNKNOWN"},
+			{"concluded_required_check", "COMPLETED", "SUCCESS", 0, "YES"},
+			{"open_review_request", "COMPLETED", "SUCCESS", 1, "NO"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				at := firstRead.Add(time.Duration(i) * time.Second)
+				checks := []mergewindow.GitHubCheckEvidence{mergeWindow}
+				if tc.state != "" {
+					checks = append(checks, mergewindow.GitHubCheckEvidence{
+						Name: ciCheck, App: 7, Run: 22, State: tc.state, Conclusion: tc.conclusion, At: at,
+					})
+				}
+				observation := &mergewindow.GitHubReadiness{
+					Head: currentHead, BaseRef: "main", Base: "base", Conflict: "MERGEABLE",
+					Review: "APPROVED", HeadApprovals: 1, OpenReviewRequests: new(tc.openReviewRequests),
+					ReadAt: at, Rules: branchRules,
+					HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: currentHead, Contexts: checks},
+					MergeCommit: merge,
+					MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: merge, Contexts: []mergewindow.GitHubCheckEvidence{}},
+				}
+				if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
+					t.Fatal(err)
+				}
+				var committed *mergewindow.GitHubReadiness
+				var settled bool
+				if err := r.pool.QueryRow(ctx, `select github_readiness, exists (select from pull_request_window_checks
+					where repo = $1 and number = $2 and head_sha = $3 and not unread)
+					from pull_request_window_facts where repo = $1 and number = $2`,
+					repository, number, currentHead).Scan(&committed, &settled); err != nil {
+					t.Fatal(err)
+				}
+				if settled || committed == nil || !committed.ReadAt.Equal(at) || committed.HeadChecks == nil ||
+					committed.HeadChecks.Commit != currentHead || committed.Rules == nil ||
+					!slices.Equal(committed.Rules.Required, branchRules.Required) {
+					t.Fatalf("committed readiness = %+v, settled = %t, want a check observation at %s for head %s without a settlement", committed, settled, at, currentHead)
+				}
+				if got := committed.HeadChecks.Contexts; !slices.EqualFunc(got, checks, func(a, b mergewindow.GitHubCheckEvidence) bool {
+					return a.Name == b.Name && a.Run == b.Run && a.State == b.State && a.Conclusion == b.Conclusion
+				}) {
+					t.Fatalf("committed head checks = %+v, want %+v", got, checks)
+				}
+				if got := read(t, currentHead).GitHubReadiness; got == nil || got.Head != currentHead || got.State != tc.want {
+					t.Errorf("native GitHub readiness = %+v, want %s at %s", got, tc.want, currentHead)
+				}
+			})
+		}
+	})
 	for _, immediate := range []bool{true, false} {
 		name := "trunk push defers readiness debt until commit"
 		if immediate {
@@ -478,6 +545,27 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 	check("after the release push", "YES", "UNKNOWN")
 	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
 	check("after the main push", "UNKNOWN", "UNKNOWN")
+}
+
+func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "release", digit: "b", baseRef: "release/1.0", baseTip: "release-tip"},
+	})
+	check := func(step string) {
+		t.Helper()
+		for _, number := range []int{7, 8} {
+			if got := readTaskReadinessPushPull(t, r, number).GitHubReadiness.State; got != "YES" {
+				t.Errorf("%s: pull #%d readiness = %s, want YES at its unchanged base", step, number, got)
+			}
+		}
+	}
+	check("before the pushes")
+	for _, branch := range []string{"bot/nightly-sweep-7", "release/2.0"} {
+		routeTaskReadinessPush(t, r, branch, "untracked-tip", "untracked-tip-2", "")
+		check("after push to " + branch)
+	}
 }
 
 func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {

@@ -59,17 +59,22 @@ func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 func TestWindowReviewOrderingAndDismissal(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	for _, step := range []struct{ id, state, action, want string }{
-		{"12", "approved", "submitted", "review alice 12 APPROVED h1"},
-		{"11", "changes_requested", "submitted", "review alice 12 APPROVED h1"},
-		{"13", "changes_requested", "submitted", "review alice 13 CHANGES_REQUESTED h1"},
-		{"12", "approved", "dismissed", "review alice 13 CHANGES_REQUESTED h1"},
-		{"13", "changes_requested", "dismissed", "review alice 13 DISMISSED h1"},
-		{"13", "approved", "submitted", "review alice 13 DISMISSED h1"},
-		{"14", "approved", "submitted", "review alice 14 APPROVED h1"},
+	submitted := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		id, state, action, want string
+		offset                  time.Duration
+	}{
+		{"12", "approved", "submitted", "review alice 12 APPROVED h1", 0},
+		{"13", "changes_requested", "submitted", "review alice 12 APPROVED h1", -time.Hour},
+		{"11", "changes_requested", "submitted", "review alice 12 APPROVED h1", 0},
+		{"13", "changes_requested", "submitted", "review alice 13 CHANGES_REQUESTED h1", 0},
+		{"12", "approved", "dismissed", "review alice 13 CHANGES_REQUESTED h1", 0},
+		{"13", "changes_requested", "dismissed", "review alice 13 DISMISSED h1", 0},
+		{"13", "approved", "submitted", "review alice 13 DISMISSED h1", 0},
+		{"14", "approved", "submitted", "review alice 14 APPROVED h1", 0},
 	} {
 		payload, err := json.Marshal(map[string]string{"kind": "review", "repo": "acme/widgets", "number": "7", "head_sha": "h1", "author": "alice",
-			"review_id": step.id, "state": step.state, "action": step.action, "commit_id": "h1", "submitted_at": "2026-01-01T00:00:00Z"})
+			"review_id": step.id, "state": step.state, "action": step.action, "commit_id": "h1", "submitted_at": submitted.Add(step.offset).Format(time.RFC3339)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,8 +82,8 @@ func TestWindowReviewOrderingAndDismissal(t *testing.T) {
 			t.Fatalf("record review %s %s: %v", step.id, step.action, err)
 		}
 		rows := windowRows(t, ctx, pool)
-		if got := rows[strings.Index(rows, "review "):]; got != step.want {
-			t.Fatalf("after review %s %s %s the review row is %q, want %q", step.id, step.state, step.action, got, step.want)
+		if index := strings.Index(rows, "review "); index < 0 || rows[index:] != step.want {
+			t.Fatalf("after review %s at %s (%s %s), the rows are %q, want %q", step.id, submitted.Add(step.offset), step.state, step.action, rows, step.want)
 		}
 	}
 }

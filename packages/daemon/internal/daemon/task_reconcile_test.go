@@ -570,6 +570,107 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	r.handled(through)
 }
 
+func TestTaskDependencyWakesCloseDeliveredAncestorsInOrder(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	project, root, middle := r.cfg.Project, r.key(1), r.key(2)
+	revisions := map[string]int64{root: 31, middle: 21}
+	type closeCall struct {
+		issue string
+		input dispatch.CloseRequest
+	}
+	requests := make(chan closeCall, 3)
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		for issue, revision := range revisions {
+			switch {
+			case cutoverSnapshot(req, issue):
+				snapshot := dispatch.WorkflowSnapshot{
+					Issue: issue, Project: project, Revision: revision, Status: "in_progress", Open: true, Labeled: true,
+					Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
+						{ID: "implement", Role: "implementer", Merges: new(true)},
+					}},
+					Tasks: []dispatch.WorkflowTaskSlot{
+						{ID: "implement", Key: "implementation", Role: "implementer", Attempt: "delivered-implementation"},
+					},
+					Attempts: []dispatch.WorkflowAttempt{
+						{ID: "delivered-implementation", Task: "implement", TaskKey: "implementation",
+							Current: true, Decision: "pass", PassStands: true, Delivered: true,
+							Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}},
+					},
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+					t.Errorf("write workflow for %s: %v", issue, err)
+				}
+				return true
+			case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+issue+"/close":
+				var input dispatch.CloseRequest
+				if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+					t.Errorf("read verified close for %s: %v", issue, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return true
+				}
+				select {
+				case requests <- closeCall{issue, input}:
+				default:
+					t.Errorf("unexpected extra verified close for %s", issue)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(dispatch.CloseRecord{
+					Issue: issue, RequestID: input.RequestID, ExpectedRevision: input.ExpectedRevision,
+					Outcome: "closed", Revision: revision + 1,
+				}); err != nil {
+					t.Errorf("write verified close for %s: %v", issue, err)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	work := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatch: client,
+		dispatchProject: project, log: quietLogger(), now: time.Now, requestClose: client.RequestClose}
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return work.applyTaskSnapshot(ctx, current, client, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	defer consumers.Close()
+
+	requireCloseAfterWake := func(issue string) string {
+		t.Helper()
+		event := report.TaskDependencyWake{ID: r.freshID(), IssueKey: issue, Project: project, Type: report.TaskDependencyChangedEvent}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.workflow.task.dependency_changed", project, issue)
+		r.handled(r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, raw)))
+		select {
+		case call := <-requests:
+			if call.issue != issue || call.input.ExpectedRevision != revisions[issue] || call.input.RequestID == "" {
+				t.Fatalf("dependency wake for %s requested close %+v, want this issue at revision %d with a request ID", issue, call, revisions[issue])
+			}
+			return call.input.RequestID
+		default:
+			t.Fatalf("dependency wake for %s was handled without a verified close request", issue)
+			return ""
+		}
+	}
+	middleRequest := requireCloseAfterWake(middle)
+	if len(requests) != 0 {
+		t.Fatalf("after the leaf's wake the daemon made %d extra close requests before the middle issue's wake", len(requests))
+	}
+	rootRequest := requireCloseAfterWake(root)
+	if rootRequest == middleRequest || len(requests) != 0 {
+		t.Fatalf("two dependency wakes produced close request IDs %q and %q, with %d extra requests", middleRequest, rootRequest, len(requests))
+	}
+}
+
 func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
