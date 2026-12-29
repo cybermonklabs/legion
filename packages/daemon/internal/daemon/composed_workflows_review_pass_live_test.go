@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -646,4 +648,134 @@ func awaitCIApplied(t *testing.T, database string, deliveries []string) {
 	if got.parked > 0 {
 		t.Fatalf("Dispatch's CI intake parked %d of the deliveries %v; see ci_event_parked in its database", got.parked, deliveries)
 	}
+}
+
+//nolint:paralleltest // The composed driver owns the NATS server and evidence directory.
+func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation(t *testing.T) {
+	if os.Getenv(liveNATSURLEnv) == "" {
+		t.Skip("the composed driver supplies the real services")
+	}
+	f := newComposedOutside(t, "join-attestation-810")
+	f.sourceApp(f.home)
+	issue := f.issue(f.home, "Check the exact revision of work that started early", "backlog", "")
+	producer := composedOutsideTask("input")
+	dependent := composedOutsideTask("dependent", "input")
+	check := composedTaskAs("check-input", "reviewer")
+	check["attests"] = []string{"input"}
+	sink := composedOutsideTask("finish", "dependent", "check-input")
+	f.home.boot()
+	f.admitWithApprovedSpec(f.home, issue)
+	team := f.planTeam(f.home, issue.Key)
+	plan := f.publishPlan("early-input-plan", team, issue.Key, composedPlanMarkdown("input", "dependent", "check-input", "finish"))
+	f.selectAs("early-input-selection", team, issue.Key, uuid.NewString(),
+		composedPlanBody("owner", plan, 1, producer, dependent, check, sink), http.StatusOK)
+
+	repository := f.gitHome.Dir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	input := f.worker(f.home, issue.Key, claim.RoleImplementer)
+	f.assertStart(input, issue.Key, f.workflow("initial-producer-launch", issue.Key).slot(t, "input"))
+	first := f.gitHome.Commit(t, "input", map[string]string{"input.txt": "first\n"}, "Produce the initial input")
+	firstReport := f.submitWorkerReport(input, composedWorkerReportInput{AwaitNextTask: true,
+		Facts: report.Facts{Summary: "Publish the initial input", Commit: first, Body: `{}`}})
+	early := f.worker(f.home, issue.Key, claim.RoleImplementer, input.start.Claim)
+	before := f.workflow("early-dependent-launch", issue.Key)
+	dependentSlot := before.slot(t, "dependent")
+	f.assertStart(early, issue.Key, dependentSlot)
+	initialInputs := []composedReviewInput{{Attempt: firstReport.Run}}
+	keepEarly := func(label string) {
+		t.Helper()
+		view := f.workflow(label, issue.Key)
+		f.assertStart(early, issue.Key, view.slot(t, "dependent"))
+		a := composedReviewAttemptAt(t, view, early.start.Attempt)
+		if !a.Current || a.Report != nil || !slices.Equal(a.Inputs, initialInputs) || len(a.Launches) != 1 ||
+			a.Launches[0].Number != early.start.Launch || a.Launches[0].Session != early.start.Session {
+			t.Fatalf("%s changed the original implementer's attempt, launch or input: %+v", label, a)
+		}
+		if ticks, running, err := startTicks(early.start.PID); err != nil || !running || ticks != early.start.StartTicks {
+			t.Fatalf("%s changed process %d: ticks=%d running=%t error=%v", label, early.start.PID, ticks, running, err)
+		}
+		if slot := view.slot(t, "finish"); slot.Ready || slot.Attempt != "" {
+			t.Fatalf("%s released downstream work before the dependent's report: %+v", label, slot)
+		}
+	}
+	keepEarly("initial-dependent-input")
+	git.Run(repository, "git", "branch", "dependent", first)
+	f.gitHome.Commit(t, "dependent", map[string]string{"started.txt": "early dependent work\n"}, "Start the dependent before the check")
+
+	reviewer := f.worker(f.home, issue.Key, claim.RoleReviewer)
+	checkLaunch := f.workflow("initial-check-launch", issue.Key)
+	f.assertStart(reviewer, issue.Key, checkLaunch.slot(t, "check-input"))
+	if review := composedReviewAttemptAt(t, checkLaunch, reviewer.start.Attempt); !review.launchedAt(reviewer.start, first) ||
+		!slices.Equal(review.Inputs, []composedReviewInput{{Attempt: firstReport.Run, Attests: true}}) {
+		t.Fatalf("initial checker did not attest the original producer at %s: %+v", first, review)
+	}
+	failure := f.submitWorkerReport(reviewer, composedWorkerReportInput{Replay: true, AwaitNextTask: true,
+		Facts: report.Facts{Summary: "The input fails its check", Commit: first, Verdict: "fail", FailedTasks: []string{"input"}, Body: `{}`}})
+	failedNotice := f.readInputNotice(early, composedInputNoticeRequest{
+		InputAttempt: firstReport.Run, Receipt: failure.ID, Change: "failed", DependentTask: dependentSlot.ID,
+	})
+	if failedNotice.Revision != first || failedNotice.ID == "" {
+		t.Fatalf("the original implementer observed the wrong failed input: %+v, want %s", failedNotice, first)
+	}
+	keepEarly("dependent-during-input-repair")
+	earlyHead := f.gitHome.Commit(t, "dependent", map[string]string{"during-repair.txt": "own work during input repair\n"}, "Continue the original dependent during repair")
+	fixed := f.nextWorkerDelivery(input)
+	next := f.workflow("return-input-for-correction", issue.Key)
+	f.assertStart(fixed, issue.Key, next.slot(t, "input"))
+	if a := composedReviewAttemptAt(t, next, fixed.start.Attempt); !slices.Contains(a.Findings, failure.ID) {
+		t.Fatalf("corrective producer attempt %s lacks finding %s: %+v", a.ID, failure.ID, a.Findings)
+	}
+	revised := f.gitHome.Commit(t, "input", map[string]string{"input.txt": "corrected\n"}, "Correct the input")
+	if base := git.Run(repository, "git", "merge-base", earlyHead, revised); base != first {
+		t.Fatalf("unjoined head %s and revised input %s share %s, want original input %s", earlyHead, revised, base, first)
+	}
+	fixedReport := f.report(fixed, report.Facts{Summary: "Publish the corrected input", Commit: revised, Body: `{}`})
+	recheck := f.nextWorkerDelivery(reviewer)
+	currentReview := f.workflow("revised-check-launch", issue.Key)
+	f.assertStart(recheck, issue.Key, currentReview.slot(t, "check-input"))
+	if a := composedReviewAttemptAt(t, currentReview, recheck.start.Attempt); !a.launchedAt(recheck.start, revised) ||
+		!slices.Equal(a.Inputs, []composedReviewInput{{Attempt: fixedReport.Run, Attests: true}}) {
+		t.Fatalf("the second checker did not read the corrective producer at %s: %+v", revised, a)
+	}
+	passed := f.submitWorkerReport(recheck, composedWorkerReportInput{Replay: true,
+		Facts: report.Facts{Summary: "Pass the corrected input", Commit: revised, Verdict: "pass", Body: `{}`}})
+	f.assertStandingVerdict("corrected-attestation-stands", issue.Key, passed)
+	attestedNotice := f.readInputNotice(early, composedInputNoticeRequest{
+		InputAttempt: fixedReport.Run, Receipt: passed.ID, Change: "was attested", DependentTask: dependentSlot.ID,
+	})
+	if attestedNotice.Revision != revised || attestedNotice.ID == "" || attestedNotice.ID == failedNotice.ID {
+		t.Fatalf("the original implementer observed the wrong revised attestation: %+v, want %s", attestedNotice, revised)
+	}
+	composedCapture(t, f.name+"-original-worker-notices.json", []composedInputNoticeObservation{failedNotice, attestedNotice})
+	keepEarly("dependent-after-revised-attestation")
+	tree := git.Run(repository, "git", "merge-tree", "--write-tree", earlyHead, revised)
+	joined := git.Run(repository, "git", "commit-tree", tree, "-p", earlyHead, "-p", revised, "-m", "Join the corrected input")
+	git.Run(repository, "git", "update-ref", "refs/heads/dependent", joined, earlyHead)
+	git.Run(repository, "git", "merge-base", "--is-ancestor", earlyHead, joined)
+	git.Run(repository, "git", "merge-base", "--is-ancestor", revised, joined)
+	if head := f.gitHome.Head(t, "dependent"); head != joined || head == earlyHead {
+		t.Fatalf("the branch did not move ahead of the submitted head: %s", head)
+	}
+	stale := f.submitWorkerReport(early, composedWorkerReportInput{AwaitNextTask: true,
+		Facts: report.Facts{Summary: "Report the dependent head without the corrected input", Commit: earlyHead, Body: `{}`}})
+	after := f.workflow("dependent-result-without-its-current-input", issue.Key)
+	if a := composedReviewAttemptAt(t, after, early.start.Attempt); a.Report == nil || a.Report.ID != stale.ID ||
+		a.Report.Commit != earlyHead || a.Decision != string(report.TaskStale) || a.PassStands {
+		t.Fatalf("the dependent report at %s gained standing from the unreported branch tip %s: %+v", earlyHead, joined, a)
+	}
+	if slot := after.slot(t, "finish"); slot.Ready || slot.Attempt != "" {
+		t.Fatalf("an obsolete dependent report advanced downstream work: %+v", slot)
+	}
+	retry := f.nextWorkerDelivery(early)
+	correction := f.workflow("dependent-returns-with-current-input", issue.Key)
+	f.assertStart(retry, issue.Key, correction.slot(t, "dependent"))
+	if a := composedReviewAttemptAt(t, correction, retry.start.Attempt); !slices.Equal(a.Inputs, []composedReviewInput{{Attempt: fixedReport.Run}}) {
+		t.Fatalf("corrective dependent input = %+v, want attempt %s at %s", a.Inputs, fixedReport.Run, revised)
+	}
+	accepted := f.report(retry, report.Facts{Summary: "Report the joined head with the current input", Commit: joined, Body: `{}`})
+	f.assertStandingVerdict("corrected-dependent-stands", issue.Key, accepted)
+	downstream := f.worker(f.home, issue.Key, claim.RoleImplementer, input.start.Claim, early.start.Claim)
+	f.assertStart(downstream, issue.Key, f.workflow("corrected-dependent-releases-downstream", issue.Key).slot(t, "finish"))
+	f.finish([]composedWorkerStart{input.start, early.start, reviewer.start, fixed.start, recheck.start, retry.start, downstream.start},
+		[]report.Receipt{firstReport, failure, fixedReport, passed, stale, accepted})
 }

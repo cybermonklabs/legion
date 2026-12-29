@@ -88,6 +88,7 @@ type composedWorkerReportInput struct {
 	ExpectClosedStream                      bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
+	ReadInputNotice                         *composedInputNoticeRequest
 }
 
 type composedWorkerRefusal struct {
@@ -97,13 +98,14 @@ type composedWorkerRefusal struct {
 }
 
 type composedWorkerMessage struct {
-	Start         *composedWorkerStart      `json:"start,omitempty"`
-	ReportKey     string                    `json:"report_key,omitempty"`
-	Receipt       *report.Receipt           `json:"receipt,omitempty"`
-	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
-	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
-	Review        *api.ReviewSubmitResponse `json:"review,omitempty"`
-	Error         string                    `json:"error,omitempty"`
+	Start         *composedWorkerStart            `json:"start,omitempty"`
+	ReportKey     string                          `json:"report_key,omitempty"`
+	Receipt       *report.Receipt                 `json:"receipt,omitempty"`
+	ReplayReceipt *report.Receipt                 `json:"replay_receipt,omitempty"`
+	Refusal       *composedWorkerRefusal          `json:"refusal,omitempty"`
+	Review        *api.ReviewSubmitResponse       `json:"review,omitempty"`
+	InputNotice   *composedInputNoticeObservation `json:"input_notice,omitempty"`
+	Error         string                          `json:"error,omitempty"`
 }
 
 type composedWorkerRuntime struct {
@@ -699,12 +701,31 @@ func composedWorkerProcess(t *testing.T) error {
 		return err
 	}
 	var next bool
+	var previous *report.Receipt
 	runTask := func() error {
 		next = false
 		client := &http.Client{Timeout: 20 * time.Second}
+		if previous != nil {
+			if err := stream.conn.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
+				return fmt.Errorf("set the next-delivery deadline for attempt %s launch %d session %s: %w", previous.Run, previous.Launch, previous.Session, err)
+			}
+		}
 		var prompt shimwire.Prompt
 		for prompt.ID == "" {
-			switch frame := stream.next().(type) {
+			var incoming shimwire.Frame
+			if previous == nil {
+				incoming = stream.next()
+			} else {
+				line, err := stream.lines.ReadBytes('\n')
+				if err == nil {
+					incoming, err = shimwire.Decode(line)
+				}
+				if err != nil {
+					return fmt.Errorf("worker %s on claim %s waiting for another delivery after attempt %s launch %d report %s: %w",
+						previous.Session, setup.Claim, previous.Run, previous.Launch, previous.ID, err)
+				}
+			}
+			switch frame := incoming.(type) {
 			case shimwire.NegotiateProtocol:
 				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 			case shimwire.GetState:
@@ -750,6 +771,21 @@ func composedWorkerProcess(t *testing.T) error {
 				return nil
 			} else if err != nil {
 				return err
+			}
+			if request := submission.ReadInputNotice; request != nil {
+				transport, err := composedRoleTransport(setup.Broker, setup.Session, os.Getenv)
+				if err != nil {
+					return err
+				}
+				client.Transport = transport
+				notice, err := observeComposedInputNotice(t, client, setup.Dispatch, start, *request)
+				if err != nil {
+					return err
+				}
+				if err := output.Encode(composedWorkerMessage{InputNotice: &notice}); err != nil {
+					return err
+				}
+				continue
 			}
 			if submission.Review == nil {
 				break
@@ -866,6 +902,9 @@ func composedWorkerProcess(t *testing.T) error {
 			return endErr
 		}
 		next = submission.AwaitNextTask
+		if next {
+			previous = &receipt
+		}
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
 	}
 	for {
@@ -873,6 +912,84 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 	}
+}
+
+type composedInputNoticeRequest struct {
+	InputAttempt, Receipt, Change, DependentTask string
+}
+
+type composedInputNoticeObservation struct {
+	Start    composedWorkerStart `json:"start"`
+	ID       string              `json:"id"`
+	Revision string              `json:"revision"`
+}
+
+func (f *composedOutside) readInputNotice(worker composedWorker, request composedInputNoticeRequest) composedInputNoticeObservation {
+	f.t.Helper()
+	if err := worker.input.Encode(composedWorkerReportInput{ReadInputNotice: &request}); err != nil {
+		f.t.Fatal(err)
+	}
+	notice := worker.read(f.t).InputNotice
+	if notice == nil || notice.Start != worker.start {
+		f.t.Fatalf("input notice did not come from the original launch %+v: %+v", worker.start, notice)
+	}
+	return *notice
+}
+
+func observeComposedInputNotice(t *testing.T, client *http.Client, base string, start composedWorkerStart, request composedInputNoticeRequest) (composedInputNoticeObservation, error) {
+	t.Helper()
+	notice := composedInputNoticeObservation{Start: start}
+	prefix := fmt.Sprintf("(attempt `%s`) %s at revision `", request.InputAttempt, request.Change)
+	reportText := "Report `" + request.Receipt + "`."
+	dependent := fmt.Sprintf("Your task `%s` (attempt `%s`)", request.DependentTask, start.Attempt)
+	path := "/api/v1/issues/" + start.Issue + "/messages"
+	var readErr error
+	var seen string
+	foundNotice := testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		status, body := dispatchAnswerWithClient(t, client, base, http.MethodGet, path, nil, func(*http.Request) {})
+		var threads []struct {
+			Message struct{ ID, Target, Body string } `json:"message"`
+		}
+		if status != http.StatusOK {
+			readErr = fmt.Errorf("read issue messages: HTTP %d %.600s", status, body)
+			return true
+		}
+		if err := json.Unmarshal(body, &threads); err != nil {
+			readErr = fmt.Errorf("decode issue message threads: %w", err)
+			return true
+		}
+		for _, thread := range threads {
+			m := thread.Message
+			if !strings.Contains(m.Body, reportText) {
+				continue
+			}
+			seen = fmt.Sprintf("message %s to %q: %.600s", m.ID, m.Target, m.Body)
+			_, suffix, match := strings.Cut(m.Body, prefix)
+			if m.Target != "session:"+start.Session || !match || !strings.Contains(m.Body, dependent) {
+				continue
+			}
+			revision, _, found := strings.Cut(suffix, "`")
+			if !found || revision == "" || m.ID == "" || notice.ID != "" {
+				readErr = fmt.Errorf("invalid or duplicate exact input notice: %s", seen)
+				return true
+			}
+			notice.ID, notice.Revision = m.ID, revision
+		}
+		return notice.ID != ""
+	})
+	if !foundNotice {
+		readErr = fmt.Errorf("no matching message from report %s; last message naming it: %q", request.Receipt, seen)
+	}
+	if readErr != nil {
+		return notice, fmt.Errorf("%s input notice for task %s (key %s), attempt %s, launch %d, session %s: %w",
+			request.Change, request.DependentTask, start.Task, start.Attempt, start.Launch, start.Session, readErr)
+	}
+	ticks, running, err := startTicks(start.PID)
+	if err != nil || !running {
+		return notice, fmt.Errorf("read the original worker identity: pid=%d running=%t error=%v", start.PID, running, err)
+	}
+	notice.Start.StartTicks = ticks
+	return notice, nil
 }
 
 func composedReportBinding(prompt string, start composedWorkerStart) (string, error) {
