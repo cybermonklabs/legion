@@ -236,6 +236,17 @@ func (c *Client) buildREST() error {
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		first := call != nil && call.bounded == nil
+		if permit := restInstallationPermit(req.Context()); permit != nil {
+			if installation, charged := c.requestInstallation(req, call); charged {
+				if err := permit(req.Context(), installation); err != nil {
+					refused := &restPermitRefusal{err}
+					if call != nil {
+						call.refused = refused
+					}
+					return nil, refused
+				}
+			}
+		}
 		if first {
 			read := Limits.Wait
 			if call.pastHold {
@@ -292,15 +303,6 @@ func (c *Client) buildREST() error {
 						return refused
 					}
 					return nil
-				}
-				if err := take(); err != nil {
-					if req.Body != nil {
-						_ = req.Body.Close()
-					}
-					if endSends != nil {
-						endSends()
-					}
-					return nil, err
 				}
 				req = askedBeforeResends(req, take)
 			}
