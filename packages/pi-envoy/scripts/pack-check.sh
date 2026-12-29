@@ -25,7 +25,14 @@ for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-
 done
 mapfile -t dispatch_skills < <(bun ../../scripts/plugin-skills.ts pi-dispatch)
 [ "${#dispatch_skills[@]}" -gt 0 ] || { echo "pack-check.sh: scripts/plugin-skills.ts names no skill of pi-dispatch" >&2; exit 1; }
-for dispatch in package/dist/dispatch.js "${dispatch_skills[@]/#/package/dist/skills/}"; do
+mapfile -t envoy_skills < <(bun ../../scripts/plugin-skills.ts pi-envoy)
+dispatch_only=()
+for ds in "${dispatch_skills[@]}"; do
+  shared=false
+  for es in "${envoy_skills[@]}"; do [ "$ds" = "$es" ] && shared=true && break; done
+  "$shared" || dispatch_only+=("$ds")
+done
+for dispatch in package/dist/dispatch.js "${dispatch_only[@]/#/package/dist/skills/}"; do
   if grep -qxF "$dispatch" "$scratch/listing" || grep -qF "$dispatch/" "$scratch/listing"; then
     echo "::error::the pi-envoy tarball ships $dispatch, which is the Dispatch plugin's" >&2
     exit 1
