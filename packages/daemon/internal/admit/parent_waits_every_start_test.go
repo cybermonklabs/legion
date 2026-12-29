@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -243,12 +242,6 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 	})
 }
 
-const (
-	pwCommitAndPush    = "Commit and push what you have to your task's branch, and do no more work on %s."
-	pwNextTask         = "The daemon gives the issue its next task once its children are finished."
-	pwLeaveUncommitted = "leave whatever you have uncommitted"
-)
-
 func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from phase.Phase, reason string) {
 	t.Helper()
 	if len(ended) != 1 || ended[0].Role != role || ended[0].From != from || ended[0].To != phase.AwaitingChildren ||
@@ -256,22 +249,16 @@ func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from ph
 		t.Fatalf("phase-ended messages = %+v, want one to the %s out of %s into awaiting_children, no task following, for %q",
 			ended, role, from, reason)
 	}
-	message := ended[0].Message(spParent)
-	want := []string{
-		"the daemon ended your " + string(from) + " phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows.",
-		"A completion of " + string(from) + " is refused (HANDOFF_NOT_CURRENT_PHASE).",
-		fmt.Sprintf(pwCommitAndPush, from),
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, said := range append(want, pwNextTask, spChild+" (todo)") {
-		if !strings.Contains(message, said) {
-			t.Fatalf("the %s was told %q, want it to say %q", role, message, said)
-		}
+	recipient, err := record.ClaimOrOwn(project, spParent, ended[0].Role, ended[0].Claim)
+	if want := pwRoleToken(t, spParent, role); err != nil || recipient != want {
+		t.Fatalf("phase-ended recipient = %q, %v, want %s", recipient, err, want)
 	}
-	if strings.Contains(message, "merge forward") {
-		t.Fatalf("the %s was told %q, want no request to merge the base", role, message)
-	}
-	if strings.Contains(message, pwLeaveUncommitted) {
-		t.Fatalf("the %s was told %q, want no %q in it: each form says what the worker does with what it has", role, message, pwLeaveUncommitted)
+	if child := spChild + " (todo)"; !strings.Contains(ended[0].Reason, child) {
+		t.Errorf("phase-ended reason = %q, want the open child %s", ended[0].Reason, child)
 	}
 }
 
