@@ -240,7 +240,7 @@ func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 	rig.receipt("tie-y", "ci/y", 6, tie, 202, true)
 	rig.receipt("off-page-z", "ci/z", 6, stamp(40), 301, true)
 
-	if err := rig.step.readExpiredReceipt(ctx, rig.debt("tie-x").receiptDebt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("tie-x").receiptDebt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of ci/x: %v", err)
 	}
 	rig.finish()
@@ -253,7 +253,7 @@ func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 
 	tieY := rig.debt("tie-y").receiptDebt
 	for read := 1; read <= 4; read++ {
-		_ = rig.step.readExpiredReceipt(ctx, tieY, false, rig.auth)
+		_, _ = rig.step.readExpiredReceipt(ctx, tieY, false, rig.auth)
 		rig.finish()
 		r := rig.row("tie-y")
 		if r.answered >= r.raw {
@@ -270,7 +270,7 @@ func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 		t.Fatalf("after ci/y the repair sent %d GraphQL reads and %d REST status list reads in all, want 4 REST reads alone: one for ci/x and three for ci/y", graphQL, rest)
 	}
 
-	if err := rig.step.readExpiredReceipt(ctx, rig.debt("off-page-z").receiptDebt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("off-page-z").receiptDebt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of ci/z: %v", err)
 	}
 	rig.finish()
@@ -323,7 +323,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 	storeCopy("late-6", "failure", 8)
 	debt := rig.debt("late-6").receiptDebt
 
-	if err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of late-6 while its copy is retained: %v", err)
 	}
 	rig.finish()
@@ -338,7 +338,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		Subject: cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.status.failure"}); err != nil {
 		t.Fatalf("purge copy 8: %v", err)
 	}
-	if err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of late-6 once its copy is gone: %v", err)
 	}
 	rig.finish()
@@ -515,7 +515,7 @@ func TestAStatusOlderThanTheHeldOneLeavesTheContextsMarker(t *testing.T) {
 	if !marked() {
 		t.Fatal("control: the marker of failure 103 does not withhold the held success")
 	}
-	if err := rig.step.readExpiredReceipt(ctx, rig.debt("lost-101").receiptDebt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("lost-101").receiptDebt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of status 101: %v", err)
 	}
 	rig.intake()
@@ -567,7 +567,7 @@ func TestAStatusListReadTheBudgetRefusesTakesNoneOfTheThreeReads(t *testing.T) {
 	}
 	debt := rig.debt("budget").receiptDebt
 	for pass := 1; pass <= receiptReadsPerVersion; pass++ {
-		_ = rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, false, rig.auth)
+		_, _ = rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, false, rig.auth)
 		rig.finish()
 		if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != int32(pass) {
 			t.Fatalf("after pass %d the repair sent %d GraphQL reads and %d REST status list reads, want none and %d", pass, graphQL, rest, pass)
@@ -576,7 +576,7 @@ func TestAStatusListReadTheBudgetRefusesTakesNoneOfTheThreeReads(t *testing.T) {
 			t.Fatalf("after pass %d, whose GraphQL read the budget refused, the receipt holds %+v; want no claim, no read counted and no answer", pass, r)
 		}
 	}
-	if err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, debt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt with budget left: %v", err)
 	}
 	rig.finish()
@@ -649,7 +649,7 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 	if r := rig.row("own-claim"); r.claimed != 6 {
 		t.Errorf("the loss pass took back the claim this release made on status 702's receipt (%+v)", r)
 	}
-	if err := rig.step.readExpiredReceipt(ctx, rig.debt("earlier-claim").receiptDebt, false, rig.auth); err != nil {
+	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("earlier-claim").receiptDebt, false, rig.auth); err != nil {
 		t.Fatalf("read the receipt of status 701 after the roll forward: %v", err)
 	}
 	rig.finish()
