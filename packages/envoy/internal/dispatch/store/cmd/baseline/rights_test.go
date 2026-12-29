@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -16,8 +17,7 @@ func rightsSet(reader string) (crafted, []guard) {
 		"0001_objects.up.sql": "create table t (id integer primary key, c text, secret text);\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
 			"create sequence q;\n" +
-			"create type ty as (a integer);\n" +
-			"revoke execute on function f() from public;\nrevoke usage on type ty from public;\n",
+			"revoke execute on function f() from public;\n",
 		"0002_where_the_role_exists.up.sql": "do $$ begin if to_regrole('" + reader + "') is not null then grant select (c) on t to " + reader + "; end if; end $$;\n",
 		"0003_role.up.sql": "do $$ begin if to_regrole('" + reader + "') is null then create role " + reader + " nologin; end if; end $$;\n" +
 			"revoke all on all tables in schema public from " + reader + ";\n" +
@@ -176,5 +176,74 @@ func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	}
 	if strings.Contains(text, "dispatch_reader") {
 		t.Error("the baseline of a set that gives the read role nothing names it")
+	}
+}
+
+func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
+	t.Parallel()
+	const file = "0001_statement.up.sql"
+	refusal := func(statement string, declared ...string) error {
+		return refuseUnknownKinds([]pgmigrate.Migration{{Version: 1, Name: file, SQL: statement + ";\n"}}, 1, declared, []string{"reader"})
+	}
+	for _, statement := range []string{
+		"alter table t add constraint c_not_null not null c not valid",
+		"create function g() returns integer language sql begin atomic select 1; end",
+		"alter function g() rename to h",
+		"grant select (c) on t to reader",
+		"grant usage on schema public to reader",
+		"revoke execute on function f() from public",
+		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
+	} {
+		if err := refusal(statement); err != nil {
+			t.Errorf("the cut refuses %q: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		"create collation german (locale = 'de_DE')",
+		"create type ty as (a integer)",
+		"create schema s",
+		"alter default privileges revoke all on tables from reader",
+		"alter role reader rename to other",
+		"alter role current_user connection limit -1",
+		"drop owned by reader",
+		"reassign owned by reader to current_user",
+		"grant pg_read_all_stats to reader",
+		"grant set on parameter work_mem to reader",
+		"grant create on tablespace pg_default to reader",
+		"grant select on schema_migrations to reader",
+		"grant select on all tables in schema public to reader",
+		"grant select on t to public",
+		"grant select on t to current_user",
+		"grant usage on schema public to public",
+		"grant execute on function f() to public",
+		"grant execute on function f() to reader",
+		"grant usage on type ty to public",
+		"revoke select on t from public",
+		"revoke usage on type ty from public",
+		"revoke execute on function f() from reader",
+		"revoke execute on function f() from public, reader",
+		"revoke execute on all functions in schema public from public",
+		"do $$ begin revoke select on t from reader; end $$",
+		"do $$ begin grant select on t to reader; end $$",
+		"do $$ begin grant select (c) on t to other; end $$",
+		"do $$ begin grant select (c) on t to reader, public; end $$",
+		"do $$ begin grant select (version) on public.schema_migrations to reader; end $$",
+		"do $$ begin grant update on public.schema_migrations to public; end $$",
+		"do $$ begin grant execute on function f() to public; end $$",
+		"do $$ begin grant usage on language sql to reader; end $$",
+		"do $$ begin grant select on large object 1 to reader; end $$",
+		"do $$ begin grant set on parameter work_mem to reader; end $$",
+		"do $$ begin grant create on tablespace pg_default to reader; end $$",
+		"do $$ begin grant pg_read_all_stats to reader; end $$",
+		`do $$ begin grant "ops-read" to reader; end $$`,
+		"do $$ begin execute format('grant connect on database %I to public', current_database()); end $$",
+		"do $$ begin execute format('alter role %I set lock_timeout = 9000', current_user); end $$",
+	} {
+		if err := refusal(statement); err == nil || !strings.Contains(err.Error(), file+": "+statement) {
+			t.Errorf("the cut takes %q, or names it wrongly: %v", statement, err)
+		}
+		if err := refusal(statement, statement); err != nil {
+			t.Errorf("the cut refuses %q, which guards declares: %v", statement, err)
+		}
 	}
 }

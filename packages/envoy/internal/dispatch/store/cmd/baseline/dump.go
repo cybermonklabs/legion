@@ -119,9 +119,6 @@ var (
 	dumpedRight = regexp.MustCompile(`^(?:GRANT|REVOKE)\b`)
 )
 
-// splitRights splits the dump's pre-data section where its rights begin. A statement that ends a
-// role's rights on every table has to run between the two: once the tables stand, which a default
-// privilege of the database opens as they are made, and before the rights that the files leave.
 func splitRights(preData string) (objects, rights string, err error) {
 	objects = preData
 	if at := rightsEntry.FindStringIndex(preData); at != nil {

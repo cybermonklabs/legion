@@ -40,7 +40,7 @@ func cutSet(t *testing.T) crafted {
 			"create function session_body() returns text language plpgsql as $body$\nbegin\nSET lock_timeout = '5s';\nreturn current_setting('lock_timeout');\nend\n$body$;\n" +
 			"create table \"quoted\nSET lock_timeout = 5;\nidentifier\" (id integer primary key);\n" +
 			"insert into \"quoted\nSET lock_timeout = 5;\nidentifier\" values (1);\n" +
-			"create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast');\n",
+			"do $do$ begin create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast'); end $do$;\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
@@ -221,43 +221,30 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	})
 
 	login := loginOf(t, server)
+	const afterReplay = "the replay made what no baseline carries"
 	for _, row := range []struct {
 		name, statement string
 		want            []string
 	}{
 		{"a varying column of no kind", "create table rolled (id integer primary key, n double precision);\ninsert into rolled (id, n) values (1, random());\n", []string{"rolled.n", "0002_extra.up.sql:2", "random"}},
-		{"a comment on a table", "do $do$ begin comment on table t is 'a table'; end $do$;\n", []string{"comment on table t"}},
-		{"a comment on a trigger", "do $do$ begin comment on trigger trg on t is 'a trigger'; end $do$;\n", []string{"comment on trigger trg on table t"}},
-		{"a grant on a table to another role", "grant select on t to pg_monitor;\n", []string{"table t", "pg_monitor"}},
-		{"a grant on a column to another role", "grant select (c) on t to pg_monitor;\n", []string{"column c of table t", "pg_monitor"}},
-		{"a grant on a function to another role", "grant execute on function f() to pg_monitor;\n", []string{"function f()", "pg_monitor"}},
-		{"a grant on a type to another role", "grant usage on type ty to pg_monitor;\n", []string{"type ty", "pg_monitor"}},
-		{"a grant on a schema to another role", "grant usage on schema s to pg_monitor;\n", []string{"schema s", "pg_monitor"}},
-		{"a grant on schema public to another role", "grant create on schema public to pg_monitor;\n", []string{"schema public", "pg_monitor"}},
-		{"the owner's own right revoked by a text that a block builds", "do $do$ begin execute 'rev' || 'oke insert on t from current_user'; end $do$;\n", []string{"table t", login}},
-		{"default privileges by a text that a block builds", "do $do$ begin execute 'alter default priv' || 'ileges in schema public grant select on tables to public'; end $do$;\n", []string{"default privileges"}},
-		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{"owner of table t is pg_database_owner"}},
-		{"a function of another owner", "do $do$ begin alter function f() owner to pg_database_owner; end $do$;\n", []string{"owner of function f() is pg_database_owner"}},
-		{"a type of another owner", "do $do$ begin alter type ty owner to pg_database_owner; end $do$;\n", []string{"owner of type ty is pg_database_owner"}},
-		{"a schema of another owner", "do $do$ begin alter schema s owner to pg_database_owner; end $do$;\n", []string{"owner of schema s is pg_database_owner"}},
-		{"a comment on schema public", "do $do$ begin comment on schema public is 'another comment'; end $do$;\n", []string{"schema public", "another comment"}},
-		{"schema public's owner", "do $do$ begin alter schema public owner to " + login + "; end $do$;\n", []string{"schema public", login}},
-		{"a default privilege ended that the replay's server never had", "alter default privileges revoke all on tables from pg_monitor;\n", []string{"0002_extra.up.sql", "alter default privileges revoke all on tables from pg_monitor"}},
-		{"a right ended that the replay's server never had", "revoke select on t from public, pg_monitor;\n", []string{"0002_extra.up.sql", "revoke select on t from public, pg_monitor"}},
-		{"a right of PUBLIC ended that a table never gives", "revoke select on t from public;\n", []string{"0002_extra.up.sql", "revoke select on t from public"}},
-		{"a right on a setting of the server", "grant set on parameter work_mem to pg_monitor;\n", []string{"0002_extra.up.sql", "grant set on parameter work_mem"}},
-		{"a right on a tablespace", "grant create on tablespace pg_default to pg_monitor;\n", []string{"0002_extra.up.sql", "grant create on tablespace pg_default"}},
-		{"a role's name", "alter role absent_reader rename to other_reader;\n", []string{"0002_extra.up.sql", "alter role absent_reader rename"}},
-		{"what a role owns dropped", "drop owned by absent_reader;\n", []string{"0002_extra.up.sql", "drop owned by absent_reader"}},
-		{"what a role owns given away", "reassign owned by absent_reader to current_user;\n", []string{"0002_extra.up.sql", "reassign owned by absent_reader"}},
-		{"a kind of statement that no file has held", "create collation german (locale = 'de_DE');\n", []string{"0002_extra.up.sql", "create collation german"}},
-		{"a right ended inside a block", "do $$ begin revoke select on t from pg_monitor; end $$;\n", []string{"0002_extra.up.sql", "do $$ begin revoke select on t from pg_monitor"}},
-		{"a right on the version table", "grant select on schema_migrations to public;\n", []string{"0002_extra.up.sql", "grant select on schema_migrations"}},
-		{"a right on every table", "grant select on all tables in schema public to public;\n", []string{"0002_extra.up.sql", "grant select on all tables"}},
-		{"a role's membership", "grant pg_read_all_stats to pg_monitor;\n", []string{"0002_extra.up.sql", "grant pg_read_all_stats to pg_monitor"}},
-		{"a role's attribute", "alter role current_user connection limit -1;\n", []string{"0002_extra.up.sql", "alter role current_user"}},
-		{"a right on the database", "do $$ begin execute format('grant connect on database %I to public', current_database()); end $$;\n", []string{"0002_extra.up.sql", "on database"}},
-		{"a right on the database by a text that a block builds", "do $$ begin execute format('grant connect on data' || 'base %I to public', current_database()); end $$;\n", []string{"rights on the database: {"}},
+		{"a comment on a table", "do $do$ begin comment on table t is 'a table'; end $do$;\n", []string{afterReplay, "comment on table t"}},
+		{"a comment on a trigger", "do $do$ begin comment on trigger trg on t is 'a trigger'; end $do$;\n", []string{afterReplay, "comment on trigger trg on table t"}},
+		{"a grant on a table to another role", "grant select on t to pg_monitor;\n", []string{afterReplay, "table t", "pg_monitor"}},
+		{"a grant on a column to another role", "grant select (c) on t to pg_monitor;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
+		{"a grant on a function to another role", "do $do$ begin execute 'gr' || 'ant execute on function f() to pg_monitor'; end $do$;\n", []string{afterReplay, "function f()", "pg_monitor"}},
+		{"a grant on a type to another role", "do $do$ begin execute 'gr' || 'ant usage on type ty to pg_monitor'; end $do$;\n", []string{afterReplay, "type ty", "pg_monitor"}},
+		{"a grant on a schema to another role", "grant usage on schema s to pg_monitor;\n", []string{afterReplay, "schema s", "pg_monitor"}},
+		{"a grant on schema public to another role", "grant create on schema public to pg_monitor;\n", []string{afterReplay, "schema public", "pg_monitor"}},
+		{"the owner's own right revoked by a text that a block builds", "do $do$ begin execute 'rev' || 'oke insert on t from current_user'; end $do$;\n", []string{afterReplay, "table t", login}},
+		{"default privileges by a text that a block builds", "do $do$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant select on tables to public'; end $do$;\n", []string{afterReplay, "default privileges"}},
+		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{afterReplay, "owner of table t is pg_database_owner"}},
+		{"a function of another owner", "do $do$ begin alter function f() owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of function f() is pg_database_owner"}},
+		{"a type of another owner", "do $do$ begin alter type ty owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of type ty is pg_database_owner"}},
+		{"a schema of another owner", "do $do$ begin alter schema s owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of schema s is pg_database_owner"}},
+		{"a comment on schema public", "do $do$ begin comment on schema public is 'another comment'; end $do$;\n", []string{afterReplay, "schema public", "another comment"}},
+		{"schema public's owner", "do $do$ begin alter schema public owner to " + login + "; end $do$;\n", []string{afterReplay, "schema public", login}},
+		{"a kind of statement that no file holds", "drop owned by absent_reader;\n", []string{"0002_extra.up.sql: drop owned by absent_reader", "no baseline is known to carry"}},
+		{"a right on the database by a text that a block builds", "do $$ begin execute format('gr' || 'ant connect on database %I to public', current_database()); end $$;\n", []string{afterReplay, "rights on the database: {"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -386,8 +373,7 @@ func refusalSet(t *testing.T) crafted {
 			"create function trg_f() returns trigger language plpgsql as $$ begin return new; end $$;\n" +
 			"create trigger trg before insert on t for each row execute function trg_f();\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
-			"create type ty as (a integer);\n" +
-			"create schema s;\n",
+			"do $do$ begin create type ty as (a integer); create schema s; end $do$;\n",
 	})
 }
 

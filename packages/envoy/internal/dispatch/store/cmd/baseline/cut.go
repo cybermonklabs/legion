@@ -133,7 +133,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded)); err != nil {
+	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded), roles); err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -400,8 +400,6 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-// publicSchema is what a cut reads of schema public, which the dump writes nothing of unless it
-// changed: its owner and its comment.
 type publicSchema struct {
 	owner, comment string
 }
@@ -428,10 +426,6 @@ func noExtensionMember(class, object string) string {
 	return "not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
 }
 
-// rightsNoBaselineCarries reads each right that names a role other than PUBLIC and the roles $1
-// names, which a server can lack, and each object on which its owner's own rights are not the
-// default, which the dump writes under the owner's name. It leaves out the version table, whose
-// rights the runner gives.
 var rightsNoBaselineCarries = `with o as (
 		select 'pg_class'::regclass::oid as class, c.oid, 0 as sub, c.relacl as acl, c.relowner as owner,
 			(case when c.relkind = 'S' then 's' else 'r' end)::"char" as kind, n.nspname as schema
@@ -458,11 +452,6 @@ var rightsNoBaselineCarries = `with o as (
 		where array(select x.privilege_type || x.is_grantable from aclexplode(m.acl) x where x.grantee = m.owner order by 1)
 			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)`
 
-// whatTheDumpDrops reads each object the replay made that the dump's flags (dumpFlags) would drop
-// a part of, with no finding in the proof, whose round trip takes the same flags: a comment and an
-// owner other than the replay's login. It reads each default privilege too, which the dump writes
-// under the replay's login, and the rights on the database, which the dump leaves out. They read
-// relations, columns, functions, types and schemas, the kinds of object a set makes.
 var whatTheDumpDrops = []string{
 	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
 		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i

@@ -133,7 +133,7 @@ The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 block
 A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
 The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
-At that rate the count reaches the bound, where the test fails, on 2027-02-04.
+At that rate the count passes the bound, and the test fails, on 2027-02-04.
 That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
 The newest baseline alone takes 682,718 of those blocks, so a cut gains little until many files stand after the baseline.
 Its blocks take less time than those of the files that it replaces: about 200,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
@@ -147,14 +147,17 @@ Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each dep
 Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
 A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
 A baseline carries the rights that its files give.
-`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and end what a deployment gave it before, and the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database.
+`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and end what a deployment gave it before, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
 The two that take the role's rights on all tables and sequences run after the baseline's tables and before its grants, because a default privilege opens each table to the role as it is made.
-A clean server shows nothing of a statement that acts on what a server or a deployment had before, so neither the replay nor the proof notices when a baseline lacks it.
+A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so neither the replay nor the proof notices when a baseline lacks it.
 The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
 Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
 The proof refuses a baseline that does not repeat a declared statement.
-Inside a `DO` block the cut looks only for the words of such statements, `REVOKE`, `ALTER ROLE` and `DEFAULT PRIVILEGES` among them: it misses one that the block builds from parts, and a `GRANT` that a block makes only where some role other than `dispatch_reader` exists.
+A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where it begins with `ALTER TABLE` or `CREATE FUNCTION`.
+Inside a `DO` block the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
+So it misses a statement that a block builds from parts, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
 After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
+It reads no right on `schema_migrations`, since the runner gives those after each run.
 The proof compares the rights and the roles' settings in the database in both of its halves.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
