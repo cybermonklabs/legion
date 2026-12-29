@@ -27,6 +27,8 @@ keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
+When a run loads the built `@legion/contracts`, Playwright loads it as it is,
+without transforming it (`build.external` in `e2e/playwright.config.ts`).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -690,10 +692,18 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
 That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+A build from before the Go tag `testhooks` mounts its hooks and takes the `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
+`run-server.sh` reads each server's `settings` once and gives it `DISPATCH_TEST_HOOKS=1` and each `DISPATCH_TEST_*` setting it lists: such an earlier build and `dispatchd-test` list them, and a release's production build lists none and starts with none.
+The RUM fixture and the fake model are given whole only to a server that lists their own setting (`DISPATCH_TEST_RUM_INTAKE_ORIGIN`, `DISPATCH_TEST_MODEL_URL`), so a production build neither sends RUM batches to Datadog nor fails the model's preflight.
+A production build has no hook that quiets its document rooms, so a reset of its database under it is not safe.
+`acceptance/release-smoke.sh` therefore sets `DISPATCH_E2E_NO_TEST_HOOKS=1`, with which each reset stops the servers, empties the database and starts them again.
+The IAP pair's server is the `cmd/dispatch` test binary, which is not asked and takes every setting.
+`dispatchd-test` takes `DISPATCH_TEST_HOOKS` and ignores it.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel release comparisons preload the compiled Chromium network shim and load
-the built contracts without transforming them again. Playwright loads while the
+The Bazel release comparisons preload the compiled Chromium network shim.
+Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.
@@ -794,7 +804,7 @@ Each person signs in as a verified issuer and subject of their own (`e2e/verifie
 The claims come from `e2e/testdata/identity/`, decoded and verified by the existing issuer and verifiers in a remote build job, never a live provider's answer.
 The fake GitHub (`e2e/fake-github.ts`, `e2e/fake-github-oauth.ts`) serves the OAuth web flow with ONE registered callback, `<DISPATCH_SERVER_URL>/auth/github/callback`, for both trusted Dispatch origins (`127.0.0.1` and `localhost` on the proxy's port), with per-user repository authority, visibility, rate buckets keyed by the numeric GitHub user, and holds; every answer's shape comes from `e2e/testdata/github-provider/`, whose READMEs say which bodies are live captures and which are provider examples.
 It records every repository read as it arrives, before it checks the credential or charges a bucket, so a read with an expired, revoked or unknown token, or one a quota refused, is counted too; each credential is named by its numeric user, token sequence and state, never by its value.
-Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the `DISPATCH_TEST_HOOKS` route `POST /api/v1/github/_test/age`, never by sleeping.
+Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the test hook `POST /api/v1/github/_test/age` of the `dispatchd-test` that `run-server.sh` starts, never by sleeping.
 
 `DISPATCH_E2E_GITHUB_EVENTS=1` adds the real webhook listener for CACHE's event rows and the Verification CI rows. The pool gives the stack its bus (`e2e/harness-bus.ts`) and a throwaway webhook secret. Before Dispatch A and B start, `e2e/run-github-listener.sh` starts this head's `envoy-listener` with per-message expiry enabled on the fixture stream (`ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true`) and CI copies on (`ENVOY_GITHUB_CI_COPIES=on`).
 The Verification CI rows seed an already-serving CI generation, post signed deliveries to the listener, and wait until Dispatch's CI intake applies them (`waitForCIApplied`, `e2e/github-events.ts`). They check the results reader, not the operator switch or full backfill.
