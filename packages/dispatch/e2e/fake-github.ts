@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { hashedId, pullRequestIdOf } from "./fake-github-ids";
 import {
   accessToken,
   addHold,
@@ -41,7 +42,6 @@ const publicAnswer = providerFixture("graphql/public-text-at-branch.live.json");
 const notVisible = providerFixture("graphql/private-not-visible-to-token.live.json");
 
 interface FakePull {
-  readonly id?: number;
   readonly head_sha: string;
   readonly merged?: boolean;
   readonly state: string;
@@ -96,15 +96,20 @@ function listedPulls(
     base: {
       ref: "main",
       repo: {
+        id: repositoryIdOf(baseName),
         name: baseName.split("/")[1] ?? baseName,
         url: `https://api.github.com/repos/${baseName}`,
       },
     },
     head: {
       ref: `topic-${number}`,
-      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+      repo: {
+        id: repositoryIdOf(own),
+        name: own.split("/")[1] ?? own,
+        url: `https://api.github.com/repos/${own}`,
+      },
     },
-    id: number,
+    id: pullIdOf(baseName, number),
     number,
     url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
   }));
@@ -125,25 +130,23 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
   return items.slice((page - 1) * perPage, page * perPage);
 }
 
-function repositoryNamed(fullName: string) {
-  return { full_name: fullName, id: databaseIdOf(fullName, repos.get(fullName)) };
-}
-
 function pullResponse(fullName: string, number: number, pull: FakePull) {
+  const baseName = pull.base_repo ?? fullName;
+  const headName = pull.head_repo ?? fullName;
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: { archived: false, ...repositoryNamed(pull.base_repo ?? fullName) },
+      repo: { archived: false, full_name: baseName, id: repositoryIdOf(baseName) },
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: repositoryNamed(pull.head_repo ?? fullName),
+      repo: { full_name: headName, id: repositoryIdOf(headName) },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
-    id: pull.id ?? databaseIdOf(fullName, repos.get(fullName)) * 100_000 + number,
+    id: pullIdOf(baseName, number),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -212,9 +215,15 @@ interface FakeRepo {
 }
 
 function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
-  if (repo?.database_id !== undefined) return repo.database_id;
-  const digest = createHash("sha256").update(fullName).digest();
-  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+  return repo?.database_id ?? hashedId(fullName);
+}
+
+function repositoryIdOf(fullName: string): number {
+  return databaseIdOf(fullName, repos.get(fullName));
+}
+
+function pullIdOf(baseName: string, number: number): number {
+  return pullRequestIdOf(repositoryIdOf(baseName), number);
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -856,7 +865,11 @@ const fake = {
         repositories: Object.fromEntries(
           [...repos].map(([fullName, repo]) => [
             fullName,
-            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+            {
+              app_readable: repo.installation_missing !== true,
+              database_id: databaseIdOf(fullName, repo),
+              node_id: nodeIdOf(fullName, repo),
+            },
           ])
         ),
         snippets: readsOf(snippetReads),
@@ -1004,7 +1017,11 @@ const fake = {
       return Response.json({
         repositories: [...repos]
           .filter(([, repo]) => repo.installation_id === installationId)
-          .map(([fullName]) => ({ full_name: fullName })),
+          .map(([fullName, repo]) => ({
+            full_name: fullName,
+            id: databaseIdOf(fullName, repo),
+            node_id: nodeIdOf(fullName, repo),
+          })),
       });
     }
 

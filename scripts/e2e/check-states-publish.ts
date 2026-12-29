@@ -1,3 +1,4 @@
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
@@ -270,6 +271,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
   const payload = {
     base_ref: "main",
+    base_sha: mainHead,
     body: `Proves ${issue}.`,
     head_ref: `legion/${issue}`,
     head_repo: repo,
@@ -277,7 +279,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
     merged: "false",
     number: String(pullRequest),
     pull_repository_id: String(repositoryID),
-    pull_request_id: String(pullRequest),
+    pull_request_id: String(pullRequestIdOf(repositoryID, pullRequest)),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
