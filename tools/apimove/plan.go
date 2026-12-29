@@ -1,0 +1,566 @@
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"go/ast"
+	"go/types"
+	"io"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+var moveSubjectOrder = []string{
+	"platform", "access", "github", "search", "graph", "inbox", "issues", "asks",
+	"conversations", "documents", "legion", "checks", "delivery", "going", "usecases",
+}
+
+type movePlacementKey struct {
+	file string
+	name string
+}
+
+type movePlacement struct {
+	owner string
+	fixed bool
+	line  int
+	used  bool
+}
+
+type movePlanDiagnostics struct {
+	Warnings []string
+	Blockers []string
+}
+
+func (d *movePlanDiagnostics) Error() string {
+	return strings.Join(slices.Concat(d.Blockers, d.Warnings), "\n")
+}
+
+type moveUnit struct {
+	members    []*decl
+	owners     map[string]bool
+	fixed      string
+	registers  bool
+	unresolved bool
+	place      string
+}
+
+type moveEdge struct {
+	from *moveUnit
+	to   *moveUnit
+	d    *decl
+	use  *decl
+}
+
+func planMoves(p *pkg, placements io.Reader, subjects []string) (map[*decl]string, error) {
+	plan, warnings, err := planMovesWithDiagnostics(p, placements, subjects)
+	if diagnostics, ok := err.(*movePlanDiagnostics); ok {
+		diagnostics.Warnings = warnings
+		return plan, diagnostics
+	}
+	if err == nil && len(warnings) != 0 {
+		return plan, &movePlanDiagnostics{Warnings: warnings}
+	}
+	return plan, err
+}
+
+func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (map[*decl]string, []string, error) {
+	ranks := make(map[string]int, len(moveSubjectOrder)+3)
+	ranks["core"] = 0
+	for i, subject := range moveSubjectOrder {
+		ranks[subject] = i + 1
+	}
+	ranks["api"] = len(moveSubjectOrder) + 1
+	ranks["app"] = len(moveSubjectOrder) + 2
+	selected := map[string]bool{"core": true, "api": true}
+	for _, subject := range subjects {
+		owner := moveOwner(subject)
+		if _, ok := ranks[owner]; !ok {
+			return nil, nil, fmt.Errorf("unknown move subject %q", subject)
+		}
+		selected[owner] = true
+	}
+	table, err := readMovePlacements(placements, ranks)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	units, unitOf, bridgeWarnings := groupMoveDecls(p)
+	names := movePlacementNames(p)
+	warnings := bridgeWarnings
+	var blockers []string
+	for _, unit := range units {
+		for _, d := range unit.members {
+			unit.registers = unit.registers || p.registersMoveRoute(d)
+			if d.kind == "type" && d.name() == "server" {
+				unit.fixed = "core"
+				if filepath.Base(d.file.name) == "server_embedding.go" {
+					unit.fixed = "api"
+				}
+			}
+			if isTestBridge(d) && p.testBridgeUsesServer(d) {
+				unit.fixed = "api"
+			}
+			for _, name := range names[d] {
+				row := table[movePlacementKey{filepath.Base(d.file.name), name}]
+				if row == nil {
+					continue
+				}
+				row.used = true
+				if row.fixed {
+					fixed := row.owner
+					if fixed == "app" && !selected["app"] {
+						fixed = "api"
+					}
+					if unit.fixed != "" && unit.fixed != fixed {
+						blockers = append(blockers, fmt.Sprintf("placement conflict in unit %s: %s and %s (at %s)", moveLocation(unit.members[0]), unit.fixed, fixed, moveLocation(d)))
+					} else {
+						unit.fixed = fixed
+					}
+				} else if row.owner != "" {
+					unit.owners[row.owner] = true
+				}
+			}
+		}
+		if unit.fixed == "" && len(unit.owners) == 0 {
+			unit.unresolved = true
+		}
+	}
+
+	edges, graphErrors := moveEdges(p, unitOf)
+	blockers = append(blockers, graphErrors...)
+	inferMoveOwners(p, units, unitOf, edges, ranks)
+	for _, unit := range units {
+		unit.place = initialMovePlace(unit, selected)
+		if unit.registers && unit.place == "core" {
+			blockers = append(blockers, fmt.Sprintf("route registration cannot be placed in core: %s", moveLocation(unit.members[0])))
+		}
+	}
+	closeMoveDependencies(edges, ranks)
+	for _, edge := range edges {
+		if ranks[edge.from.place] < ranks[edge.to.place] {
+			blockers = append(blockers, fmt.Sprintf("upward dependency: %s (%s) uses %s (%s)", moveLocation(edge.d), edge.from.place, moveLocation(edge.use), edge.to.place))
+		}
+	}
+
+	plan := make(map[*decl]string, len(p.decls))
+	for _, d := range p.decls {
+		unit := unitOf[d]
+		if unit == nil {
+			plan[d] = "api"
+			continue
+		}
+		plan[d] = unit.place
+		switch {
+		case unit.registers && unit.fixed == "" && (unit.owners["core"] || len(unit.owners) != 1):
+			warnings = append(warnings, fmt.Sprintf("route registration retained in api without a single subject: %s (candidates %v)", moveLocation(d), sorted(unit.owners)))
+		case unit.unresolved && unit.place == "api" && len(unit.owners) == 0:
+			warnings = append(warnings, fmt.Sprintf("unplaced declaration retained in api: %s", moveLocation(d)))
+		}
+	}
+	for key, row := range table {
+		if !row.used {
+			warnings = append(warnings, fmt.Sprintf("placement row %d absent from current program: %s:%s (%s)", row.line, key.file, key.name, row.owner))
+		}
+	}
+	slices.Sort(warnings)
+	slices.Sort(blockers)
+	if len(blockers) != 0 {
+		return plan, warnings, &movePlanDiagnostics{Blockers: slices.Compact(blockers)}
+	}
+	return plan, warnings, nil
+}
+
+func moveOwner(label string) string {
+	switch label = strings.ToLower(strings.TrimSpace(label)); label {
+	case "agents", "me", "projects":
+		return "access"
+	case "references":
+		return "graph"
+	case "startup", "background", "startup/background":
+		return "app"
+	default:
+		return label
+	}
+}
+
+func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacementKey]*movePlacement, error) {
+	reader := csv.NewReader(input)
+	reader.Comma = '\t'
+	reader.FieldsPerRecord = -1
+	table := map[movePlacementKey]*movePlacement{}
+	column := 2
+	for {
+		fields, err := reader.Read()
+		if err == io.EOF {
+			return table, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read placements: %w", err)
+		}
+		line, _ := reader.FieldPos(0)
+		if len(fields) == 1 && (strings.TrimSpace(fields[0]) == "" || strings.HasPrefix(fields[0], "File ") || strings.HasPrefix(fields[0], "Document token:")) {
+			continue
+		}
+		if len(fields) >= 3 && fields[0] == "file" && fields[1] == "name" {
+			column = slices.Index(fields, "package")
+			if column < 2 {
+				return nil, fmt.Errorf("placement row %d has no package column", line)
+			}
+			continue
+		}
+		if len(fields) <= column {
+			return nil, fmt.Errorf("placement row %d has no package value", line)
+		}
+		key := movePlacementKey{filepath.Base(strings.TrimSpace(fields[0])), strings.TrimSpace(fields[1])}
+		if key.file == "." || key.name == "" {
+			return nil, fmt.Errorf("placement row %d needs a file and declaration name", line)
+		}
+		label := strings.TrimSpace(fields[column])
+		fixed := strings.HasPrefix(label, "!")
+		owner := moveOwner(strings.TrimPrefix(label, "!"))
+		switch owner {
+		case "unreached", "misc":
+			owner = ""
+		case "api", "app":
+			fixed = true
+		}
+		if _, ok := ranks[owner]; !ok && (owner != "" || fixed || label == "") {
+			return nil, fmt.Errorf("placement row %d has unknown package %q", line, label)
+		}
+		if fixed && owner != "api" && owner != "core" && owner != "app" {
+			return nil, fmt.Errorf("placement row %d cannot pin a subject package", line)
+		}
+		if old := table[key]; old != nil && old.fixed == fixed && old.owner != owner {
+			return nil, fmt.Errorf("placement rows %d and %d disagree for %s:%s", old.line, line, key.file, key.name)
+		}
+		if old := table[key]; old == nil || fixed || !old.fixed {
+			table[key] = &movePlacement{owner: owner, fixed: fixed, line: line}
+		}
+	}
+}
+
+func isMoveTest(d *decl) bool {
+	return d.kind == "test" || d.file.kind == "test" || d.file.kind == "xtest" || strings.HasSuffix(d.file.name, "_test.go")
+}
+
+func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
+	parent := map[*decl]*decl{}
+	var root func(*decl) *decl
+	root = func(d *decl) *decl {
+		if parent[d] != d {
+			parent[d] = root(parent[d])
+		}
+		return parent[d]
+	}
+	types := map[string]*decl{}
+	for _, d := range p.decls {
+		if isMoveTest(d) {
+			continue
+		}
+		parent[d] = d
+		if d.kind == "type" {
+			types[d.name()] = d
+		}
+	}
+	constGroup := map[*ast.GenDecl]*decl{}
+	for _, d := range p.decls {
+		if parent[d] == nil {
+			continue
+		}
+		if d.kind == "method" && d.recv != "server" && types[d.recv] != nil {
+			parent[root(d)] = root(types[d.recv])
+		}
+		if d.kind == "const" && d.group != nil && countsLines(d.group) {
+			if first := constGroup[d.group]; first != nil {
+				parent[root(d)] = root(first)
+			} else {
+				constGroup[d.group] = d
+			}
+		}
+	}
+	var warnings []string
+	for _, d := range p.decls {
+		if !isTestBridge(d) || parent[d] == nil || p.testBridgeUsesServer(d) {
+			continue
+		}
+		target := p.testBridgeTarget(d)
+		if target == nil {
+			warnings = append(warnings, fmt.Sprintf("test bridge has no single target: %s", moveLocation(d)))
+			continue
+		}
+		parent[root(d)] = root(target)
+	}
+	var units []*moveUnit
+	unitOf := map[*decl]*moveUnit{}
+	for _, d := range p.decls {
+		if parent[d] == nil {
+			continue
+		}
+		first := root(d)
+		unit := unitOf[first]
+		if unit == nil {
+			unit = &moveUnit{owners: map[string]bool{}}
+			units = append(units, unit)
+			unitOf[first] = unit
+		}
+		unit.members = append(unit.members, d)
+		unitOf[d] = unit
+	}
+	return units, unitOf, warnings
+}
+
+func movePlacementNames(p *pkg) map[*decl][]string {
+	counts := map[movePlacementKey]int{}
+	for _, d := range p.decls {
+		if !isMoveTest(d) {
+			counts[movePlacementKey{filepath.Base(d.file.name), d.name()}]++
+		}
+	}
+	occurrences := map[movePlacementKey]int{}
+	names := map[*decl][]string{}
+	for _, d := range p.decls {
+		if isMoveTest(d) {
+			continue
+		}
+		name := d.name()
+		key := movePlacementKey{filepath.Base(d.file.name), name}
+		if counts[key] > 1 || name == "_" || d.kind == "init" {
+			occurrences[key]++
+			names[d] = append(names[d], fmt.Sprintf("%s#%d", name, occurrences[key]))
+		}
+		if counts[key] == 1 {
+			names[d] = append(names[d], name)
+		}
+		if d.recv == "" && len(d.names) > 1 {
+			for _, member := range d.names {
+				if member != "_" {
+					names[d] = append(names[d], member)
+				}
+			}
+		}
+	}
+	return names
+}
+
+func (p *pkg) registersMoveRoute(d *decl) bool {
+	if d.kind != "var" {
+		return false
+	}
+	node := d.node
+	if group, ok := node.(*ast.GenDecl); ok && len(group.Specs) == 1 {
+		node = group.Specs[0]
+	}
+	spec, ok := node.(*ast.ValueSpec)
+	if !ok {
+		return false
+	}
+	for _, value := range spec.Values {
+		call, ok := ast.Unparen(value).(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		var id *ast.Ident
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			id = fun
+		case *ast.SelectorExpr:
+			id = fun.Sel
+		}
+		fn, _ := p.info.Uses[id].(*types.Func)
+		if fn == nil || fn.Pkg() == nil || fn.Parent() != fn.Pkg().Scope() {
+			continue
+		}
+		switch fn.Pkg().Path() {
+		case p.path:
+			if fn.Name() == "declareRoute" || fn.Name() == "declareRow" {
+				return true
+			}
+		case p.path + "/core":
+			if fn.Name() == "DeclareRoute" || fn.Name() == "DeclareRow" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func moveEdges(p *pkg, unitOf map[*decl]*moveUnit) ([]moveEdge, []string) {
+	var edges []moveEdge
+	var blockers []string
+	for _, d := range p.decls {
+		from := unitOf[d]
+		if from == nil {
+			continue
+		}
+		for use := range d.uses {
+			to := unitOf[use]
+			switch {
+			case isMoveTest(use):
+				blockers = append(blockers, fmt.Sprintf("program declaration %s uses test declaration %s", moveLocation(d), moveLocation(use)))
+			case to == nil:
+				blockers = append(blockers, fmt.Sprintf("graph reference has no program declaration: %s uses %s", moveLocation(d), moveLocation(use)))
+			case to != from:
+				edges = append(edges, moveEdge{from: from, to: to, d: d, use: use})
+			}
+		}
+	}
+	return edges, blockers
+}
+
+func inferMoveOwners(p *pkg, units []*moveUnit, unitOf map[*decl]*moveUnit, edges []moveEdge, ranks map[string]int) {
+	users := moveSubjectUsers(units, edges, ranks)
+	inferredRoute := false
+	for _, unit := range units {
+		if unit.unresolved && unit.registers {
+			for _, d := range unit.members {
+				addMoveRouteOwners(p, d, unit, unitOf, users)
+			}
+			inferredRoute = inferredRoute || len(unit.owners) == 1
+		}
+	}
+	if inferredRoute {
+		users = moveSubjectUsers(units, edges, ranks)
+	}
+	consumers := map[*moveUnit]map[string]bool{}
+	for _, edge := range edges {
+		if len(users[edge.from]) != 0 && !edge.to.registers && edge.to.fixed == "" {
+			addMoveOwners(consumers, edge.to, users[edge.from])
+		}
+	}
+	for _, unit := range units {
+		if unit.unresolved && !unit.registers {
+			maps.Copy(unit.owners, users[unit])
+		}
+		if len(consumers[unit]) > 1 {
+			unit.owners["core"] = true
+		}
+	}
+}
+
+func addMoveRouteOwners(p *pkg, d *decl, unit *moveUnit, unitOf map[*decl]*moveUnit, users map[*moveUnit]map[string]bool) {
+	if p.info == nil || d.node == nil {
+		return
+	}
+	ast.Inspect(d.node, func(n ast.Node) bool {
+		literal, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		t, ok := types.Unalias(p.info.TypeOf(literal)).(*types.Named)
+		if !ok || !p.moveRouteType(t.Obj()) {
+			return true
+		}
+		for _, element := range literal.Elts {
+			field, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			name, ok := field.Key.(*ast.Ident)
+			if !ok || name.Name != "Handler" {
+				continue
+			}
+			ast.Inspect(field.Value, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok || p.info.Uses[id] == nil {
+					return true
+				}
+				if use := p.declOf(p.info.Uses[id]); use != nil && d.uses[use] {
+					maps.Copy(unit.owners, users[unitOf[use]])
+				}
+				return true
+			})
+		}
+		return false
+	})
+}
+
+func (p *pkg) moveRouteType(name *types.TypeName) bool {
+	if name.Pkg() == nil {
+		return false
+	}
+	switch name.Pkg().Path() {
+	case p.path:
+		return name.Name() == "routeDecl" || name.Name() == "routeRow"
+	case p.path + "/core":
+		return name.Name() == "RouteDecl" || name.Name() == "RouteRow"
+	default:
+		return false
+	}
+}
+
+func moveSubjectUsers(units []*moveUnit, edges []moveEdge, ranks map[string]int) map[*moveUnit]map[string]bool {
+	users := moveSubjectOwners(units, ranks)
+	for changed := true; changed; {
+		changed = false
+		for _, edge := range edges {
+			if edge.to.unresolved && !edge.to.registers && len(users[edge.from]) != 0 && addMoveOwners(users, edge.to, users[edge.from]) {
+				changed = true
+			}
+		}
+	}
+	return users
+}
+
+func moveSubjectOwners(units []*moveUnit, ranks map[string]int) map[*moveUnit]map[string]bool {
+	owners := map[*moveUnit]map[string]bool{}
+	for _, unit := range units {
+		if unit.fixed != "" || unit.owners["core"] || unit.registers && len(unit.owners) != 1 {
+			continue
+		}
+		for owner := range unit.owners {
+			if ranks["core"] < ranks[owner] && ranks[owner] < ranks["api"] {
+				if owners[unit] == nil {
+					owners[unit] = map[string]bool{}
+				}
+				owners[unit][owner] = true
+			}
+		}
+	}
+	return owners
+}
+
+func addMoveOwners(all map[*moveUnit]map[string]bool, unit *moveUnit, owners map[string]bool) bool {
+	if all[unit] == nil {
+		all[unit] = map[string]bool{}
+	}
+	before := len(all[unit])
+	maps.Copy(all[unit], owners)
+	return len(all[unit]) != before
+}
+
+func initialMovePlace(unit *moveUnit, selected map[string]bool) string {
+	if unit.fixed != "" {
+		return unit.fixed
+	}
+	if unit.registers && (unit.owners["core"] || len(unit.owners) != 1) {
+		return "api"
+	}
+	if unit.owners["core"] || len(unit.owners) > 1 {
+		return "core"
+	}
+	for owner := range unit.owners {
+		if selected[owner] {
+			return owner
+		}
+	}
+	return "api"
+}
+
+func closeMoveDependencies(edges []moveEdge, ranks map[string]int) {
+	for changed := true; changed; {
+		changed = false
+		for _, edge := range edges {
+			if ranks[edge.from.place] < ranks[edge.to.place] && edge.to.fixed == "" && !edge.to.registers {
+				edge.to.place = "core"
+				changed = true
+			}
+		}
+	}
+}
+
+func moveLocation(d *decl) string {
+	return filepath.Base(d.file.name) + ":" + d.name()
+}

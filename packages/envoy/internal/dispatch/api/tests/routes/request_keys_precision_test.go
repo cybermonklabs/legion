@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -42,7 +43,7 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 			t.Errorf("commit the lock: %v", err)
 		}
 		if run == 1 {
-			api.WriteJSON(w, http.StatusInternalServerError, api.ErrorBodyForTest{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
+			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -80,7 +81,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			api.WriteJSON(w, http.StatusInternalServerError, api.ErrorBodyForTest{Code: "COMMIT_FAILED", Error: err.Error()})
+			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "COMMIT_FAILED", Error: err.Error()})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -282,17 +283,17 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
 	refused := http.StatusConflict
-	held := *api.NewHeldRequestKeyForTest(api.HeldRequestKeyFieldsForTest{Status: &refused, Response: stored, Kept: true})
-	if body := api.HeldRequestKeyStoredSuccessForTest(held); body != nil {
+	held := *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Status: &refused, Response: stored, Kept: true})
+	if body := core.HeldRequestKeyStoredSuccessForTest(held); body != nil {
 		t.Fatalf("a refusal's stored body = %s, want none handed to the replay", body)
 	}
 	created := http.StatusCreated
-	(*api.HeldRequestKeyStatusForTest(&held)) = &created
-	if body := api.HeldRequestKeyStoredSuccessForTest(held); string(body) != string(stored) {
+	(*core.HeldRequestKeyStatusForTest(&held)) = &created
+	if body := core.HeldRequestKeyStoredSuccessForTest(held); string(body) != string(stored) {
 		t.Fatalf("a success's stored body = %s, want it handed to the replay", body)
 	}
 	response := httptest.NewRecorder()
-	api.ServerWriteRefreshedForTest((&api.ServerForTest{}), response, nil, http.StatusCreated, stored, map[string]any{"id": "m1"})
+	api.ServerWriteRefreshedForTest((&api.ServerForTest{Server: &core.Server{}}), response, nil, http.StatusCreated, stored, map[string]any{"id": "m1"})
 	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
@@ -316,7 +317,7 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
 		api.ServerWriteRefreshedForTest(served, response, request, http.StatusCreated, stored, map[string]any{"id": "m1"})
-		var answer api.WriteRecipientFieldsForTest
+		var answer core.WriteRecipientFieldsForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}

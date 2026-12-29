@@ -1274,13 +1274,6 @@ go_test_part(
 
 # keep
 filegroup(
-    name = "reads_contracts",
-    srcs = ["issue_tree_history_fields_generated_test.go"],
-    visibility = ["//packages/contracts:__pkg__"],
-)
-
-# keep
-filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "testdata/search_task_origins/**",
@@ -1341,7 +1334,7 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_management_fence",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/core",
     patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
 )
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -41,7 +42,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.ServeRepositoryRead(apitest.DispositionRepo)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 			const both = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n:::plan_task{#gate}\nReview the gate.\n:::\n"
 			const remaining = ":::plan_task{#gate}\nReview the gate.\n:::\n"
 			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", both, both+"\nLater generation.\n", remaining)
@@ -113,7 +114,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				t.Fatalf("read selected plan after amendment: %+v, %v", selected, err)
 			}
 			if tc.refusal != "" {
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[api.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
 					t.Errorf("remove earlier-run work: HTTP %d %s, want PLAN_INPUT mentioning %q", answer.Code, answer.Body, tc.refusal)
 				}
 				if selected.ID != second || selected.Generation != 2 || selected.Document.Version != 2 ||
@@ -142,7 +143,7 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.ServeRepositoryRead(apitest.DispositionRepo)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 			const prior = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n:::plan_task{#consumer}\nReview that work.\n:::\n"
 			const next = ":::plan_task{#continued}\nContinue the original work.\n:::\n\n:::plan_task{#consumer}\nReview that work.\n:::\n"
 			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", prior, next, next+"\nEdited plan text.\n")
@@ -190,12 +191,12 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 				return map[string]any{"transfers": []map[string]string{{"task": "obsolete", "binding": target}}}
 			}
 			bad := apitest.WantStatus(t, "refuse to assign the old work to an existing task", selectPlan(2, tasks, transfer("consumer")), http.StatusBadRequest)
-			if apitest.DecodeBody[api.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
+			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the refused transfer changed workflow state: %s", bad.Body)
 			}
 			changed := []map[string]any{apitest.WithFields(continued, map[string]any{"repository": "acme/other"}), consumer}
 			bad = apitest.WantStatus(t, "refuse to attach the old evidence to a changed implementation", selectPlan(2, changed, transfer("continued")), http.StatusBadRequest)
-			if apitest.DecodeBody[api.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
+			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
 				!reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the definition-changing transfer was not refused atomically: %s", bad.Body)
 			}
@@ -264,7 +265,7 @@ type taskRepairTransferFixture struct {
 func newTaskRepairTransferFixture(t *testing.T, reuse bool) taskRepairTransferFixture {
 	t.Helper()
 	f := testserver.NewTaskSettlementFixture(t)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	const reviews = "\n:::plan_task{#failed}\nReview the joined work.\n:::\n\n:::plan_task{#owed}\nReview the same work independently.\n:::\n"
 	const first = ":::plan_task{#join}\nJoin the original work.\n:::\n" + reviews
 	const moved = ":::plan_task{#continued}\nContinue the join.\n:::\n" + reviews
@@ -418,7 +419,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.ServeRepositoryRead(apitest.DispositionRepo)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 	calls := testserver.ServeOriginalPull(t, rig, http.StatusOK, apitest.DispositionRepo)
 	const prior = ":::plan_task{#original}\nContinue the original pull request.\n:::\n"
 	const next = ":::plan_task{#continued}\nFinish the original pull request.\n:::\n"
@@ -509,7 +510,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 func TestOutsideTeamConfirmsTransferredAttemptByStableKey(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), apitest.DispositionRepo)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), apitest.DispositionRepo)
 	const prior = ":::plan_task{#original}\nImplement the original work.\n:::\n"
 	const next = ":::plan_task{#continued}\nFinish the original work.\n:::\n"
 	document := apitest.UploadVersionsTo(t, source.Handler, source.Issue.Key, "plan.md", prior, next)
@@ -602,7 +603,7 @@ func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) 
 			source := testserver.NewTaskWorkflowRig(t)
 			apitest.AssignIssue(t, source.Handler, source.Issue.Key, "alice")
 			repo := source.ArchitectureRepo(t)
-			testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), repo)
 			source.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
 			})

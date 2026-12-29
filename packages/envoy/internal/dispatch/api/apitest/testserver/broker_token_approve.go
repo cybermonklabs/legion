@@ -9,13 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func ApproveRows(served *api.ServerForTest) []api.ApiRouteForTest {
-	var rows []api.ApiRouteForTest
+func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
+	var rows []core.ApiRouteForTest
 	for _, route := range api.ServerRoutesForTest(served) {
-		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule api.AuthorityRuleForTest) bool {
+		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -24,7 +25,7 @@ func ApproveRows(served *api.ServerForTest) []api.ApiRouteForTest {
 	return rows
 }
 
-func ApproveProbeBody(t *testing.T, route api.ApiRouteForTest) json.RawMessage {
+func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage {
 	t.Helper()
 	if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) {
 		return json.RawMessage(RouteProbeBody(route))
@@ -34,7 +35,7 @@ func ApproveProbeBody(t *testing.T, route api.ApiRouteForTest) json.RawMessage {
 			continue
 		}
 		member := api.UnionMemberForTest(route.Body)
-		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != api.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
+		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != core.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
 			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
 		}
@@ -44,7 +45,7 @@ func ApproveProbeBody(t *testing.T, route api.ApiRouteForTest) json.RawMessage {
 	return nil
 }
 
-func UnionArmBody(t *testing.T, route api.ApiRouteForTest, arm string) json.RawMessage {
+func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.RawMessage {
 	t.Helper()
 	members := map[string]any{}
 	written, err := json.Marshal(route.Body.Arms[arm])

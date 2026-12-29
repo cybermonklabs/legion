@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type contentWriteOperation struct {
@@ -54,7 +55,7 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 // TestOnlyDeclaredRoutesWriteContent.
 func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Parallel()
-	documents := map[api.ApiVersionForTest]contentWriteDocument{}
+	documents := map[core.ApiVersionForTest]contentWriteDocument{}
 	for _, version := range testserver.OpenAPIVersions {
 		var document contentWriteDocument
 		if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, version), &document); err != nil {
@@ -62,7 +63,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		documents[version] = document
 	}
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
 	declared, bodies := 0, 0
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern

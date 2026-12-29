@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -126,10 +127,10 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
-	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: api.PremortemLensVerdictForTest(parsed)}}
-	risks := make([][]apitest.WrittenText, len(api.PremortemRisksForTest(&parsed)))
-	for index, risk := range api.PremortemRisksForTest(&parsed) {
-		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: api.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: api.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: api.PremortemRiskPreventionForTest(&risk)}}
+	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: core.PremortemLensVerdictForTest(parsed)}}
+	risks := make([][]apitest.WrittenText, len(core.PremortemRisksForTest(&parsed)))
+	for index, risk := range core.PremortemRisksForTest(&parsed) {
+		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: core.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: core.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: core.PremortemRiskPreventionForTest(&risk)}}
 	}
 	written := slices.Concat(verdict, slices.Concat(risks...))
 	unasked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem-unasked.md", rig.Capture.Document.Markdown)

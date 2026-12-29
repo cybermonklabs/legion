@@ -18,20 +18,21 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type TestWriteAdvice struct {
-	IssueStatus             string                           `json:"issue_status"`
-	SessionWritesSinceHuman int                              `json:"session_writes_since_human"`
-	YourOpenAsks            []apitest.TestAdviceAsk          `json:"your_open_asks"`
-	DecisionBlocks          *int                             `json:"decision_blocks"`
-	DecisionBlocksAdded     *int                             `json:"decision_blocks_added"`
-	SupersededApproval      *api.SupersededApprovalForTest   `json:"superseded_approval"`
-	MovedApprovalRequest    *api.MovedApprovalRequestForTest `json:"moved_approval_request"`
-	LegionManagedStatus     *bool                            `json:"legion_managed_status"`
+	IssueStatus             string                            `json:"issue_status"`
+	SessionWritesSinceHuman int                               `json:"session_writes_since_human"`
+	YourOpenAsks            []apitest.TestAdviceAsk           `json:"your_open_asks"`
+	DecisionBlocks          *int                              `json:"decision_blocks"`
+	DecisionBlocksAdded     *int                              `json:"decision_blocks_added"`
+	SupersededApproval      *core.SupersededApprovalForTest   `json:"superseded_approval"`
+	MovedApprovalRequest    *core.MovedApprovalRequestForTest `json:"moved_approval_request"`
+	LegionManagedStatus     *bool                             `json:"legion_managed_status"`
 	UnparsedOpeners         *struct {
 		Count    int      `json:"count"`
 		Examples []string `json:"examples"`

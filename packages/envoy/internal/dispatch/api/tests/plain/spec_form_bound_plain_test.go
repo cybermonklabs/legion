@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -25,11 +26,11 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 
 	judge := func(ctx context.Context) (int, error) {
 		named := []model.AskApprovalDocument{{ArtifactID: broken.ID, Name: broken.Name, Version: 1}}
-		result, err := api.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, named, api.ActReadForTest)
+		result, err := core.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, named, core.ActReadForTest)
 		if err != nil {
 			return 0, err
 		}
-		return len(api.SpecFormDocumentFindingsForTest(&api.SpecFormResultDocumentsForTest(&result)[0])), nil
+		return len(core.SpecFormDocumentFindingsForTest(&core.SpecFormResultDocumentsForTest(&result)[0])), nil
 	}
 	t.Run("the findings it answers", func(t *testing.T) {
 		t.Parallel()
@@ -49,8 +50,8 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 			t.Fatal(err)
 		}
 		t.Logf("the route answers %d of %d findings in %d bytes", len(read.Findings), read.FindingsTotal, response.Body.Len())
-		if len(read.Findings) != api.SpecFormFindingsHeldForTest || read.FindingsTotal != findings || read.FindingsTotal <= api.SpecFormFindingsHeldForTest {
-			t.Errorf("the route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, api.SpecFormFindingsHeldForTest, findings)
+		if len(read.Findings) != core.SpecFormFindingsHeldForTest || read.FindingsTotal != findings || read.FindingsTotal <= core.SpecFormFindingsHeldForTest {
+			t.Errorf("the route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, core.SpecFormFindingsHeldForTest, findings)
 		}
 	})
 	t.Run("a context that ends", func(t *testing.T) {

@@ -5,6 +5,7 @@ package testserver
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func deliveryTestInput(options apitest.DeliveryTestOptions) api.DeliveryDepsInput {
@@ -15,7 +16,7 @@ func deliveryTestInput(options apitest.DeliveryTestOptions) api.DeliveryDepsInpu
 	}
 }
 
-func deliveryTestDeps(options apitest.DeliveryTestOptions, deps *api.Deps) {
+func deliveryTestDeps(options apitest.DeliveryTestOptions, deps *core.Deps) {
 	if options.PageWaits != nil {
 		deps.Attributor.WithPageWaits(options.PageWaits)
 	}

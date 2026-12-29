@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -34,8 +35,8 @@ var referenceReadRoutes = []string{
 
 const referenceReadsAtOnce = 6
 
-func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
-	byName := make(map[string]apiRoute, len(routes))
+func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
+	byName := make(map[string]core.ApiRoute, len(routes))
 	for _, route := range routes {
 		byName[route.Method+" "+route.Pattern] = route
 	}
@@ -45,8 +46,8 @@ func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")
 		}
-		var read http.Handler = withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, s.routeLayers(route))
-		if gate := s.deps.ReferenceReadGate; gate != nil {
+		var read http.Handler = withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route))
+		if gate := s.Deps.ReferenceReadGate; gate != nil {
 			read = gate(read)
 		}
 		mux.Handle(name, read)
@@ -55,8 +56,8 @@ func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
 }
 
 type referenceReadsQuery struct {
-	pageQuery
-	Read []string `query:"read"`
+	core.PageQuery `dispatch:"private"`
+	Read           []string `query:"read"`
 }
 
 type referenceRead struct {
@@ -67,20 +68,20 @@ type referenceRead struct {
 }
 
 func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[referenceReadsQuery](r)
+	query := core.V2Query[referenceReadsQuery](r)
 	if len(query.Read) == 0 {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "read is required, once per single read"))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "read is required, once per single read"))
 		return
 	}
-	if len(query.Read) > referenceTargetsMax {
-		s.writeHandlerError(w, r, countExceededError(apicode.CapExceeded, "read", len(query.Read), referenceTargetsMax))
+	if len(query.Read) > core.ReferenceTargetsMax {
+		s.WriteHandlerError(w, r, core.CountExceededError(apicode.CapExceeded, "read", len(query.Read), core.ReferenceTargetsMax))
 		return
 	}
-	if s.referenceReads == nil {
-		s.writeHandlerError(w, r, fmt.Errorf("the read of several records is served by a server register built"))
+	if s.ReferenceReads == nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("the read of several records is served by a server register built"))
 		return
 	}
-	listed := pageOf(query.Read, query.pageQuery)
+	listed := core.PageOf(query.Read, query.PageQuery)
 	ctx := r.Context()
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
@@ -105,26 +106,26 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	if err := r.Context().Err(); err != nil {
 		accesslog.ClosedByClient(w, err)
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers, listed.Total, pageQuery{Limit: listed.Limit, Offset: listed.Offset}))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(answers, listed.Total, core.PageQuery{Limit: listed.Limit, Offset: listed.Offset}))
 }
 
 func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) referenceRead {
-	started := s.clock().Now()
+	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, route, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
+	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
 	if refusal != nil {
-		s.writeHandlerError(answer, r, refusal)
+		s.WriteHandlerError(answer, r, refusal)
 	} else {
 		if readCtx, err := poolguard.ForConcurrentRead(sub.Context()); err != nil {
-			s.writeHandlerError(answer, r, err)
+			s.WriteHandlerError(answer, r, err)
 		} else {
-			s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
+			s.ReferenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
 			if !json.Valid(answer.body.Bytes()) {
 				answer = &readAnswer{header: http.Header{}, request: w}
-				s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
 			}
 		}
-		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.clock().Now().Sub(started), answer.body.Len())
+		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
 	}
 	return referenceRead{
 		Read:       read,
@@ -157,7 +158,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 }
 
 func referenceReadRefusal(read string) error {
-	return errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
+	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
 		read, strings.Join(referenceReadRoutes, ", "))
 }
 

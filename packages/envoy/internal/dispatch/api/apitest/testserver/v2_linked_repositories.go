@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -17,5 +17,5 @@ func ReadChecksV2(t *testing.T, handler http.Handler, issue string) apitest.Issu
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return apitest.IssueResults{Issue: issue, Checks: apitest.DecodeBody[api.PageForTest[displaymodel.CheckBlock]](t, response).Items}
+	return apitest.IssueResults{Issue: issue, Checks: apitest.DecodeBody[core.PageForTest[displaymodel.CheckBlock]](t, response).Items}
 }

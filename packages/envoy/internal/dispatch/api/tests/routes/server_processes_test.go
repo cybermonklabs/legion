@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,11 +49,11 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 			}
-			body := apitest.DecodeBody[api.PageForTest[api.ServerProcessForTest]](t, response)
+			body := apitest.DecodeBody[core.PageForTest[api.ServerProcessForTest]](t, response)
 			if !slices.Equal(body.Items, want) || body.Total != len(want) || body.Limit != len(want) || body.Offset != 0 {
 				t.Fatalf("GET %s: %+v, want all three live processes oldest first: %+v", target, body, want)
 			}
-			for _, item := range apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, response).Items {
+			for _, item := range apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response).Items {
 				if len(item) != 2 || item["id"] == nil || item["commit"] == nil {
 					t.Fatalf("GET %s exposed %v, want only id and commit", target, item)
 				}
@@ -89,7 +90,7 @@ func TestServerProcessesHonorsExplicitPageBounds(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 				}
-				body := apitest.DecodeBody[api.PageForTest[api.ServerProcessForTest]](t, response)
+				body := apitest.DecodeBody[core.PageForTest[api.ServerProcessForTest]](t, response)
 				if body.Items == nil || !slices.Equal(body.Items, row.items) || body.Total != 2 || body.Limit != row.limit || body.Offset != row.offset {
 					t.Fatalf("GET %s: %+v, want items %+v, total 2, limit %d, offset %d", target, body, row.items, row.limit, row.offset)
 				}
@@ -111,7 +112,7 @@ func TestServerProcessesWithNothingLiveRequiresACredential(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s with a bearer: %d %s, want 200", target, response.Code, response.Body.String())
 			}
-			body := apitest.DecodeBody[api.PageForTest[api.ServerProcessForTest]](t, response)
+			body := apitest.DecodeBody[core.PageForTest[api.ServerProcessForTest]](t, response)
 			if body.Items == nil || len(body.Items) != 0 || body.Total != 0 || body.Limit != 0 || body.Offset != 0 {
 				t.Fatalf("GET %s: %+v, want items [], total 0, limit 0, offset 0", target, body)
 			}

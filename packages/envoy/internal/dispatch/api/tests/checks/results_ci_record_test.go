@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -67,7 +68,7 @@ func ciRecordLacks(head, repo string, number int, name string) string {
 
 func assertReadFailed(t *testing.T, check displaymodel.CheckBlock, run string, words ...string) {
 	t.Helper()
-	apitest.AssertCI(t, check, run, model.CIStateUnread, api.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf(check.BlockID, run, api.CiCaseReadFailedForTest))
+	apitest.AssertCI(t, check, run, model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf(check.BlockID, run, core.CiCaseReadFailedForTest))
 	for _, word := range words {
 		if !strings.Contains(check.CI.Detail, word) {
 			t.Errorf("check %s's detail %q does not name %q", check.BlockID, check.CI.Detail, word)
@@ -151,7 +152,7 @@ func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
 	read := apitest.ReadResults(t, handler, issue.Key)
 	assertUnread(t, apitest.CheckOf(t, read, "c1"), "status 500")
 	mapped := apitest.CheckOf(t, read, "c2")
-	apitest.AssertCI(t, mapped, ciMapOldJob, model.CIStateUnread, api.CiCaseUnreadableForTest, apitest.CiUnconcludedLineOf("c2", ciMapOldJob, api.CiCaseUnreadableForTest))
+	apitest.AssertCI(t, mapped, ciMapOldJob, model.CIStateUnread, core.CiCaseUnreadableForTest, apitest.CiUnconcludedLineOf("c2", ciMapOldJob, core.CiCaseUnreadableForTest))
 	if len(mapped.Results) != 0 || mapped.PassStands.Answer != model.PassStandsUnknown {
 		t.Fatalf("c2 holds %+v and pass_stands %+v, want no result and pass_stands unknown", mapped.Results, mapped.PassStands)
 	}
@@ -170,13 +171,13 @@ func TestGitHubUnreadDetailKeepsItsRuneBound(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESRB", "acme/widgets", "Bounded GitHub read failure")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	fake.FailWithBody(http.StatusInternalServerError, `{"message":"`+strings.Repeat("界", api.CiUnreadDetailRunesForTest)+`"}`)
+	fake.FailWithBody(http.StatusInternalServerError, `{"message":"`+strings.Repeat("界", core.CiUnreadDetailRunesForTest)+`"}`)
 
 	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
 	assertUnread(t, check, "status 500", strings.Repeat("界", 32))
-	if detail := check.CI.Detail; !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != api.CiUnreadDetailRunesForTest {
+	if detail := check.CI.Detail; !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != core.CiUnreadDetailRunesForTest {
 		t.Fatalf("GitHub read failure has %d runes and valid UTF-8 %t, want %d valid runes",
-			utf8.RuneCountInString(detail), utf8.ValidString(detail), api.CiUnreadDetailRunesForTest)
+			utf8.RuneCountInString(detail), utf8.ValidString(detail), core.CiUnreadDetailRunesForTest)
 	}
 }
 
@@ -398,7 +399,7 @@ func ciOneAnswerRows(t *testing.T) []ciOneAnswerRow {
 			workflows: workflowRunsFixture(t, "workflow-run-attempts-partial-rerun.jsonl", 2),
 			state:     model.CIStatePass, ciCase: "success", result: "ci-run:140785496313"},
 		{name: "a record that holds no suite's facts", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, alone: true,
-			state: model.CIStateUnread, ciCase: api.CiCaseReadFailedForTest},
+			state: model.CIStateUnread, ciCase: core.CiCaseReadFailedForTest},
 	}
 }
 
@@ -410,7 +411,7 @@ func storeOneAnswerMap(t *testing.T, database *store.Store) {
 	})
 }
 
-func requireOneAnswer(t *testing.T, row ciOneAnswerRow, check displaymodel.CheckBlock, answers map[string]api.CheckStateCIForTest, err error) {
+func requireOneAnswer(t *testing.T, row ciOneAnswerRow, check displaymodel.CheckBlock, answers map[string]core.CheckStateCIForTest, err error) {
 	t.Helper()
 	if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
 		t.Fatalf("the results read answers c1's ci %+v, want %s for %s from %q", check.CI, row.state, row.ciCase, row.result)
@@ -419,16 +420,16 @@ func requireOneAnswer(t *testing.T, row ciOneAnswerRow, check displaymodel.Check
 		t.Fatalf("the settler's read of %s: %v", row.repo, err)
 	}
 	settled, held := answers["c1"]
-	if !held || api.CheckStateCICiForTest(&settled) == nil {
+	if !held || core.CheckStateCICiForTest(&settled) == nil {
 		t.Fatalf("the settler answers %+v, want c1's ci", answers)
 	}
 	result := ""
-	if api.CheckStateCIResultForTest(&settled) != nil {
-		result = api.CheckStateCIResultForTest(&settled).ID
+	if core.CheckStateCIResultForTest(&settled) != nil {
+		result = core.CheckStateCIResultForTest(&settled).ID
 	}
-	if api.CheckStateCICiForTest(&settled).State != check.CI.State || api.CheckStateCICiForTest(&settled).Case != check.CI.Case || api.CheckStateCICiForTest(&settled).Result != check.CI.Result || result != check.CI.Result {
+	if core.CheckStateCICiForTest(&settled).State != check.CI.State || core.CheckStateCICiForTest(&settled).Case != check.CI.Case || core.CheckStateCICiForTest(&settled).Result != check.CI.Result || result != check.CI.Result {
 		t.Fatalf("the settler answers c1's ci %+v with the result %q, want the results read's %s for %s from %q",
-			*api.CheckStateCICiForTest(&settled), result, check.CI.State, check.CI.Case, check.CI.Result)
+			*core.CheckStateCICiForTest(&settled), result, check.CI.State, check.CI.Case, check.CI.Result)
 	}
 }
 
@@ -487,8 +488,8 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
 			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
 			answers, err := api.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
-				*api.NewCheckStateHeadForTest(api.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head, Checks: []displaymodel.CheckBlock{block},
-					PullRequests: []api.CheckStatePullRequestForTest{*api.NewCheckStatePullRequestForTest(api.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
+				*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head, Checks: []displaymodel.CheckBlock{block},
+					PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
 		})
 	}
@@ -527,8 +528,8 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
 			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
-			answers, _, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *api.NewCheckStateHeadForTest(api.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
-				Checks: []displaymodel.CheckBlock{block}, PullRequests: []api.CheckStatePullRequestForTest{*api.NewCheckStatePullRequestForTest(api.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
+			answers, _, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
+				Checks: []displaymodel.CheckBlock{block}, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
 		})
 	}
@@ -541,7 +542,7 @@ func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("l", 3000)
 	started := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	recorded := api.CiRecordedHeadForTest{Found: true, RunsWhole: true,
+	recorded := core.CiRecordedHeadForTest{Found: true, RunsWhole: true,
 		Runs: []cichecks.Run{{ID: 41, Name: contracts.CheckNameKey(long), AppID: cichecks.GitHubActionsAppID, SuiteID: 7,
 			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: started.Add(time.Minute)}},
 		Suites: map[int64]cichecks.Suite{7: {State: cichecks.SuiteKnown, Path: ".github/workflows/ci.yaml", Event: "pull_request",
@@ -556,7 +557,7 @@ func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
 		{"asked by its whole name", cichecks.Map{}, long},
 		{"asked through the map", cichecks.Map{Checks: map[string][]string{"short / test": {long}}}, "short / test"},
 	} {
-		answers, byID := api.CiSelectRecordedForTest(recorded, row.ciMap, []string{row.asked}, true, head)
+		answers, byID := core.CiSelectRecordedForTest(recorded, row.ciMap, []string{row.asked}, true, head)
 		answer := answers[row.asked]
 		if answer.Case != "" || answer.Conclusion != "success" || len(answer.Runs) != 1 || answer.Runs[0].ID != 41 || byID[41] == nil {
 			t.Errorf("%s: the selection answered case %q, conclusion %q, runs %v, want run 41's success", row.name, answer.Case, answer.Conclusion, answer.Runs)
@@ -575,10 +576,10 @@ func TestThePullRequestsAtAHeadKeepTheOpenRowOfANumberTwoRepositoriesShare(t *te
 	parent := delivery.AttributedHead{Repo: "acme/widgets", PullRepo: "acme/upstream", Number: 7, HeadSHA: sha}
 	fork := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha, Open: true}
 	for _, rows := range [][]delivery.AttributedHead{{parent, fork}, {fork, parent}} {
-		pulls := api.CiPullsAtForTest(head, rows)
-		if !slices.Equal(api.CiPullsNumbersForTest(&pulls), []int{7}) || len(api.CiPullsOpenForTest(&pulls)) != 1 || api.CiPullsOpenForTest(&pulls)[0].RowRepo() != "acme/widgets" {
+		pulls := core.CiPullsAtForTest(head, rows)
+		if !slices.Equal(core.CiPullsNumbersForTest(&pulls), []int{7}) || len(core.CiPullsOpenForTest(&pulls)) != 1 || core.CiPullsOpenForTest(&pulls)[0].RowRepo() != "acme/widgets" {
 			t.Fatalf("the pull requests at the head of rows %s then %s are numbers %v and open %+v; want #7 open on acme/widgets's row",
-				rows[0].RowRepo(), rows[1].RowRepo(), api.CiPullsNumbersForTest(&pulls), api.CiPullsOpenForTest(&pulls))
+				rows[0].RowRepo(), rows[1].RowRepo(), core.CiPullsNumbersForTest(&pulls), core.CiPullsOpenForTest(&pulls))
 		}
 	}
 }

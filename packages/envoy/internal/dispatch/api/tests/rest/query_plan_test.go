@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,7 +31,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := apitest.PlanWithoutSeqScans(t, database, api.AskOwnerForTransitionQueryForTest, "10000000-0000-0000-0000-000000000001")
+		plan := apitest.PlanWithoutSeqScans(t, database, core.AskOwnerForTransitionQueryForTest, "10000000-0000-0000-0000-000000000001")
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			apitest.AskPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
@@ -59,12 +60,12 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "select comment thread page",
-			sql:  api.CommentThreadPageQueryForTest,
-			args: append(api.ThreadPageArgsForTest((*api.NewThreadPageForTest(api.ThreadPageFieldsForTest{Limit: 20})), "TEST-1"), "", "in"),
+			sql:  core.CommentThreadPageQueryForTest,
+			args: append(core.ThreadPageArgsForTest((*core.NewThreadPageForTest(core.ThreadPageFieldsForTest{Limit: 20})), "TEST-1"), "", "in"),
 		},
 		{
 			name: "load comment reply chain",
-			sql:  fmt.Sprintf(api.ReplyChainQueryForTest, "reply_to"),
+			sql:  fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
@@ -93,19 +94,19 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}{
 		{
 			name:      "comment reply chain",
-			statement: fmt.Sprintf(api.ReplyChainQueryForTest, "reply_to"),
+			statement: fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
 			keyed:     "reply_to = r.id",
 			args:      []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
 			name:      "message reply chains",
-			statement: api.MessageReplyChainsQueryForTest,
+			statement: core.MessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
 			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
 		},
 		{
 			name:      "scoped message reply chains",
-			statement: api.ScopedMessageReplyChainsQueryForTest,
+			statement: core.ScopedMessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
 			args: []any{
 				[]string{"10000000-0000-0000-0000-000000000001"},
@@ -120,9 +121,9 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 		},
 		{
 			name:      "unread direct replies",
-			statement: "with recursive" + api.UnreadDirectRepliesCTEForTest + " select count(*) from unread_direct_replies",
+			statement: "with recursive" + core.UnreadDirectRepliesCTEForTest + " select count(*) from unread_direct_replies",
 			keyed:     "in_reply_to = direct_thread",
-			args:      api.UnreadDirectRepliesArgsForTest("alice", nil),
+			args:      core.UnreadDirectRepliesArgsForTest("alice", nil),
 		},
 	} {
 		t.Run(walk.name, func(t *testing.T) {
@@ -165,7 +166,7 @@ func TestTheCommentThreadWalkLooksUpRepliesAndAnswersApart(t *testing.T) {
 	}
 }
 
-func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx api.QueryerForTest, query, relation string, args ...any) {
+func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx core.QueryerForTest, query, relation string, args ...any) {
 	t.Helper()
 	var planJSON []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+query, args...).Scan(&planJSON); err != nil {
@@ -229,7 +230,7 @@ func TestTheProjectDocumentLookupReadsItsIndexAndAnswersAsWithoutItsSessionCondi
 		statement apitest.CrossRankStatement
 		rows      int
 	}{
-		{"the lookup by file name", apitest.CrossRankStatement{SQL: api.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
+		{"the lookup by file name", apitest.CrossRankStatement{SQL: core.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
 		{"the list's total", projectListStatement(t, r, target, "select count(*) from artifacts"), 1},
 		{"the list's page", projectListStatement(t, r, target, "limit $2 offset $3"), 4},
 	} {

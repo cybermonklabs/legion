@@ -4,10 +4,11 @@ package testserver
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type postsTestOptions struct {
-	AgentPublisher   api.AgentPublisher
+	AgentPublisher   core.AgentPublisher
 	NoAgentPublisher bool
 }
 

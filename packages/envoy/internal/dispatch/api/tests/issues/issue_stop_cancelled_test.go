@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -215,7 +216,7 @@ func TestAReasonedCancelledCloseReachesTheOpenGrandchildBeneathAClosedChild(t *t
 		f.rig.MoveAsPerson(t, key, "done")
 	}
 	cancelled := f.reasonedClose(t)
-	record := testserver.WantClosed(t, cancelled, api.CloseOutcomeClosedForTest)
+	record := testserver.WantClosed(t, cancelled, core.CloseOutcomeClosedForTest)
 	payload := apitest.NewestEventPayload[map[string]any](t, f.rig.Database, "issue.closed", f.child)
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != "cancelled" {
 		t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])

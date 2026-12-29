@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,8 +23,8 @@ import (
 )
 
 // RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
-func RepairIssueAsks(ctx context.Context, deps api.Deps, markedSince *time.Time) (api.IssueAskRepair, error) {
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps})
+func RepairIssueAsks(ctx context.Context, deps core.Deps, markedSince *time.Time) (core.IssueAskRepair, error) {
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
 	repair, _, _, err := api.ServerRepairIssueAsksForTest(s, ctx, markedSince, nil)
 	return repair, err
 }
@@ -32,7 +33,7 @@ type RepairFixture struct {
 	Handler   http.Handler
 	Database  *store.Store
 	Documents *docs.Service
-	Deps      api.Deps
+	Deps      core.Deps
 	served    *api.ServerForTest
 }
 
@@ -77,7 +78,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	return RepairFixture{Handler: mux, Database: database, Documents: documents, Deps: deps, served: served}
 }
 
-func RepairNow(t *testing.T, f RepairFixture) api.IssueAskRepair {
+func RepairNow(t *testing.T, f RepairFixture) core.IssueAskRepair {
 	t.Helper()
 	repair, err := RepairIssueAsks(context.Background(), f.Deps, nil)
 	if err != nil {

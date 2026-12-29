@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -39,7 +40,7 @@ var UploadOwners = []apitest.UploadOwner{
 		Name: "agent conversation",
 		Path: func(model.Issue) string { return "/api/v1/agents/" + apitest.AgentSession + "/artifacts" },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
-			return api.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
+			return core.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
 		},
 	},
 }

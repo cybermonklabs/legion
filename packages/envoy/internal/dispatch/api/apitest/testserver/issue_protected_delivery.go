@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,7 +22,7 @@ func RequireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 	}
 	for read, got := range map[string]model.IssueEligibility{
 		"issue": apitest.ReadTestIssue(t, handler, dependent).IssueEligibility,
-		"list":  apitest.ListedIssue(t, handler, "/api/v1/issues?project="+api.LegionProjectOfForTest(dependent), dependent).IssueEligibility,
+		"list":  apitest.ListedIssue(t, handler, "/api/v1/issues?project="+core.LegionProjectOfForTest(dependent), dependent).IssueEligibility,
 	} {
 		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
 			t.Errorf("%s: %s eligibility of %s is %+v, want eligible %t and unmet_blockers %#v", what, read, dependent, got, eligible, unmet)
