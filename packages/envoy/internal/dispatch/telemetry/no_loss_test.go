@@ -194,6 +194,25 @@ func probeQueryLog(t *testing.T, store *telemetrytest.Store, from, to time.Time)
 	for kind, k := range byKind {
 		t.Logf("probe: join by kind %s: n %d, total %d ms, local1 %d, local2 %d, lag2 %d, slack %d, before1 %d", kind, k[0], k[1], k[2], k[3], k[4], k[5], k[6])
 	}
+	ticks := map[int64]int{}
+	for _, j := range all {
+		if j.kind == "Create" || j.kind == "Alter" {
+			ticks[(j.lag2+j.slack)/10*10]++
+		}
+	}
+	var hist []string
+	for _, k := range slices.Sorted(maps.Keys(ticks)) {
+		hist = append(hist, fmt.Sprintf("%d:%d", k, ticks[k]))
+	}
+	t.Logf("probe: Create/Alter: initial end after %s local end (ms bucket:count): %s", first, strings.Join(hist, " "))
+	events := store.QueryOn(t, first, telemetrytest.Admin, "SELECT query_kind, k, sum(v) AS s, count() FROM system.query_log ARRAY JOIN mapKeys(ProfileEvents) AS k, mapValues(ProfileEvents) AS v WHERE type = 'QueryFinish' AND is_initial_query AND user = 'legion_schema' AND query_kind IN ('Create', 'Alter', 'Grant') AND "+window+" AND (k LIKE '%Microseconds%' OR k LIKE 'ZooKeeper%') GROUP BY ALL ORDER BY s DESC LIMIT 40")
+	t.Logf("probe: ProfileEvents of the initial DDL on %s (kind, event, sum, statements):\n%s", first, events)
+	for _, server := range servers {
+		events := store.QueryOn(t, server, telemetrytest.Admin, "SELECT query_kind, k, sum(v) AS s, count() FROM system.query_log ARRAY JOIN mapKeys(ProfileEvents) AS k, mapValues(ProfileEvents) AS v WHERE type = 'QueryFinish' AND NOT is_initial_query AND query_kind IN ('Create', 'Alter', 'Grant') AND "+window+" AND (k LIKE '%Microseconds%' OR k LIKE 'ZooKeeper%') GROUP BY ALL ORDER BY s DESC LIMIT 20")
+		t.Logf("probe: ProfileEvents of the replicated DDL executed on %s (kind, event, sum, statements):\n%s", server, events)
+	}
+	slow := store.QueryOn(t, first, telemetrytest.Admin, "SELECT query_duration_ms, substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 90), arrayStringConcat(arrayMap(x -> x.1 || '=' || toString(x.2), arraySlice(arrayReverseSort(x -> x.2, arrayFilter(x -> x.1 LIKE '%Microseconds%', arrayZip(mapKeys(ProfileEvents), mapValues(ProfileEvents)))), 1, 12)), ' ') FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query AND user = 'legion_schema' AND query_kind = 'Create' AND query_duration_ms > 300 AND "+window+" ORDER BY query_duration_ms DESC LIMIT 8")
+	t.Logf("probe: the slowest initial CREATE statements on %s with their largest ProfileEvents:\n%s", first, slow)
 	slices.SortFunc(all, func(a, b joined) int { return cmp.Compare(b.total, a.total) })
 	for i, j := range all[:min(len(all), 40)] {
 		t.Logf("probe: slow %d: total %d ms, before1 %d, local1 %d, local2 %d, lag2 %d, slack %d: %s %s", i+1, j.total, j.before1, j.local1, j.local2, j.lag2, j.slack, j.kind, j.head)
@@ -1005,40 +1024,6 @@ func TestNoLossCICases(t *testing.T) {
 		}
 		t.Logf("CI cases on %s: a redelivery after the %s duplicate window, a fan-out copy on a second subject and a second App's delivery are exactly the four messages published in events.bus and one row of events.ci_jobs read with FINAL, %q (keyed on nothing, %s rows)", server, window, final, noKey)
 	}
-}
-
-func TestProbeAsyncMigrate(t *testing.T) {
-	telemetrytest.ProbeLogf = t.Logf
-	t.Cleanup(func() { telemetrytest.ProbeLogf = func(string, ...any) {} })
-	options := telemetrytest.EnvOptions()
-	options.Replicas = 2
-	began := time.Now()
-	store := telemetrytest.Start(t, options)
-	t.Logf("probe async: Start %d ms", time.Since(began).Milliseconds())
-	servers := store.Servers()
-	first, second := store.ServerClient(t, servers[0], telemetrytest.Admin), store.ServerClient(t, servers[1], telemetrytest.Admin)
-	if err := first.Exec(t.Context(), "ALTER USER legion_schema SETTINGS distributed_ddl_task_timeout = 0"); err != nil {
-		t.Fatal(err)
-	}
-	created := store.QueryOn(t, servers[0], telemetrytest.Admin, "SELECT toString(toStartOfSecond(now64(3, 'UTC')))")
-	step := time.Now()
-	applied := store.MigrateSchema(t)
-	t.Logf("probe async: MigrateSchema without the DDL wait %d ms, %d migrations", time.Since(step).Milliseconds(), len(applied))
-	step = time.Now()
-	if err := second.Exec(t.Context(), "SYSTEM SYNC DATABASE REPLICA events"); err != nil {
-		t.Fatalf("sync %s: %v", servers[1], err)
-	}
-	t.Logf("probe async: SYSTEM SYNC DATABASE REPLICA events on %s %d ms", servers[1], time.Since(step).Milliseconds())
-	step = time.Now()
-	var queue string
-	testwait.Until(t, "every ON CLUSTER entry of the migration to finish on both servers", func() (string, bool) {
-		queue = store.QueryOn(t, servers[0], telemetrytest.Admin, "SELECT count(), countIf(status = 'Finished'), countIf(exception_code != 0), uniqExact(entry) FROM system.distributed_ddl_queue WHERE query_create_time >= toDateTime('"+created+"', 'UTC') - 1")
-		cols := strings.Split(queue, "\t")
-		return queue, len(cols) == 4 && cols[0] == cols[1] && cols[0] != "0"
-	})
-	t.Logf("probe async: ON CLUSTER queue (rows, finished, failed, entries) %s after %d ms", queue, time.Since(step).Milliseconds())
-	tables := "SELECT count(), cityHash64(groupArray((name, create_table_query))) FROM (SELECT name, create_table_query FROM system.tables WHERE database = 'events' ORDER BY name)"
-	t.Logf("probe async: tables on %s %s, on %s %s; total %d ms", servers[0], store.QueryOn(t, servers[0], telemetrytest.Admin, tables), servers[1], store.QueryOn(t, servers[1], telemetrytest.Admin, tables), time.Since(began).Milliseconds())
 }
 
 func md5Hex(data []byte) string {
