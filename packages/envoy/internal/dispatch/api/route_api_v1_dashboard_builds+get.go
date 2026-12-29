@@ -5,13 +5,14 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/dashboard/builds",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightDeployment,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightDeploymentForAPI,
 	Description: "Which dashboard builds are served: {serving, live}, serving the entry chunk (/assets/index-*.js) of the build this process serves (empty when none), live the distinct entry chunks of the builds every live server process serves, sorted. A tab offers its reload notice only when live holds exactly one entry and it is not the tab's own." +
 		" The response is {serving, live}. serving is this process's entry chunk (/assets/index-*.js), or an " +
 		"empty string if it serves none. live lists distinct entry chunks of live server processes by " +
@@ -30,8 +31,10 @@ var _ = declareRoute(routeDecl{
 		"instead. A reload preserves writes and composer drafts that the tab has already stored. With two " +
 		"builds still live, a manual reload can open the old build again. The next unknown event can show the " +
 		"notice again.",
-	Handler:   (*server).getDashboardBuilds,
-	Successor: successorIs(http.MethodGet, "/dashboard-builds"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: dashboardBuilds{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getDashboardBuilds(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/dashboard-builds"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: dashboardBuilds{}},
 })

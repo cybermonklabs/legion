@@ -930,7 +930,7 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
@@ -947,7 +947,7 @@ sh_binary(
         ":pinned_jq",
         "//bazel/go:test2json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 tool_harness_test(
@@ -969,7 +969,7 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 exports_files(

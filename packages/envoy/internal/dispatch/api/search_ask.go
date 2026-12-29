@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,7 +22,7 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q core.Queryer, who model.Actor, results []displaymodel.SearchResult, reader *core.DisplayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -83,7 +84,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 	return nil
 }
 
-func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q core.Queryer, who model.Actor, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {
@@ -122,7 +123,7 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	return nil
 }
 
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
+var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + core.AskReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
 
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c where c.id = any($1::uuid[])

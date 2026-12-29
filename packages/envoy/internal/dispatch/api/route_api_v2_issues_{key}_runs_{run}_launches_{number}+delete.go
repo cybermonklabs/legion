@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Retire the exact launch as the issue's own proven daemon or, for a task launch, as the proven daemon of the project that executes its attempt. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. " +
 			"With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. " +
 			"With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. " +
@@ -21,9 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"The result option cannot be combined with cancel or downgrade. " +
 			"Ordinary retirement returns 404 for an absent launch and answers with the stored result or {} for a retired launch. " +
 			"A retired step launch cannot submit a new report; a retired task launch can submit authenticated history but not a new current report.",
-		Handler: s.deleteRunLaunch, Resource: "launches", Kind: kindItem, Key: "{run}/{number}",
-		Query: runLaunchRetirementQuery{}, Shape: routeShape{Status: http.StatusOK, Response: report.Retirement{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
+		Handler: (&server{Server: s}).deleteRunLaunch, Resource: "launches", Kind: core.KindItemForAPI, Key: "{run}/{number}",
+		Query: runLaunchRetirementQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Retirement{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-launch",
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
 	}
 })

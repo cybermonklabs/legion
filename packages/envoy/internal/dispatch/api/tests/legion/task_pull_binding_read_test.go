@@ -1,0 +1,722 @@
+//go:build testhooks
+
+package legion_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		github     int
+		headRepo   string
+		wantStatus int
+		wantReason string
+	}{
+		{name: "unprojected source branch", github: http.StatusOK, headRepo: "acme/widgets", wantStatus: http.StatusOK},
+		{name: "unreadable", github: http.StatusNotFound, wantStatus: http.StatusBadRequest, wantReason: "needs the head repository"},
+		{name: "timed out", github: http.StatusGatewayTimeout, wantStatus: http.StatusBadRequest, wantReason: "needs the head repository"},
+		{name: "fork with the same branch", github: http.StatusOK, headRepo: "alice/widgets", wantStatus: http.StatusBadRequest, wantReason: "outside the source repository"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			const other = 84
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+			apitest.WantStatus(t, "link an unrelated pull request", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+				"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/84"}},
+			}), http.StatusOK)
+			apitest.WriteHead(t, rig.Database, repo, other, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+			before := testserver.ReadOriginalPullWorkflow(t, rig)
+			calls := testserver.ServeOriginalPull(t, rig, test.github, test.headRepo)
+			id := uuid.NewString()
+			response := rig.Call(t, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+			})
+			apitest.WantStatus(t, "select the plan for the explicitly named original pull request", response, test.wantStatus)
+			if calls.Load() == 0 {
+				t.Fatal("the plan route never read the named pull request from GitHub")
+			}
+			after := testserver.ReadOriginalPullWorkflow(t, rig)
+			if test.wantStatus != http.StatusOK {
+				if !strings.Contains(response.Body.String(), test.wantReason) {
+					t.Fatalf("binding refusal = %s, want %q", response.Body.String(), test.wantReason)
+				}
+				if after.Plan.ID != before.Plan.ID || len(after.PullRequests) != 0 {
+					t.Fatalf("refused binding changed the plan or assigned work: %+v", after)
+				}
+				return
+			}
+			if after.Plan.ID != id || len(after.Plan.Tasks) != 1 || after.Plan.Tasks[0].PullRequest != 73 {
+				t.Fatalf("selected plan = %+v, want the check on original pull request 73", after.Plan)
+			}
+			want := apitest.OriginalPullSnapshot{Repository: repo, Number: 73, Head: apitest.TaskWorkflowHead,
+				Base: "main", BaseCommit: apitest.OriginalPullBaseCommit,
+				HeadRepository: repo, OriginalAuthor: "renovate[bot]", OriginalBranch: "deps/x"}
+			if len(after.PullRequests) != 1 || after.PullRequests[0] != want {
+				t.Fatalf("assigned pull requests = %+v, want %+v only", after.PullRequests, want)
+			}
+			const advanced = "cccccccccccccccccccccccccccccccccccccccc"
+			apitest.SeedExec(t, rig.Database, "record a new head without base commit evidence as an older writer would", `
+				update pull_request_heads set head_sha = $2, event_at = event_at + interval '1 second',
+					verified_repository_head_sha = $2, verified_repository_event_at = event_at + interval '1 second'
+				where repo = $1 and number = 73`, repo, advanced)
+			moved := testserver.ReadOriginalPullWorkflow(t, rig)
+			want.Head, want.BaseCommit = advanced, ""
+			if len(moved.PullRequests) != 1 || moved.PullRequests[0] != want {
+				t.Fatalf("advanced pull requests = %+v, want %+v only", moved.PullRequests, want)
+			}
+		})
+	}
+}
+
+func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantBase string
+	}{
+		{name: "observed base", wantBase: apitest.OriginalPullBaseCommit},
+		{name: "absent observation"},
+		{name: "stale observation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			apitest.SeedExec(t, rig.Database, "record a different repository base tip", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("d", 40))
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			switch tc.name {
+			case "absent observation":
+				apitest.SeedExec(t, rig.Database, "remove the exact base observation", `
+					update pull_request_heads
+					set base_sha = null, base_sha_head = null, base_sha_ref = null, base_sha_event_at = null
+					where repo = $1 and number = 73`, repo)
+			case "stale observation":
+				apitest.SeedExec(t, rig.Database, "make the exact base observation stale", `
+					update pull_request_heads set base_sha_event_at = event_at - interval '1 second'
+					where repo = $1 and number = 73`, repo)
+			}
+			team := uuid.NewString()
+			attempt := rig.Take(t, "check", team)
+			path := "/runs/" + attempt + "/launches/1"
+			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(),
+				Session:           rig.Worker(t, "session-review-base").Token,
+				ReadinessRevision: rig.LaunchRevision(t, attempt), Revision: apitest.TaskWorkflowHead}
+			confirm := func() {
+				t.Helper()
+				result := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the assigned review",
+					rig.Call(t, http.MethodPut, path, rig.Daemon, input), http.StatusOK))
+				if result.Placement == nil || result.Placement.Repository != repo || result.Placement.PullRequest != 73 ||
+					result.Placement.Revision != apitest.TaskWorkflowHead || result.ReviewBase != tc.wantBase {
+					t.Fatalf("review confirmation = %+v at %+v, want the original placement and frozen base %q", result, result.Placement, tc.wantBase)
+				}
+			}
+			confirm()
+			apitest.SeedExec(t, rig.Database, "record a later base observation for the same head", `
+				update pull_request_heads set base_sha = $2, base_sha_event_at = event_at
+				where repo = $1 and number = 73`, repo, strings.Repeat("e", 40))
+			confirm()
+		})
+	}
+}
+
+func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
+	t.Parallel()
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native import=%t", imported), func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
+			testserver.SetDefaultRepository(t, rig.Handler, project, "acme/widgets")
+			if imported {
+				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": project, "external": "acme/widgets#73",
+				}, "alice")
+				rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the native external reference", created, http.StatusCreated)).Key
+			} else {
+				apitest.WantStatus(t, "add a link indistinguishable from a native import in the current issue", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/issues/73", "kind": "github_issue"}},
+				}), http.StatusOK)
+			}
+			got := testserver.ReadOriginalPullWorkflow(t, rig)
+			if got.Plan != nil || len(got.PullRequests) != 0 {
+				t.Fatalf("reading an unplanned issue selected a plan or assigned work: %+v", got)
+			}
+			ref := got.OpeningGitHubReference
+			if imported {
+				if ref == nil || ref.Repository != "acme/widgets" || ref.Number != 73 {
+					t.Fatalf("default planner input = %+v, want original GitHub import acme/widgets#73", ref)
+				}
+				apitest.SeedExec(t, rig.Database, "reproduce a native import from before the typed creation fact", `
+					update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`,
+					rig.Issue.Key)
+				apitest.WriteHead(t, rig.Database, "acme/widgets", 73, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+				apitest.SeedExec(t, rig.Database, "store the exact pull request's existing repository proof", `
+					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+					select repo, number, head_sha, event_at, $1, true from pull_request_heads
+					where repo = 'acme/widgets' and number = 73`, rig.Issue.Key)
+				legacy := testserver.ReadOriginalPullWorkflow(t, rig)
+				if p := legacy.OpeningPullRequest; p == nil || p.Repository != "acme/widgets" || p.Number != 73 {
+					t.Fatalf("older import with stored pull evidence = %+v, want original acme/widgets#73", legacy)
+				}
+			} else if ref != nil {
+				t.Fatalf("linking an existing issue created default planner input %+v", ref)
+			}
+		})
+	}
+}
+
+func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, repo, apitest.TaskWorkflowHead)
+	other := rig.RouteTour.Issue(t)
+	apitest.RecordMerge(t, rig.Database, repo, 73, rig.Issue.Key, "main")
+	apitest.RecordMerge(t, rig.Database, repo, 74, other.Key, "main")
+	current := testserver.ReadOriginalPullWorkflow(t, rig)
+	if current.Plan != nil || len(current.PullRequests) != 1 {
+		t.Fatalf("unplanned workflow should have one original delivery: %+v", current)
+	}
+	pull := current.PullRequests[0]
+	if pull.Repository != repo || pull.Number != 73 || !pull.Protected || pull.Merge == "" {
+		t.Fatalf("expected protected delivery of the original pull request %s#73, got %+v", repo, pull)
+	}
+}
+
+func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
+	const unassignedBranch = "legion/unassigned"
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
+	team := testserver.ActivateTaskTeam(t, rig)
+	other := rig.RouteTour.Issue(t)
+	apitest.WriteHead(t, rig.Database, repository, 73, apitest.HeadCommit, "open", rig.Issue.Key)
+	apitest.RecordMerge(t, rig.Database, repository, 74, rig.Issue.Key, "integration")
+	apitest.RecordMerge(t, rig.Database, repository, 75, other.Key, "main")
+	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
+	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 74)
+	reads := testserver.ServeOriginalPull(t, rig, http.StatusInternalServerError, "")
+	worker := rig.Worker(t, "session-legacy-implementer")
+	unassigned := rig.Worker(t, "session-legacy-no-pull")
+	type snapshot struct {
+		PullRequests []apitest.OriginalPullSnapshot `json:"pull_requests"`
+		Legacy       []struct {
+			Claim      string `json:"claim"`
+			Launch     int64  `json:"launch"`
+			Repository string `json:"repository"`
+			Number     int    `json:"number"`
+			Branch     string `json:"branch"`
+			Head       string `json:"head"`
+		} `json:"legacy_merged_pulls"`
+	}
+	read := func(actor testserver.TourCaller) snapshot {
+		t.Helper()
+		return apitest.DecodeBody[snapshot](t, apitest.WantStatus(t, "read the current workflow",
+			rig.Call(t, http.MethodGet, "/workflow", actor, nil), http.StatusOK))
+	}
+	if got := read(worker); len(got.Legacy) != 0 {
+		t.Fatalf("read legacy merge evidence without the imported launch: %+v", got.Legacy)
+	}
+	importID, planID := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "merges": false},
+				{"id": "unassigned", "role": "implementer", "merges": false},
+			}},
+		"attempts": []map[string]any{
+			{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+					"agent_key": claim,
+					"placement": map[string]any{"workspace": "issue", "place_key": branch,
+						"repository": repository, "pull_request": 73}}}},
+			{"id": uuid.NewString(), "task": "unassigned", "team_run": team, "current": true,
+				"launches": []map[string]any{{"number": 2, "session": unassigned.Token, "binding_id": uuid.NewString(),
+					"agent_key": "legion-unassigned-implementer",
+					"placement": map[string]any{"workspace": "worktree", "place_key": unassignedBranch,
+						"repository": repository}}}},
+		},
+	}), importID, planID, 1)
+	before := read(worker)
+	if len(before.Legacy) != 1 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
+		t.Fatalf("expected only the assigned pull in both workflow views: %+v", before)
+	}
+	pending := before.Legacy[0]
+	if pending.Claim != claim || pending.Launch != 1 || pending.Repository != repository ||
+		pending.Number != 73 || pending.Branch != branch || pending.Head != "" {
+		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
+	}
+	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
+	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
+	after := read(worker)
+	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {
+		t.Fatalf("readback of the exact launch added unrelated delivery or omitted the merge: %+v", after)
+	}
+	legacy := after.Legacy[0]
+	if legacy.Claim != claim || legacy.Launch != 1 || legacy.Repository != repository ||
+		legacy.Number != 73 || legacy.Branch != branch || legacy.Head != apitest.HeadCommit {
+		t.Fatalf("the launch got a different merge: %+v", legacy)
+	}
+	if unrelated := read(rig.Worker(t, "session-another-implementer")); len(unrelated.Legacy) != 0 {
+		t.Fatalf("another session got the original launch's merge: %+v", unrelated.Legacy)
+	}
+	apitest.RecordMerge(t, rig.Database, repository, 76, rig.Issue.Key, "main")
+	apitest.SeedExec(t, rig.Database, "record a single exact branch match without a launch assignment",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		repository, 76, unassignedBranch)
+	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 76)
+	if got := read(unassigned); len(got.Legacy) != 0 || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 73 {
+		t.Fatalf("an unnumbered launch inherited a merge or changed native delivery: %+v", got)
+	}
+	if reads.Load() != 0 {
+		t.Fatalf("reading the stored merge used the provider %d times", reads.Load())
+	}
+}
+
+func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	var issueReads atomic.Int64
+	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		issueReads.Add(1)
+		fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+	})
+	unread := testserver.ServeOriginalPull(t, rig, http.StatusNotFound, "")
+	importBody := map[string]any{"project": project, "external": "acme/widgets#73"}
+	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", importBody, "alice")
+	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the pull request while its head is unreadable", created, http.StatusCreated)).Key
+	if issueReads.Load() != 1 || unread.Load() != 1 {
+		t.Fatalf("the import issued %d GitHub issue reads and %d pull request reads, want one of each", issueReads.Load(), unread.Load())
+	}
+	waiting := testserver.ReadOriginalPullWorkflow(t, rig)
+	if waiting.OpeningGitHubReference == nil || waiting.OpeningGitHubReference.Kind != "" || waiting.OpeningPullRequest != nil || waiting.Plan != nil {
+		t.Fatalf("unread opening pull request yielded an ordinary default or selected work: %+v", waiting)
+	}
+	apitest.SeedExec(t, rig.Database, "reproduce an import from before the typed creation fact", `
+		update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`,
+		rig.Issue.Key)
+	calls := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	stored := testserver.ReadOriginalPullWorkflow(t, rig)
+	if stored.OpeningPullRequest != nil || calls.Load() != 0 || issueReads.Load() != 1 || unread.Load() != 1 {
+		t.Fatalf("a workflow read retried the provider or returned unrecorded evidence: %+v, issue reads=%d, pull reads=%d",
+			stored, issueReads.Load(), calls.Load())
+	}
+	retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", importBody, "alice")
+	reopened := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "resolve the original issue by retrying the authorized import", retried, http.StatusOK))
+	if reopened.Key != rig.Issue.Key || calls.Load() != 1 || issueReads.Load() != 2 {
+		t.Fatalf("retry returned %s with %d issue reads and %d pull requests, want %s with one new read of each",
+			reopened.Key, issueReads.Load(), calls.Load(), rig.Issue.Key)
+	}
+	var typedCreation bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select payload ? 'opening_github_reference' from events
+		where issue_key = $1 and type = 'issue.created'`, rig.Issue.Key).Scan(&typedCreation); err != nil || typedCreation {
+		t.Fatalf("retry rewrote issue.created: typed=%t, err=%v", typedCreation, err)
+	}
+	ready := testserver.ReadOriginalPullWorkflow(t, rig)
+	if p := ready.OpeningPullRequest; p == nil || p.Repository != repo || p.Number != 73 || ready.Plan != nil || len(ready.PullRequests) != 0 {
+		t.Fatalf("unplanned workflow = %+v, want the verified opening pull request as input to the plan holder", ready)
+	}
+	id := uuid.NewString()
+	apitest.WantStatus(t, "select the check-only default", rig.Call(t, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{
+			{"id": "test", "role": "tester"},
+			{"id": "review", "role": "reviewer"},
+			{"id": "acceptance", "role": "acceptance", "needs": []string{"test", "review"}, "repository": repo, "pull_request": 73, "merges": true},
+		},
+	}), http.StatusOK)
+	readCount, issueCount := calls.Load(), issueReads.Load()
+	selected := testserver.ReadOriginalPullWorkflow(t, rig)
+	if selected.Plan == nil || selected.Plan.ID != id || len(selected.PullRequests) != 1 || selected.OpeningPullRequest == nil {
+		t.Fatalf("selected default = %+v, want one bound pull request shared by its checks", selected)
+	}
+	for _, role := range []string{"test", "review"} {
+		team := uuid.NewString()
+		attempt := rig.Take(t, role, team)
+		body := map[string]any{
+			"team_run": team, "session": rig.Worker(t, "session-"+role).Token,
+			"binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, attempt),
+			"repository": "acme/unrelated", "pull_request": 73,
+		}
+		path := "/runs/" + attempt + "/launches/1"
+		apitest.WantStatus(t, "refuse checkout of a similarly numbered pull request in another repository",
+			rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+		if calls.Load() != readCount || issueReads.Load() != issueCount {
+			t.Fatalf("the workflow read, take or refused %s confirmation contacted GitHub", role)
+		}
+		delete(body, "repository")
+		delete(body, "pull_request")
+		result := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the default check at the bound pull request",
+			rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+		repositoryID, pullID := apitest.TestPullIDs(repo, 73)
+		if p := result.Placement; p == nil || p.Repository != repo || p.PullRequest != 73 || p.Revision != apitest.TaskWorkflowHead ||
+			p.RepositoryID != repositoryID || p.PullID != pullID {
+			t.Fatalf("%s placement = %+v, want %s#73 at %s with ids %d/%d", role, p, repo, apitest.TaskWorkflowHead, repositoryID, pullID)
+		}
+		if role == "review" {
+			readCount++
+		}
+		if calls.Load() != readCount || issueReads.Load() != issueCount {
+			t.Fatalf("%s confirmation used %d issue reads and %d pull reads, want %d and %d",
+				role, issueReads.Load(), calls.Load(), issueCount, readCount)
+		}
+	}
+}
+
+func TestOpeningPullDefaultRefusesAReplacementAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	t.Run("shorthand", func(t *testing.T) {
+		testOpeningPullDefaultRefusesAReplacement(t, "acme/widgets#73")
+	})
+	t.Run("explicit pull URL", func(t *testing.T) {
+		testOpeningPullDefaultRefusesAReplacement(t, "https://github.com/acme/widgets/pull/73")
+	})
+}
+
+func testOpeningPullDefaultRefusesAReplacement(t *testing.T, external string) {
+	t.Helper()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	const number = 73
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+	})
+	calls := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	imported := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "external": external}, "alice")
+	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "verify and import the opening pull", imported, http.StatusCreated)).Key
+	if calls.Load() != 1 {
+		t.Fatalf("the original import issued %d GitHub pull reads, want one", calls.Load())
+	}
+	apitest.WantStatus(t, "select the check-only default", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{
+			{"id": "review", "role": "reviewer"},
+			{"id": "acceptance", "role": "acceptance", "needs": []string{"review"}, "repository": repo, "pull_request": number, "merges": true},
+		},
+	}), http.StatusOK)
+	assertOpening := func() {
+		t.Helper()
+		answer := testserver.ReadOriginalPullWorkflow(t, rig)
+		p := answer.OpeningPullRequest
+		if p == nil || p.Repository != repo || p.Number != number || p.RepositoryID != repositoryID || p.PullID != pullID {
+			t.Errorf("opening pull = %+v, want original %s#%d with immutable ids %d/%d", p, repo, number, repositoryID, pullID)
+		}
+	}
+	assertOpening()
+	team := uuid.NewString()
+	attempt := rig.Take(t, "review", team)
+	path := "/runs/" + attempt + "/launches/1"
+	body := map[string]any{
+		"team_run": team, "session": rig.Worker(t, "session-review").Token,
+		"binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, attempt),
+		"repository": repo, "pull_request": number, "revision": apitest.TaskWorkflowHead,
+	}
+	for _, replacement := range []struct {
+		repositoryID int64
+		pullID       int64
+	}{{repositoryID, pullID + 1}, {repositoryID + 1, pullID}} {
+		apitest.SeedExec(t, rig.Database, "replace one observed immutable id but keep the name, number and head", `
+			update pull_request_heads set pull_repository_id = $1, pull_request_id = $2
+			where repo = $3 and number = $4 and head_sha = $5`,
+			replacement.repositoryID, replacement.pullID, repo, number, apitest.TaskWorkflowHead)
+		observed, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, number)
+		if err != nil || observed.Head != apitest.TaskWorkflowHead ||
+			observed.RepositoryID != replacement.repositoryID || observed.PullRequestID != replacement.pullID {
+			t.Fatalf("replacement at the exact head = %+v, error %v, want immutable ids %d/%d",
+				observed, err, replacement.repositoryID, replacement.pullID)
+		}
+		assertOpening()
+		apitest.WantStatus(t, "refuse to confirm a replacement pull at the same head",
+			rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+	}
+	apitest.SeedExec(t, rig.Database, "restore the originally imported repository and pull ids", `
+		update pull_request_heads set pull_repository_id = $1, pull_request_id = $2
+		where repo = $3 and number = $4`, repositoryID, pullID, repo, number)
+	unavailable := testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
+	apitest.WantStatus(t, "refuse to bind while GitHub cannot verify the original opening pull",
+		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+	var launches int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches
+		where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || unavailable.Load() != 1 {
+		t.Fatalf("unproved opening launch: rows=%d, provider reads=%d, query error=%v", launches, unavailable.Load(), err)
+	}
+	restored := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the restored opening pull",
+		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.PullID != pullID || p.RepositoryID != repositoryID || p.Revision != apitest.TaskWorkflowHead || restored.Load() != 1 {
+		t.Fatalf("restored launch placement = %+v, provider reads=%d, want original ids %d/%d at %s and one read",
+			p, restored.Load(), repositoryID, pullID, apitest.TaskWorkflowHead)
+	}
+	unavailable = testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
+	replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the same bound opening while GitHub is unavailable",
+		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+	if p := replayed.Placement; p == nil || *p != *confirmed.Placement || unavailable.Load() != 0 {
+		t.Fatalf("opening launch replay changed placement to %+v or read GitHub %d times", p, unavailable.Load())
+	}
+}
+
+func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const originalRepo = "acme/widgets"
+	const reportRepo = "acme/build"
+	rig.ServeRepositoryRead(originalRepo)
+	rig.ServeTaskPullIdentity(reportRepo, 73)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), originalRepo)
+	apitest.WantStatus(t, "link both pull requests to the issue", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		"external_links": []map[string]string{
+			{"url": "https://github.com/acme/widgets/pull/73"},
+			{"url": "https://github.com/acme/build/pull/73"},
+		},
+	}), http.StatusOK)
+	apitest.WriteHead(t, rig.Database, originalRepo, 73, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+	apitest.WriteHead(t, rig.Database, reportRepo, 73, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "repository": reportRepo})
+	if got := testserver.ReadOriginalPullWorkflow(t, rig).PullRequests; len(got) != 0 {
+		t.Fatalf("the links alone assigned pull requests: %+v", got)
+	}
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-implementer")
+	binding := rig.Confirm(t, attempt, team, worker)
+	apitest.WantStatus(t, "report the task's pull request in the second repository", rig.Submit(t, attempt, binding, worker, report.Facts{
+		Summary: "Prepared the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: reportRepo, Number: 73},
+	}), http.StatusOK)
+	got := testserver.ReadOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || got[0].Repository != reportRepo || got[0].Number != 73 || got[0].Head != apitest.TaskWorkflowHead {
+		t.Fatalf("task workflow exposes %+v, want only the reported pull request in %s", got, reportRepo)
+	}
+	apitest.SeedExec(t, rig.Database, "record the second repository's protected base",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+		reportRepo, strings.Repeat("c", 40))
+	apitest.SeedExec(t, rig.Database, "record the reported pull request merged from a fork", `
+		update pull_request_heads set state = 'merged', merge_commit_sha = $2,
+			verified_head_repository = 'a-fork/build', verified_repository_head_sha = head_sha,
+			verified_repository_event_at = event_at
+		where repo = $1 and number = 73`, reportRepo, strings.Repeat("c", 40))
+	got = testserver.ReadOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || got[0].Protected {
+		t.Fatalf("reported fork-head pull request counted as protected delivery: %+v", got)
+	}
+	apitest.SeedExec(t, rig.Database, "record exact evidence of the head being in the source repository",
+		`update pull_request_heads set verified_head_repository = repo where repo = $1 and number = 73`, reportRepo)
+	got = testserver.ReadOriginalPullWorkflow(t, rig).PullRequests
+	if len(got) != 1 || !got[0].Protected {
+		t.Fatalf("same-repository protected merge was lost: %+v", got)
+	}
+}
+
+func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	apitest.WriteHead(t, rig.Database, repo, 73, apitest.TaskWorkflowHead, "open", "")
+	apitest.SeedExec(t, rig.Database, "seed exact repository evidence without any issue attribution", `
+		with original as (
+			update pull_request_heads set event_at = to_timestamp(1)
+			where repo = $1 and number = 73 returning repo, number, head_sha, event_at
+		)
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, '', true from original`,
+		repo)
+	readIssue := func() string {
+		t.Helper()
+		var key string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from pull_request_heads
+			where repo = $1 and number = 73`, repo).Scan(&key); err != nil {
+			t.Fatalf("read the canonical issue of %s#73: %v", repo, err)
+		}
+		return key
+	}
+	if got := readIssue(); got != "" {
+		t.Fatalf("the fixture already attributes the pull to %s", got)
+	}
+	rig.SetPlan(t, map[string]any{"id": "review", "role": "reviewer", "repository": repo, "pull_request": 73})
+	if got := readIssue(); got != rig.Issue.Key {
+		t.Fatalf("binding left the canonical pull attributed to %q, want %s", got, rig.Issue.Key)
+	}
+
+	other := rig.RouteTour.Issue(t)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(other.Key), repo)
+	apitest.WantStatus(t, "link the bound pull from another issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+other.Key,
+		map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/73"}}}, "alice"), http.StatusOK)
+	calls := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	if err := api.ServerDepsForTest(rig.Served).Attributor.RefreshPullRequestHead(t.Context(), rig.Database.Pool, api.ServerDepsForTest(rig.Served).GitHub,
+		api.ServerDepsForTest(rig.Served).Events, nil, repo, 73, time.Now()); err != nil {
+		t.Fatalf("refresh the original pull through delivery: %v", err)
+	}
+	if got := readIssue(); calls.Load() != 1 || got != rig.Issue.Key {
+		t.Fatalf("the refreshed pull has issue %q after %d reads, want original issue %s after one read", got, calls.Load(), rig.Issue.Key)
+	}
+}
+
+func TestRejectedTaskPlanDoesNotAttributeTheObservedOriginalPull(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+	prior := testserver.ReadOriginalPullWorkflow(t, rig)
+	calls := testserver.ServeOriginalPullWithBody(t, rig, http.StatusOK, repo, "Dispatch: "+rig.Issue.Key)
+	response := apitest.WantStatus(t, "refuse a change to the fixed plan group", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		map[string]any{
+			"source": "default", "generation": 2, "plan_group": "default",
+			"tasks": []map[string]any{{"id": "review", "role": "reviewer", "repository": repo, "pull_request": 73}},
+		}), http.StatusBadRequest)
+	if calls.Load() != 1 {
+		t.Fatalf("refusal did not follow one observed GitHub read: reads=%d, body=%s", calls.Load(), response.Body)
+	}
+	var stored, bound, moved bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select exists(select from pull_request_heads where repo = $1 and number = 73),
+		       exists(select from workflow_task_pull_requests where repo = $1 and number = 73),
+		       exists(select from events where issue_key = $2 and type = 'issue.pull_request_attribution_changed')`,
+		repo, rig.Issue.Key).Scan(&stored, &bound, &moved); err != nil || stored || bound || moved {
+		t.Fatalf("refused plan left a stored head=%t binding=%t attribution event=%t err=%v", stored, bound, moved, err)
+	}
+	if selected := testserver.ReadOriginalPullWorkflow(t, rig); selected.Plan.ID != prior.Plan.ID {
+		t.Fatalf("refused plan changed the selected version from %s to %s", prior.Plan.ID, selected.Plan.ID)
+	}
+}
+
+func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	rig.SetPlan(t, map[string]any{"id": "original-review", "role": "reviewer", "repository": repo, "pull_request": 73})
+	duplicate := func(owner testserver.TaskWorkflowRig) string {
+		t.Helper()
+		return apitest.WantStatus(t, "refuse a second binding", owner.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), owner.Daemon,
+			map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "replacement-review", "role": "reviewer", "repository": repo, "pull_request": 73}},
+			}), http.StatusBadRequest).Body.String()
+	}
+	if body := duplicate(rig); !strings.Contains(body, "original-review") || !strings.Contains(body, rig.Issue.Key) {
+		t.Fatalf("duplicate refusal must name the visible bound task: %s", body)
+	}
+	other := rig.RouteTour.Issue(t)
+	otherDaemon := testserver.OutageByItsDaemon(t, rig.RouteTour, core.LegionProjectOfForTest(other.Key), nil).As
+	otherRig := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: other, Daemon: otherDaemon}
+	apitest.SeedExec(t, rig.Database, "make the original task's project private",
+		`update projects set visibility = 'private' where key = $1`, project)
+	if body := duplicate(otherRig); strings.Contains(body, "original-review") || strings.Contains(body, rig.Issue.Key) {
+		t.Fatalf("duplicate refusal exposed the private task or issue: %s", body)
+	}
+}
+
+// Plan selection binds a pull request only with GitHub's ids of it (R34): a stored head holding
+// none is read again, and a read that gives none leaves no binding and names why. The ids bind
+// only under the repository id the issue's project recorded from GitHub's repository read when
+// its default repository was written (ruling (a)); control: a project that recorded none binds
+// nothing, though the read gives the ids.
+func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		github     int
+		unrecorded bool
+		wantStatus int
+		wantReason string
+	}{
+		{name: "the read gives the ids", github: http.StatusOK, wantStatus: http.StatusOK},
+		{name: "the read fails", github: http.StatusNotFound, wantStatus: http.StatusBadRequest, wantReason: "needs GitHub's ids"},
+		{name: "the project recorded no repository id", github: http.StatusOK, unrecorded: true, wantStatus: http.StatusBadRequest, wantReason: "recorded no GitHub repository id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			if !test.unrecorded {
+				rig.ServeRepositoryRead(repo)
+			}
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			var recorded bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from project_repository_ids
+				where project = $1 and repo = $2 and repository_id is not null)`, core.LegionProjectOfForTest(rig.Issue.Key), repo).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded == test.unrecorded {
+				t.Fatalf("the default repository write recorded a repository id = %t, want %t", recorded, !test.unrecorded)
+			}
+			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+			apitest.SeedExec(t, rig.Database, "store a read head of the pull request holding no GitHub ids", `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+					verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3)`, repo, apitest.TaskWorkflowHead, at)
+			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+			before := testserver.ReadOriginalPullWorkflow(t, rig)
+			calls := testserver.ServeOriginalPull(t, rig, test.github, repo)
+			response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+			})
+			apitest.WantStatus(t, "select a plan naming a pull request whose stored head holds no ids", response, test.wantStatus)
+			if calls.Load() == 0 {
+				t.Fatal("plan selection bound a stored head holding no GitHub ids without reading them")
+			}
+			after := testserver.ReadOriginalPullWorkflow(t, rig)
+			if test.wantStatus != http.StatusOK {
+				if !strings.Contains(response.Body.String(), test.wantReason) || after.Plan.ID != before.Plan.ID || len(after.PullRequests) != 0 {
+					t.Fatalf("a read without ids or a project without a recorded repository id bound the pull request or hid why (want %q): %s, %+v", test.wantReason, response.Body.String(), after)
+				}
+				return
+			}
+			var repositoryID, pullID int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+				from pull_request_heads where repo = $1 and number = 73`, repo).Scan(&repositoryID, &pullID); err != nil {
+				t.Fatal(err)
+			}
+			if wantRepository, wantPull := apitest.TestPullIDs(repo, 73); repositoryID != wantRepository || pullID != wantPull {
+				t.Fatalf("bound head holds ids %d/%d, want GitHub's %d/%d", repositoryID, pullID, wantRepository, wantPull)
+			}
+		})
+	}
+}

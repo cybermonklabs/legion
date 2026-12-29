@@ -22,9 +22,6 @@ paths:
   - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire
-  - packages/envoy/dispatchwire/blocks
-  - packages/envoy/dispatchwire/doctree
-  - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
   - packages/envoy/dispatchbody/lineending
 ---

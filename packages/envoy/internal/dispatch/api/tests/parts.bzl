@@ -1,0 +1,529 @@
+"""The parts of a test package of this folder: the targets that run a group of its tests by name.
+
+Each package has one go_test, `<package>_test`. A test joins a group by an empty file that has its
+name, in the package's no_database_tests/ or in its test_membership/<group>/, and test_parts()
+declares a target for each group that has such a file in the package. So a new test, in a group or in
+none, needs no edit of a BUILD file.
+
+A part runs the binary of its package's go_test, which the race detector instruments. The parts that
+hold a test to a plan, a count or a time that the race detector changes run one plain build of the
+package, which they share.
+"""
+
+load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/tools:defs.bzl", "merge_data")
+
+_ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
+
+_SKIPS_CHECK = "//packages/envoy/scripts:database_skips_check"
+
+_CASES_CHECK = "//packages/envoy/scripts:required_cases_check"
+
+_MEMORY = ["resources:memory:2500"]
+
+_ALONE = [
+    "cpu:16",
+    "exclusive-if-local",
+]
+
+# What a test of these packages may read beside its own package's files.
+API_DATA = [
+    "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",
+    "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
+    "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
+    "//packages/envoy/internal/dispatch/api:testdata",
+    "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
+    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+    "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
+]
+
+# The fixtures and sources of //packages/contracts that the "contracts" and "no_database" tests read.
+# They are not in API_DATA, so an edit of one of them runs those parts and no shard. The OpenAPI
+# documents are in API_DATA: an edit of them edits package api too.
+_CONTRACTS_DATA = [
+    "//packages/contracts:files_fixtures_dispatch_api_all",
+    "//packages/contracts:files_fixtures_dispatch_results_any",
+    "//packages/contracts:files_fixtures_dispatch_version_blocks_any",
+    "//packages/contracts:files_fixtures_historical_tree_any",
+    "//packages/contracts:files_fixtures_live_any",
+    "//packages/contracts:files_src_dispatch_apiany_ts",
+    "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
+    "//packages/contracts:fixtures/agent-stream-stop.json",
+    "//packages/contracts:fixtures/approval-readers/events.json",
+    "//packages/contracts:fixtures/approval-readers/v1-artifact.json",
+    "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",
+    "//packages/contracts:fixtures/approval-readers/v1-reviews.json",
+    "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",
+    "//packages/contracts:fixtures/approval-readers/v2-artifact.json",
+    "//packages/contracts:fixtures/approval-readers/v2-reviews.json",
+    "//packages/contracts:fixtures/approval-readers/write-answers.json",
+    "//packages/contracts:fixtures/ask-reply-recipients.json",
+    "//packages/contracts:fixtures/checks-settlement/listener-rules.json",
+    "//packages/contracts:fixtures/daemon-api/state.json",
+    "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",
+    "//packages/contracts:fixtures/live/event.json",
+    "//packages/contracts:fixtures/priority-ids.json",
+    "//packages/contracts:fixtures/references-sections.json",
+    "//packages/contracts:srcs",
+]
+
+# No server listens on port 1, so a test that opens a database fails.
+_NO_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable"
+
+_DISPATCH_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            "testhooks",
+        ],
+        "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    }],
+    "command": "envoy-dispatch",
+}
+
+_LISTENER_BINARY = {
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    }],
+    "command": "envoy-listener",
+}
+
+def _limit(size, timeout, deadline):
+    return struct(size = size, timeout = timeout, deadline = deadline)
+
+_SHORT = _limit("small", "short", 60)
+
+_LONG = _limit("medium", "moderate", 300)
+
+def _part(
+        groups,
+        limit = _LONG,
+        check = None,
+        data = [],
+        env = {},
+        env_inherit = [],
+        files = None,
+        pattern = None,
+        plain = False,
+        services = ["postgres_dispatch"],
+        tags = _MEMORY,
+        tools = []):
+    return struct(
+        groups = groups,
+        limit = limit,
+        check = check,
+        data = data,
+        env = dict(_ENV, **env),
+        env_inherit = env_inherit,
+        files = files,
+        pattern = pattern,
+        plain = plain,
+        services = services,
+        tags = tags,
+        tools = tools,
+    )
+
+# Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
+# other package the part ends at 60 s.
+_PARTS = {
+    "access_cases_test": _part(
+        ["access_cases"],
+        limit = _limit("medium", "long", 900),
+        check = _SKIPS_CHECK,
+    ),
+    "access_plan_test": _part(
+        ["access_plan"],
+        check = _SKIPS_CHECK,
+    ),
+    "architecture_notes_test": _part(
+        ["architecture_notes"],
+        check = _SKIPS_CHECK,
+        data = ["//:dispatch_architecture"],
+    ),
+    "board_telemetry_containers_test": _part(
+        ["board_telemetry"],
+        limit = _limit("medium", "moderate", 150),
+        check = _SKIPS_CHECK,
+        services = [
+            "clickhouse",
+            "nats_event_store",
+            "postgres_dispatch",
+        ],
+        tags = ["resources:memory:5500"],
+    ),
+    "contracts_test": _part(
+        ["contracts"],
+        check = _SKIPS_CHECK,
+        data = _CONTRACTS_DATA,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "bun",
+            "bun_checkout_lazy",
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
+    "cut_bounds_test": _part(
+        ["cut_bounds"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:1400"],
+    ),
+    "dispatch_cli_test": _part(
+        ["dispatch_cli"],
+        limit = _limit("small", "moderate", 60),
+        check = _SKIPS_CHECK,
+        data = ["//packages/dispatch-client:dispatch_cli_bundle"],
+        env = {"DISPATCH_TEST_CLI": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)"},
+        tools = [
+            "bun",
+            "git",
+        ],
+    ),
+    # A change of cmd/listener runs this part and no shard.
+    "listener_sends_test": _part(
+        ["listener_sends"],
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/cmd/listener:listener_test_plain"],
+        env = {"ENVOY_TEST_BINARIES": json.encode(_LISTENER_BINARY)},
+    ),
+    # These tests count the shared buffer blocks that a listing reads. Beside another test on their
+    # PostgreSQL server a listing reads more.
+    "listing_blocks_test": _part(
+        ["listing_blocks"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:4000"],
+    ),
+    "no_database_test": _part(
+        ["no_database"],
+        check = "//packages/envoy/scripts:api_no_database_skips_check",
+        data = _CONTRACTS_DATA,
+        env = {
+            "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
+            "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
+            "GO_TEST_WRAP_TESTV": "1",
+        },
+        services = [],
+        tags = ["resources:memory:4000"],
+    ),
+    "reads_rest_on_test": _part(
+        ["reads_rest_on"],
+        check = _SKIPS_CHECK,
+    ),
+    "references_access_test": _part(
+        ["references_access"],
+        check = _SKIPS_CHECK,
+    ),
+    "references_access_backlinks_test": _part(
+        ["references_access_backlinks"],
+        check = _SKIPS_CHECK,
+    ),
+    "references_access_hidden_nodes_test": _part(
+        ["references_access_hidden_nodes"],
+        check = _SKIPS_CHECK,
+    ),
+    "references_access_reserved_test": _part(
+        ["references_access_reserved"],
+        check = _SKIPS_CHECK,
+    ),
+    "removal_request_test": _part(
+        ["removal_request"],
+        check = _SKIPS_CHECK,
+        data = [
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/listener:listener_test_plain",
+        ],
+        env = {"ENVOY_TEST_BINARIES": json.encode([_DISPATCH_BINARY, _LISTENER_BINARY])},
+    ),
+    "round_trips_test": _part(
+        ["round_trips"],
+        check = _SKIPS_CHECK,
+    ),
+    "round_trips_threads_test": _part(
+        ["round_trips_threads"],
+        check = _SKIPS_CHECK,
+    ),
+    "unreadable_rows_test": _part(
+        ["unreadable_rows"],
+        check = _SKIPS_CHECK,
+    ),
+    "alone_test": _part(
+        ["alone"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _ALONE,
+    ),
+    "bm25_ranker_test": _part(
+        [
+            "either_ranker",
+            "bm25_ranker",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "bm25_snapshot_grants_test": _part(
+        ["snapshot_grants"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "builtin_hidden_rows_test": _part(
+        ["builtin_hidden_rows"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "builtin_ranker_test": _part(
+        [
+            "either_ranker",
+            "builtin_ranker",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "builtin_snapshot_grants_test": _part(
+        ["snapshot_grants"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "issue_list_test": _part(
+        ["issue_list_gathering"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_ancestors_test": _part(
+        ["issue_list_ancestors"],
+        check = _CASES_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_filters_test": _part(
+        ["issue_list_filters"],
+        check = _SKIPS_CHECK,
+        plain = True,
+    ),
+    "issue_list_in_one_project_test": _part(
+        ["issue_list_gathering_in_one_project"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_key_sets_test": _part(
+        ["issue_list_key_sets"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_reads_test": _part(
+        ["issue_list_reads"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_statements_test": _part(
+        ["issue_list_statements"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "issue_list_stream_test": _part(
+        ["issue_list_stream"],
+        check = _SKIPS_CHECK,
+        env = {
+            "DISPATCH_API_ISSUE_LIST_CORPORA": "scale",
+            "DISPATCH_ISSUE_LIST_LARGE_SCALE": "30000",
+            "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
+        },
+        plain = True,
+        tags = _ALONE,
+    ),
+    "issue_list_totals_test": _part(
+        ["issue_list_totals"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
+    "norace_test": _part(
+        [
+            "norace",
+            "issue_list_scale",
+        ],
+        check = _SKIPS_CHECK,
+        env = {
+            "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
+            "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
+        },
+        plain = True,
+    ),
+    "on_request_test": _part(
+        ["on_request"],
+        env_inherit = [
+            "DISPATCH_APPEND_COST",
+            "DISPATCH_BENCH_DATABASE_URL",
+            "DISPATCH_BENCH_HEAD",
+            "DISPATCH_BENCH_OUT",
+            "DISPATCH_BENCH_PASS",
+            "DISPATCH_BENCH_TIMING",
+            "DISPATCH_PRIORITIES_ANSWER_FILE",
+            "DISPATCH_PRIORITIES_CORPUS_URL",
+            "DISPATCH_PRIORITIES_HEAVY",
+            "DISPATCH_READS_ANALYZED",
+            "DISPATCH_READS_QUERY_SALT",
+            "DISPATCH_RECORD_BASE",
+            "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "V1_ANSWERS_CHANGE_REPLY",
+            "V1_ANSWERS_DATABASE_URL",
+            "V1_ANSWERS_OUT",
+            "V1_ANSWERS_SEED",
+            "V1_ANSWERS_STATE",
+        ],
+        plain = True,
+        tags = _MEMORY + [
+            "ci-excluded",
+            "manual",
+        ],
+    ),
+    "pg_stat_test": _part(
+        ["pg_stat"],
+        check = _SKIPS_CHECK,
+        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+        env_inherit = ["DISPATCH_BENCH_TIMING"],
+        plain = True,
+        services = ["postgres_pg_stat"],
+    ),
+    "round_trips_at_a_cut_test": _part(
+        ["round_trips_at_a_cut"],
+        check = _SKIPS_CHECK,
+        plain = True,
+    ),
+    "source_guards_test": _part(
+        ["source_guards"],
+        data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+        plain = True,
+        services = [],
+        tags = [],
+    ),
+    "term_list_walks_test": _part(
+        ["term_list_walks"],
+        plain = True,
+        services = [],
+        tags = ["resources:memory:1500"],
+    ),
+    # Its tests are those of the files with this ending, so a new one needs no marker file.
+    "xid_window_test": _part(
+        [],
+        env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+        files = "*xid_window_test.go",
+        pattern = "^TestXidWindow.*$$",
+        plain = True,
+        tags = _ALONE,
+    ),
+}
+
+# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
+# out, so the package's go_test keeps the test. A test of every other group leaves it.
+_KEPT_BY_THE_GO_TEST = [
+    "alone",
+    "bm25_ranker",
+    "either_ranker",
+    "norace",
+    "pg_stat",
+    "snapshot_grants",
+    "source_guards",
+    "term_list_walks",
+]
+
+def _go_test_name():
+    return native.package_name().rpartition("/")[2] + "_test"
+
+def _groups():
+    """The names of the package's tests, by the group that their files put them in."""
+    known = [group for part in _PARTS.values() for group in part.groups]
+    groups = {}
+    for file in native.glob(
+        [
+            "no_database_tests/*",
+            "test_membership/*/*",
+        ],
+        allow_empty = True,
+    ):
+        folder, _, test = file.rpartition("/")
+        group = "no_database" if folder == "no_database_tests" else folder.removeprefix("test_membership/")
+        if group not in known:
+            fail("//%s: no part of %s runs the group %s of %s" % (native.package_name(), "api/tests/parts.bzl", group, test))
+        groups.setdefault(group, []).append(test)
+    return groups
+
+def skipped_tests():
+    """The args that make the package's go_test leave to its parts the tests that only they run."""
+    left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
+    return ["-test.skip", anchored(left)] if left else []
+
+def _declare(name, part, pattern, plain, long, capped):
+    """Declares one part. `plain` names the plain part that the package already has, if any."""
+    limit = part.limit if long else _SHORT
+    own_build = part.plain and not plain
+    data = part.data
+    if own_build and data:
+        # A part with its own build replaces the go_test's data.
+        data = merge_data(native.existing_rule(_go_test_name() + "_inner")["data"], data)
+    go_test_part(
+        name = name,
+        size = limit.size,
+        timeout = limit.timeout,
+        of = plain or _go_test_name(),
+        args = [
+            "-test.run",
+            pattern,
+        ],
+        case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
+        check = part.check,
+        data = data or None,
+        deadline = limit.deadline,
+        env = part.env,
+        env_inherit = part.env_inherit,
+        services = part.services,
+        shared = not own_build,
+        shared_inner = own_build,
+        tags = part.tags,
+        tools = part.tools,
+    )
+
+def test_parts(long_parts = [], capped_parts = []):
+    """Declares the package's parts, after its go_test.
+
+    Args:
+      long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
+        has a row for each.
+      capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+    """
+    groups = _groups()
+    plain = None
+    declared = []
+    for name, part in _PARTS.items():
+        tests = [test for group in part.groups for test in groups.get(group, [])]
+        if part.files and native.glob([part.files], allow_empty = True):
+            tests = [part.pattern]
+        if not tests:
+            continue
+        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts)
+        declared.append(name)
+        if part.plain and not plain:
+            plain = name
+    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    if unknown:
+        fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
