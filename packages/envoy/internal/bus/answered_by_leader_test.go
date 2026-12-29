@@ -1,10 +1,17 @@
 package bus
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *testing.T) {
@@ -98,5 +105,51 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 				t.Fatalf("the answer %s reads as epoch %d, error %v; want epoch %d, an error %t", tc.answer, epoch, err, tc.epoch, tc.fails)
 			}
 		})
+	}
+}
+
+func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	const stream = "ENVOY_CI_COPIES"
+	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, subject)
+	operator := testnats.Connect(t, uri)
+	t.Cleanup(operator.Close)
+	js, err := operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	type answer struct {
+		epoch int64
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		answered <- answer{epoch, err}
+	}()
+	got, returned := testwait.Within(answered, 5*time.Second)
+	if !returned {
+		t.Fatal("the refused leader request did not return within 5 s; its request deadline is one minute")
+	}
+	if got.epoch != 0 || !errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) {
+		t.Fatalf("the refused leader request = epoch %d, error %v; want no epoch and the named publish refusal", got.epoch, got.err)
+	}
+	if ctx.Err() != nil || errors.Is(got.err, context.DeadlineExceeded) || errors.Is(got.err, nats.ErrTimeout) {
+		t.Fatalf("the refused leader request became a timeout: %v (request context: %v)", got.err, ctx.Err())
+	}
+	if !strings.Contains(got.err.Error(), subject) {
+		t.Fatalf("the refused leader request = %v, want the refused subject %s", got.err, subject)
 	}
 }

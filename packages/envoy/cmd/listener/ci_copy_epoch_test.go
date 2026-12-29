@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -57,7 +60,7 @@ func TestCICopyEpochFollowsStreamRecreation(t *testing.T) {
 func TestAReadOfAReplacedStreamsEpochIsReported(t *testing.T) {
 	t.Parallel()
 	old := time.Date(2026, 12, 28, 21, 36, 48, 123456000, time.UTC)
-	replaced := old.Add(10 * time.Second) // The newer stream's creation time.
+	replaced := old.Add(10 * time.Second)
 	e1, e2 := old.UnixMicro(), replaced.UnixMicro()
 	type answer struct {
 		epoch int64
@@ -94,5 +97,76 @@ func TestAReadOfAReplacedStreamsEpochIsReported(t *testing.T) {
 				t.Fatalf("the answers %v counted %d stale answers; want %d", tc.answers, counted, tc.stale)
 			}
 		})
+	}
+}
+
+func TestCICopyEpochReadNamesARefusedLeaderRequest(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Connection().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := openCICopyEpoch(t.Context(), client, logging.New("test"), nil)
+	grant.Grant(t, "$JS.API.INFO")
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cache lock available", true: "another read holds the cache lock"}[held], func(t *testing.T) {
+			if held {
+				identity.mu.Lock()
+				defer identity.mu.Unlock()
+			}
+			epoch, err := identity.Read(testnats.Context(t))
+			if epoch != 0 || !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, nats.ErrPermissionViolation) {
+				t.Fatalf("the refused per-copy read = epoch %d, error %v; want no epoch and the publish refusal", epoch, err)
+			}
+			if named, ok := bus.RefusedPublishSubject(err); !ok || named != subject {
+				t.Fatalf("the refused per-copy read = %v, want the refused subject %s", err, subject)
+			}
+			if cached := identity.Load(); cached != info.Created.UnixMicro() {
+				t.Fatalf("the refused per-copy read replaced the cached epoch with %d", cached)
+			}
+		})
+	}
+	grant.Grant(t, ">")
+	if epoch, err := identity.Read(testnats.Context(t)); err != nil || epoch != info.Created.UnixMicro() {
+		t.Fatalf("the per-copy read after the grant allows it = epoch %d, error %v; want %d", epoch, err, info.Created.UnixMicro())
+	}
+}
+
+func TestCICopyEpochStartKeepsStaleAnswerReporting(t *testing.T) {
+	t.Parallel()
+	client, err := bus.Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	logs := &cmdtest.LockedBuffer{}
+	stale := metrics.New().NewCounter(ciCopyStaleEpochMetric, "test")
+	identity := openCICopyEpoch(t.Context(), client, logging.NewWithWriter("test", logs), stale)
+	const old, newer = int64(1798493808123456), int64(1798493818123456)
+	identity.reportStale(newer, time.UnixMicro(newer).Add(time.Second))
+	identity.reportStale(old, time.UnixMicro(newer).Add(2*time.Second))
+	var counted int64
+	for _, sample := range stale.Samples() {
+		counted += sample.Value
+	}
+	if counted != 1 {
+		t.Fatalf("the epoch opened at startup counted %d stale answers, want 1", counted)
+	}
+	if found := linesIn(logs.String(), "CI copy stream identity: a read answered the epoch of a replaced stream", map[string]any{
+		"level": "WARN", "stale_epoch": float64(old), "newer_epoch": float64(newer),
+	}); len(found) != 1 {
+		t.Fatalf("the epoch opened at startup did not log the replaced stream's epochs:\n%s", logs.String())
 	}
 }
