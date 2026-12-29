@@ -437,6 +437,34 @@
       "fields": { "sums_ns.merge_queue_wait": "1000000000", "sums_ns.cause_unknown": "1000000000" }
     },
     {
+      "id": "C-REF2-unmatchable-wildcard-with-valid-queue",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [
+                [
+                  "envoy",
+                  "notifications.github.example.project.pr.7.checks notifications.dispatch.issue.*.status.>",
+                  ""
+                ]
+              ]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+      },
+      "fields": { "sums_ns.merge_queue_wait": "2000000000" },
+      "points": [["0", "merge_queue_wait", "6", []], ["1999999999", "merge_queue_wait", "6", []]]
+    },
+    {
       "id": "C-REF3-uncertain-bare-issue-and-explicit-pull-request",
       "rows": {
         "calls": [
@@ -1492,12 +1520,7 @@
     ["X22", "notifications.github.example.project.pr..7.checks", "corrupt"],
     ["X23", "notifications.github.example..pr.7.checks", "corrupt"],
     ["X24", "notifications.github..project.pr.7.checks", "corrupt"],
-    [
-      "X25",
-      "notifications.github.example.project.pr.7. checks",
-      "corrupt",
-      { "direct_key": "github.example.project.pr.7." }
-    ],
+    ["X25", "notifications.github.example.project.pr.7. checks", "corrupt"],
     ["X26", "notifications.github.example.project.pr.007", "corrupt"],
     ["X27", "notifications.github.example.project.pr.0", "corrupt"],
     ["X28", "notifications.github.example.project.pr.-7", "corrupt"],
@@ -1544,12 +1567,46 @@
       "github.example.project.pr.7\tnotifications.github.example.project.pr.7.>",
       "corrupt"
     ],
+    ["D01-tab-in-key", "notifications.dispatch.issue.EXAM\tPLE-1.>", "corrupt"],
+    [
+      "D02-tab-separator",
+      "notifications.dispatch.issue.EXAMPLE-1.>\tnotifications.github.example.project.pr.7.checks",
+      "corrupt"
+    ],
+    [
+      "D03-double-space",
+      "notifications.dispatch.issue.EXAMPLE-1.>  notifications.github.example.project.pr.7.checks",
+      "corrupt"
+    ],
+    ["D04-leading-space", " notifications.github.example.project.pr.7.checks", "corrupt"],
+    [
+      "D05-invalid-member",
+      "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
+      "corrupt"
+    ],
+    ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corrupt"],
+    ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "corrupt"],
+    ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "idle"],
+    ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "idle"],
+    ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "dispatch"],
+    ["D11-project-selector", "notifications.dispatch.issue.OTHER.>", "dispatch"],
+    ["D12-qualified-issue", "notifications.dispatch.issue.OTHER.EXAMPLE-1.artifact.*", "dispatch"],
+    [
+      "D13-unusable-field-with-queue",
+      "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
+      "corrupt"
+    ],
+    ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
+    ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "idle"],
+    ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "dispatch"],
+    ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "dispatch"],
+    ["D18-unmatchable-wildcard-legacy", "notifications.dispatch.issue.*.status.>", "idle"],
     ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
     ["F02", "GitHub.example.project.pr.7.>", "idle"],
     ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
     ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
-    ["F05", ".notifications.github.example.project.pr.7.>", "idle"],
-    ["F06", "", "idle"],
+    ["F05", ".notifications.github.example.project.pr.7.>", "corrupt"],
+    ["F06", "", "corrupt"],
     ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
     ["F08", "notifications.github.example.project.mention", "idle"],
     ["F09", "notifications.github.example.project.merge_group", "idle"],

@@ -63,6 +63,24 @@ DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
 PR_EVENTS = {'comment', 'review', 'mention', 'checks', 'merge_state'}
+ISSUE_EVENTS = tuple(tuple(name.split('.')) for name in '''
+    artifact.approved artifact.changes_requested artifact.created artifact.human_edited
+    artifact.removed artifact.renamed artifact.restored artifact.version
+    ask.anchor_refreshed ask.answered ask.asked_of ask.edited ask.follower_added ask.follower_removed
+    ask.handed_back ask.opened ask.resolved ask.rewrite_failed ask.rewriting
+    block.invalid block.repaired check.state_changed child.added child.removed child.status
+    comment.anchor_refreshed comment.answered comment.created comment.deleted comment.delivery
+    comment.edited comment.reopened comment.resolved decision.kept deploy.recorded document.retired
+    handoff.recorded issue.claimed issue.closed issue.created issue.deployed
+    issue.pull_request_attribution_changed issue.pull_request_closed issue.released
+    issue.role_holders_changed issue.updated
+    message.accepted message.answered message.created message.deleted message.delivery message.edited
+    message.withdrawn result.recorded result.retracted role.undelivered
+    subscription.remove_requested subscription.removed suggestion.accepted suggestion.rejected
+    thread.follower_added thread.follower_removed
+'''.split())
+ISSUE_KEY = re.compile(r'[A-Z][A-Z0-9]*-[0-9]+')
+PROJECT_KEY = re.compile(r'[A-Z][A-Z0-9]{1,9}')
 SUBJECT_SEGMENT = str.maketrans('. \t\r\n*>', '_______')
 ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
 MAX_SUBJECT_BYTES = 4032
@@ -216,11 +234,16 @@ def topic_key(topic):
     return topic.removeprefix('notifications.')
 
 
-def envoy_target_topics(targets):
-    for kind, target, _ in targets:
-        if kind == 'envoy' and target:
-            topics = target.split(' ')
-            yield from map(topic_key, [target] if '' in topics else topics)
+def envoy_target_filters(targets, repository):
+    for kind, field, _ in targets:
+        if kind != 'envoy':
+            continue
+        topics = [topic_key(raw) for raw in field.split(' ')]
+        filters = [(topic, envoy_filter(topic, repository)) for topic in topics]
+        if any(eligibility == 'corrupt' for _, eligibility in filters):
+            yield field, 'corrupt'
+        else:
+            yield from filters
 
 
 def raw_call(row, disposition, legacy):
@@ -308,14 +331,42 @@ def raw_dotted_repository(fields):
     return None
 
 
-def pr_filter_matches(pattern, subject):
+def filter_matches(pattern, subject):
     prefix = pattern[:-1] if pattern[-1] == '>' else pattern
     size_matches = len(pattern) <= len(subject) if pattern[-1] == '>' else len(pattern) == len(subject)
     return size_matches and all(p == '*' or p == s for p, s in zip(prefix, subject))
 
 
-def pr_topic(topic, repository):
+def envoy_filter(topic, repository):
     fields = topic.split('.')
+    if (not all(fields) or '>' in fields[:-1]
+            or len(topic.encode('utf-8', errors='surrogatepass')) + len('notifications.') > MAX_SUBJECT_BYTES
+            or any(char in topic for char in ' \t\r\n')):
+        return 'corrupt'
+    if fields[:2] == ['dispatch', 'issue']:
+        scope = fields[2:]
+        if not scope:
+            return 'corrupt'
+        owner, *selector = scope
+        if ISSUE_KEY.fullmatch(owner) or owner == '*':
+            if selector and any(filter_matches(selector, event) for event in ISSUE_EVENTS):
+                return 'dispatch'
+            if owner != '*' or not selector or (selector[0] != '*' and '-' not in selector[0]):
+                return None
+        elif not PROJECT_KEY.fullmatch(owner):
+            return 'corrupt'
+        if selector == ['>']:
+            return 'dispatch'
+        if selector and selector[0] != '*' and not ISSUE_KEY.fullmatch(selector[0]):
+            return 'corrupt'
+        qualified_event = selector[1:]
+        if qualified_event and any(filter_matches(qualified_event, event) for event in ISSUE_EVENTS):
+            return 'dispatch'
+        return None
+    return pr_topic(fields, repository)
+
+
+def pr_topic(fields, repository):
     if fields[0] != 'github' or repository.count('/') != 1:
         return None
     assigned = repository.split('/')
@@ -324,15 +375,13 @@ def pr_topic(topic, repository):
     encoded = [part.translate(SUBJECT_SEGMENT) for part in assigned]
     names = fields[1:3]
     scoped = len(fields) >= 4 and fields[3].lower() == 'pr' and all(
-        pattern in ('', '*', '>') or pattern.translate(ASCII_LOWER) == identity.translate(ASCII_LOWER)
+        pattern == '*' or pattern.translate(ASCII_LOWER) == identity.translate(ASCII_LOWER)
         for pattern, identity in zip(names, encoded, strict=True)
     )
     if not scoped:
         raw = raw_dotted_repository(fields)
         return 'corrupt' if raw is not None and raw.translate(ASCII_LOWER) == repository.translate(ASCII_LOWER) else None
-    if (len(fields) < 5 or not all(fields) or '>' in fields[:-1]
-            or len(topic.encode('utf-8', errors='surrogatepass')) + len('notifications.') > MAX_SUBJECT_BYTES
-            or any(char in topic for char in ' \t\r\n')):
+    if len(fields) < 5:
         return 'corrupt'
     number = fields[4]
     pr = None
@@ -344,7 +393,7 @@ def pr_topic(topic, repository):
     subjects = [root, *(root + (event,) for event in PR_EVENTS if (
         event != 'merge_state' or pr is None or pr <= MAX_MERGE_STATE_NUMBER
     ))]
-    if not any(pr_filter_matches(fields, subject) for subject in subjects):
+    if not any(filter_matches(fields, subject) for subject in subjects):
         return 'corrupt'
     if pr is None or '*' in names or any('_' in part for part in encoded):
         return 'absent'
@@ -352,7 +401,7 @@ def pr_topic(topic, repository):
 
 
 def pr_number(topic, repository):
-    pr = pr_topic(topic, repository)
+    pr = envoy_filter(topic, repository)
     return pr if isinstance(pr, int) else None
 
 
@@ -521,14 +570,13 @@ class Session:
                 return Decision('ci_wait', rule)
         return gap('ciRuns', source_key, 'absent', ci_parts)
 
-    def topic(self, topic, x, rule):
-        pr = pr_topic(topic, self.repository)
-        if isinstance(pr, int):
-            return self.pull_request(pr, x, rule)
-        if pr is not None:
-            return gap('intervals' if rule == '6' else 'envoyCalls', topic, pr, PR_PARTS)
-        if topic.startswith('dispatch.issue.'):
+    def topic(self, key, eligibility, x, rule):
+        if isinstance(eligibility, int):
+            return self.pull_request(eligibility, x, rule)
+        if eligibility == 'dispatch':
             return Decision('agent_wait', rule)
+        if eligibility is not None:
+            return gap('intervals' if rule == '6' else 'envoyCalls', key, eligibility, PR_PARTS)
         return None
 
     def subscription(self, x):
@@ -573,8 +621,9 @@ class Session:
                     renewals[pr] = at
         decisions = [Decision('cause_unknown', 'gap', ordered_sources(wildcard), tuple(sorted(PR_PARTS)))] if wildcard else []
         for topic, (renewed, sources) in states.items():
-            pr = pr_number(topic, self.repository)
-            cause = self.topic(topic, x, '7')
+            eligibility = envoy_filter(topic, self.repository)
+            pr = eligibility if isinstance(eligibility, int) else None
+            cause = self.topic(topic, eligibility, x, '7')
             if cause is None:
                 continue
             if pr in self.prs:
@@ -659,7 +708,8 @@ class Session:
             gaps = [d for d in decisions if d.rule == 'gap']
             return combine_gaps(gaps) if gaps else decisions[0]
         if wait == 'envoy':
-            return strongest(self.topic(topic, x, '6') for topic in envoy_target_topics(targets))
+            return strongest(self.topic(key, eligibility, x, '6')
+                             for key, eligibility in envoy_target_filters(targets, self.repository))
         return None
 
     def legion(self, x, outside):
@@ -893,7 +943,7 @@ class Session:
             elif op == DECLARE and value:
                 found.update(wait_prs(value, self.repository))
         for _, _, _, _, targets in intervals:
-            found.update(pr_number(topic, self.repository) for topic in envoy_target_topics(targets))
+            found.update(pr for _, pr in envoy_target_filters(targets, self.repository) if isinstance(pr, int))
         return found - {None}
 
     def span(self):
@@ -1399,7 +1449,8 @@ def topic_fixture_cases(corpus):
                 rows['intervals'] = {**corpus['base']['intervals'], 'in_window': [
                     ['message_wait', from_ms, to_ms, 'envoy', [['envoy', topic, '']]]
                 ]}
-                key = options.get('direct_key', key)
+                if expected == 'corrupt':
+                    key = topic
             else:
                 rows['calls'] = [{'call_id': 'subscribe-0', 'newest': [
                     'envoy_subscribe', from_ms, False, json.dumps({'topics': [topic]}), False

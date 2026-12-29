@@ -600,15 +600,104 @@ const maxMergeStateNumber = 2_147_483_647;
 const subjectSegment = (value: string) => value.replace(/[. \t\r\n*>]/g, "_");
 const foldTopicName = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
+const dispatchIssueKey = /^[A-Z][A-Z0-9]*-[0-9]+$/;
+const dispatchProjectKey = /^[A-Z][A-Z0-9]{1,9}$/;
+const dispatchIssueEvents = [
+  "artifact.approved",
+  "artifact.changes_requested",
+  "artifact.created",
+  "artifact.human_edited",
+  "artifact.removed",
+  "artifact.renamed",
+  "artifact.restored",
+  "artifact.version",
+  "ask.anchor_refreshed",
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.follower_added",
+  "ask.follower_removed",
+  "ask.handed_back",
+  "ask.opened",
+  "ask.resolved",
+  "ask.rewrite_failed",
+  "ask.rewriting",
+  "block.invalid",
+  "block.repaired",
+  "check.state_changed",
+  "child.added",
+  "child.removed",
+  "child.status",
+  "comment.anchor_refreshed",
+  "comment.answered",
+  "comment.created",
+  "comment.deleted",
+  "comment.delivery",
+  "comment.edited",
+  "comment.reopened",
+  "comment.resolved",
+  "decision.kept",
+  "deploy.recorded",
+  "document.retired",
+  "handoff.recorded",
+  "issue.claimed",
+  "issue.closed",
+  "issue.created",
+  "issue.deployed",
+  "issue.pull_request_attribution_changed",
+  "issue.pull_request_closed",
+  "issue.released",
+  "issue.role_holders_changed",
+  "issue.updated",
+  "message.accepted",
+  "message.answered",
+  "message.created",
+  "message.deleted",
+  "message.delivery",
+  "message.edited",
+  "message.withdrawn",
+  "result.recorded",
+  "result.retracted",
+  "role.undelivered",
+  "subscription.remove_requested",
+  "subscription.removed",
+  "suggestion.accepted",
+  "suggestion.rejected",
+  "thread.follower_added",
+  "thread.follower_removed",
+].map((event) => event.split("."));
+
+function dispatchIssueFilter(tokens: readonly string[]): EnvoyFilter {
+  const [owner, issue] = tokens;
+  if (owner === undefined) return "corrupt";
+  const legacyEvent = tokens.slice(1);
+  if (dispatchIssueKey.test(owner)) return dispatchIssueEvent(legacyEvent);
+  if (owner === "*") {
+    if (dispatchIssueEvent(legacyEvent) === "dispatch") return "dispatch";
+    if (issue !== "*" && !issue?.includes("-")) return undefined;
+  } else if (!dispatchProjectKey.test(owner)) return "corrupt";
+  if (issue === ">") return "dispatch";
+  if (issue !== undefined && issue !== "*" && !dispatchIssueKey.test(issue)) return "corrupt";
+  return dispatchIssueEvent(tokens.slice(2));
+}
+
+function dispatchIssueEvent(event: readonly string[]): "dispatch" | undefined {
+  const hasTail = event.at(-1) === ">";
+  const prefix = hasTail ? event.slice(0, -1) : event;
+  return dispatchIssueEvents.some(
+    (subject) =>
+      (hasTail ? subject.length >= event.length : subject.length === event.length) &&
+      prefix.every((part, index) => part === "*" || part === subject[index])
+  )
+    ? "dispatch"
+    : undefined;
+}
+
 function couldNameTopicSegment(pattern: string, segment: string): boolean {
-  return (
-    pattern === "*" ||
-    pattern === ">" ||
-    pattern === "" ||
-    foldTopicName(pattern) === foldTopicName(segment)
-  );
+  return pattern === "*" || foldTopicName(pattern) === foldTopicName(segment);
 }
 type PullRequestTopic = number | "absent" | "corrupt" | undefined;
+type EnvoyFilter = PullRequestTopic | "dispatch";
 
 class Session {
   readonly next: boolean;
@@ -843,8 +932,21 @@ class Session {
     );
   }
 
-  private pullRequestOf(topic: string): PullRequestTopic {
+  private envoyFilter(topic: string): EnvoyFilter {
     const tokens = topic.split(".");
+    if (
+      /[ \t\r\n]/.test(topic) ||
+      Buffer.byteLength(`notifications.${topic}`) > maxSubjectBytes ||
+      tokens.includes("") ||
+      tokens.slice(0, -1).includes(">")
+    )
+      return "corrupt";
+    if (tokens[0] === "dispatch" && tokens[1] === "issue")
+      return dispatchIssueFilter(tokens.slice(2));
+    return this.pullRequestOf(topic, tokens);
+  }
+
+  private pullRequestOf(topic: string, tokens: readonly string[]): PullRequestTopic {
     const [namespace, owner, repository, resource, number, event] = tokens;
     const [assignedOwner, assignedRepo, extra] = this.input.repository.split("/");
     if (namespace !== "github" || !assignedOwner || !assignedRepo || extra !== undefined)
@@ -866,16 +968,10 @@ class Session {
     }
     if (
       resource !== "pr" ||
-      owner === "" ||
-      owner === ">" ||
-      repository === "" ||
-      repository === ">" ||
       (owner !== "*" && owner !== encodedOwner) ||
       (repository !== "*" && repository !== encodedRepo) ||
       number === undefined ||
-      tokens.length > 6 ||
-      /[ \t\r\n]/.test(topic) ||
-      Buffer.byteLength(`notifications.${topic}`) > maxSubjectBytes
+      tokens.length > 6
     )
       return "corrupt";
     if (event !== undefined && event !== "*" && event !== ">" && !pullRequestEvents.has(event))
@@ -891,23 +987,23 @@ class Session {
       : pr;
   }
 
-  private topic(topic: string, x: Ns, rule: "6" | "7", pr = this.pullRequestOf(topic)): Verdict {
-    if (typeof pr === "number") return this.pullRequest(pr, x, rule);
-    if (pr !== undefined)
-      return gap(
-        prMembers,
-        reason(
-          rule === "6" ? "intervals" : "envoyCalls",
-          topic,
-          pr,
-          pr === "absent"
-            ? "the topic does not identify one pull request of the assigned repository"
-            : "the topic cannot select a supported pull request subject"
-        )
-      );
-    return /^dispatch\.issue\.[^.]+\.[^.]+/.test(topic)
-      ? cause("agent_wait", rule, "Dispatch issue topic")
-      : null;
+  private topic(key: string, x: Ns, rule: "6" | "7", filter: EnvoyFilter): Verdict {
+    if (typeof filter === "number") return this.pullRequest(filter, x, rule);
+    if (filter === "dispatch") return cause("agent_wait", rule, "Dispatch issue topic");
+    if (filter === undefined) return null;
+    return gap(
+      prMembers,
+      reason(
+        rule === "6" ? "intervals" : "envoyCalls",
+        key,
+        filter,
+        filter === "absent"
+          ? "the topic does not identify one pull request of the assigned repository"
+          : rule === "6"
+            ? "the recorded Envoy wait field contains an invalid topic"
+            : "the recorded Envoy topic is invalid"
+      )
+    );
   }
 
   private namedPullRequests(text: string): Set<number> {
@@ -975,10 +1071,13 @@ class Session {
     if (kind === "envoy")
       return strongest(
         targets.flatMap(({ target }) => {
-          if (target === "") return [];
-          const topics = target.split(" ");
-          const filters = topics.includes("") ? [target] : topics;
-          return filters.map((topic) => this.topic(topic.replace(/^notifications\./, ""), x, "6"));
+          const topics = target.split(" ").map((topic) => {
+            const key = topic.replace(/^notifications\./, "");
+            return { key, filter: this.envoyFilter(key) };
+          });
+          if (topics.some(({ filter }) => filter === "corrupt"))
+            return [this.topic(target, x, "6", "corrupt")];
+          return topics.map(({ key, filter }) => this.topic(key, x, "6", filter));
         })
       );
     if (kind === "command") {
@@ -1029,8 +1128,12 @@ class Session {
       }
     }
     const latest = new Map<number, number>();
-    for (const [topic, state] of live) {
-      const pr = this.pullRequestOf(topic);
+    const filters = [...live].map(([topic, state]) => ({
+      topic,
+      state,
+      pr: this.envoyFilter(topic),
+    }));
+    for (const { state, pr } of filters) {
       if (typeof pr === "number" && state.doubts.length === 0)
         latest.set(pr, Math.max(latest.get(pr) ?? -Infinity, state.since));
     }
@@ -1043,8 +1146,7 @@ class Session {
     const activeCuts = this.cutSpans.filter((cut) => cut.from <= x && x < cut.to);
     for (const cut of activeCuts) notes.push(cut.note);
     const found: { verdict: Verdict; since: number }[] = [];
-    for (const [topic, state] of live) {
-      const pr = this.pullRequestOf(topic);
+    for (const { topic, state, pr } of filters) {
       const facts =
         typeof pr !== "number" || missing(pullRequests) ? undefined : pullRequests.get(pr);
       const doubts = [...state.doubts];

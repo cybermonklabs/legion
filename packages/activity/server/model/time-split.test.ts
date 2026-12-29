@@ -3401,12 +3401,46 @@ const topicCases: readonly TopicCase[] = [
     "github.example.project.pr.7\tnotifications.github.example.project.pr.7.>",
     "corrupt",
   ],
+  ["D01-tab-in-key", "notifications.dispatch.issue.EXAM\tPLE-1.>", "corrupt"],
+  [
+    "D02-tab-separator",
+    "notifications.dispatch.issue.EXAMPLE-1.>\tnotifications.github.example.project.pr.7.checks",
+    "corrupt",
+  ],
+  [
+    "D03-double-space",
+    "notifications.dispatch.issue.EXAMPLE-1.>  notifications.github.example.project.pr.7.checks",
+    "corrupt",
+  ],
+  ["D04-leading-space", " notifications.github.example.project.pr.7.checks", "corrupt"],
+  [
+    "D05-invalid-member",
+    "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
+    "corrupt",
+  ],
+  ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corrupt"],
+  ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "corrupt"],
+  ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "idle"],
+  ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "idle"],
+  ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "dispatch"],
+  ["D11-project-selector", "notifications.dispatch.issue.OTHER.>", "dispatch"],
+  ["D12-qualified-issue", "notifications.dispatch.issue.OTHER.EXAMPLE-1.artifact.*", "dispatch"],
+  [
+    "D13-unusable-field-with-queue",
+    "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
+    "corrupt",
+  ],
+  ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
+  ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "idle"],
+  ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "dispatch"],
+  ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "dispatch"],
+  ["D18-unmatchable-wildcard-legacy", "notifications.dispatch.issue.*.status.>", "idle"],
   ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
   ["F02", "GitHub.example.project.pr.7.>", "idle"],
   ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
   ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
-  ["F05", ".notifications.github.example.project.pr.7.>", "idle"],
-  ["F06", "", "idle"],
+  ["F05", ".notifications.github.example.project.pr.7.>", "corrupt"],
+  ["F06", "", "corrupt"],
   ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
   ["F08", "notifications.github.example.project.mention", "idle"],
   ["F09", "notifications.github.example.project.merge_group", "idle"],
@@ -3473,10 +3507,7 @@ for (const [id, topic, expected, repository = "example/project", pr = 7] of topi
         exact(0, 2000)
       );
       const rule = direct ? "6" : "7";
-      const key =
-        direct && id === "X25"
-          ? "github.example.project.pr.7."
-          : topic.replace(/^notifications\./, "");
+      const key = direct && expected === "corrupt" ? topic : topic.replace(/^notifications\./, "");
       const verdicts = {
         queue: ["merge_queue_wait", rule, []],
         ci: ["ci_wait", rule, []],
@@ -3501,16 +3532,17 @@ for (const [id, topic, expected, repository = "example/project", pr = 7] of topi
       expect(split.sumsNs[member]).toBe(2_000_000_000n);
       if (expected === "absent")
         expect(split.slices[0]?.reason).toMatch(/repository|identify one pull request/);
-      if (expected === "corrupt")
-        expect(split.slices[0]?.reason).toMatch(/pull request (number|subject)/);
+      if (expected === "corrupt") expect(split.slices[0]?.reason).toMatch(/topic|subject/);
     });
   }
 }
 
-test("PR topic packed direct target uses the R6 ASCII space separator", () => {
-  const set = recordedEnvoyWait(
-    "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks"
-  );
+test.each([
+  "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks",
+  "notifications.github.example.project.pr.7.checks notifications.dispatch.issue.*.status.>",
+  "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated notifications.github.example.project.pr.7.checks",
+])("PR topic packed direct target preserves queue credit for %s", (field) => {
+  const set = recordedEnvoyWait(field);
   const split = splitSession(
     recoveryInput([...set.intervals], {
       set,
