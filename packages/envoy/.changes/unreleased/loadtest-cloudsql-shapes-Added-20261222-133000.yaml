@@ -256,6 +256,17 @@ body: |-
   Each shape run times one fixed computation on its idle instance at its end.
   The load test reads Dispatch's request lines as text or JSON, fails or reports unmeasured where a window holds none,
   and counts each search whose line is missing as slower than the limit, so a lost line can void a run and never improve it.
+  Each shape run posts the median and p95 time of `SELECT 1` on one open connection, by the way its servers connect, before the
+  load and on the idle instance, and marks a median above 1 ms.
+  A run is void when an Auth Proxy beside a server or the driver uses 90% or more of its CPU limit at p95, or when its CPU could
+  not be read.
+  The index swap's log of a pod counts the request lines that carry no `near_copy_step` in place of holding them.
+  Each run posts its instance's `huge_pages_status` beside the memory that one database session takes.
+  A pod of the runner's or the restore's Job that its node evicts is replaced.
+  A seed's data ends at its newest event from before the copy's build, and an event that the copy's own servers write keeps its time.
+  The driver sends a session's first registration again where the listener, slow under many of them, answers 503 and asks for it.
+  `replay-mix --registered-session-multiple` registers fewer sessions with the listener than the polls and the readers draw from.
+  The recall observer syncs the files of its own claim, not every disk of its node.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

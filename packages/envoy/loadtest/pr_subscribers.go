@@ -205,7 +205,7 @@ func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerc
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if err := p.reg.register(ctx, i); err != nil {
+			if err := p.reg.register(ctx, i, registrationTries); err != nil {
 				mu.Lock()
 				refused = append(refused, fmt.Errorf("%s: %w", sessions[i].Session, err))
 				mu.Unlock()
@@ -228,7 +228,7 @@ func (p *prSubscriberSessions) beat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := p.reg.register(ctx, i); err != nil && ctx.Err() == nil {
+			if err := p.reg.register(ctx, i, 1); err != nil && ctx.Err() == nil {
 				p.reg.heartbeatErrs.Add(1)
 			}
 		}

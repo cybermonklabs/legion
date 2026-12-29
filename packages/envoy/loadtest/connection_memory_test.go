@@ -199,6 +199,32 @@ func TestTheMeasuredStepsDropIsReadFromRawSamplesInsideEachState(t *testing.T) {
 	}
 }
 
+func TestConnectionMemoryCarriesTheInstancesHugePages(t *testing.T) {
+	t.Parallel()
+	count := testCount(testSessions(1, 100), 40)
+	states := []connectionMemoryState{memoryState("drain", 605*time.Second, 680*time.Second, count), memoryState("stopped", 700*time.Second, 840*time.Second)}
+	raw := []memorySample{{570 * time.Second, 70000}, {630 * time.Second, 61440}, {750 * time.Second, 39000}, {870 * time.Second, 100}}
+	for _, want := range []map[string]any{{"status": "off"}, {"error": "no such setting"}} {
+		dir := cloudsqlStepDir(t)
+		if err := writeIndentedJSON(filepath.Join(dir, connectionMemoryStatesFile), map[string]any{"huge_pages": want, "states": states}); err != nil {
+			t.Fatal(err)
+		}
+		if err := connectionMemoryCommand([]string{"-step", dir, "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-api", memoryServer(t, raw, nil)}, cloudsqlTestTokens); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, connectionMemoryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			HugePages map[string]any `json:"huge_pages"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil || !maps.Equal(got.HugePages, want) {
+			t.Errorf("%s holds huge_pages %v (%v), want the count's %v", connectionMemoryFile, got.HugePages, err, want)
+		}
+	}
+}
+
 func TestConnectionMemoryRefusesAWindowCloudMonitoringHoldsInPart(t *testing.T) {
 	t.Parallel()
 	count := testCount(testSessions(1, 100), 40)

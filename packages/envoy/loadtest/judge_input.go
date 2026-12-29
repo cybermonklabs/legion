@@ -43,8 +43,9 @@ func runJudgeInput(args []string) error {
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
+	sqlProxy := fs.Bool("sql-proxy", false, "the run's servers and driver connect through the Cloud SQL Auth Proxy: sql_proxies then names the proxy of each Dispatch pod that envoy-processes.jsonl names, and the driver's, unmeasured where cgroup.jsonl holds no sample of it in the window")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
 		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, the one file loadgen judge reads; runs in the run's Job.")
@@ -61,7 +62,8 @@ func runJudgeInput(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "and the lines the pods' logs hold of them, which carry the User-Agent the driver sends with those requests alone.")
 		_, _ = fmt.Fprintln(fs.Output(), "Its sql_proxies holds each "+cgroupSQLProxyContainer+" container of cgroup.jsonl, on a run whose servers and driver connect through the")
 		_, _ = fmt.Fprintln(fs.Output(), "Auth Proxy: its role, pod and CPU limit, and each whole minute's cores used and seconds throttled, which the judge")
-		_, _ = fmt.Fprintln(fs.Output(), "posts as sql_proxy.<pod>.cores.mean, .cores.p95_1m, .cores.max_1m, .cores.limit and .throttled_s, none of them gated.")
+		_, _ = fmt.Fprintln(fs.Output(), "posts as sql_proxy.<pod>.cores.mean, .cores.p95_1m, .cores.max_1m, .cores.limit and .throttled_s, none of them gated,")
+		_, _ = fmt.Fprintln(fs.Output(), "and holds to "+fmt.Sprintf(measureVoidSQLProxyCPUFormat, "<pod>")+": the p95 minute's share of the limit, below "+strconv.FormatFloat(voidPodCPU, 'f', 2, 64)+" or the run is void.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -76,7 +78,7 @@ func runJudgeInput(args []string) error {
 	if *out == "" {
 		*out = *step
 	}
-	j, err := assembleJudgeInput(*step, *mix, *embedDelays)
+	j, err := assembleJudgeInput(*step, *mix, *embedDelays, *sqlProxy)
 	if err != nil {
 		return err
 	}
@@ -91,7 +93,7 @@ func runJudgeInput(args []string) error {
 	return nil
 }
 
-func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, error) {
+func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judgeInputJSON, error) {
 	meta, err := readStepMeta(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -314,7 +316,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	if j.SQLProxies, err = readSQLProxies(step, ws, we); err != nil {
+	if j.SQLProxies, err = readSQLProxies(step, procs, ws, we, sqlProxy); err != nil {
 		return judgeInputJSON{}, err
 	}
 	vectors, err := readCopyVectors(step)

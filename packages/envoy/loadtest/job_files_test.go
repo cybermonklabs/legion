@@ -163,6 +163,7 @@ case $3 in
     step_job_files shape judge-input.json final-metrics-10.0.0.1.log
     ;;
   replay_judge)
+    printf '{}\n' >"$STATE"
     replay_judge shape /work/steps/shape/mix-2026-11-30.json
     ;;
   prepare_ship)

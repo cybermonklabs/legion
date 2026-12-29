@@ -69,7 +69,7 @@ pass "shape and calibrate refuse, before anything is made, an Auth Proxy whose i
 
 part_sql_proxy_shape() {
 
-local run_dir connection jobs role
+local run_dir connection jobs role proxied
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sql-proxy-shape
@@ -99,8 +99,19 @@ grep -qE "^pg-shape pg-url 600 700 postgres://[^@]+@$scratch_addr:5432/dispatch\
   fail "the target guard does not hold the proxy to the direct address: $(cat "$fake/guard-runs")"
 in_order "guard=$(kline '-proxy-address 127.0.0.1:5432')" "serves=$(kline 'scale deployment dispatch --replicas 1')" "neighbour=$(kline 'neighbour-drive -dsn-file')"
 ! grep -qE 'DSN_HOST=127|-proxy-address' "$fake/graph-runs" || fail "the graph wait goes through the proxy: $(cat "$fake/graph-runs")"
-[[ $(kline 'loadgen server-network') ]] && ! grep -F 'loadgen server-network' "$fake/kubectl.log" | grep -q '127\.0\.0\.1' ||
+[[ $(kline 'loadgen server-network') ]] && ! awk '/# server-network$/ { on = 1 } on && /127\.0\.0\.1/ { found = 1 } on && /loadgen server-network/ { exit } END { exit !found }' "$fake/kubectl.log" ||
   fail "server-network goes through the proxy"
+proxied='proxy postgres://LOGIN@127.0.0.1:5432/postgres?sslmode=disable'
+[ "$(cat "$fake/round-trips" 2>/dev/null)" = "$proxied
+$proxied" ] || fail "the round trip was not read twice through the proxy, as Dispatch's connections go: $(cat "$fake/round-trips" 2>/dev/null)"
+in_order "graphs=$(kline '-out /work/steps/shape/graphs-warm.json')" "before=$(kline 'loadgen server-round-trip')" "neighbour=$(kline 'neighbour-drive -dsn-file')" \
+  "replay=$(kline 'run -source mix -allow-foreign -name shape ')" "judged=$(kline '/work/loadgen judge-input ')" \
+  "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" \
+  "before-shipped=$(awk '/job-files -step/ && /round-trip-before.json/ { print NR; exit }' "$fake/kubectl.log")" "after=$(kline 'loadgen server-round-trip' last)" \
+  "after-shipped=$(awk '/job-files -step/ && /round-trip-after.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+jq -e -s 'length == 2 and all(.[]; .route == "proxy" and .median_ms == 0.4123)' "$fake/runner/work/steps/shape/round-trip-before.json" "$fake/runner/work/steps/shape/round-trip-after.json" >/dev/null ||
+  fail "the runner does not hold both readings of the round trip"
+grep -qE -- 'judge-input .* -sql-proxy( |$)' "$fake/judge-input-runs" || fail "judge-input is not told that the run connects through the proxy: $(cat "$fake/judge-input-runs")"
 
 jq -e --arg i "$sql_proxy_image" --arg c "$connection" '.sql_proxy == {image: $i, connection_name: $c, servers: {cpu: 4, memory: "4Gi"}, driver: {cpu: 16, memory: "4Gi"}}' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
@@ -112,7 +123,7 @@ for role in dispatch runner; do
   jq -e -s --arg r "$role-sql-proxy" 'any(.[]; .role == $r and .container == "cloud-sql-proxy")' "$run_dir/cgroup.jsonl" >/dev/null ||
     fail "cgroup.jsonl holds no role $role-sql-proxy: $(jq -r .role "$run_dir/cgroup.jsonl" | sort | uniq -c)"
 done
-pass "a shape run given the Auth Proxy puts it beside each replay Dispatch and beside the driver, on the connection name of the clone it made and at each one's size, sends Dispatch and the neighbour load through it, keeps the guard, the migrate step, pg-statements, the graph wait and server-network direct, holds the driver's proxy to the direct address before Dispatch serves, samples both proxies and records them in shape.json and, with the measured step, in run-measured.json"
+pass "a shape run given the Auth Proxy puts it beside each replay Dispatch and beside the driver, on the connection name of the clone it made and at each one's size, sends Dispatch and the neighbour load through it, keeps the guard, the migrate step, pg-statements, the graph wait and server-network direct, holds the driver's proxy to the direct address before Dispatch serves, reads the round trip through the driver's proxy before the neighbour load and the replay start and again once the run is over, ships each reading and tells the judge's input of the proxy, samples both proxies and records them in shape.json and, with the measured step, in run-measured.json"
 }
 
 part_sql_proxy_other_instance() {
