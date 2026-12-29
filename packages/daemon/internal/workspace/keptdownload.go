@@ -118,16 +118,16 @@ func unindexedPack(clone string) (string, error) {
 
 func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest, staging, cache string, listing remoteListing) (string, error) {
 	kept := keptDownload(cache)
+	drop := func(why string) (string, error) {
+		request.Log(fmt.Sprintf("dropped the download kept at %s: %s", kept, why))
+		return "", rolefile.RemoveTree(kept)
+	}
 	tip, err := os.ReadFile(filepath.Join(kept, keptTipFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", rolefile.RemoveTree(kept)
 	}
 	if err != nil {
-		return "", err
-	}
-	drop := func(why string) (string, error) {
-		request.Log(fmt.Sprintf("dropped the download kept at %s: %s", kept, why))
-		return "", rolefile.RemoveTree(kept)
+		return drop("its tip cannot be read: " + flatLine(err))
 	}
 	ref, id, _ := strings.Cut(strings.TrimSpace(string(tip)), " ")
 	if ref != listing.Head {
@@ -170,6 +170,29 @@ func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest,
 			return "", fmt.Errorf("index the download kept at %s: %w", kept, failed)
 		}
 		request.Log(fmt.Sprintf("dropped the download kept at %s: git could not index it: %s", kept, flatLine(failed)))
+		return "", removePackFiles(packDir, name)
+	}
+	argv = slices.Concat(isolatedGit, []string{"--git-dir=" + staging, "rev-list", "--objects", "--quiet", id})
+	result, err = runCommandTimeout(ctx, run, argv, isolatedGitConfig, staging, CacheIndexTimeout)
+	if _, failed := checkedResult(argv, result, err); failed != nil {
+		cut := err == nil && result.TimedOut
+		if cut || ctx.Err() != nil {
+			for _, suffix := range []string{".idx", ".rev"} {
+				if err := os.Remove(filepath.Join(packDir, "pack-"+name+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return "", err
+				}
+			}
+			failed = fmt.Errorf("check the history of the download kept at %s: %w", kept, failed)
+			if cut {
+				return "", cutByBound{failed}
+			}
+			return "", failed
+		}
+		if err == nil && result.ExitCode < 0 {
+			request.Log(fmt.Sprintf("dropped the download kept at %s: a signal stopped git before it checked the whole history of %s's tip %s, and the fill downloads the branch in place of indexing the pack again: %s", kept, ref, id, flatLine(failed)))
+			return "", removePackFiles(packDir, name)
+		}
+		request.Log(fmt.Sprintf("dropped the download kept at %s: it does not hold the whole history of %s's tip %s: %s", kept, ref, id, flatLine(failed)))
 		return "", removePackFiles(packDir, name)
 	}
 	for _, args := range [][]string{{"update-ref", ref, id}, {"symbolic-ref", "HEAD", ref}} {
