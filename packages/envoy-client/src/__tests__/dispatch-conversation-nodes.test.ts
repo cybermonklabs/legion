@@ -140,6 +140,46 @@ test("dispatch requirement names each further source with --informed-by, and an 
   expect(edited.output).toBe(`${first}\nState: settled.\nRevision: 42\n`);
 });
 
+test("an edit of --informed-by names the revision it read, so a source another writer added since is not dropped unseen", async () => {
+  const comment = "dispatch://DSP-1/comment/01234567-0000-4000-8000-00000000000a";
+  const constraint = "dispatch://constraint/01234567-0000-4000-8000-000000000005";
+  const edit = ["requirement", "--issue", "DSP-1", "--node", first];
+  const kept = ["--informed-by", comment, "--informed-by", constraint];
+  for (const argv of [
+    [...edit, ...kept],
+    [...edit, "--revision", " ", ...kept],
+    [...edit, "--clear-informed-by"],
+    [...edit, "--text", "Keep each row.", ...kept],
+  ]) {
+    const blind = await cli(argv, written([first, "proposed", "43"]));
+    expect(blind.code, blind.output).toBe(2);
+    expect(blind.sent).toEqual([]);
+    expect(blind.output, argv.join(" ")).toContain(
+      "--informed-by with --node replaces the whole list, so it needs --revision: `dispatch read --issue DSP-1 --view conversation` prints the node's revision beside its present list"
+    );
+  }
+  const stale = await cli([...edit, "--revision", "41", ...kept], {
+    status: 409,
+    body: {
+      code: "NODE_CHANGED",
+      error: `node ${first} changed: revision 41 is not its current revision 42`,
+    },
+  });
+  expect(stale.code).not.toBe(0);
+  expect(stale.ops).toEqual([
+    [{ op: "set", node: first, informed_by: [comment, constraint], revision: "41" }],
+  ]);
+  expect(stale.output).toContain(
+    "the node changed: read it again with `dispatch read --issue DSP-1 --view conversation` and name its revision"
+  );
+  const cleared = await cli(
+    [...edit, "--revision", "42", "--clear-informed-by"],
+    written([first, "proposed", "43"])
+  );
+  expect(cleared.code, cleared.output).toBe(0);
+  expect(cleared.ops).toEqual([[{ op: "set", node: first, informed_by: [], revision: "42" }]]);
+});
+
 test("dispatch check stands under its first requirement and sends each field as text", async () => {
   const run = await cli(
     [
