@@ -43,12 +43,15 @@ import {
 import { installInboxApiMocks, selectWords } from "./inbox-fixture";
 import {
   address,
+  inPhoneLayoutByDefault,
   mockIssueReads,
   onChangeAnswer,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   setInboxViewport,
   shortRow,
+  widenToReadingPane,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 import { clearReplyDraft } from "./reply-drafts";
@@ -58,6 +61,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+inPhoneLayoutByDefault();
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -68,16 +72,6 @@ beforeEach(() => {
 afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
-
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
 
 function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return {
@@ -157,7 +151,19 @@ function row(id: string): HTMLElement {
   return shortRow(id);
 }
 
+function besideTheColumn(): () => void {
+  restores.push(
+    mockIssueReads(),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  return widenToReadingPane();
+}
+
 test("Done draws dismissed threads and answered asks with the Inbox's short row, newest handled first", async () => {
+  const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
       answersPage([
@@ -228,10 +234,12 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
     unmount();
+    restoreViewport();
   }
 });
 
 test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+  const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
       answersPage([
@@ -265,6 +273,7 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
   } finally {
     you.unmount();
+    restoreViewport();
   }
 });
 
@@ -1122,7 +1131,7 @@ test.each<[string, "open" | "resolved", string]>([
   }
 );
 
-test("below 1280 px `o` on a focused answered row opens the ask's own page, not its owner", async () => {
+test("below the split width `o` on a focused answered row opens the ask's own page, not its owner", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   restores.push(assign);
@@ -1312,7 +1321,7 @@ test("q and d act on the selected words of the card a Change answer opens, the f
   }
 });
 
-test.each([390, 1024])(
+test.each([390, PHONE_LAYOUT_WIDTH])(
   "Done's answered reading view at %d px marks the displayed owner as first-screen content",
   async (width) => {
     const restoreViewport = setInboxViewport({ width });
@@ -1324,9 +1333,7 @@ test.each([390, 1024])(
     try {
       const view = await screen.findByTestId("inbox-reading-view");
       const owner = await waitFor(() => {
-        const heading = view.querySelector<HTMLElement>(
-          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
-        );
+        const heading = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
         if (heading === null) throw new Error("Done's reading view has drawn no owner");
         return within(heading).getByText("CORE-1");
       });
