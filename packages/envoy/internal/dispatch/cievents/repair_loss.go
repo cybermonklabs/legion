@@ -114,10 +114,11 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 		update ci_loss_recovery set last_seq=$3, retained_through=greatest(retained_through,$4)
 		where id=(select id from previous) and phase=$7 and unknown_reason=$8 and last_seq < $3
 			and not exists (select 1 from ci_loss_recovery where (stream_epoch,first_seq,last_seq)=($1,$2,$3))
+		returning 1
 	)
 	insert into ci_loss_recovery
 		(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-	select $1,$2,$3,$4,$5,$6,$7,$8 where not exists (select 1 from previous)
+	select $1,$2,$3,$4,$5,$6,$7,$8 where not exists (select 1 from extended)
 	on conflict (stream_epoch, first_seq, last_seq) do nothing`,
 		epoch, int64(applied+1), int64(stream.FirstSeq-1), int64(stream.LastSeq), appliedAt, stream.Now, phase, unknown)
 	if err != nil || tag.RowsAffected() == 0 {
@@ -377,7 +378,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
-			"scanned", len(page), "processed", processed, "reads_started", started, "marked", marked, "finished", finished)
+			"scanned", len(page), "processed", processed, "reads_tried", started, "marked", marked, "finished", finished)
 	}
 	return errors.Join(coverageErr, ctx.Err())
 }

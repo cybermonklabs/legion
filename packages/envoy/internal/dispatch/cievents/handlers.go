@@ -70,12 +70,25 @@ type Handler struct {
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
 }
 
+// lockBatch takes the batch's locks before any apply writes: the repair key rows its answers name
+// (lockRepairKeys), then each handler's rows (Handler.Lock). A handler can lock only the rows that
+// exist; a row another transaction stores after that lock is taken in the apply. The key rows come
+// first, so two transactions whose answers share a key wait on the key before either holds such a
+// row, and neither then waits for a row the other took in its apply.
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
+	var keys []repairKey
 	byKind := map[string][]Message{}
 	for _, d := range batch {
-		if d.err == nil {
-			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
+		if d.err != nil {
+			continue
 		}
+		byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
+		if key, ok := answerKey(d.msg); ok {
+			keys = append(keys, key)
+		}
+	}
+	if err := lockRepairKeys(ctx, tx, keys); err != nil {
+		return err
 	}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		for _, handler := range registry.Handlers(kind) {
@@ -87,16 +100,7 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			}
 		}
 	}
-	var keys []repairKey
-	for _, d := range batch {
-		if d.err != nil {
-			continue
-		}
-		if key, ok := answerKey(d.msg); ok {
-			keys = append(keys, key)
-		}
-	}
-	return lockRepairKeys(ctx, tx, keys)
+	return nil
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
