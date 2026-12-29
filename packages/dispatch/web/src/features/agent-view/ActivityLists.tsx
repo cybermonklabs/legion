@@ -15,7 +15,7 @@ import { inlineWarningText, textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
 
-interface StateLook {
+export interface StateLook {
   readonly mark: StatusValue;
   readonly tone?: string;
   readonly word: string;
@@ -108,7 +108,7 @@ export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
 
 const CLOCK_MS = 1_000;
 
-function useNow(ticking: boolean): number {
+export function useNow(ticking: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!ticking) return;

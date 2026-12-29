@@ -1942,26 +1942,20 @@ test.each(["live", "on replay", "in earlier turns"])(
   }
 );
 
-test("tool calls and results that carry kinds, statuses, times and views draw as they do without them", async () => {
+test("calls of kinds the view draws no part for yet, and their results, draw as they do without the new fields", async () => {
   const html =
     '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
   const calls = [
     {
-      argsText: JSON.stringify({ command: "ls -la" }),
-      toolCallId: "call-bash",
-      toolName: "bash",
+      argsText: JSON.stringify({ path: "notes.md" }),
+      toolCallId: "call-read",
+      toolName: "read",
       described: {
-        kind: "execute",
+        kind: "read",
         startedAt: 201,
         status: "in_progress",
-        view: { command: "ls -la", kind: "execute" },
+        view: { kind: "read", path: "notes.md" },
       },
-    },
-    {
-      argsText: JSON.stringify({ path: "notes.md" }),
-      toolCallId: "call-edit",
-      toolName: "edit",
-      described: { kind: "edit", startedAt: 202, view: { kind: "edit", path: "notes.md" } },
     },
     {
       argsText: JSON.stringify({ html }),
@@ -1978,38 +1972,9 @@ test("tool calls and results that carry kinds, statuses, times and views draw as
   const results = [
     {
       output: "a.ts\nb.ts",
-      toolCallId: "call-bash",
-      toolName: "bash",
-      described: { endedAt: 210, status: "failed", view: { exitCode: 2, kind: "execute" } },
-    },
-    {
-      output: "Edited notes.md",
-      toolCallId: "call-edit",
-      toolName: "edit",
-      described: {
-        endedAt: 211,
-        status: "completed",
-        view: {
-          diff: {
-            files: [
-              {
-                hunks: [
-                  {
-                    lines: [
-                      { kind: "removed", text: "beta" },
-                      { kind: "added", text: "BETA" },
-                    ],
-                    newStart: 2,
-                    oldStart: 2,
-                  },
-                ],
-                path: "notes.md",
-              },
-            ],
-          },
-          kind: "edit",
-        },
-      },
+      toolCallId: "call-read",
+      toolName: "read",
+      described: { endedAt: 210, status: "failed" },
     },
   ] as const;
   const journal = (described: boolean): AgentStreamFrame[] => [
@@ -2035,7 +2000,7 @@ test("tool calls and results that carry kinds, statuses, times and views draw as
         kind: "tool-result",
         result: {
           at: 210 + index,
-          isError: toolName === "bash",
+          isError: toolName === "read",
           output,
           toolCallId,
           ...(described && fields),
@@ -2075,7 +2040,6 @@ test("tool calls and results that carry kinds, statuses, times and views draw as
   const today = await drawn(false);
   expect(today).toContain("Ship it?");
   expect(today).toContain("a.ts\nb.ts");
-  expect(today).toContain("Edited notes.md");
   expect(await drawn(true)).toBe(today);
 });
 

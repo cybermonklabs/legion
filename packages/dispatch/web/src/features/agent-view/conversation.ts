@@ -25,6 +25,18 @@ import {
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
+  type AgentStreamToolCallView,
+  type AgentStreamToolKind,
+  type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  readAgentStreamToolCallView,
+  readAgentStreamToolEnd,
+  readAgentStreamToolKind,
+  readAgentStreamToolResultView,
+  readAgentStreamToolStatus,
+  readAgentStreamToolTime,
+} from "@legion/contracts/agent-stream-tools";
+import {
   comparableLines,
   PICTURE_PLACEHOLDER,
   pictureSyntax,
@@ -402,9 +414,45 @@ export function mergeHistory(
 
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+export interface ToolFields {
+  readonly kind: AgentStreamToolKind;
+  readonly status: AgentStreamToolStatus;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly call?: AgentStreamToolCallView;
+  readonly result?: AgentStreamToolResultView;
+}
+
 export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
+  readonly tool?: ToolFields;
 };
+
+type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
+
+function toolFields(
+  part: ToolCallPart,
+  result: AgentStreamToolResult | undefined
+): ToolFields | undefined {
+  const kind = readAgentStreamToolKind(part.kind);
+  if (kind === undefined) return undefined;
+  const ended =
+    result === undefined
+      ? undefined
+      : (readAgentStreamToolEnd(result.status) ?? (result.isError ? "failed" : "completed"));
+  const call = readAgentStreamToolCallView(part.view);
+  const shown = result === undefined ? undefined : readAgentStreamToolResultView(result.view);
+  const startedAt = readAgentStreamToolTime(part.startedAt);
+  const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
+  return {
+    kind,
+    status: ended ?? readAgentStreamToolStatus(part.status) ?? "in_progress",
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(call?.kind === kind ? { call } : {}),
+    ...(shown?.kind === kind ? { result: shown } : {}),
+  };
+}
 
 export interface StreamPosition {
   readonly at: number;
@@ -506,6 +554,7 @@ export function toThreadMessages(
         if (message.role !== "assistant") return [];
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
+        const tool = toolFields(part, result);
         const call: ToolThreadPart = {
           argsText: part.argsText,
           isError: result?.isError ?? false,
@@ -514,6 +563,7 @@ export function toThreadMessages(
           toolName: part.toolName,
           type: "tool-call",
           ...(part.title === undefined ? {} : { title: part.title }),
+          ...(tool === undefined ? {} : { tool }),
         };
         return [call];
       }),

@@ -737,21 +737,20 @@ html[data-issue-page-drawn] {
   padding-block: 0;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button,
-  [data-control="panel-trigger"],
-  [data-control="display-menu"],
-  [data-control="more-menu"],
-  [data-control="bar-action"]
-),
+[data-inbox-head]
+  :is(
+    [data-control="segmented-control"] button,
+    [data-control="panel-trigger"],
+    [data-control="display-menu"],
+    [data-control="more-menu"],
+    [data-control="bar-action"]
+  ),
 [data-inbox-phone-bar] [data-control="bar-action"] {
   gap: 4px;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button .rounded-full,
-  [data-row-search] span:has(> kbd)
-) {
+[data-inbox-head]
+  :is([data-control="segmented-control"] button .rounded-full, [data-row-search] span:has(> kbd)) {
   padding-inline: 4px;
 }
 
@@ -1300,6 +1299,16 @@ html[data-issue-page-drawn]
 }
 .dispatch-markdown mark[data-search-highlight] .proof-code-token {
   color: inherit;
+}
+
+.agent-code-diff .proof-code-token {
+  color: var(--code-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-code-diff .proof-code-token {
+    color: var(--code-light);
+  }
 }
 
 .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
