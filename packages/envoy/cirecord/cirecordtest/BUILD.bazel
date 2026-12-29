@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cirecordtest",
+    testonly = True,
+    srcs = ["cirecordtest.go"],
+    importpath = "github.com/sjawhar/envoy/cirecord/cirecordtest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
