@@ -498,7 +498,9 @@ export function IssueHeader({
           </Button>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={`flex flex-wrap items-center gap-2 ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
+      >
         <div
           className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"
           data-testid="issue-identity"

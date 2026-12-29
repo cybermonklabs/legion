@@ -1357,6 +1357,8 @@ test.each([
       expect(save).toHaveAttribute("aria-busy", "true");
       await view.user.click(save);
       expect(save).toBeInTheDocument();
+      await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
+      expect(save).toBeInTheDocument();
       expect(view.patch).toHaveBeenCalledTimes(1);
     } finally {
       await view.finish();

@@ -47,7 +47,7 @@ export function SpecToolbar({
     ])
   );
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
       {}
       <MultiSelect
         afterOptions={afterOptions}
@@ -70,7 +70,7 @@ export function SpecToolbar({
         }
         options={["", ...versions.map((item) => String(item.number))]}
         searchLabel="Search versions"
-        triggerClassName={`h-9 min-w-0 max-w-48 rounded-md border px-2 text-left text-sm md:h-7 ${inputClasses(false)}`}
+        triggerClassName={`ds-press h-9 min-w-0 max-w-48 rounded-md border px-2 text-left text-sm md:h-7 ${inputClasses(false)}`}
         value={shown}
       />
       <Button
