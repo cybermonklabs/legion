@@ -1,0 +1,41 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run bash .github/scripts/ci-lane-state.sh read
+2026-12-28T10:00:00.0002026Z bash .github/scripts/ci-lane-state.sh read
+2026-12-28T10:00:00.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0004052Z env:
+2026-12-28T10:00:00.0005065Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0006078Z   REPO: ***
+2026-12-28T10:00:00.0007091Z   RUN_ID: ***
+2026-12-28T10:00:00.0008104Z   RUN_ATTEMPT: ***
+2026-12-28T10:00:00.0009117Z   CI_LANE_FILE: ***
+2026-12-28T10:00:00.0010130Z   CI_LANE_SECONDS: ***
+2026-12-28T10:00:00.0011143Z ##[endgroup]
+2026-12-28T10:00:00.0012156Z HTTP code 403: This installation has been suspended
+2026-12-28T10:00:00.0013169Z ci-lane-state: run 4242 could not be read, so no point is written
+2026-12-28T10:00:00.0014182Z run 4242 could not be read: GitHub API returned an unclassified HTTP 403
+2026-12-28T10:00:00.0015195Z no lane of run 4242 is known, so the write step writes its unknown point
+2026-12-28T10:00:00.0016208Z GitHub API responses by endpoint/status/resource (read): run_read/403_429/unknown=1
+2026-12-28T10:00:00.0017221Z GitHub API responses to this step: 1; the job token's last rate limit: limit UNKNOWN, used UNKNOWN, remaining UNKNOWN, reset UNKNOWN, resource UNKNOWN
+2026-12-28T10:00:00.0018234Z ##[error]Process completed with exit code 2.
+2026-12-28T10:00:00.0019247Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0020260Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0021273Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0022286Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0023299Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0024312Z fi
+2026-12-28T10:00:00.0025325Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0026338Z   state=lost
+2026-12-28T10:00:00.0027351Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0028364Z fi
+2026-12-28T10:00:00.0029377Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0030390Z   state=lost
+2026-12-28T10:00:00.0031403Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0032416Z fi
+2026-12-28T10:00:00.0033429Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0034442Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0035455Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0036468Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0037481Z ##[endgroup]
+2026-12-28T10:00:00.0038494Z ##[group]Run true
+2026-12-28T10:00:00.0039507Z true
+2026-12-28T10:00:00.0040520Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0041533Z ##[endgroup]

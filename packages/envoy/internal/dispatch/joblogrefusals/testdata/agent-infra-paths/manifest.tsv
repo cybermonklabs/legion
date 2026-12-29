@@ -1,0 +1,52 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.saml_403.txt	ci-lane-state-read	saml_403	0	-	0 whole	6
+ci-lane-state-read.ip_allow_list_403.txt	ci-lane-state-read	ip_allow_list_403	0	-	0 whole	6
+ci-lane-state-read.suspended_installation_403.txt	ci-lane-state-read	suspended_installation_403	0	-	0 whole	6
+sessions-renovate-alert.saml_403.txt	sessions-renovate-alert	saml_403	0	-	0 whole	6
+sessions-renovate-alert.ip_allow_list_403.txt	sessions-renovate-alert	ip_allow_list_403	0	-	0 whole	6
+sessions-renovate-alert.suspended_installation_403.txt	sessions-renovate-alert	suspended_installation_403	0	-	0 whole	6
+renovate-debian-snapshot.saml_403.txt	renovate-debian-snapshot	saml_403	0	-	0 whole	6
+renovate-debian-snapshot.ip_allow_list_403.txt	renovate-debian-snapshot	ip_allow_list_403	0	-	0 whole	6
+renovate-debian-snapshot.suspended_installation_403.txt	renovate-debian-snapshot	suspended_installation_403	0	-	0 whole	6
+renovate-pin-metadata-net.saml_403.txt	renovate-pin-metadata-net	saml_403	0	-	0 whole	6
+renovate-pin-metadata-net.ip_allow_list_403.txt	renovate-pin-metadata-net	ip_allow_list_403	0	-	0 whole	6
+renovate-pin-metadata-net.suspended_installation_403.txt	renovate-pin-metadata-net	suspended_installation_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.saml_403.txt	renovate-pin-metadata-attestation	saml_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.ip_allow_list_403.txt	renovate-pin-metadata-attestation	ip_allow_list_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.suspended_installation_403.txt	renovate-pin-metadata-attestation	suspended_installation_403	0	-	0 whole	6
+researcher-manual-release.saml_403.txt	researcher-manual-release	saml_403	0	-	-	6
+researcher-manual-release.ip_allow_list_403.txt	researcher-manual-release	ip_allow_list_403	0	-	-	6
+researcher-manual-release.suspended_installation_403.txt	researcher-manual-release	suspended_installation_403	0	-	-	6
+ctx-applied.saml_403.txt	ctx-applied	saml_403	0	-	0 whole	6
+ctx-applied.ip_allow_list_403.txt	ctx-applied	ip_allow_list_403	0	-	0 whole	6
+ctx-applied.suspended_installation_403.txt	ctx-applied	suspended_installation_403	0	-	0 whole	6
+fenced-receipt.saml_403.txt	fenced-receipt	saml_403	0	-	0 whole	6
+fenced-receipt.ip_allow_list_403.txt	fenced-receipt	ip_allow_list_403	0	-	0 whole	6
+fenced-receipt.suspended_installation_403.txt	fenced-receipt	suspended_installation_403	0	-	0 whole	6
+candidate-pass.saml_403.txt	candidate-pass	saml_403	0	-	0 whole	6
+candidate-pass.ip_allow_list_403.txt	candidate-pass	ip_allow_list_403	0	-	0 whole	6
+candidate-pass.suspended_installation_403.txt	candidate-pass	suspended_installation_403	0	-	0 whole	6
+billing-load.saml_403.txt	billing-load	saml_403	0	-	0 whole	6
+billing-load.ip_allow_list_403.txt	billing-load	ip_allow_list_403	0	-	0 whole	6
+billing-load.suspended_installation_403.txt	billing-load	suspended_installation_403	0	-	0 whole	6
+billing-token-scope.saml_403.txt	billing-token-scope	saml_403	0	-	0 whole	6
+billing-token-scope.ip_allow_list_403.txt	billing-token-scope	ip_allow_list_403	0	-	0 whole	6
+billing-token-scope.suspended_installation_403.txt	billing-token-scope	suspended_installation_403	0	-	0 whole	6
+app-token.saml_403.txt	app-token	saml_403	0	-	0 whole	6
+app-token.ip_allow_list_403.txt	app-token	ip_allow_list_403	0	-	0 whole	6
+app-token.suspended_installation_403.txt	app-token	suspended_installation_403	0	-	0 whole	6
+staging-app-token.saml_403.txt	staging-app-token	saml_403	0	-	0 whole	6
+staging-app-token.ip_allow_list_403.txt	staging-app-token	ip_allow_list_403	0	-	0 whole	6
+staging-app-token.suspended_installation_403.txt	staging-app-token	suspended_installation_403	0	-	0 whole	6
+deploy-app-token.saml_403.txt	deploy-app-token	saml_403	0	-	0 whole	6
+deploy-app-token.ip_allow_list_403.txt	deploy-app-token	ip_allow_list_403	0	-	0 whole	6
+deploy-app-token.suspended_installation_403.txt	deploy-app-token	suspended_installation_403	0	-	0 whole	6
+envoy-infra-attested.saml_403.txt	envoy-infra-attested	saml_403	0	-	0 whole	6
+envoy-infra-attested.ip_allow_list_403.txt	envoy-infra-attested	ip_allow_list_403	0	-	0 whole	6
+envoy-infra-attested.suspended_installation_403.txt	envoy-infra-attested	suspended_installation_403	0	-	0 whole	6
+spend-actions-load.saml_403.txt	spend-actions-load	saml_403	0	-	0 whole	6
+spend-actions-load.ip_allow_list_403.txt	spend-actions-load	ip_allow_list_403	0	-	0 whole	6
+spend-actions-load.suspended_installation_403.txt	spend-actions-load	suspended_installation_403	0	-	0 whole	6
+spend-actions-records.saml_403.txt	spend-actions-records	saml_403	0	-	0 whole	6
+spend-actions-records.ip_allow_list_403.txt	spend-actions-records	ip_allow_list_403	0	-	0 whole	6
+spend-actions-records.suspended_installation_403.txt	spend-actions-records	suspended_installation_403	0	-	0 whole	6

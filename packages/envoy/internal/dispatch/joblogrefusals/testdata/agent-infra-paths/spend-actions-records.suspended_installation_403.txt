@@ -1,0 +1,37 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run python3 -c 'import sys; sys.path.insert(0, "spend/github-actions"); import records; sys.exit(records.main(sys.argv[2:], api=sys.argv[1]))' "$PATHS_API" --dry-run
+2026-12-28T10:00:00.0002026Z python3 -c 'import sys; sys.path.insert(0, "spend/github-actions"); import records; sys.exit(records.main(sys.argv[2:], api=sys.argv[1]))' "$PATHS_API" --dry-run
+2026-12-28T10:00:00.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0004052Z env:
+2026-12-28T10:00:00.0005065Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0006078Z   DRY_RUN: ***
+2026-12-28T10:00:00.0007091Z ##[endgroup]
+2026-12-28T10:00:00.0008104Z records.py: read 0 of 1 records
+2026-12-28T10:00:00.0009117Z records.py: left 1 records for a later run
+2026-12-28T10:00:00.0010130Z records.py: stopped: all the work was read
+2026-12-28T10:00:00.0011143Z records.py: 1 GitHub calls
+2026-12-28T10:00:00.0012156Z records.py: not read: run 101's artifacts: answered 403
+2026-12-28T10:00:00.0013169Z {"day": "2026-12-29", "owner": "theorem-labs", "repo": "machcsl-riscv", "run_id": null, "run_attempt": null, "job_id": null, "job_name": null, "source": null, "artifact_id": null, "read": "execution-fault", "verdict": null, "failures": null, "infrastructure": "[\"read 0 of 1 records\", \"left 1 records for a later run\", \"stopped: all the work was read\", \"1 GitHub calls\", \"not read: run 101's artifacts: answered 403\"]", "route": null, "part": null, "source_key": null, "started_at": null, "ended_at": null, "seconds": null, "fetched_at": "2026-12-29T03:44:37.792629Z", "head_sha": null, "workflow_blob": null, "schema_version": null, "exit_code": null, "build_exit_code": null, "test_exit_code": null, "timed_out_stage": null}
+2026-12-28T10:00:00.0014182Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:00.0015195Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0016208Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0017221Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0018234Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0019247Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0020260Z fi
+2026-12-28T10:00:00.0021273Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0022286Z   state=lost
+2026-12-28T10:00:00.0023299Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0024312Z fi
+2026-12-28T10:00:00.0025325Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0026338Z   state=lost
+2026-12-28T10:00:00.0027351Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0028364Z fi
+2026-12-28T10:00:00.0029377Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0030390Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0031403Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0032416Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0033429Z ##[endgroup]
+2026-12-28T10:00:00.0034442Z ##[group]Run true
+2026-12-28T10:00:00.0035455Z true
+2026-12-28T10:00:00.0036468Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0037481Z ##[endgroup]
