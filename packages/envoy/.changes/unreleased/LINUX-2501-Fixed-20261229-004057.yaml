@@ -13,9 +13,13 @@ body: |-
   an Oh My Pi conversation that has not switched branches, and after a clear only from the clear
   on. Once the session is not in the live session list, the line says Dispatch does not know
   whether the agent read it, and on those same pages it warns that sending it again may run it
-  twice and offers Send again. A Send the session reported it closed before the agent saw says so
-  on every page once the session is not in the live session list, with the same warning and Send
-  again.
+  twice and offers Send again. Where Dispatch stored a failure for an accepted message before it
+  stored the send's receipt, the live view and the Inbox note read that the message was accepted
+  as a turn and that the attempt failed, with the stored reason, and its card reads Failed with
+  that reason and promises no safe retry. These lines do not name the session as the author of
+  that reason, since Dispatch does not record who stored it. A Send the session reported
+  it closed before the agent saw says so on every page once the session is not in the live session
+  list, with the same warning and Send again.
 time: 2026-12-29T00:40:57Z
 custom:
   Issue: LINUX-2501

@@ -43,12 +43,11 @@ import { useMarkShownRepliesRead } from "../agents/unread";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
+  acceptedAttemptFailure,
   acceptedTurnText,
-  answeredErrorText,
   answeredTurnText,
   deliveryMode,
   noDeliveryLine,
-  rowAnsweredWithError,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
@@ -708,10 +707,7 @@ function AgentThreadBody({
     const taken = message.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
     const accepted = taken !== undefined && taken.length > 0;
     const latest = taken?.at(-1);
-    const refused =
-      latest !== undefined && rowAnsweredWithError(latest)
-        ? answeredErrorText(latest.error)
-        : undefined;
+    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
     const answered =
       message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
       replies.some(
