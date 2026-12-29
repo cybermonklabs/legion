@@ -188,6 +188,7 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 	for _, scenario := range []string{"reciprocal blockers", "blocker and reparent", "old parent and reparent"} {
 		t.Run(scenario, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+			elsewhere := anotherProcess(t, database)
 			if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 				"key": "CORE", "name": "Core",
 			}, "alice"); response.Code != http.StatusCreated {
@@ -235,7 +236,7 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 				}()
 				waitForDatabaseLocks(t, gate, 1)
 				go func() {
-					responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+secondKey, secondBody, "alice")
+					responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+secondKey, secondBody, "alice")
 				}()
 				waitForDatabaseLocks(t, gate, 2)
 				if err := gate.Commit(context.Background()); err != nil {
@@ -455,8 +456,9 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": sibling}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+sibling, map[string]string{"status": "todo"}, "alice")
+		responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+sibling, map[string]string{"status": "todo"}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(context.Background()); err != nil {
@@ -516,8 +518,9 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 				responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": parent}, "alice")
 			}()
 			waitForDatabaseLocks(t, gate, 1)
+			elsewhere := anotherProcess(t, database)
 			go func() {
-				responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+				responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
 					"rank": map[string]string{"after": after, "before": before},
 				}, "alice")
 			}()
@@ -571,8 +574,9 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	}()
 	waitForDatabaseLocks(t, gate, 1)
 	reparents := make(chan *httptest.ResponseRecorder, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		reparents <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": before}, "alice")
+		reparents <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": before}, "alice")
 	}()
 	var reparented *httptest.ResponseRecorder
 	testwait.Until(t, "the reparent to answer beside the waiting board move (the owner-lock waiters while it has not)", func() (int, bool) {
@@ -645,8 +649,9 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
 			"rank": map[string]string{"after": child, "before": parent},
 		}, "alice")
 	}()
@@ -700,8 +705,9 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": grandparent}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "todo"}, "alice")
+		responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "todo"}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(context.Background()); err != nil {
@@ -726,48 +732,24 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 // out of owner lock order.
 func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	reads := &statementHook{request: "the status write", sql: parentKeyRead}
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: reads})
 	keys := createListedIssues(t, handler, "CORE", 4)
 	first, second, third, child := keys[0], keys[1], keys[2], keys[3]
 	requireOwnerLockOrder(t, database, first, second, third, child)
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, first, child); err != nil {
 		t.Fatal(err)
 	}
-	childGate, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	stands := first
+	reads.after = func() {
+		if stands == second {
+			stands = third
+		} else {
+			stands = second
+		}
+		seedExec(t, database, "move the parent once the write has read it", `update issues set parent_key = $1 where key = $2`, stands, child)
 	}
-	defer childGate.Rollback(context.Background())
-	if err := store.LockOwner(context.Background(), childGate, store.IssueOwner(child)); err != nil {
-		t.Fatal(err)
-	}
-	responses := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
-	}()
-	waitForDatabaseLocks(t, childGate, 1)
-	parentGate, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parentGate.Rollback(context.Background())
-	if err := store.LockOwner(context.Background(), parentGate, store.IssueOwner(second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := childGate.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, second, child); err != nil {
-		t.Fatal(err)
-	}
-	if err := childGate.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	waitForDatabaseLocks(t, parentGate, 1)
-	if _, err := parentGate.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, third, child); err != nil {
-		t.Fatal(err)
-	}
-	if err := parentGate.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	response := awaitResponse(t, responses)
+	response := dispatchRequest(t, reads.on(handler), http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
 	if response.Code != http.StatusConflict {
 		t.Fatalf("status write whose parent moved at every attempt: %d %s", response.Code, response.Body.String())
 	}
@@ -777,7 +759,7 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 		t.Fatalf("refusal = %s, want PARENT_CONTENDED", response.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child, nil, "alice"))
-	if issue.Status == "todo" || issue.Parent == nil || *issue.Parent != third {
+	if issue.Status == "todo" || issue.Parent == nil || *issue.Parent != stands {
 		t.Fatalf("the refused write applied something: status %s, parent %v", issue.Status, issue.Parent)
 	}
 }
@@ -893,8 +875,9 @@ func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 	}()
 	waitForDatabaseLocks(t, gate, 1)
 	statusWrites := make(chan *httptest.ResponseRecorder, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		statusWrites <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+neighbor, map[string]string{"status": "todo"}, "alice")
+		statusWrites <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+neighbor, map[string]string{"status": "todo"}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 2)
 	dependencyWrites := make(chan *httptest.ResponseRecorder, 1)
@@ -934,8 +917,9 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 			"blocked_by": []string{keys[1]}, "rank": map[string]string{"after": keys[1]},
 		}, "alice")
 	}()
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		waiting <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		waiting <- dispatchRequest(t, elsewhere, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "CORE", "title": "Waiting dependent", "blocked_by": []string{keys[1]}, "force": true,
 		}, "alice")
 	}()
