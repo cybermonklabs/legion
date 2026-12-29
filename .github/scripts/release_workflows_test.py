@@ -2570,23 +2570,25 @@ esac
 
 class DispatchHostManifestTest(unittest.TestCase):
     """The real release-dispatch-host-manifest.sh stamps host descriptors and
-    the production archive check rejects a missing, stale or malformed one."""
+    the production packed-archive check in release.yaml rejects a missing,
+    stale or malformed one."""
 
-    CASES = [
-        ("claude", ".claude-plugin"),
-        ("codex", ".codex-plugin"),
-    ]
+    HOSTS = {
+        "claude_code_dispatch_build": ("packages/claude-code-dispatch", ".claude-plugin"),
+        "codex_dispatch_build": ("plugins/codex-dispatch", ".codex-plugin"),
+    }
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.work = Path(self.tmp.name)
-        # Minimal .github/scripts/repo-paths.sh stub so the script resolves
-        # from cwd=self.work without touching the real checkout.
         scripts = self.work / ".github" / "scripts"
         scripts.mkdir(parents=True)
         (scripts / "repo-paths.sh").write_text(
             '#!/usr/bin/env bash\necho "https://github.com/example/project"\n')
         (scripts / "repo-paths.sh").chmod(0o755)
+        shutil.copy(SCRIPTS / "release-check-packed-repository.sh",
+                     scripts / "release-check-packed-repository.sh")
+        (scripts / "release-check-packed-repository.sh").chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -2599,10 +2601,21 @@ class DispatchHostManifestTest(unittest.TestCase):
             env=dict(os.environ, PACKAGE=str(pkg_dir), VERSION=version,
                      GITHUB_REPOSITORY="example/project"))
 
-    def _make_tarball(self, tgz_path, host_plugin_path, host_content):
+    @staticmethod
+    def _check_step(job_id):
+        """Return the production check step's run text from release.yaml."""
+        job = load_workflow("release.yaml")["jobs"][job_id]
+        for step in job["steps"]:
+            if isinstance(step.get("name"), str) and "host descriptor" in step["name"]:
+                return step["run"]
+        raise LookupError(f"no host-descriptor check step in {job_id}")
+
+    def _make_tarball(self, tgz_path, host_plugin_path, host_content,
+                      repository_url="https://github.com/example/project"):
         """Create a gzipped tarball with package/package.json and an optional host descriptor."""
         with tarfile.open(str(tgz_path), "w:gz") as tar:
-            pkg_data = json.dumps({"name": "test", "version": "1.0.0"}).encode()
+            pkg_data = json.dumps({"name": "test", "version": "1.0.0",
+                                   "repository": {"url": repository_url}}).encode()
             pkg_info = tarfile.TarInfo("package/package.json")
             pkg_info.size = len(pkg_data)
             tar.addfile(pkg_info, io.BytesIO(pkg_data))
@@ -2613,11 +2626,32 @@ class DispatchHostManifestTest(unittest.TestCase):
                 host_info.size = len(host_data)
                 tar.addfile(host_info, io.BytesIO(host_data))
 
+    def _run_check(self, job_id, pkg_dir, tgz_path, version):
+        """Run the production check step from release.yaml."""
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", self._check_step(job_id)],
+            cwd=str(self.work),
+            capture_output=True, text=True,
+            env=dict(os.environ, VERSION=version,
+                     GITHUB_REPOSITORY="example/project"))
+
+    def _layout(self, job_id, host_content, version="5.6.7"):
+        """Create the tarball at the real package path and return the check result."""
+        pkg_dir, host_dir_name = self.HOSTS[job_id]
+        pkg_path = self.work / pkg_dir
+        pkg_path.mkdir(parents=True, exist_ok=True)
+        tgz = pkg_path / "test.tgz"
+        host_path = f"package/{host_dir_name}/plugin.json"
+        self._make_tarball(tgz, host_path, host_content)
+        return self._run_check(job_id, pkg_dir, tgz, version)
+
+    # -- stamping tests (the production script) --
+
     def test_stamps_host_descriptor(self):
         """The publisher stamps each host descriptor with the release version."""
-        for label, host_dir_name in self.CASES:
-            with self.subTest(host=label):
-                pkg = self.work / f"pkg-{label}"
+        for job_id, (_, host_dir_name) in self.HOSTS.items():
+            with self.subTest(job=job_id):
+                pkg = self.work / f"pkg-{job_id}"
                 pkg.mkdir(parents=True)
                 (pkg / "package.json").write_text(
                     json.dumps({"name": "test", "version": "0.0.0"}))
@@ -2627,10 +2661,8 @@ class DispatchHostManifestTest(unittest.TestCase):
                     json.dumps({"name": "test", "version": "0.0.0"}))
                 result = self._run_stamp(pkg, "5.6.7")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                host = json.loads((host_dir / "plugin.json").read_text())
-                self.assertEqual(host["version"], "5.6.7")
-                main = json.loads((pkg / "package.json").read_text())
-                self.assertEqual(main["version"], "5.6.7")
+                self.assertEqual(json.loads((host_dir / "plugin.json").read_text())["version"], "5.6.7")
+                self.assertEqual(json.loads((pkg / "package.json").read_text())["version"], "5.6.7")
 
     def test_absent_host_descriptor_is_not_an_error(self):
         """When no host descriptor exists the publisher succeeds on package.json alone."""
@@ -2640,8 +2672,7 @@ class DispatchHostManifestTest(unittest.TestCase):
             json.dumps({"name": "test", "version": "0.0.0"}))
         result = self._run_stamp(pkg, "1.2.3")
         self.assertEqual(result.returncode, 0, result.stderr)
-        main = json.loads((pkg / "package.json").read_text())
-        self.assertEqual(main["version"], "1.2.3")
+        self.assertEqual(json.loads((pkg / "package.json").read_text())["version"], "1.2.3")
 
     def test_missing_package_json_fails(self):
         """The publisher fails when package.json is absent."""
@@ -2650,74 +2681,55 @@ class DispatchHostManifestTest(unittest.TestCase):
         result = self._run_stamp(pkg, "1.0.0")
         self.assertNotEqual(result.returncode, 0)
 
-    def test_archive_check_accepts_matching_version(self):
-        """The production tar|jq check accepts a tarball whose host descriptor
-        carries the expected version, tracing each real dispatch family."""
-        for label, host_dir_name in self.CASES:
-            with self.subTest(host=label):
-                tgz_dir = self.work / f"archive-ok-{label}"
-                tgz_dir.mkdir(parents=True)
-                tgz = tgz_dir / "test.tgz"
-                host_path = f"package/{host_dir_name}/plugin.json"
-                self._make_tarball(tgz, host_path, {"name": label, "version": "5.6.7"})
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c",
-                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
-                    capture_output=True, text=True,
-                    env=dict(os.environ, VERSION="5.6.7"))
+    # -- archive check tests (the production workflow step) --
+
+    def test_check_step_exists_in_workflow(self):
+        """Each dispatch build job has a host-descriptor check step."""
+        for job_id in self.HOSTS:
+            with self.subTest(job=job_id):
+                step = self._check_step(job_id)
+                self.assertIn("release-check-packed-repository.sh", step)
+
+    def test_valid_descriptor_accepted(self):
+        """The production check accepts a tarball with the right version."""
+        for job_id, (_, host_dir_name) in self.HOSTS.items():
+            with self.subTest(job=job_id):
+                result = self._layout(job_id, {"name": "test", "version": "5.6.7"})
                 self.assertEqual(result.returncode, 0,
-                                 f"accepted check failed for {label}: {result.stderr}")
+                                 f"valid descriptor rejected for {job_id}: {result.stderr}")
 
-    def test_archive_check_rejects_stale_version(self):
+    def test_non_version_change_accepted(self):
+        """The check accepts a descriptor whose non-version fields differ."""
+        for job_id, (_, host_dir_name) in self.HOSTS.items():
+            with self.subTest(job=job_id):
+                result = self._layout(job_id, {"name": "changed", "version": "5.6.7",
+                                               "description": "new"})
+                self.assertEqual(result.returncode, 0,
+                                 f"non-version change rejected for {job_id}: {result.stderr}")
+
+    def test_stale_version_rejected(self):
         """The check rejects a tarball whose host descriptor has the wrong version."""
-        for label, host_dir_name in self.CASES:
-            with self.subTest(host=label):
-                tgz_dir = self.work / f"archive-stale-{label}"
-                tgz_dir.mkdir(parents=True)
-                tgz = tgz_dir / "test.tgz"
-                host_path = f"package/{host_dir_name}/plugin.json"
-                self._make_tarball(tgz, host_path, {"name": label, "version": "0.0.0"})
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c",
-                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
-                    capture_output=True, text=True,
-                    env=dict(os.environ, VERSION="5.6.7"))
+        for job_id in self.HOSTS:
+            with self.subTest(job=job_id):
+                result = self._layout(job_id, {"name": "test", "version": "0.0.0"})
                 self.assertNotEqual(result.returncode, 0,
-                                    f"stale version not rejected for {label}")
+                                    f"stale version not rejected for {job_id}")
 
-    def test_archive_check_rejects_missing_host_descriptor(self):
+    def test_missing_descriptor_rejected(self):
         """The check rejects a tarball that has no host descriptor at all."""
-        for label, host_dir_name in self.CASES:
-            with self.subTest(host=label):
-                tgz_dir = self.work / f"archive-missing-{label}"
-                tgz_dir.mkdir(parents=True)
-                tgz = tgz_dir / "test.tgz"
-                host_path = f"package/{host_dir_name}/plugin.json"
-                self._make_tarball(tgz, host_path, None)
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c",
-                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
-                    capture_output=True, text=True,
-                    env=dict(os.environ, VERSION="5.6.7"))
+        for job_id in self.HOSTS:
+            with self.subTest(job=job_id):
+                result = self._layout(job_id, None)
                 self.assertNotEqual(result.returncode, 0,
-                                    f"missing descriptor not rejected for {label}")
+                                    f"missing descriptor not rejected for {job_id}")
 
-    def test_archive_check_rejects_malformed_host_descriptor(self):
+    def test_malformed_descriptor_rejected(self):
         """The check rejects a tarball whose host descriptor is not valid JSON."""
-        for label, host_dir_name in self.CASES:
-            with self.subTest(host=label):
-                tgz_dir = self.work / f"archive-bad-{label}"
-                tgz_dir.mkdir(parents=True)
-                tgz = tgz_dir / "test.tgz"
-                host_path = f"package/{host_dir_name}/plugin.json"
-                self._make_tarball(tgz, host_path, b"not json")
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c",
-                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
-                    capture_output=True, text=True,
-                    env=dict(os.environ, VERSION="5.6.7"))
+        for job_id in self.HOSTS:
+            with self.subTest(job=job_id):
+                result = self._layout(job_id, b"not json")
                 self.assertNotEqual(result.returncode, 0,
-                                    f"malformed descriptor not rejected for {label}")
+                                    f"malformed descriptor not rejected for {job_id}")
 
 if __name__ == "__main__":
     unittest.main()
