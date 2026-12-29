@@ -428,7 +428,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(contracts.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
@@ -829,7 +829,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, searched, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, crossed, err := reader.NextKeptMessage(ctx, bus.KeptRoleSubject(role), after, searched)
+	next, crossed, err := reader.NextKeptMessage(ctx, contracts.KeptRoleSubject(role), after, searched)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return false, 0, crossed, nil
 	}
