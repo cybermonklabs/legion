@@ -58,7 +58,7 @@ func TestHealthzReportsTheFlag(t *testing.T) {
 	boot := resolveWith(t, map[string]string{"DISPATCH_DOCUMENT_DELETE_FILE": path})
 	handler := handlerFor(boot.DocumentDeleteFile)
 	for _, tt := range []struct{ input, want string }{
-		{"off", "off"}, {"project:SDCHECK\n", "project:SDCHECK"}, {"on", "on"}, {"maybe", "invalid"},
+		{"off", "off"}, {"project:SDCHECK\n", "project"}, {"on", "on"}, {"maybe", "invalid"},
 	} {
 		if err := os.WriteFile(path, []byte(tt.input), 0600); err != nil {
 			t.Fatal(err)
@@ -73,5 +73,5 @@ func TestHealthzReportsTheFlag(t *testing.T) {
 	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
-	check(handler, "new file at the same path", "project:SDCHECK")
+	check(handler, "new file at the same path", "project")
 }

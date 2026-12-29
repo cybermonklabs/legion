@@ -44,13 +44,17 @@ func (f Flag) Allows(project string) bool {
 	return f.mode == "on" || f.mode == "project" && f.project == project
 }
 
-func (f Flag) String() string {
-	switch f.mode {
-	case "":
+// Mode returns off, on, project, or invalid.
+func (f Flag) Mode() string {
+	if f.mode == "" {
 		return "off"
-	case "project":
-		return "project:" + f.project
-	default:
-		return f.mode
 	}
+	return f.mode
+}
+
+func (f Flag) String() string {
+	if f.mode == "project" {
+		return "project:" + f.project
+	}
+	return f.Mode()
 }
