@@ -1,12 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
@@ -122,3 +123,48 @@ for (const held of ["typed", "refused", "stopped"] as const) {
     }
   });
 }
+
+test("on a phone, Back is held while its thread's reply is out, and keeps the focus until it can close", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const sent = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const restore = phoneMargin(queryClient);
+
+  try {
+    const dialog = await openThread(user);
+    await user.click(within(dialog).getByRole("textbox", { name: "Reply" }));
+    await user.paste("Reply still on its way");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    expect(createComment).toHaveBeenCalledTimes(1);
+
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
+    expect({
+      busy: back.getAttribute("aria-busy"),
+      disabled: back.disabled,
+      held: back.getAttribute("aria-disabled"),
+    }).toEqual({ busy: "true", disabled: false, held: "true" });
+    act(() => back.focus());
+    await user.keyboard("{Enter}");
+    await user.click(back);
+    expect(dialog).toBeInTheDocument();
+    expect(back).toHaveFocus();
+
+    await act(async () =>
+      sent.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    );
+    await within(dialog).findByText(refusedText);
+    await waitFor(() => expect(back).not.toHaveAttribute("aria-disabled"));
+    expect(back).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
+  } finally {
+    restore();
+    createComment.mockRestore();
+  }
+});
