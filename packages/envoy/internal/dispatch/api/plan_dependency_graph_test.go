@@ -566,6 +566,39 @@ func TestPlanEventKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 	}
 }
 
+func TestAPlanWriteTellsAWaitingIssueItsWriterCannotSee(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	for _, step := range []struct {
+		name   string
+		hidden bool
+	}{{"waiting issue the daemon sees", false}, {"waiting issue hidden from the daemon", true}} {
+		t.Run(step.name, func(t *testing.T) {
+			blocker := newDependencyPlanIssue(t, tour, "first", "second")
+			waiting := tour.issue(t)
+			seedExec(t, tour.database, "let the issue wait",
+				`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting.Key, blocker.issue.Key)
+			sees := http.StatusOK
+			if step.hidden {
+				makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(waiting.Key))
+				sees = http.StatusNotFound
+			}
+			wantStatus(t, "read the waiting issue as the writer of the plan",
+				taskWorkflowRig{tour, waiting, blocker.daemon}.call(t, http.MethodGet, "", blocker.daemon, nil), sees)
+			before := lastEventID(t, tour.database)
+			answer := wantStatus(t, "drop a task from the plan",
+				tour.serve(blocker.selection(t, uuid.NewString(), 2, graphTask("second"))), http.StatusOK)
+			if told := countRows(t, tour.database, `select count(*) from events where id > $1 and issue_key = $2 and type = $3`,
+				before, waiting.Key, model.IssueEligibilityChangedEventType); told != 1 {
+				t.Errorf("the plan write told %s %d times, want once", waiting.Key, told)
+			}
+			if step.hidden && strings.Contains(answer.Body.String(), waiting.Key) {
+				t.Errorf("the plan write names the hidden %s: %s", waiting.Key, answer.Body)
+			}
+		})
+	}
+}
+
 func makeDependencyNoticeProjectPrivate(t *testing.T, tour *routeTour, project string) {
 	t.Helper()
 	ctx := t.Context()

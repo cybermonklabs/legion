@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -93,7 +94,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		return func(t *testing.T) bool {
 			t.Helper()
 			var goesOn bool
-			if err := served.deps.Store.Pool.QueryRow(t.Context(), query, args...).Scan(&goesOn); err != nil {
+			if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), query, args...).Scan(&goesOn); err != nil {
 				t.Fatalf("read whether the run goes on: %v", err)
 			}
 			return goesOn
@@ -102,7 +103,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	answer := func(t *testing.T, options testServerOptions) (stream, string) {
 		t.Helper()
 		handler, _, deps, served := newRegisteredTestServer(t, options)
-		run, err := directServer(deps).recordGoingRequest(t.Context(), goingAsker, "", "what drifted?")
+		run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(t.Context()), goingAsker, "", "what drifted?")
 		if err != nil {
 			t.Fatalf("record the run: %v", err)
 		}
@@ -117,7 +118,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	say := func(t *testing.T, s stream, id string, texts ...string) {
 		t.Helper()
 		pool := s.served.deps.Store.Pool
-		lease, err := goingrun.Claim(t.Context(), pool, "worker", 1)
+		lease, err := goingrun.Claim(store.WithSystemWork(t.Context()), pool, "worker", 1)
 		if err != nil || lease == nil || lease.ID != id {
 			t.Fatalf("claim the run: %+v, %v", lease, err)
 		}
@@ -125,7 +126,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		for _, text := range texts {
 			frames = append(frames, goingrun.Frame{Name: "text", Data: []byte(`{"text":"` + text + `"}`)})
 		}
-		if _, err := goingrun.Append(t.Context(), pool, id, lease.LeaseToken, frames); err != nil {
+		if _, err := goingrun.Append(store.WithSystemWork(t.Context()), pool, id, lease.LeaseToken, frames); err != nil {
 			t.Fatalf("store the frames: %v", err)
 		}
 	}
@@ -246,7 +247,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		waitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.armed.Store(true)
-		if err := goingrun.Stop(t.Context(), s.served.deps.Store.Pool, id, "alice", goingStoppedByPerson); err != nil {
+		if err := goingrun.Stop(store.WithSystemWork(t.Context()), s.served.deps.Store.Pool, id, "alice", goingStoppedByPerson); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		s.served.goingRunEvents.NotifyRunChanged(id)
@@ -289,7 +290,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		{"an answer's, during a frame's write", func(t *testing.T) stream {
 			s, id := answer(t, testServerOptions{})
 			for _, text := range []string{"The ferry", " left."} {
-				if _, err := appendGoingEvent(t.Context(), s.served.deps.Store.Pool, id, going.Text(text)); err != nil {
+				if _, err := appendGoingEvent(store.WithSystemWork(t.Context()), s.served.deps.Store.Pool, id, going.Text(text)); err != nil {
 					t.Fatalf("store the frame %q: %v", text, err)
 				}
 			}
@@ -322,7 +323,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		const words = "The ferry left."
 		comment := createThreadComment(t, s.handler, issue.Key, map[string]any{"body": words}, "alice")
 		given := going.Hit{Kind: "comment", ID: comment.ID}
-		if err := s.served.recordGoingSources(t.Context(), id, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: words}}, nil); err != nil {
+		if err := s.served.recordGoingSources(store.WithSystemWork(t.Context()), id, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: words}}, nil); err != nil {
 			t.Fatalf("record the comment as given to the run: %v", err)
 		}
 		deleteThreadComment(t, s.handler, comment.ID, "alice")

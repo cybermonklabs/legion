@@ -336,6 +336,183 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 			}
 		})
 	}
+	stored := func(t *testing.T) string {
+		t.Helper()
+		var state string
+		if err := held.rig.database.Pool.QueryRow(t.Context(), `
+			select jsonb_build_object(
+				'owner_seq', (select last_seq from issues where key = $1),
+				'issue_rank_revision', `+store.IssueRankRevisionOf("$1")+`,
+				'project_rank_revision', `+store.ProjectRankRevisionOf("(select project_key from issues where key = $1)")+`,
+				'event_ids', (select coalesce(jsonb_agg(e.id order by e.id), '[]'::jsonb) from events e where issue_key = $1),
+				'latest', (select last_event_id from issue_last_event where key = $1)
+			)::text`, waiting.key).Scan(&state); err != nil {
+			t.Fatalf("read the issue's stored event state: %v", err)
+		}
+		return state
+	}
+	appendInside := func(ctx context.Context, tx pgx.Tx, rule store.OwnerRule, queue bool) (model.Event, error) {
+		var event model.Event
+		if !queue {
+			err := store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
+				var err error
+				event, err = appendIn(ctx, tx)
+				return err
+			})
+			return event, err
+		}
+		batch := store.NewWriteBatch(ctx)
+		var queued error
+		store.QueueAsOwner(&batch, rule, func(batch *store.WriteBatch) {
+			queued = events.NewBroker().QueueAppend(batch, model.Event{
+				IssueKey: &waiting.key, Type: model.IssueEligibilityChangedEventType, Actor: model.Actor{Kind: "user", ID: sightOutsider},
+				Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
+			}, func(written model.Event) { event = written })
+		})
+		if queued != nil {
+			return event, queued
+		}
+		err := batch.Send(ctx, tx)
+		return event, err
+	}
+	for _, inactiveAllowed := range []bool{false, true} {
+		for _, queue := range []bool{true, false} {
+			t.Run(fmt.Sprintf("unrelated operation queued %t, allowed operation only declared %t", queue, inactiveAllowed), func(t *testing.T) {
+				before := stored(t)
+				var refusals atomic.Int64
+				ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+				rules := []store.OwnerRule{store.OwnerFiltersIssueKeys}
+				if inactiveAllowed {
+					rules = append(rules, store.OwnerDerivesIssueEvents, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads)
+				}
+				ctx = store.WithOwnerRules(ctx, "POST /unrelated-owner-operation", rules)
+				ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+				tx, err := request.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				var hidden bool
+				if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, held.open).Scan(&hidden); err != nil || !hidden {
+					t.Fatalf("the writer sees %s (%v), want it hidden", held.open, err)
+				}
+				if _, err := appendInside(ctx, tx, store.OwnerFiltersIssueKeys, queue); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+					t.Errorf("an eligibility event inside the key-filtering operation: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
+				}
+				if err := tx.Commit(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) && !errors.Is(err, pgx.ErrTxCommitRollback) {
+					t.Fatalf("finish the refused transaction: %v", err)
+				}
+				if after := stored(t); after != before {
+					t.Errorf("the refused event changed its owner, revision or stored events\nbefore: %s\nafter: %s", before, after)
+				}
+			})
+		}
+	}
+	for _, queue := range []bool{true, false} {
+		t.Run(fmt.Sprintf("primary event authority inside an unrelated operation queued %t", queue), func(t *testing.T) {
+			ctx := store.WithOwnerRules(t.Context(), "POST /primary-owner-operation", []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites})
+			ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+			tx, err := request.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			event, err := appendInside(ctx, tx, store.OwnerFiltersIssueKeys, queue)
+			if err != nil {
+				t.Fatalf("append through the broker's declared primary operation: %v", err)
+			}
+			payload := event.Payload.(model.IssueEligibilityChangedEventPayload)
+			if payload.Eligible == nil || *payload.Eligible || !slices.Equal(payload.UnmetBlockers, waiting.hidden) {
+				t.Errorf("the primary event of %s stores %+v, want it held by %v", waiting.key, payload.IssueEligibility, waiting.hidden)
+			}
+		})
+	}
+	for _, rule := range []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads} {
+		for _, queue := range []bool{true, false} {
+			t.Run(fmt.Sprintf("event in %s queued %t", rule, queue), func(t *testing.T) {
+				ctx := store.WithOwnerRules(t.Context(), "POST /authorized-owner-operation", []store.OwnerRule{rule})
+				ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+				tx, err := request.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				event, err := appendInside(ctx, tx, rule, queue)
+				if err != nil {
+					t.Fatalf("append the event in %s: %v", rule, err)
+				}
+				payload := event.Payload.(model.IssueEligibilityChangedEventPayload)
+				if payload.Eligible == nil || *payload.Eligible || !slices.Equal(payload.UnmetBlockers, waiting.hidden) {
+					t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, payload.IssueEligibility, waiting.hidden)
+				}
+			})
+		}
+	}
+	for _, callbackFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("transaction authority ends after callback failure %t", callbackFails), func(t *testing.T) {
+			var refusals atomic.Int64
+			ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+			ctx = store.WithOwnerRules(ctx, "POST /authorized-owner-operation", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+			tx, err := request.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			var callbackErr error
+			if callbackFails {
+				callbackErr = errors.New("the enclosing operation failed after its append")
+			}
+			err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+				if _, err := appendIn(ctx, tx); err != nil {
+					return fmt.Errorf("append inside the authorized operation: %w", err)
+				}
+				return callbackErr
+			})
+			if !errors.Is(err, callbackErr) {
+				t.Fatalf("the owner callback returned %v, want %v", err, callbackErr)
+			}
+			if _, err := appendIn(ctx, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+				t.Errorf("an event after its authorizing operation ended: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
+			}
+		})
+	}
+	t.Run("queue authority ends with its callback", func(t *testing.T) {
+		before := stored(t)
+		var refusals atomic.Int64
+		ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+		ctx = store.WithOwnerRules(ctx, "POST /authorized-owner-operation", []store.OwnerRule{store.OwnerDerivesIssueEvents})
+		ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		batch := store.NewWriteBatch(ctx)
+		event := model.Event{
+			IssueKey: &waiting.key, Type: model.IssueEligibilityChangedEventType, Actor: model.Actor{Kind: "user", ID: sightOutsider},
+			Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
+		}
+		var queued error
+		store.QueueAsOwner(&batch, store.OwnerDerivesIssueEvents, func(batch *store.WriteBatch) {
+			queued = events.NewBroker().QueueAppend(batch, event, func(model.Event) {})
+		})
+		if queued != nil {
+			t.Fatal(queued)
+		}
+		if err := events.NewBroker().QueueAppend(&batch, event, func(model.Event) {}); err != nil {
+			t.Fatal(err)
+		}
+		if err := batch.Send(ctx, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("an event queued after its authorizing operation ended: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
+		}
+		if err := tx.Commit(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) && !errors.Is(err, pgx.ErrTxCommitRollback) {
+			t.Fatalf("finish the refused transaction: %v", err)
+		}
+		if after := stored(t); after != before {
+			t.Errorf("the refused batch changed its owner, revision or stored events\nbefore: %s\nafter: %s", before, after)
+		}
+	})
 }
 
 func TestTheEventOfANewIssueCountsAHiddenBlocker(t *testing.T) {

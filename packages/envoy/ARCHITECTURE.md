@@ -284,6 +284,7 @@ The three share one module, which pins their dependency versions, and one image;
   Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
 
 - A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
+  An operation gives an effect nested in it no authority but its own: an event that holds an issue's eligibility needs `OwnerRecordsIssueWrites` on the route, or one of `store.OwnersOfIssueEvents` active around it (`store.QueueAsOwnerWithin`).
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
   A request's own climb ends at a parent it cannot see, so each read that climbs for a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.

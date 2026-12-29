@@ -79,6 +79,14 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	makeProjectPrivateTo(t, database, broker, project, brokerTestPerson)
 }
 
+func giveProjectBackToTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
+	t.Helper()
+	accessWrite(t, database, "make "+project+" public again", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, broker, project, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+}
+
 func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
 	t.Helper()
 	ctx := context.Background()

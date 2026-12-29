@@ -110,14 +110,15 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 			seedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
 			mounted := newRLSServer(t, database, true, testServerOptions{})
 			mounted.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-				rows, err := database.Pool.Query(ctx, `select id, issue_key from events where id = any($1) order by id`, ids)
+				rows, err := database.Pool.Query(ctx, `select id, coalesce(issue_key, project_key) from events where id = any($1) order by id`, ids)
 				if err != nil {
 					return nil, err
 				}
 				return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.WriteEventDestinations, error) {
 					var event model.Event
-					err := row.Scan(&event.ID, &event.IssueKey)
-					return model.WriteEventDestinations{Event: event, Items: []model.WriteRecipient{{Kind: "session", ID: "watcher-of-" + *event.IssueKey, State: "routed"}}}, err
+					var owner string
+					err := row.Scan(&event.ID, &owner)
+					return model.WriteEventDestinations{Event: event, Items: []model.WriteRecipient{{Kind: "session", ID: "watcher-of-" + owner, State: "routed"}}}, err
 				})
 			}
 			send := func() (model.WriteRecipients, string) {

@@ -847,7 +847,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
 	defer authTimeOf(ctx).span()()
 	var project string
-	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}

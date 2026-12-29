@@ -209,7 +209,7 @@ func (g *gateReads) inside(served *server, asked *http.Request, gate func(r *htt
 			if err := gate(r); err != nil {
 				served.writeHandlerError(w, r, err)
 			}
-		}))(response, asked)
+		}))(response, asked.WithContext(served.requestContext(asked.Context())))
 		return response
 	}
 }
@@ -579,6 +579,7 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 			if err != nil {
 				return err
 			}
+			r = requestWithViewer(r, person)
 			reader, err := w.server.goingPlanReader(r.Context(), w.server.deps.Store.Pool, person)
 			if err != nil {
 				return err

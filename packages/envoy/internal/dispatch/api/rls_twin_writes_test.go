@@ -17,9 +17,10 @@ import (
 )
 
 var twinNoise = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d(:\d\d)?)?`)
+var twinReadMS = regexp.MustCompile(`("read_ms"\s*:\s*)[0-9]+`)
 
 func twinScrub(text string) string {
-	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinNoise.ReplaceAllString(text, "X"))
+	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinReadMS.ReplaceAllString(twinNoise.ReplaceAllString(text, "X"), "${1}0"))
 }
 func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
@@ -105,7 +106,7 @@ func twinCases() []twinCase {
 	}
 	ordered := func(t *testing.T, d *store.Store) {
 		seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "Y", new(3))
-		seedIssueWriteRow(t, d, "PRIV-2", "", "todo", "D", new(3))
+		seedIssueWriteRow(t, d, "PRIV-2", "", "todo", "P", new(3))
 		seedIssueWriteRow(t, d, "PUB-1", "", "todo", "X", new(3))
 		seedIssueWriteRow(t, d, "PUB-2", "", "todo", "C", new(3))
 		legion(t, d, "PRIV-1", "PRIV-2", "PUB-1", "PUB-2")
@@ -131,13 +132,13 @@ func twinCases() []twinCase {
 				seedExec(t, d, "the visible issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/widgets/issues/8', 'url')`)
 			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": "acme/widgets#8"}}}, []int{200}, "", ""},
 			twinCase{"B2", version + " PATCH of a rank beside a hidden blocker", ordered, patch(map[string]any{"rank": map[string]string{"before": "PUB-2"}}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
-			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "parent": "PUB-2", "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
+			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "priority": 2, "parent": "PUB-2", "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B3", version + " PATCH that parks a team over a hidden child", team, patch(map[string]any{"status": "backlog"}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
 			twinCase{"B3", version + " PATCH that takes the legion label off over a hidden child", team, patch(map[string]any{"labels": []string{}}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
 			twinCase{"B4", version + " PATCH that closes what a hidden issue waits for", held, patch(map[string]any{"status": "done"}), []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 			twinCase{"B4", version + " PATCH that closes and opens it again", held, append(patch(map[string]any{"status": "done"}), patch(map[string]any{"status": "in_progress"})...), []int{200, 200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 		)
-		for _, ref := range []string{"acme/widgets#7", "https://github.com/ACME/Widgets/issues/7", "https://github.com/acme/widgets/pull/7"} {
+		for _, ref := range []string{"acme/widgets#7", "ACME/Widgets#7", "https://github.com/acme/widgets/pull/7"} {
 			cases = append(cases, twinCase{"B10", version + " POST that imports what a hidden issue holds, as " + ref, func(t *testing.T, d *store.Store) {
 				seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "B", nil)
 				seedExec(t, d, "the hidden issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PRIV-1', 'https://github.com/acme/widgets/pull/7', 'url')`)
@@ -226,6 +227,13 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				}
 				mounted.awaitWork(t)
 				stored, fresh = twinStored(t, database), map[string][]string{}
+				if c.row == "B10" {
+					for _, table := range []string{"issues", "issue_external_links"} {
+						if !slices.Equal(stored[table], before[table]) {
+							t.Errorf("the refused import by %s changed %s\nbefore: %v\nafter: %v", person, table, before[table], stored[table])
+						}
+					}
+				}
 				for table, rows := range stored {
 					fresh[table] = twinOnly(rows, before[table])
 				}

@@ -692,6 +692,10 @@ var errGrantsRefused = errors.New("the store refused the grants' read")
 
 func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
 
+func (q refusingGrants) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func (r refusedGrants) Scan(...any) error {
 	passTime(r.t, 2*time.Second)
 	return errGrantsRefused
@@ -1101,6 +1105,7 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		held := newHeldStatement(t, access.VisibleProjectsSQL)
+		held.when = func(ctx context.Context, _ *pgx.Conn) bool { return authTimeOf(ctx) == nil }
 		handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), metrics: registry, tracer: held})
 		issue := createInteractionIssue(t, handler, "GSO", "Where the answer reads", "The issue the comment is on.")
 		const phrase = "zarquonobservedcomment"

@@ -482,9 +482,9 @@ func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T)
 				reader := newComparisonReader(rig.served, noCommitNamed, false, nil)
 				var got mergeAnswer
 				if mode == "after_merge" {
-					got = reader.afterMergeIn(t.Context(), issue, repo, false).merge
+					got = reader.afterMergeIn(rig.served.requestContext(t.Context()), issue, repo, false).merge
 				} else {
-					got = reader.mergeOn(t.Context(), issue, repo, "main", false)
+					got = reader.mergeOn(rig.served.requestContext(t.Context()), issue, repo, "main", false)
 				}
 				if reads := rig.github.pullReadsOf(1358); reads != 1 {
 					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)
