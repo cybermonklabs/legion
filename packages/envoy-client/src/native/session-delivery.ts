@@ -1,0 +1,89 @@
+import type { SessionLiveCopy, SessionMailCopy, SessionMailGap, SessionRefuseReason } from "@legion/contracts/envoy-native";
+import { gapSaved, signIn } from "./follows";
+import type { RoleWord } from "./host";
+import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
+import { readSessionCopy } from "./read-session-copy";
+import { forget, forgetFrom, giveNext, put, takeWord } from "./row";
+import { remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { later, type Queued, type Session, type Turn, update } from "./session-state";
+
+export function free(state: Session): boolean { return state.row.entries.filter(({ place }) => place.kind === "open").length < state.limits.hostCalls; }
+export function hasWaiting(state: Session): boolean { return state.row.paused || state.row.entries.some(({ place }) => place.kind !== "open"); }
+export function gapKey(gap: SessionMailGap): string { return JSON.stringify([gap.kind, gap.session, gap.mailbox_id, gap.last_lost?.toString(), gap.since, gap.to]); }
+export function movedStore(turn: Turn): void {
+  update(turn, { refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? ""), row: forget(turn.state.row, (item) => "mail" in item), atHost: 0n, handledAnswered: null, gapDemand: false, attempts: turn.state.attempts.filter(({ kind }) => kind === "list" || kind === "end"), lanes: { ...turn.state.lanes, mail: {}, receipt: {} } });
+}
+export function restore(turn: Turn, store: string): void {
+  const before = turn.state.mailbox.store;
+  update(turn, { mailbox: otherMailbox(turn.state.mailbox, store) });
+  if (before !== turn.state.mailbox.store) movedStore(turn);
+}
+export function refuse(turn: Turn, mail: SessionMailCopy, store: string, reason: SessionRefuseReason): void {
+  update(turn, { refusals: remember(turn.state.refusals, mail.message_id, store, mail, reason) });
+}
+export function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
+  if (!turn.state.mailbox.done.has(mail.message_id)) update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
+}
+export function queue(turn: Turn, items: readonly Queued[]): void {
+  const named = items.filter((item) => !turn.state.row.entries.some(({ key, place }) => place.kind !== "gone" && key === ("gap" in item ? gapKey(item.gap) : item.mail.message_id))).map((item) => ({ key: "gap" in item ? gapKey(item.gap) : item.mail.message_id, item }));
+  update(turn, { row: put(turn.state.row, named, (one, other) => "gap" in one ? !("gap" in other) : "gap" in other ? false : one.store === other.store && one.mail.seq < other.mail.seq) });
+}
+export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
+  const items: Queued[] = [];
+  for (const mail of copies) {
+    if (turn.state.refusals.reasons.has(mail.message_id)) { reapply(turn, mail, store); continue; }
+    if (mail.kind === "project_removed") {
+      update(turn, { mailbox: complete(turn.state.mailbox, mail.message_id, false) });
+      turn.acts.push({ kind: "project-removed", messageId: mail.message_id, project: mail.origin_project });
+      continue;
+    }
+    const item = readSessionCopy(turn.state.name, mail, turn.state.capabilities);
+    if (item.kind === "refused") {
+      refuse(turn, mail, store, item.reason);
+      turn.acts.push({ kind: "line", what: item.reason.kind === "agent_input_refused" ? `${item.reason.kind}:${item.reason.case}` : item.reason.kind, messageId: mail.message_id, since: turn.now });
+    } else items.push({ store, mail, item });
+  }
+  queue(turn, items);
+}
+export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection?: number): void {
+  if (!turn.state.up || turn.state.end !== undefined || (connection !== undefined && connection !== turn.state.version)) return;
+  const id = "message_id" in copy.copy ? copy.copy.message_id : undefined;
+  const known = id !== undefined && (turn.state.refusals.reasons.has(id) || turn.state.mailbox.done.has(id) || turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
+  const before = turn.state.mailbox.store;
+  const next = isNext(turn.state.mailbox, copy, { firstList: turn.state.follows.firstList, isOwn: own, isFree: free(turn.state), isKnown: known, hasWaiting: hasWaiting(turn.state) });
+  update(turn, { mailbox: next.state });
+  if (before !== next.state.store) movedStore(turn);
+  if (next.kind === "give" && copy.copy.kind !== "gap") {
+    ingest(turn, [copy.copy], copy.mailbox_id);
+    update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
+  } else if (next.kind === "known" && copy.copy.kind !== "gap") reapply(turn, copy.copy, copy.mailbox_id);
+  else {
+    if (next.kind === "list") update(turn, { follows: signIn(turn.state.follows, "log"), mailbox: cut(turn.state.mailbox) });
+    update(turn, { counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 } });
+  }
+}
+export function word(turn: Turn, call: number, answer: RoleWord): void {
+  const result = takeWord(turn.state.row, call, answer, turn.now, (item) => "mail" in item && item.item.kind === "message");
+  update(turn, { row: result.row });
+  if (result.taken === undefined) return;
+  const { item, goes, index } = result.taken;
+  if (goes === "ended") {
+    if ("gap" in item) update(turn, { mailbox: saveGap(turn.state.mailbox, item.gap), follows: item.followsSlept ? gapSaved(turn.state.follows) : turn.state.follows });
+    else if (item.item.kind === "unreadable") refuse(turn, item.mail, item.store, item.item.reason);
+    else if (answer === "never" || typeof answer === "object") refuse(turn, item.mail, item.store, typeof answer === "object" ? { kind: "agent_input_refused", case: answer.never } : { kind: "host_refused" });
+    else update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, true) });
+  } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {
+    update(turn, { mailbox: reread(turn.state.mailbox), hostPause: turn.now + 5000, row: forgetFrom(turn.state.row, index, (entry) => "mail" in entry) });
+    later(turn, turn.now + 5000);
+  }
+}
+export function give(turn: Turn): void {
+  if (!turn.state.up || turn.state.mailbox.reading === "none" || turn.state.end !== undefined || !free(turn.state)) return;
+  const result = giveNext(turn.state.row, turn.now);
+  update(turn, { row: result.row });
+  later(turn, result.at);
+  if (result.give === undefined) return;
+  const { call, item } = result.give;
+  turn.acts.push({ kind: "give", call, item: "gap" in item ? { kind: "gap", gap: item.gap, ...(item.followsSlept ? { followsSlept: true } : {}) } : item.item });
+  if ("mail" in item && item.store === turn.state.mailbox.store && item.mail.seq > turn.state.atHost) update(turn, { atHost: item.mail.seq });
+}
