@@ -1852,7 +1852,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  and a session's token (`broker-wake`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
   publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
   lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
   so the operator maps each
@@ -2273,10 +2273,13 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
-  with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run; the n-th such search of a question takes read
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
+  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
+  and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` naming the corpus's frozen answers. It passes the
+  same path as `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read,
+  since `--binary` can name any build. A run's first
+  search with the question's words takes production's answer, held for that read's `took_ms`, and
+  the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
   the local keyword search on a server that the harness started. The server's environment is `PATH`, `TMPDIR` where it is set, the
   harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
