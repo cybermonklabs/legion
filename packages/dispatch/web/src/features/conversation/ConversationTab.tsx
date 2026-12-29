@@ -252,10 +252,13 @@ export const ConversationTab = memo(function ConversationTab({
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
-  const threadComposerLeft = useFocusHandOff(() => {
+  const threadComposerLeft = useFocusHandOff((left) => {
     const view = phoneThreadDialog.containerRef.current;
     if (view === null) return undefined;
-    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    const reply = firstFocusableIn(
+      view,
+      (control) => control.dataset.commentReply === left.dataset.commentComposer
+    );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
     if (back !== null && !back.disabled) return back;
@@ -665,6 +668,7 @@ export const ConversationTab = memo(function ConversationTab({
               )}
               {phone.replyTo === null ? null : (
                 <div
+                  data-comment-composer={phone.replyFrom}
                   hidden={!phoneReplyTargetsThread}
                   ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}
                 >

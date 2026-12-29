@@ -28,6 +28,7 @@ export interface PhoneThread {
   readonly id: string | undefined;
   readonly holds: (commentId: string) => boolean;
   readonly replyTo: ReplyTarget | null;
+  readonly replyFrom: string | undefined;
   readonly replyKept: boolean;
   readonly parked: SentDraft | undefined;
   readonly dropParked: () => void;
@@ -58,6 +59,7 @@ export function usePhoneThread({
   const [openId, setOpenId] = useState<string>();
   const composerKey = useMemo(() => phoneThreadComposerKey(sendKey), [sendKey]);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(composerKey);
+  const [replyFrom, setReplyFrom] = useState(replyTo?.id);
   const [parked, setParked] = useState<SentDraft>();
   const dockedIntake = useRef<DraftIntake>(null);
   const threadIntake = useRef<DraftIntake>(null);
@@ -112,6 +114,7 @@ export function usePhoneThread({
     beginReply: (target) => {
       if (sendingNow()) return false;
       const reply = redirectedReplyTarget(store, composerKey, target);
+      setReplyFrom(target.id);
       setReplyTo(reply);
       setParked(undefined);
       setOpenId(repliedThread(reply));
@@ -133,6 +136,7 @@ export function usePhoneThread({
     open: setOpenId,
     parked,
     replyKept,
+    replyFrom,
     replyTo,
     threadIntake,
   };

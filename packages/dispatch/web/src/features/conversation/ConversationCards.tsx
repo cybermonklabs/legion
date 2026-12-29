@@ -440,15 +440,15 @@ export function CommentTurn({
     }
     setExpanded(!expanded);
   };
-  const quoteReply = (blocks: readonly string[]) => {
-    if (isPhone) {
-      if (onReply(commentReplyTarget(item, agentText, issueKey))) {
-        quoteInto(phoneThreadComposerKey(sendKey), blocks);
+  const quoteReply = (blocks: readonly string[], reply?: ThreadComment) => {
+    if (isPhone || reply !== undefined || hideReplyComposer) {
+      const target =
+        reply === undefined
+          ? commentReplyTarget(item, agentText, issueKey)
+          : replyToReplyTarget(reply, item.root.id, party, issueKey);
+      if (onReply(target)) {
+        quoteInto(isPhone ? phoneThreadComposerKey(sendKey) : sendKey, blocks);
       }
-      return;
-    }
-    if (hideReplyComposer) {
-      quoteInto(sendKey, blocks);
       return;
     }
     if (!currentExpanded) setExpanded(true);
@@ -483,6 +483,7 @@ export function CommentTurn({
             ? {
                 disabled: replyDisabled,
                 press: (reply) => onReply(replyToReplyTarget(reply, item.root.id, party, issueKey)),
+                quote: (reply, blocks) => quoteReply(blocks, reply),
               }
             : undefined
         }
