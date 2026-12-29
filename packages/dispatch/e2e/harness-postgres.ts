@@ -391,7 +391,34 @@ async function rebaseArchiveClock(
   signal?: AbortSignal
 ): Promise<void> {
   const since = Date.now();
-  const statements = rebaseStatements(archiveWindow(archive, data));
+  // PLANT: a Bazel cache hit hands this run an archive built two hours ago, past the hour that
+  // retires a dashboard build (api/dashboard_builds.go buildRetiredAfter). The clock file and the
+  // stored times both move back, as they would be in an archive that old.
+  const built = archiveWindow(archive, data);
+  const twoHoursBack = (stamp: string): string =>
+    `${new Date(Date.parse(stamp) - 2 * 60 * 60 * 1000).toISOString().slice(0, -1)}000Z`;
+  const aged: ArchiveWindow = { from: twoHoursBack(built.from), to: twoHoursBack(built.to) };
+  const ageTheArchive = `do $$
+declare target record;
+begin
+  perform set_config('session_replication_role', 'replica', true);
+  for target in
+    select format('%I.%I', schemas.nspname, relations.relname) as relation, columns.attname as name
+    from pg_attribute columns
+      join pg_class relations on relations.oid = columns.attrelid
+      join pg_namespace schemas on schemas.oid = relations.relnamespace
+    where relations.relkind in ('r', 'p') and not relations.relispartition
+      and schemas.nspname <> 'information_schema' and schemas.nspname !~ '^pg_'
+      and columns.attnum > 0 and not columns.attisdropped and columns.attgenerated = ''
+      and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)
+  loop
+    execute format('update %s set %I = %I - interval ''2 hours'' where %I between $1 and $2',
+      target.relation, target.name, target.name, target.name)
+      using '${built.from}'::timestamptz, '${built.to}'::timestamptz;
+  end loop;
+end
+$$`;
+  const statements = [ageTheArchive, ...rebaseStatements(aged)];
   const listed = await sqlAt(
     admin,
     [`select datname, datallowconn from pg_database where datname <> 'template0' order by 1`],
