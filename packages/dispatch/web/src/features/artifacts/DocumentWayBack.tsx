@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useCallback, useRef, useState } from "react";
 
@@ -11,6 +12,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
@@ -121,16 +123,19 @@ export function CorrectTitle({
       busyLabel="Saving…"
       formLabel="Correct title"
       idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
-            setTitle(artifact.name);
-            setCorrecting(true);
-          }}
-          refusal={refusal}
+        <Button
+          data-acts-at-once=""
+          onClick={
+            heldPress(false, () => {
+              setTitle(artifact.name);
+              setCorrecting(true);
+            }).onClick
+          }
+          refused={refusal ?? undefined}
+          variant="secondary-compact"
         >
           Correct title
-        </RefusableButton>
+        </Button>
       }
       onCancel={() => {
         setCorrecting(false);
@@ -374,14 +379,14 @@ export function RemoveDocument({
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" ref={attachDeleteHost}>
-      <RefusableButton
-        busy={busy}
-        look="secondary-compact"
-        onPress={openConfirmation}
-        refusal={documentDelete === false ? permanentRefusal : null}
+      <Button
+        onClick={heldPress(busy !== undefined, openConfirmation).onClick}
+        pending={busy !== undefined}
+        refused={(documentDelete === false ? permanentRefusal : null) ?? undefined}
+        variant="secondary-compact"
       >
-        Delete
-      </RefusableButton>
+        {busy ?? "Delete"}
+      </Button>
       {prompt?.kind === "refused" || (problem !== undefined && !confirming) ? (
         <p className={`text-sm ${dangerText}`} role="alert">
           {prompt?.kind === "refused" ? prompt.problem : problem}
