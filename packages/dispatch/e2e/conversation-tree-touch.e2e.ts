@@ -1,0 +1,403 @@
+/** @stack real the Conversation outline on a touch screen 800 px wide: the Contents pane cuts a
+ *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, a letter the
+ *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, and an
+ *  arriving or saved row is drawn at its full height at once */
+
+import { setLiveSessions } from "./agents";
+import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { sessionIds } from "./session-ids";
+import { expect, type Locator, type Page, test } from "./test";
+
+const PROJECT = "TOUCH";
+
+const SESSION = { id: sessionIds.planner, kind: "session" as const };
+
+const OPTIONS = [
+  { description: "In the morning.", label: "Before noon" },
+  { description: "After lunch.", label: "After noon" },
+] as const;
+
+interface Written {
+  readonly address: string;
+  readonly revision: string;
+}
+
+interface Frame {
+  readonly at: number;
+  readonly answer: boolean;
+  readonly below: number;
+  readonly options: number;
+}
+
+let made = false;
+
+test.use({ hasTouch: true, isMobile: true, viewport: { height: 1100, width: 800 } });
+
+test.beforeEach(async () => {
+  made = false;
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+});
+
+async function newIssue(title: string): Promise<string> {
+  if (!made) {
+    await createProject({ key: PROJECT, name: "The outline on a touch screen" });
+    made = true;
+  }
+  return (await createIssue({ project: PROJECT, title })).key;
+}
+
+async function send(path: string, body: object, as: "session" | string): Promise<Response> {
+  const headers =
+    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  return fetch(new URL(path, baseUrl), {
+    body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
+    headers: { ...headers, "Content-Type": "application/json" },
+    method: "POST",
+  });
+}
+
+async function comment(key: string, under: string, body: string, as = "alice"): Promise<string> {
+  const response = await send(`/api/v2/issues/${key}/comments`, { body, under }, as);
+  expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function ask(key: string, under: string, question: string): Promise<string> {
+  const response = await send(
+    `/api/v2/issues/${key}/asks`,
+    { options: OPTIONS, question, under },
+    "session"
+  );
+  expect(response.status, `a session's ask: ${await response.clone().text()}`).toBe(201);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function operate(key: string, op: object, as: "session" | string): Promise<Written> {
+  const response = await send(`/api/v2/issues/${key}/node-operations`, { ops: [op] }, as);
+  expect(response.status, `a node operation: ${await response.clone().text()}`).toBe(200);
+  const [written] = ((await response.json()) as { readonly nodes: readonly Written[] }).nodes;
+  if (written === undefined) throw new Error("the operation wrote no node");
+  return written;
+}
+
+function propose(key: string, under: string, text: string): Promise<Written> {
+  return operate(key, { kind: "requirement", op: "create", text, under }, "session");
+}
+
+function rowOf(page: Page, id: string): Locator {
+  return page.locator(`[data-tree-row="${id}"]`);
+}
+
+function nodeRow(address: string): string {
+  return address.replace(/^dispatch:\/\//, "");
+}
+
+async function questionAbovePost(page: Page, title: string): Promise<{ id: string; post: string }> {
+  const key = await newIssue(title);
+  const top = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const id = await ask(key, `dispatch://${key}/comment/${top}`, "When do we meet?");
+  const post = await comment(key, `dispatch://${key}`, "A post below the question.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, `comment/${post}`)).toBeVisible();
+  await expect(rowOf(page, `ask/${id}`).locator("[data-ask-answer]")).toBeVisible();
+  return { id, post };
+}
+
+/** Every painted frame from now on: the time, the options the question draws, whether its answer
+ *  row stands, and the top of the row below it. */
+async function recordFrames(page: Page, id: string, post: string): Promise<void> {
+  await page.evaluate(
+    ({ id, post }) => {
+      const frames: Frame[] = [];
+      const read = () => {
+        const question = document.querySelector(`[data-tree-row="ask/${id}"]`);
+        const below = document.querySelector(`[data-tree-row="comment/${post}"]`);
+        frames.push({
+          answer: document.querySelector(`[data-tree-row="ask/${id}/answer"]`) !== null,
+          at: performance.now(),
+          below: below?.getBoundingClientRect().top ?? Number.NaN,
+          options: question?.querySelectorAll("[data-ask-option], li[data-selected]").length ?? 0,
+        });
+        requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      Object.assign(window, { treeFrames: frames });
+    },
+    { id, post }
+  );
+}
+
+async function pressAnswer(page: Page, id: string): Promise<number> {
+  const question = rowOf(page, `ask/${id}`);
+  await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
+  await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
+  const action = question.locator("[data-ask-action]");
+  await expect(action).toBeVisible();
+  await action.evaluate((button) => {
+    button.addEventListener(
+      "click",
+      () => Object.assign(window, { treePressedAt: performance.now() }),
+      { capture: true, once: true }
+    );
+  });
+  await action.tap();
+  return page.evaluate(() => (window as unknown as { treePressedAt: number }).treePressedAt);
+}
+
+async function framesSince(page: Page): Promise<readonly Frame[]> {
+  return page.evaluate(() => (window as unknown as { treeFrames: Frame[] }).treeFrames.slice());
+}
+
+// SLOW(>=2s): one page load with three long posts.
+test("tree-touch-map: the Contents pane cuts each long entry with an ellipsis and does not scroll sideways", async ({
+  page,
+}) => {
+  const key = await newIssue("Contents that fit the pane");
+  for (const words of [
+    "A first post whose words run far wider than the Contents pane can draw on one line.",
+    "A second post, also long enough that the pane must cut it short with an ellipsis.",
+  ]) {
+    await comment(key, `dispatch://${key}`, words);
+  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const map = page.getByRole("navigation", { name: "Contents" });
+  await expect(map.locator("[data-tree-map]").first()).toBeVisible();
+  const read = await map.evaluate((nav) => {
+    let pane: Element | null = nav;
+    while (pane !== null && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
+      pane = pane.parentElement;
+    }
+    const entries = [...nav.querySelectorAll<HTMLElement>("[data-tree-map]")].map((link) => {
+      const words = link.querySelector<HTMLElement>(".truncate");
+      const item = link.closest("li");
+      return {
+        cut: words !== null && words.scrollWidth > words.clientWidth,
+        ellipsis: words === null ? "" : getComputedStyle(words).textOverflow,
+        fits:
+          item !== null &&
+          link.getBoundingClientRect().right <= item.getBoundingClientRect().right + 0.5,
+      };
+    });
+    return {
+      entries,
+      sideways: pane === null ? -1 : pane.scrollWidth - pane.clientWidth,
+    };
+  });
+  expect(read.entries.length, "the pane draws the posts").toBeGreaterThan(0);
+  expect(read.sideways, "the pane does not scroll sideways").toBeLessThanOrEqual(0);
+  for (const entry of read.entries) {
+    expect(entry, "each entry fits its line and is cut with an ellipsis").toEqual({
+      cut: true,
+      ellipsis: "ellipsis",
+      fits: true,
+    });
+  }
+});
+
+// SLOW(>=2s): one page load; one answer sent by touch while every frame is read.
+test("tree-touch-answer-drawn: after Answer the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn within 200 ms", async ({
+  page,
+}) => {
+  const { id, post } = await questionAbovePost(page, "An answer that blanks nothing");
+  await recordFrames(page, id, post);
+  const pressedAt = await pressAnswer(page, id);
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await page.waitForTimeout(500);
+  const frames = (await framesSince(page)).filter((frame) => frame.at >= pressedAt);
+  expect(frames.length, "frames were read after the press").toBeGreaterThan(5);
+  const blank = frames.filter((frame) => frame.options === 0).map((frame) => frame.at - pressedAt);
+  expect(blank, "no frame after the press draws the question without its options").toEqual([]);
+  const first = frames.find((frame) => frame.answer);
+  expect(
+    first === undefined ? Number.POSITIVE_INFINITY : first.at - pressedAt,
+    "the answer row is drawn within 200 ms of the press"
+  ).toBeLessThanOrEqual(200);
+});
+
+// SLOW(>=2s): one page load; one answer sent by touch while every frame is read.
+test("tree-touch-answer-still: on a touch screen an answer moves no row below the question in any frame", async ({
+  page,
+}) => {
+  const { id, post } = await questionAbovePost(page, "An answer that moves nothing on touch");
+  const below = rowOf(page, `comment/${post}`);
+  const before = await below.evaluate((element) => element.getBoundingClientRect().top);
+  await recordFrames(page, id, post);
+  await pressAnswer(page, id);
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(rowOf(page, `ask/${id}`).locator("[data-ask-answer]")).toHaveCount(0);
+  await page.waitForTimeout(500);
+  const moved = (await framesSince(page))
+    .filter((frame) => Math.abs(frame.below - before) >= 1)
+    .map((frame) => Math.round(frame.below - before));
+  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+});
+
+// SLOW(>=2s): one page load; a sentence typed on a rejected requirement.
+test("tree-touch-keys: on a rejected requirement the letters of a sentence stay in the tree, and a says that nothing here waits", async ({
+  page,
+}) => {
+  const key = await newIssue("Letters that stay in the tree");
+  const post = await comment(key, `dispatch://${key}`, "A post that holds a proposal.");
+  const proposal = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "The store keeps one order."
+  );
+  await operate(
+    key,
+    { node: proposal.address, op: "delete", revision: proposal.revision },
+    "alice"
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, nodeRow(proposal.address));
+  await expect(row).toHaveAttribute("data-tree-state", "rejected");
+  await row.tap({ position: { x: 80, y: 14 } });
+  await expect(row).toBeFocused();
+  await page.keyboard.type("the end of it");
+  await expect(page, "no letter moved to another tab").toHaveURL(/\/conversation\?/);
+  await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
+  await expect(row, "the row keeps the focus").toBeFocused();
+  await expect(
+    page.getByRole("textbox", { name: /title/i }),
+    "no letter opened the title"
+  ).toHaveCount(0);
+  await page.keyboard.press("a");
+  await expect(row.locator("[data-tree-note]")).toContainText("Nothing here waits for you");
+});
+
+// SLOW(>=2s): one page load with a proposal that waits.
+test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour", async ({
+  page,
+}) => {
+  const key = await newIssue("Act buttons as in the prototype");
+  const post = await comment(key, `dispatch://${key}`, "A post that holds a proposal.");
+  const proposal = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "The store keeps one order."
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, nodeRow(proposal.address));
+  await expect(row.getByRole("button", { name: "Accept" })).toBeVisible();
+  const look = await row.evaluate((element) => {
+    const colour = (name: string, property: "color" | "borderTopColor") => {
+      const probe = document.createElement("span");
+      probe.className = name;
+      element.append(probe);
+      const found = getComputedStyle(probe)[property];
+      probe.remove();
+      return found;
+    };
+    const buttons = Object.fromEntries(
+      [...element.querySelectorAll("button")]
+        .filter((button) => ["Accept", "Edit", "Reject"].includes(button.textContent?.trim() ?? ""))
+        .map((button) => {
+          const style = getComputedStyle(button);
+          return [
+            button.textContent?.trim() ?? "",
+            {
+              border: `${style.borderTopWidth} ${style.borderTopStyle}`,
+              borderColour: style.borderTopColor,
+              colour: style.color,
+            },
+          ];
+        })
+    );
+    return {
+      buttons,
+      fail: colour("text-page-failed", "color"),
+      hair: colour("border border-page-hair", "borderTopColor"),
+      ink: colour("text-page-ink", "color"),
+      requirement: colour("text-page-statement", "color"),
+    };
+  });
+  expect(look.buttons.Accept).toEqual({
+    border: "1px solid",
+    borderColour: look.requirement,
+    colour: look.requirement,
+  });
+  expect(look.buttons.Edit).toEqual({
+    border: "1px solid",
+    borderColour: look.hair,
+    colour: look.ink,
+  });
+  expect(look.buttons.Reject).toEqual({
+    border: "1px solid",
+    borderColour: look.hair,
+    colour: look.fail,
+  });
+});
+
+/** The height of each row of the tree in every painted frame from now on. */
+async function recordHeights(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const heights: Record<string, number[]> = {};
+    const read = () => {
+      for (const row of document.querySelectorAll<HTMLElement>("[data-tree-row]")) {
+        const id = row.getAttribute("data-tree-row") ?? "";
+        const box = row.querySelector<HTMLElement>(":scope > [data-tree-line]") ?? row;
+        heights[id] ??= [];
+        heights[id].push(Math.round(box.getBoundingClientRect().height));
+      }
+      requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+    Object.assign(window, { treeHeights: heights });
+  });
+}
+
+async function heightsOf(page: Page, id: string): Promise<readonly number[]> {
+  return page.evaluate(
+    (id) => (window as unknown as { treeHeights: Record<string, number[]> }).treeHeights[id] ?? [],
+    id
+  );
+}
+
+// SLOW(>=2s): one page load; a session's proposal arrives, then the person writes and saves a post.
+test("tree-touch-arrive: a row a session writes, and a post the person saves, is drawn at its full height in its first frame", async ({
+  page,
+}) => {
+  const key = await newIssue("Rows drawn whole");
+  const post = await comment(key, `dispatch://${key}`, "A post that will hold a proposal.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const postRow = rowOf(page, `comment/${post}`);
+  await expect(postRow).toBeVisible();
+  await recordHeights(page);
+  const proposal = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "The store keeps one order."
+  );
+  const arrived = nodeRow(proposal.address);
+  await expect(rowOf(page, arrived)).toBeVisible();
+  await page.waitForTimeout(800);
+  const arriving = await heightsOf(page, arrived);
+  expect(arriving.length, "the arriving row was read in frames").toBeGreaterThan(5);
+  expect(
+    [...new Set(arriving)],
+    "the arriving row keeps one height from its first frame"
+  ).toHaveLength(1);
+
+  await postRow.tap({ position: { x: 80, y: 14 } });
+  await expect(postRow).toBeFocused();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("textbox", { name: "Row words" });
+  await expect(field).toBeFocused();
+  await page.keyboard.type("A post the person writes and saves.");
+  await page.keyboard.press("Escape");
+  const saved = page.locator('[data-tree-row^="comment/"]').filter({
+    hasText: "A post the person writes and saves.",
+  });
+  await expect(saved).toBeVisible();
+  await expect
+    .poll(async () => (await saved.getAttribute("data-tree-row")) ?? "")
+    .toMatch(/^comment\/[^/]+$/);
+  const id = (await saved.getAttribute("data-tree-row")) ?? "";
+  await page.waitForTimeout(800);
+  const savedHeights = await heightsOf(page, id);
+  expect(savedHeights.length, "the saved row was read in frames").toBeGreaterThan(5);
+  expect(
+    [...new Set(savedHeights)],
+    "the saved row keeps one height from its first frame"
+  ).toHaveLength(1);
+});
