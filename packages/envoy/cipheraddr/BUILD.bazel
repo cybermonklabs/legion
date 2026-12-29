@@ -5,11 +5,15 @@ go_library(
     srcs = [
         "airlockproxy.go",
         "brokeraddr.go",
+        "forwarded.go",
         "placeholder.go",
     ],
     importpath = "github.com/sjawhar/envoy/cipheraddr",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/redact"],
+    deps = [
+        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/redact",
+    ],
 )
 
 go_test(

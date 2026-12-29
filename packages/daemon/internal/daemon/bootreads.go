@@ -95,6 +95,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.RoleService && natsCredential.Source() != natsauth.SourceServiceToken {
+		return bootReads{}, fmt.Errorf("role_service: true needs the daemon's own service token, by %s or %s: the auth service gives the rights to the role service to that token alone", natsauth.ServiceTokenFileKey, natsauth.ServiceTokenFileVariable)
+	}
 	if r.nats, err = chooseNATSConnection(natsCredential, r.paneNatsUser); err != nil {
 		return bootReads{}, err
 	}
@@ -195,8 +198,8 @@ func chooseNATSConnection(credential natsauth.Credential, paneUser string) (nats
 	}
 }
 
-func (c natsConnection) log(log *slog.Logger) {
-	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()))
+func (c natsConnection) log(log *slog.Logger, scopedIntake bool) {
+	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()), "scopedIntake", scopedIntake)
 }
 
 type tmuxReads struct {

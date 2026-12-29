@@ -11,7 +11,6 @@ import (
 type HeldReason string
 
 const (
-	HeldRootMergeRead      HeldReason = "root_merge_read"
 	HeldTreeClosed         HeldReason = "tree_closed"
 	HeldTreeParked         HeldReason = "tree_parked"
 	HeldLabelOff           HeldReason = "label_off"
@@ -29,7 +28,6 @@ const (
 )
 
 var HeldReasons = []HeldReason{
-	HeldRootMergeRead,
 	HeldTreeClosed,
 	HeldTreeParked,
 	HeldLabelOff,
@@ -97,8 +95,6 @@ func openChildren(wait ChildWait) []string {
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	switch {
-	case recorded && root.MergeReadWaits && root.Status == "todo":
-		return HeldRootMergeRead, []string{issue.Tree}
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -211,13 +212,16 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
-		path, found, err := ompsessions.FindByID(lookup, conn, conv.Session)
+		path, found, unlisted, err := ompsessions.FindByID(lookup, conn, conv.Session)
 		_ = conn.Close(context.Background())
 		switch {
 		case err != nil:
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		case !found:
 			return answer.Store{}, ReasonNoConversation, nil
+		case unlisted:
+			l.cfg.Log.Warn("answers: the id table leads to no file of the session, which was found by its name",
+				"session", conv.Session, "sessionFile", path)
 		}
 		return answer.Store{DSNFile: dsnFile, SessionFile: path}, "", nil
 	}
@@ -768,6 +772,8 @@ func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origi
 	return l.deliverForward(ctx, q, origin)
 }
 
+const supersededForwardLine = "answers: superseded: the answer to the forward names an earlier holder of the role than one the daemon has seen, so whom the question reached is not recorded"
+
 func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if !l.cfg.Gate.Running(q.Token, q.Session) {
 		l.cfg.Log.Info("answers: the agent stopped before the forwarded question reached it; the loop answers it", "question", q.ID)
@@ -794,7 +800,7 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
-	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
+	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
 	if errors.Is(err, notify.ErrPublishRefused) {
 		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)
@@ -814,7 +820,10 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
 	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: taken.Holder,
 		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
-	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
+	leftOut := func(superseded *supervise.SupersededError) {
+		l.cfg.Log.Warn(supersededForwardLine, "question", q.ID, "role", superseded.Role, "epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
+	}
+	if err := l.cfg.Store.DeliverForward(ctx, next, notice, taken.Epoch, leftOut, store.QuestionForwarded); err != nil {
 		return err
 	}
 	l.logState(next, Reason(next.PassReason))

@@ -71,8 +71,11 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			f.subjects = append(f.subjects, subject)
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
-				if slices.ContainsFunc(topics, func(topic string) bool { return routing.Match(topic, subject) }) {
-					rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
+				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+				})
+				if len(matched) > 0 {
+					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
@@ -531,6 +534,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	for _, id := range answer.EventIDs {
 		key := fmt.Sprint(id)
 		for _, subject := range publisher.subjects[key] {
+			if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {
+				received[form.Session] = true
+				continue
+			}
 			if session, own := strings.CutPrefix(subject, contracts.AgentTopicPrefix); own {
 				received[session] = true
 				continue

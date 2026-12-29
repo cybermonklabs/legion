@@ -1,16 +1,12 @@
 package session
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -86,13 +82,14 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // late uses a bus client, as the listener does. The store that is counted uses a raw NATS
 // connection, so its denied request times out instead of returning a permission refusal at once.
 //
-// That the open returns within one attempt's wait is two facts, both read on a store of the row's
+// That the open costs one attempt's wait is two facts, both read on a store of the row's
 // own whose retry waits on a clock that the test moves only once the grant has arrived. That the
 // open made one attempt and sent nothing else is read from the publishes the server refused that
-// store's connection, in order, up to a mark published once the open and the cache gate returned,
-// so a request that the gate sends is counted too: the grant carries no subject the open asks on.
-// The store below retries every 100 ms, and its retry's lookups would race the count; its one log
-// line is no count, since a start writes it once however many attempts it makes. That the attempt
+// store's connection, in order, up to a mark published once the open and the cache gate
+// (WaitForCacheReady) returned, so a request that the gate sends is counted too: the grant carries
+// no subject the store asks on. The store below retries every 100 ms, and its retry's lookups would
+// race the count; its one log line is no count, since a start writes it once however many attempts
+// it makes. That the attempt
 // waits knownBucketOpenWait, and not nats.go's five seconds or the serve wait, is read from the
 // store's open wait and from the wait of the attempt's own JetStream context (knownJetStream), so
 // an attempt without that wait fails the row. The store hands the row that context before the
@@ -122,11 +119,12 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	unanswered := &lockedWriter{}
 	const retryAfter = time.Hour + time.Second
 	retry := clocktest.New(time.Now())
+	serveWait := untilGiveUp(t)
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(unanswered, nil))),
-			WithKnownSessionServeWait(untilGiveUp(t)),
+			WithKnownSessionServeWait(serveWait),
 			WithKnownSessionTimers(retry),
 			withKnownSessionRetry(retryAfter, retryAfter),
 			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
@@ -479,71 +477,6 @@ func TestAnUnrecordedPermissionRefusalWaitsTheClientsBackoff(t *testing.T) {
 	}
 }
 
-type denyingNATS struct {
-	mu    sync.Mutex
-	asked []string
-}
-
-func (d *denyingNATS) InProcessConn() (net.Conn, error) {
-	client, server := net.Pipe()
-	go d.serve(server)
-	return client, nil
-}
-
-func (d *denyingNATS) serve(conn net.Conn) {
-	defer conn.Close()
-	if _, err := io.WriteString(conn, `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
-		return
-	}
-	lines := bufio.NewReader(conn)
-	connected := false
-	for {
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			return
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] == "CONNECT" {
-			continue
-		}
-		if connected {
-			d.record(strings.Join(fields[:min(len(fields), 2)], " "))
-		}
-		answer := ""
-		switch fields[0] {
-		case "PING":
-			connected = true
-			answer = "PONG\r\n"
-		case "PUB", "HPUB":
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			if _, err := io.CopyN(io.Discard, lines, int64(size+len("\r\n"))); err != nil {
-				return
-			}
-			answer = fmt.Sprintf("-ERR 'Permissions Violation for Publish to %q'\r\n", fields[1])
-		default:
-			continue
-		}
-		if _, err := io.WriteString(conn, answer); err != nil {
-			return
-		}
-	}
-}
-
-func (d *denyingNATS) record(line string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.asked = append(d.asked, line)
-}
-
-func (d *denyingNATS) recorded() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.asked)
-}
-
 // The listener's start waits for the open, and then for the cache gate, before it opens /v1. In a
 // testing/synctest bubble the clock moves only while every goroutine waits, so each span is exact
 // on a machine of any speed, and every wait shows, a bare sleep among them; a slow computation or a
@@ -564,7 +497,7 @@ func (d *denyingNATS) recorded() []string {
 func TestADeniedKnownBucketHoldsTheStartForOneLookupsWaitAndNoLonger(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		server := &denyingNATS{}
+		server := testnats.NewPipeServer(func(string) (string, bool) { return "", false })
 		conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(server), nats.NoReconnect(),
 			nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 		if err != nil {
@@ -587,7 +520,7 @@ func TestADeniedKnownBucketHoldsTheStartForOneLookupsWaitAndNoLonger(t *testing.
 		answered := time.Now()
 
 		synctest.Wait()
-		sent := server.recorded()
+		sent := server.Sent()
 		if openErr != nil || gateErr != nil {
 			t.Fatalf("over a bucket its user may not open, the open answered %v and WaitForCacheReady %v, want nil from both", openErr, gateErr)
 		}

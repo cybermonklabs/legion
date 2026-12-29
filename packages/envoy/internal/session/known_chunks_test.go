@@ -53,12 +53,21 @@ func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	rig.known.mu.RUnlock()
 	rig.timers.AwaitArmedAt(t, fmt.Sprintf("the background marker tick for the unpurged markers %v", markers), rig.timers.Now().Add(kvchunk.MarkerGrace))
 	rig.timers.Advance(kvchunk.MarkerGrace)
-	testwait.Until(t, "the background marker pass to purge every due marker", func() (string, bool) {
+	testwait.Until(t, "a background marker pass to purge every due marker", func() (string, bool) {
+		rig.timers.AwaitArmedAt(t, "the next marker tick, which the pass arms as it ends,", rig.timers.Now().Add(kvchunk.MarkerGrace))
 		subjects := chunkSubjects(t, rig.conn)
 		rig.known.mu.RLock()
 		unpurged := rig.known.markers.Due(rig.clock.Now())
 		rig.known.mu.RUnlock()
-		return fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged), subjects == chunks && len(unpurged) == 0
+		read := fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged)
+		if subjects == chunks && len(unpurged) == 0 {
+			return read, true
+		}
+		if !rig.known.markerPurgeFailed.Swap(false) {
+			t.Fatalf("a marker pass that ended without an error left %s, want %d live chunks and no due marker", read, chunks)
+		}
+		rig.timers.Advance(kvchunk.MarkerGrace)
+		return read, false
 	})
 	requireKnownTopics(t, "the store after its background marker pass", rig.known, "ses_known_marked", kvchunktest.Topics("second", 400))
 }

@@ -263,15 +263,15 @@ type keptForgetStore struct {
 	failsToldMark  atomic.Bool
 }
 
-func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) error {
+func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) (record.KeptDecisions, error) {
 	if s.fails.Load() {
 		telling := row
 		if err := tx.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id) from outbox where id = $1`, row).Scan(&telling); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
-			return err
+			return record.KeptDecisions{}, err
 		}
 		s.failedTellings.Store(telling, true)
-		return errors.New("tester: the forget's transaction did not commit")
+		return record.KeptDecisions{}, errors.New("tester: the forget's transaction did not commit")
 	}
 	return s.Store.ForgetKeptDecisions(ctx, tx, root, kept, row)
 }
@@ -568,17 +568,21 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
+	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
+				mu.Lock()
+				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {

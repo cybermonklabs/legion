@@ -5,13 +5,13 @@
 # must fail: TestTheVerifierRefuses/ci-state-in-legacy
 # must fail: TestTheVerifierRefuses/redelivery-in-legacy
 # must fail: TestTheVerifierRefuses/mailboxes-in-notifications
-# must fail: TestTheVerifierRefuses/leases-and-succession-together
+# must fail: TestTheVerifierRefuses/presence-beside-leases
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -692,7 +692,7 @@
+@@ -660,7 +660,7 @@
  		}
  		for _, p := range j.in.Captures[t] {
- 			if !c.writes(p) {
+ 			if !publishesAll(c.grant, p) {
 -				j.refuseReach(RuleContainmentAccount, a.Name, p, c.name, s, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", c.name, s, p, t)
 +				j.refuseReach(RuleContainmentAccount, a.Name, p, c.name, t, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", c.name, s, p, t)
  			}

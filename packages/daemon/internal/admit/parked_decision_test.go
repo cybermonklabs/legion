@@ -482,14 +482,21 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 		policy config.DesignGate
 		gate   *record.DesignGate
 		keeps  bool
+		step   record.DesignStep
 	}{
 		{"an armed gate approved at its latest version", config.DesignGateRootIssues,
-			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}, false},
-		{"an armed gate approved at no version", config.DesignGateRootIssues, &record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, false},
-		{"an armed policy and no gate", config.DesignGateRootIssues, nil, true},
-		{"gates.design off and no gate", config.DesignGateOff, nil, false},
+			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}, false, record.DesignStepSpec},
+		{"an armed gate approved at no version", config.DesignGateRootIssues, &record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, false, record.DesignStepSpec},
+		{"an armed policy and no gate", config.DesignGateRootIssues, nil, true, record.DesignStepSpec},
+		{"gates.design off and no gate", config.DesignGateOff, nil, false, record.DesignStepSpec},
 		{"gates.design off and a stale approval", config.DesignGateOff,
-			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}, false},
+			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}, false, record.DesignStepSpec},
+		{"the approval of the criteria, whose gate is approved at its latest version, and no gate of the spec", config.DesignGateRootIssues,
+			&record.DesignGate{Issue: "LEGION-ROOT", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 4, ApprovedVersion: new(4)},
+			false, record.DesignStepCriteria},
+		{"the approval of the spec, which has no gate, and a gate of the criteria", config.DesignGateRootIssues,
+			&record.DesignGate{Issue: "LEGION-ROOT", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 4, ApprovedVersion: new(4)},
+			true, record.DesignStepSpec},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -501,7 +508,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 			parkedRoot(t, pool)
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3}); err != nil {
+				if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", record.KeptApproval{Step: tc.step, Approved: 2, Latest: 3}); err != nil {
 					t.Fatalf("keep the earlier re-admission's pair: %v", err)
 				}
 				if tc.gate != nil {

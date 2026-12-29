@@ -121,6 +121,10 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(_ *config.Config, o *overrides) {
 			o.environ = []string{"NATS_DAEMON_SERVICE_TOKEN_FILE="}
 		}, "NATS_DAEMON_SERVICE_TOKEN_FILE is set but empty"},
+		{"the role service without the daemon's service token", func(c *config.Config, _ *overrides) {
+			c.RoleService = true
+			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "role_service: true needs the daemon's own service token, by nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
 		{"a service token file that is not there", func(c *config.Config, _ *overrides) {
 			c.NatsDaemonServiceTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_service_token_file names a service token file that could not be read: open: no such file or directory"},
@@ -199,8 +203,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if err != nil {
 		t.Fatalf("boot wrote no deployment instructions: %v", err)
 	}
-	if want := "# Deployment instructions (" + cfg.Project + ")\n\nNever push to main.\n"; string(written) != want {
-		t.Fatalf("deployment instructions = %q, want %q", written, want)
+	if _, body, found := strings.Cut(string(written), "\n\n"); !found || body != "Never push to main.\n" {
+		t.Fatalf("deployment instructions = %q, want a heading before the supplied instructions", written)
 	}
 
 	token := d.spawn(architect())
@@ -1262,8 +1266,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
+		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
 		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
 		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
+		{stream.TurnEnd{Claim: token, Number: 3, Generation: 5}, supervise.StreamTurnEnd{Claim: token, Number: 3, Generation: 5}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",

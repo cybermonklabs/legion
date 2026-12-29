@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type IssueResolvedRow struct {
@@ -48,6 +47,6 @@ var issueResolvedCensus = tableWalkCensus{
 		       coalesce(priority_source, ''), coalesce(component_owner, '')`,
 }
 
-func CensusIssueResolved(ctx context.Context, database *store.Store) (*IssueResolvedReport, error) {
+func CensusIssueResolved(ctx context.Context, database Snapshots) (*IssueResolvedReport, error) {
 	return censusTableWalk[IssueResolvedRow](ctx, database, issueResolvedCensus)
 }

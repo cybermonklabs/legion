@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-const statusChangeRoute = "POST /api/v1/issues/{key}/status-change"
 
 const (
 	optionIncludeChildren = "include_children"
@@ -386,7 +385,7 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+		if _, err := s.authorizeManagementWrite(ctx, tx, writer, write, rows[write.key].provenSessions, nil, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}
@@ -606,12 +605,11 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		}
 		return tx.Commit(ctx)
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}
-	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, run.key, parentStatusRuleActor, body)
+	commented, stored, err := s.queueIssueComment(ctx, tx, writes, issueOwner(run.key), parentStatusRuleActor, body)
 	if err != nil {
 		return err
 	}
@@ -620,7 +618,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 			return err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		return err
 	}
 	s.publish(ctx, appendedEvents(commented)...)

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The header in which a caller of the role service states what it may see has one name in Go, `native.RoleAuthorityHeader`.
+  `rolecaller.AuthorityHeader`, with the same value `Envoy-Role-Authority`, is gone.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: INFRA-8526

@@ -10,10 +10,12 @@ import { realClock } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -60,7 +62,10 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
+const ANSWER_CARD_KEY = userPreferenceStorageKey("alice", "search.answer-card");
+
 interface Stubs {
+  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
   readonly createIssue: Mock<typeof api.createIssue>;
   readonly createMessage: Mock<typeof api.createMessage>;
   readonly patchIssue: Mock<typeof api.patchIssue>;
@@ -70,7 +75,7 @@ interface Stubs {
   readonly uploadArtifact: Mock<typeof api.uploadArtifact>;
 }
 
-function openBar(settings: { label: string; session: string }): Stubs {
+function openBar(settings: { label: string; session: string }, answerCard?: "off" | "on"): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
   const createIssue = spyOn(api, "createIssue").mockResolvedValue(issue("CORE-7"));
@@ -79,7 +84,21 @@ function openBar(settings: { label: string; session: string }): Stubs {
   );
   const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    model_configured: false,
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (answerCard !== undefined) {
+    window.localStorage.setItem(ANSWER_CARD_KEY, answerCard);
+    queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+    queryClient.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+  }
   const view = render(
     <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
       <QueryClientProvider client={queryClient}>
@@ -91,6 +110,7 @@ function openBar(settings: { label: string; session: string }): Stubs {
     </MemoryRouter>
   );
   return {
+    createAgentMessage,
     createIssue,
     createMessage,
     patchIssue,
@@ -103,11 +123,14 @@ function openBar(settings: { label: string; session: string }): Stubs {
         uploadArtifact,
         patchIssue,
         createMessage,
+        createAgentMessage,
+        capability,
       ]) {
         stub.mockRestore();
       }
       view.unmount();
       queryClient.clear();
+      if (answerCard !== undefined) window.localStorage.removeItem(ANSWER_CARD_KEY);
     },
     search,
     uploadArtifact,
@@ -298,4 +321,50 @@ test("a write onto the issue the person stopped says it may have landed, not tha
     realClock();
     bar.restore();
   }
+});
+
+async function fileUnderThePreview(answerCard: "off" | "on") {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" }, answerCard);
+  try {
+    await user.click(await offerFor(user));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
+    );
+    return {
+      agentMessages: bar.createAgentMessage.mock.calls.length,
+      created: bar.createIssue.mock.calls.map((call) => call[0]),
+      criteria: bar.uploadArtifact.mock.calls.map((call) => [call[0], call[1]]),
+      messages: bar.createMessage.mock.calls.map((call) => [call[0], call[1]]),
+      routes: bar.patchIssue.mock.calls.map((call) => [call[0], call[1]]),
+      said: screen.getByTestId("search-new-issue-said").textContent,
+    };
+  } finally {
+    bar.restore();
+  }
+}
+
+const filedAlike = {
+  agentMessages: 0,
+  created: [{ labels: ["from-the-bar"], project: "CORE", title: words }],
+  criteria: [
+    [{ issue: "CORE-7" }, { content: `:::check{}\n${words}\n:::\n`, name: "verification.md" }],
+  ],
+  routes: [["CORE-7", { route: "session:sess-1" }]],
+};
+
+test("with the answer card preview off, a new issue from the bar gets its route and the words as its first message, as on main", async () => {
+  expect(await fileUnderThePreview("off")).toEqual({
+    ...filedAlike,
+    messages: [["CORE-7", { body: words, delivery: "aside", target: "session:sess-1" }]],
+    said: "CORE-7 is made, and its first message went to the session sess-1.",
+  });
+});
+
+test("with the answer card preview on, a new issue from the bar gets its route and no first message", async () => {
+  expect(await fileUnderThePreview("on")).toEqual({
+    ...filedAlike,
+    messages: [],
+    said: "CORE-7 is made and routed to the session sess-1.",
+  });
 });
