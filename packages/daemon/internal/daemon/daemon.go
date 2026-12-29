@@ -483,7 +483,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
 		if err == nil && plan.roleService != nil {
-			err = askRoleService(probing, plan.roleService, plan.project, log)
+			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {

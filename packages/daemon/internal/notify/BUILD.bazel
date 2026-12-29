@@ -41,6 +41,7 @@ go_test(
         "transport_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     embed = [":notify"],

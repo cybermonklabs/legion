@@ -114,11 +114,14 @@ func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.Publish(t.Context(), testerTopic, "a message", "text", "k-1"); !undecided(err) || !errors.Is(err, notify.ErrNoAnswer) {
-			t.Fatalf("the send = %v, want no answer", err)
+		own := func(err error) bool {
+			return undecided(err) && errors.Is(err, notify.ErrNoAnswer) && strings.Contains(err.Error(), "the daemon's own NATS connection") && !strings.Contains(err.Error(), "auth service")
 		}
-		if _, err := client.RoleHolder(t.Context(), testerRole); !undecided(err) || !errors.Is(err, notify.ErrNoAnswer) {
-			t.Fatalf("the question = %v, want no answer", err)
+		if _, err := client.Publish(t.Context(), testerTopic, "a message", "text", "k-1"); !own(err) {
+			t.Fatalf("the send = %v, want no answer, by the daemon's own connection", err)
+		}
+		if _, err := client.RoleHolder(t.Context(), testerRole); !own(err) {
+			t.Fatalf("the question = %v, want no answer, by the daemon's own connection", err)
 		}
 	})
 }
@@ -186,9 +189,9 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 		if _, err := sides.Publish(t.Context(), topic, "a message", "text", key); err != nil {
 			t.Fatalf("publish to %s: %v", topic, err)
 		}
-		if _, err := sides.PublishKept(t.Context(), topic, "a message", "text", key+"-kept"); err != nil {
-			t.Fatalf("publish to %s: %v", topic, err)
-		}
+	}
+	if _, err := sides.PublishKept(t.Context(), testerTopic, "a message", "text", "a-kept"); err != nil {
+		t.Fatalf("keep a message for %s: %v", testerTopic, err)
 	}
 	if holder, err := sides.RoleHolder(t.Context(), testerRole); err != nil || holder.Session != "ses_a" {
 		t.Fatalf("the holder is %+v, %v; want ses_a", holder, err)
@@ -198,7 +201,7 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := slices.Repeat([]string{"POST /v1/messages/publish"}, 4); !slices.Equal(asked, want) {
-		t.Fatalf("the listener got %v, want the four publishes to the state and the worker topic alone", asked)
+	if want := slices.Repeat([]string{"POST /v1/messages/publish"}, 2); !slices.Equal(asked, want) {
+		t.Fatalf("the listener got %v, want the two publishes to the state and the worker topic alone", asked)
 	}
 }

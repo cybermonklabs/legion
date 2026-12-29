@@ -9,13 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const roleServiceProbe = "ask the Envoy role service who holds the controller's role"
 
-func askRoleService(ctx context.Context, service *notify.RoleServiceClient, project string, log *slog.Logger) error {
+func (p plan) askRoleService(ctx context.Context, envoyURL string, pool *store.Pool, log *slog.Logger) error {
+	service := p.roles(envoyURL, pool, log)
 	return bootprobe.Run(ctx, roleServiceProbe, readinessRetry, log, readinessAttempt(func(attempt context.Context) error {
-		_, err := service.RoleHolder(attempt, string(claim.ControllerToken(project)))
+		_, err := service.RoleHolder(attempt, string(claim.ControllerToken(p.project)))
 		setup := (*notify.SetupError)(nil)
 		switch {
 		case errors.Is(err, notify.ErrNoAnswer):
