@@ -864,6 +864,9 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
+		if !p.Caller.raisesFence() {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
+		}
 	}
 	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)

@@ -69,7 +69,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
@@ -90,9 +89,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
-// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server). Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
@@ -111,7 +109,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -304,6 +302,11 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+
+	afterConditionalEditAdmission func(artifactID string)
+	afterSettleVersionWrite       func(room string) error
+
+	afterFenceCheck, afterFenceGate, afterRaiseGate func()
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -479,6 +482,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
 		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
+	if options.afterConditionalEditAdmission != nil {
+		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
+	if options.afterSettleVersionWrite != nil {
+		documentService.AfterSettleVersionWriteForTest(options.afterSettleVersionWrite)
+	}
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -624,6 +633,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.afterFenceCheck, served.afterFenceGate, served.afterRaiseGate = options.afterFenceCheck, options.afterFenceGate, options.afterRaiseGate
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}
@@ -1294,6 +1304,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
