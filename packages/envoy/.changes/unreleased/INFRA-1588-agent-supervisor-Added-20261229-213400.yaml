@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  A server that plans command-bar changes starts its agent process, `envoy-dispatch agent`, with an empty environment and only the command bar's model settings, `GOMEMLIMIT` of 3 GiB and `GOMAXPROCS` of 4, at nice 10, in a process group of its own.
+  A server that plans command-bar changes starts its agent process, `envoy-dispatch agent`, with an empty environment and only the command bar's model settings, `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, `DISPATCH_TEST_MODEL_URL` and `DISPATCH_TEST_HOOKS` where they are set, `GOMEMLIMIT` of 3 GiB and `GOMAXPROCS` of 4, at nice 10, in a process group of its own.
   The server gives the agent its secret on the agent's standard input and keeps that pipe open; at the server's stop it closes the pipe, waits 2 s, and then kills the agent's process group, all within 5 s.
   It reads the agent's memory (Pss) every 50 ms and kills the agent above 4 GiB with the log line `dispatch: agent killed for memory`.
   It kills an agent that has not renewed for 30 s, and starts the agent again after each exit: 1 s later, then twice as long after each quick exit, up to 30 s.
