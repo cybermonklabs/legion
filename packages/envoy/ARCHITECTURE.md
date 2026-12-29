@@ -90,7 +90,8 @@ The three share one module, which pins their dependency versions, and one image;
 - An agent edit's batch decodes a top-level block only when an operation reaches it; every later operation sees the earlier operations' replacements through the same sparse document.
   Untouched blocks take budget, stored-readback, task and schema-version facts from the rendering's complete measured totals, never from a partial tree treated as whole.
   Version totals and latest source state name the rendering's schema, renderer and text checksum; a mismatched or absent row takes explicit whole initialization.
-  A sparse version's reference index uses complete immutable source facts and the complete offset view. Index debt is prepared before deferral, and deferred reconciliation retains the same whole-index meaning.
+  A sparse version's reference index uses complete immutable source facts and the complete offset view.
+  Index debt is prepared before deferral, and deferred reconciliation retains the same whole-index meaning.
   Anchor refresh streams the write's read-point state plus its own updates, so an untouched marked block is not mistaken for an orphan.
 
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
