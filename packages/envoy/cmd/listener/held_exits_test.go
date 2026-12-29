@@ -147,7 +147,9 @@ func awaitLineAndRecordHeld(t *testing.T, l *listenertest.Listener) {
 	t.Helper()
 	held := testwait.Until(t, "an event line and a census record to wait in the event Log's held queue", func() (map[string]int, bool) {
 		held := l.Control.HeldEventLog(t)
-		line := slices.ContainsFunc(slices.Collect(maps.Keys(held)), func(message string) bool { return strings.HasPrefix(message, "envoy.") })
+		line := slices.ContainsFunc(slices.Collect(maps.Keys(held)), func(message string) bool {
+			return strings.HasPrefix(message, "envoy.") && message != "envoy.mark"
+		})
 		return held, line && held[censusRecordMessage] > 0
 	})
 	t.Logf("before the end the event Log's held queue has %v", held)
