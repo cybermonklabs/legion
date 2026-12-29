@@ -2,8 +2,9 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load(":head_bazel_test.bzl", "patch_build_files_test", "registry_head_files_test")
 load(":inputs.bzl", "registry_format_report", "registry_gazelle_cache", "registry_test_files")
-load(":inputs_test.bzl", "patch_build_files_test", "registry_head_files_test")
+load(":inputs_test.bzl", "registry_test_files_test")
 
 FIXTURE_TESTS = [
     "TestDeclaredRegistryFixtureExecutionModes",
@@ -17,10 +18,16 @@ FIXTURE_TESTS = [
 registry_test_files(
     name = "registry_maps",
     srcs = ["inputs.bzl"],
+    packages = [package for package, _ in PACKAGES if package.startswith(package_name() + "/")],
     registry = glob(
         ["*/**"],
         allow_empty = True,
     ),
+)
+
+registry_test_files_test(
+    name = "registry_test_files_test",
+    size = "small",
 )
 
 go_module_proxy(
@@ -33,7 +40,6 @@ registry_gazelle_cache(
     name = "gazelle_cache",
     bazel = "@registry_head_bazel//:bazel",
     modules = ":head_modules",
-    packages = ":head_packages",
     repository_cache = "@registry_head_bazel//:repository_cache",
     repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
     tree = "@registry_head_bazel//:tree.tar",
