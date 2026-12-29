@@ -117,6 +117,9 @@ pub struct World {
     plain: Vec<String>,
     /// What a status foresees at the places of outputs that a run would put back ([`World::foresee`]).
     foreseen: RefCell<Foreseen>,
+    /// The directories of the host's own cache: a symbolic link into one of them, where an output has to be, is the host's
+    /// copy of a content and no result of a unit ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -659,6 +662,7 @@ impl World {
             hidden: OnceCell::new(),
             plain: Vec::new(),
             foreseen: RefCell::default(),
+            checkouts: Vec::new(),
         }
     }
 
@@ -898,6 +902,14 @@ impl World {
     pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
         self.hidden = key.map_or_else(OnceCell::new, |key| Hidden::new(key, plain.clone()).into());
         self.plain = plain;
+        self
+    }
+
+    /// Names the directories of the host's own cache, into which it puts symbolic links in place of outputs that are files:
+    /// a checkout. Such a link is no result of a unit, and the engine puts its output back over it.
+    pub fn checking_out(mut self, dirs: Vec<PathBuf>) -> Self {
+        let real: Vec<PathBuf> = dirs.iter().filter_map(|dir| fs::canonicalize(dir).ok()).collect();
+        self.checkouts = dirs.into_iter().map(|dir| dir.components().collect()).chain(real).collect();
         self
     }
 
@@ -1505,11 +1517,25 @@ impl World {
         }
     }
 
-    /// Whether a symbolic link is where this output has to be.
-    pub fn is_link(&self, output: &Below) -> bool {
+    /// Whether a symbolic link is where this output has to be that is no checkout of the host ([`World::leads_into_checkout`]).
+    pub fn is_link_of_no_checkout(&self, output: &Below) -> bool {
         let at = self.places.at(output).unwrap_or_default();
         let question = Question::Link(at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy().into_owned());
-        matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some())
+        let is_link = matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some());
+        is_link && !self.leads_into_checkout(&at)
+    }
+
+    /// Whether a symbolic link is at this path that leads into a directory of [`World::checking_out`], as its text says or
+    /// where it ends: the host's copy of a content, which is kept as that content.
+    pub fn leads_into_checkout(&self, at: &Path) -> bool {
+        if self.checkouts.is_empty() || !fs::symlink_metadata(at).is_ok_and(|there| there.is_symlink()) {
+            return false;
+        }
+        let Ok(to) = fs::read_link(at) else { return false };
+        let leads: PathBuf = at.parent().unwrap_or(at).join(to).components().collect();
+        let real = fs::canonicalize(at).ok();
+        let is_in = |dir: &PathBuf| leads.starts_with(dir) || real.as_ref().is_some_and(|real| real.starts_with(dir));
+        self.checkouts.iter().any(is_in)
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {

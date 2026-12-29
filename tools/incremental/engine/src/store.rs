@@ -757,6 +757,11 @@ impl Store {
             search.whole(to.as_os_str().as_bytes());
             return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
         }
+        self.put_through(path, search)
+    }
+
+    /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
+    pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

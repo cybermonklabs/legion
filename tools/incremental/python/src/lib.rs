@@ -420,6 +420,8 @@ struct Asked {
     /// With which the values of variables are hidden ([`World::hiding`]).
     key: Option<Key>,
     plain: Vec<String>,
+    /// The directories of the host's own cache, whose links in place of outputs are its checkouts ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -472,7 +474,8 @@ fn whole(
     let world = World::new(root)
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
-        .hiding(key, asked.plain.clone());
+        .hiding(key, asked.plain.clone())
+        .checking_out(asked.checkouts.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
@@ -600,9 +603,13 @@ fn whole(
 /// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
 /// host that lists a directory for an answer lists it as the run finds it.
 ///
+/// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
+/// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose
+/// output is not in its place is put back over such a link ([`World::checking_out`]).
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -627,6 +634,7 @@ fn settle(
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
+    checkouts: Vec<PathBuf>,
 ) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -656,6 +664,7 @@ fn settle(
         keep_from,
         key: key_of(key)?,
         plain,
+        checkouts,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
