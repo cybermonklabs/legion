@@ -72,6 +72,7 @@ SERVICES = {
         label = "//bazel/postgres:server_large",
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
         },

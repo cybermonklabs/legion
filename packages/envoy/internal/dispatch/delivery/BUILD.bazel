@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags deliverybindings
 # gazelle:build_tags testhooks
 
 go_library(
@@ -323,6 +324,7 @@ go_test(
         "takeover_fallback_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
+        "task_pull_read_inputs_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
         "unique_strings_test.go",
@@ -468,6 +470,15 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "delivery_bindings_test",
+    size = "small",
+    of = "delivery_test",
+    race = "on",
+    tag = "deliverybindings",
 )
 
 # keep
