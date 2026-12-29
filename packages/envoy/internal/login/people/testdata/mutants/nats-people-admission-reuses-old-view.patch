@@ -1,6 +1,8 @@
 # nats-people-admission-reuses-old-view: an in-memory list survives a changed database hash.
 # package: ./internal/login/people/
 # must fail: TestAdmissionCannotStoreOldRightsAfterApply/legacy
+# package: ./cmd/cipherd/
+# must fail: TestOnlyOneCopyReadsAShorterList
 --- a/packages/envoy/internal/login/people/access.go
 +++ b/packages/envoy/internal/login/people/access.go
 @@ -92,7 +92,7 @@

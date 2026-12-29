@@ -1,0 +1,14 @@
+# nats-people-number-alone-repairs-restore: a higher number without its list counts as contact and clears the restore guard.
+# package: ./internal/login/people/
+# must fail: TestDispatchRestoreKeepsRemovalsUntilConfirmed/higher-number-without-list
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -124,7 +124,7 @@
+ 		if err != nil {
+ 			return Applied{}, err
+ 		}
+-		if !verdict.Outcome.RenewsContact() {
++		if !verdict.Outcome.RenewsContact() && verdict.Outcome != accesswire.ListMissing {
+ 			return Applied{Outcome: verdict.Outcome, Wait: verdict.Wait}, nil
+ 		}
+ 		events, err := now.events(verdict, held)
