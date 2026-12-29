@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,24 +16,26 @@ import (
 )
 
 type pendingEvent struct {
-	event        model.Event
-	owner        string
-	due          bool
-	nextAttempt  *time.Time
-	attempts     int
-	destinations []string
-	marked       bool
-	recipients   []eventRecipient
-	refused      map[string]string
-	slug         string
-	routing      routing
-	candidates   []int64
-	windowSize   int
-	ownerSeq     int
-	failure      error
-	failureLog   string
-	record       *recordIssue
-	asksUnfollow bool
+	event         model.Event
+	owner         string
+	due           bool
+	nextAttempt   *time.Time
+	attempts      int
+	destinations  []string
+	marked        bool
+	recipients    []eventRecipient
+	refused       map[string]string
+	slug          string
+	routing       routing
+	candidates    []int64
+	windowSize    int
+	ownerSeq      int
+	failure       error
+	failureLog    string
+	record        *recordIssue
+	mayBeSent     bool
+	asksUnfollow  bool
+	reachesNobody bool
 }
 
 type recordIssue struct {
@@ -52,10 +55,15 @@ type routing struct {
 }
 
 const readBatchSQL = `
-	with fresh as (
+	with held as materialized (
+		select exists (
+			select from duty_holds
+			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
+		) as mine
+	), fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
-		where published_at is null and next_attempt_at is null
+		where (select mine from held) and published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
@@ -64,7 +72,7 @@ const readBatchSQL = `
 	), retried as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
-		where published_at is null and next_attempt_at is not null
+		where (select mine from held) and published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
@@ -142,6 +150,8 @@ type eventRecipient struct {
 	Reason    string `json:"reason"`
 	Follows   bool   `json:"follows_thread"`
 	Place     int    `json:"-"`
+	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
+	Batched bool `json:"-"`
 }
 
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
@@ -151,16 +161,17 @@ func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
 	return json.Unmarshal(raw, recipients)
 }
 
-func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped, excluded bool, err error) {
+func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pendingEvent, stopped, excluded bool, err error) {
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
-		return readRows(ctx, deps, inFlight)
+		return readRows(ctx, deps, holder, inFlight)
 	})
 }
 
-func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
+func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
+		publisherHold, holder, deps.take)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -205,6 +216,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			stopped = true
 			continue
 		}
+		item.mayBeSent = deps.prior.mayInclude(item.event.ID)
 		if owner != nil {
 			item.owner = *owner
 			if item.event.Type == model.ControllerFeedEventType {
@@ -251,6 +263,17 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
+	}
+	if len(pending) == 0 {
+		var held bool
+		if err := deps.Store.Pool.QueryRow(ctx, `
+			select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)
+		`, publisherHold, holder, deps.take).Scan(&held); err != nil {
+			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
+		}
+		if !held {
+			return nil, false, errNotTheHolder
+		}
 	}
 	return pending, stopped, nil
 }
