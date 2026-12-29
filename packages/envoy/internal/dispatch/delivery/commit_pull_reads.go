@@ -336,9 +336,10 @@ var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allo
 // up to its current minute already hold CommitPullReadsPerHour permits: the 61 that hold any 60
 // minutes ending in that minute; the one before them, since a permit's sends can go in the minute
 // after its own (CommitPullReadsPerHour); and one more, so a forward step of the database's clock
-// of up to a minute still counts each permit in every 60 minutes that hold a send of it. A larger
-// forward step, of S seconds, leaves out the oldest ceil(S/60) - 1 of those minutes while their
-// sends are still in the last 60 minutes, so their permits can be taken again, once. The budget is
+// of up to a minute still counts each permit in every 60 minutes that hold a send of it. An isolated
+// larger forward step, of S seconds, can leave out up to max(0, ceil(S/60) - 1) of the oldest of
+// those minutes while their sends may still be in the last 60 minutes, so their permits can be
+// taken again, once; the step's phase in its minute and each send's lag decide which. The budget is
 // one row per installation and minute, shared by every process; an advisory lock per installation
 // orders the takes, and the minute is read once the lock is held, so a take that waited charges the
 // minute it was granted in.
@@ -431,9 +432,10 @@ type CommitPullReread struct {
 // for good and answered a day or more ago, of commits with a result of their repository (or of no
 // named repository) recorded within CommitPullRereadHorizon, the answer read longest ago first. It
 // orders the picks by place, each account's oldest first, then each account's second, and so on,
-// so a turn that ends early has reached each account's older answers before any account's newer
-// ones. The caller reads each from GitHub and marks each as it begins to (MarkCommitPullReread).
-// Outside its hour it picks nothing.
+// and within a place takes first the accounts it took an answer of longest ago (the newest
+// commit_pull_reads.reread_at of each account, an account never taken first), so an account a turn
+// did not reach comes first at the next turn. The caller reads each from GitHub and marks each as
+// it begins to (MarkCommitPullReread). Outside its hour it picks nothing.
 func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int) ([]CommitPullReread, error) {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
@@ -454,8 +456,13 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 		return nil, fmt.Errorf("take the backstop's turn: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
+		with taken as (
+			select lower(split_part(repo, '/', 1)) as account, max(reread_at) as last_taken
+			from commit_pull_reads where reread_at is not null
+			group by 1
+		)
 		select repo, sha, issue from (
-			select held.repo, held.sha, latest.check_issue_key as issue, row_number() over (
+			select held.repo, held.sha, latest.check_issue_key as issue, taken.last_taken, row_number() over (
 				partition by lower(split_part(held.repo, '/', 1))
 				order by greatest(held.answered_at, held.reread_at), held.repo, held.sha
 			) as place
@@ -467,9 +474,10 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 				order by result.created_at desc
 				limit 1
 			) latest
+			left join taken on taken.account = lower(split_part(held.repo, '/', 1))
 			where held.answered and held.not_before = $1 and held.answered_at < now() - interval '24 hours'
 		) oldest where place <= $2
-		order by place, lower(split_part(repo, '/', 1)), repo, sha
+		order by place, last_taken nulls first, lower(split_part(repo, '/', 1)), repo, sha
 	`, CommitPullHeldForGood, perAccount, int64(CommitPullRereadHorizon/time.Second))
 	var picks []CommitPullReread
 	var pick CommitPullReread

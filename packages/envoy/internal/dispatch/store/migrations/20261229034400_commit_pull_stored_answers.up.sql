@@ -9,9 +9,9 @@
 -- An answer naming no pull request headed at its commit, made while pull request events arrive, is
 --   stored until 9999-12-31 00:00Z (delivery.CommitPullHeldForGood): a head stored at the commit ends
 --   it. It is held so only while its commit has a result recorded in the last 30 days; otherwise it
---   is held 36 to 72 h from answered_at (delivery.AnsweredCommitPulls). This migration moves the
---   holds of 36 to 72 h the release before it made (not_before more than 2 h ahead; a settle is 1 h
---   and a claim 5 min) to that moment.
+--   is held 36 to 72 h from answered_at (delivery.AnsweredCommitPulls). This migration leaves each
+--   hold the release before it stored as it was, with its own end and no answered_at: only a read
+--   that answers again stores a hold for good, so no hold ends later than that release set it.
 -- commit_pull_read_minutes: the permits each GitHub App installation's commit-pulls reads took in
 --   each minute of the database's clock, one for each request sent with that installation's token
 --   (delivery.TakeCommitPullRead). A request is sent only while the 63 minutes up to its own hold
@@ -26,9 +26,6 @@
 alter table commit_pull_reads add column answered_at timestamptz;
 
 alter table commit_pull_reads add column reread_at timestamptz;
-
-update commit_pull_reads set not_before = '9999-12-31 00:00:00+00', answered_at = now()
-where answered and not_before > now() + interval '2 hours';
 
 create table commit_pull_read_minutes (
     installation bigint not null,
