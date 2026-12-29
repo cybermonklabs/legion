@@ -202,6 +202,12 @@ test.each([
     {},
     { sendStatus: "Accepted as a turn of the live conversation. The attempt failed: no receipt" },
   ],
+  [
+    "an accept whose attempt failed with no stored reason",
+    [attempt({ ...accepted, envelope_id: null, error: null, state: "failed" })],
+    { ...ended, ...notSending },
+    { sendStatus: "Accepted as a turn of the live conversation. The attempt failed." },
+  ],
   ["an accept the session answered", [attempt({ ...accepted, reply_id: ordinary.id })], {}, {}],
   [
     "an accept the session answered once it is not listed",

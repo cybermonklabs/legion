@@ -201,8 +201,8 @@ export function acceptedAttemptFailure(row: {
 }): string | undefined {
   if (row.state !== "failed") return undefined;
   if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
-  if (row.accepted_as !== "user_turn" || row.error === null) return undefined;
-  return `${acceptedTurn}. The attempt failed: ${row.error}`;
+  if (row.accepted_as !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
 }
 
 export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;

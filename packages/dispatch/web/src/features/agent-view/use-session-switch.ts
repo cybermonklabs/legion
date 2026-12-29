@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { rowAnsweredWithError } from "../conversation/delivery";
+import { acceptedAttemptFailure } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 const SWITCH_ANSWER_DEADLINE_MS = 30_000;
@@ -79,15 +79,14 @@ function storedAnswer(
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
   const deliveries = switched.deliveries ?? [];
-  if (deliveries.some((attempt) => attempt.accepted_as === "user_turn")) return undefined;
   const attempt = deliveries.at(-1);
+  if (attempt !== undefined) {
+    const failure = acceptedAttemptFailure(attempt);
+    if (failure !== undefined) return { words: failure };
+  }
+  if (deliveries.some((tried) => tried.accepted_as === "user_turn")) return undefined;
   if (attempt?.state !== "failed") return undefined;
-  const reason = attempt.error ?? "the attempt failed";
-  return {
-    words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${reason}`
-      : `No answer came from the session: ${reason}`,
-  };
+  return { words: `No answer came from the session: ${attempt.error ?? "the attempt failed"}` };
 }
 
 export function useSessionSwitch(
@@ -147,16 +146,14 @@ export function useSessionSwitch(
         return answer;
       }
       const attempt = (answer.deliveries ?? []).at(-1);
+      const failure =
+        attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
       if (attempt?.state === "failed") {
-        const reason = attempt.error ?? "the attempt failed";
+        const words =
+          failure ?? `No answer came from the session: ${attempt.error ?? "the attempt failed"}`;
         setCurrent((previous) =>
           previous?.id === id
-            ? {
-                ...previous,
-                messageId: answer.id,
-                phase: "ended",
-                status: { words: `No answer came from the session: ${reason}` },
-              }
+            ? { ...previous, messageId: answer.id, phase: "ended", status: { words } }
             : previous
         );
         return answer;
