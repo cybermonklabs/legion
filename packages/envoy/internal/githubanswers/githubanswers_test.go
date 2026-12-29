@@ -124,9 +124,9 @@ var gitHubAnswerPaths = []row{
 // client listed above and hand each to the rule, each with why: a row that wraps a client names
 // one of them.
 var gitHubObservers = map[string]string{
-	// merge-bot-check: respond hands each answer outside 2xx to verdictReadBudget.retry, which holds
-	// by githubrate.HoldOf.
-	mergeBotRespond: "merge-bot-check's GitHub reads, each refused answer held by githubrate.HoldOf (verdictReadBudget.retry)",
+	// merge-bot-check: respond hands each answer outside 2xx to goalBudget.refused and
+	// verdictReadBudget.retry, which both hold by githubrate.HoldOf.
+	mergeBotRespond: "merge-bot-check's GitHub reads, each refused answer held by githubrate.HoldOf (goalBudget.refused, verdictReadBudget.retry)",
 	// The broker's mints: watchedMintCall hands each answer it did not want to the refused
 	// callback, which gitHubCall gives githubrate.LogRefusal.
 	"internal/cipher/secrets: GitHubApp.gitHubCall": "the broker's mint calls to GitHub, through watchedMintCall's refused callback into githubrate.LogRefusal",

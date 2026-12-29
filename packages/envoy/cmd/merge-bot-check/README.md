@@ -393,8 +393,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   response names, or an hour on when it names none, and then goes on. This covers the pull-request
   facts, the run slices, the main records' publications, and each landed commit's tree, evidence
   run, jobs, artifacts and downloads. goal reads no job for the job-minutes, so a run takes minutes
-  and the hold is a safety that should not trigger. A core read GitHub refuses because the budget
-  is spent (403 or 429, none left) is sent again after the reset. A token whose core limit is 5,000
+  and the hold is a safety that should not trigger. A read GitHub refuses for a rate limit is held
+  by the shared hold rule (githubrate's `HoldOf`), as each GitHub client of the module is, and then
+  sent again: a 429 whatever its headers say, and a 403 or a 422 with none left or a rate message,
+  each held until its reset, its `Retry-After` or a minute. A 403 of a permission's message with
+  requests left is not sent again. A token whose core limit is 5,000
   an hour or less never rises above the floor, so the collection stops at once and is UNKNOWN: a
   person's token is such a token.
   `--github-token-command` gives goal its token: goal runs the command, in place of reading

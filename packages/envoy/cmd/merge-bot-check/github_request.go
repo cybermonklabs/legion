@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
@@ -75,10 +76,6 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			return nil, "", requestFailed(method, req.URL.Path, err)
 		}
 		c.budget.note(resp.Header)
-		if c.budget.refused(resp) {
-			_ = resp.Body.Close()
-			continue
-		}
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
 			_ = resp.Body.Close()
 			if !canRenew {
@@ -102,7 +99,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			}
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			if c.verdictBudget.retry(resp.StatusCode, resp.Header, raw, whole, &secondary) {
+			if c.budget.refused(resp.StatusCode, resp.Header, raw, whole) || c.verdictBudget.retry(resp.StatusCode, resp.Header, raw, whole, &secondary) {
 				continue
 			}
 			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
@@ -120,9 +117,14 @@ type goalBudget struct {
 	remaining, limit int
 	coreReset        time.Time
 	searchReset      time.Time
-	clock            clock.Clock
+	// held is when the hold of the last answer refused for a rate limit ends (refused): pace sends
+	// nothing before it.
+	held  time.Time
+	clock clock.Clock
 }
 
+// note reads the remaining count and the reset of each answer, a 2xx's among them, for the run's
+// pacing alone (pace): it classifies no answer, which refused does by the shared rule.
 func (b *goalBudget) note(headers http.Header) {
 	if b == nil {
 		return
@@ -159,16 +161,23 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	if b.limit > 0 && b.limit <= goalBudgetFloor {
 		return false, fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
 	}
+	clk := cmp.Or(b.clock, clock.Real())
+	if !b.held.IsZero() {
+		if err := goalWait(ctx, clk, b.held); err != nil {
+			return true, err
+		}
+		b.held, held = time.Time{}, true
+	}
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return true, goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.coreReset)
+			return true, goalWait(ctx, clk, b.coreReset)
 		}
-		return false, nil
+		return held, nil
 	}
 	if b.searchReset.IsZero() {
-		return false, nil
+		return held, nil
 	}
-	if err := goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.searchReset); err != nil {
+	if err := goalWait(ctx, clk, b.searchReset); err != nil {
 		return true, err
 	}
 	b.searchReset = time.Time{}
@@ -179,15 +188,24 @@ func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
 	return c.Sleep(ctx, max(reset.Sub(c.Now()), 0)+time.Second)
 }
 
-func (b *goalBudget) refused(resp *http.Response) bool {
-	if b == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests) || resp.Header.Get("X-RateLimit-Remaining") != "0" {
+// refused says whether GitHub refused the request for a rate limit, read from the answer's status,
+// headers and body (whole is whether body is all GitHub sent) by the shared hold rule
+// (githubrate.HoldOf), as every other GitHub client of the module reads it: a 429 whatever its
+// headers say, and a 403 or a 422 by its message and its rate headers. It holds every request
+// after it until that hold ends (pace), and respond sends the request again.
+func (b *goalBudget) refused(status int, headers http.Header, body []byte, whole bool) bool {
+	if b == nil {
 		return false
 	}
-	switch resp.Header.Get("X-RateLimit-Resource") {
-	case "", "core", "search":
-		return true
+	now := cmp.Or(b.clock, clock.Real()).Now()
+	kind, wait := githubrate.HoldOf(status, headers, body, whole, now)
+	if kind == githubrate.NoLimit {
+		return false
 	}
-	return false
+	if until := now.Add(wait); until.After(b.held) {
+		b.held = until
+	}
+	return true
 }
 
 const goalTokenRenewal = 50 * time.Minute

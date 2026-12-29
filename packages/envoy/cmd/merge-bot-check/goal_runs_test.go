@@ -377,33 +377,47 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 	}
 }
 
-func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
+// goalBudget.refused sends again each answer the shared hold rule (githubrate.HoldOf) holds, whatever
+// budget it names: a 403 or a 429 with no request remaining, a 429 with no X-RateLimit-Remaining,
+// and a 403 whose message names a rate limit while requests remain. It sends no 403 again that
+// names no limit while requests remain, a permission's among them, and no 200.
+func TestGoalBudgetResendsOnlyARequestTheSharedRuleHolds(t *testing.T) {
 	t.Parallel()
+	const (
+		secondary  = `{"message":"You have exceeded a secondary rate limit."}`
+		permission = `{"message":"Resource not accessible by integration"}`
+	)
 	for _, tc := range []struct {
-		status         int
-		resource, left string
-		resend         bool
+		status               int
+		resource, left, body string
+		resend               bool
 	}{
-		{http.StatusForbidden, "search", "0", true},
-		{http.StatusTooManyRequests, "search", "0", true},
-		{http.StatusForbidden, "core", "0", true},
-		{http.StatusTooManyRequests, "core", "0", true},
-		{http.StatusForbidden, "", "0", true},
-		{http.StatusForbidden, "graphql", "0", false},
-		{http.StatusForbidden, "search", "3", false},
-		{http.StatusForbidden, "core", "9000", false},
-		{http.StatusOK, "search", "0", false},
-		{http.StatusOK, "core", "0", false},
+		{http.StatusForbidden, "search", "0", "", true},
+		{http.StatusTooManyRequests, "search", "0", "", true},
+		{http.StatusForbidden, "core", "0", "", true},
+		{http.StatusTooManyRequests, "core", "0", "", true},
+		{http.StatusForbidden, "", "0", "", true},
+		{http.StatusForbidden, "graphql", "0", "", true},
+		{http.StatusTooManyRequests, "core", "", "", true},
+		{http.StatusForbidden, "core", "9000", secondary, true},
+		{http.StatusForbidden, "search", "3", "", false},
+		{http.StatusForbidden, "core", "9000", "", false},
+		{http.StatusForbidden, "core", "9000", permission, false},
+		{http.StatusOK, "search", "0", "", false},
+		{http.StatusOK, "core", "0", "", false},
 	} {
-		resp := &http.Response{StatusCode: tc.status, Header: http.Header{}}
+		header := http.Header{}
 		if tc.resource != "" {
-			resp.Header.Set("X-RateLimit-Resource", tc.resource)
+			header.Set("X-RateLimit-Resource", tc.resource)
 		}
-		resp.Header.Set("X-RateLimit-Remaining", tc.left)
-		if resend := (&goalBudget{remaining: -1}).refused(resp); resend != tc.resend {
-			t.Errorf("%d of %q with %s left: sent again %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
+		if tc.left != "" {
+			header.Set("X-RateLimit-Remaining", tc.left)
 		}
-		if tc.resend && (*goalBudget)(nil).refused(resp) {
+		body := []byte(tc.body)
+		if resend := (&goalBudget{remaining: -1}).refused(tc.status, header, body, true); resend != tc.resend {
+			t.Errorf("%d of %q with %q left and the body %q: sent again %t, want %t", tc.status, tc.resource, tc.left, tc.body, resend, tc.resend)
+		}
+		if tc.resend && (*goalBudget)(nil).refused(tc.status, header, body, true) {
 			t.Errorf("a client with no budget sends %d of %q again", tc.status, tc.resource)
 		}
 	}
