@@ -644,7 +644,7 @@ func madeUpRoles(request, count int) map[string]uint64 {
 
 // TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName holds the memory that refused registrations can take.
 // Each states 100 roles that no claim, no stored registration and no copy of the listener names, and leaves a
-// record of 64 of them at most, and of none where the listener can store nothing under the session's id. The
+// record of 64 of them at most, and of none where the listener can read nothing under the session's id. The
 // listener keeps 4,096 of these records, the newest, and they push out no record of a role that a session holds.
 func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 	t.Parallel()

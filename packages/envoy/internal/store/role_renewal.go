@@ -638,10 +638,12 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 //
 // It records cause against the roles of stated too, and answers those that known does not name, for
 // the caller to renew (HolderStatement.OnRecord). A request can state any name, so these are 64 at
-// most, only names that a claim can be stored under, and none where no interest record can be stored
-// under sessionID, which no caller limits either. The registry keeps 4,096 of their records in all: a
-// further one replaces the oldest. Such a record stands beside one that known or a renewal left, and
-// does not prolong it, since the session may have lost the role.
+// most, only names that a claim can be read under, and none where no interest record can be read under
+// sessionID, which no caller limits either. RefusesWrite would leave out more: its limit falls with a
+// longer inbox prefix, so an edge listener refuses the longest roles that a shared one stores. The
+// registry keeps 4,096 of their records in all: a further one replaces the oldest. Such a record stands
+// beside one that known or a renewal left, and does not prolong it, since the session may have lost the
+// role.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []string, stated HolderEpochs) []string {
 	named := make(map[string]bool, len(known))
 	for _, role := range known {
@@ -649,7 +651,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
 	}
-	if kvchunk.IsChunkKey(sessionID) || r.interests().RefusesWrite(sessionID) != nil {
+	if kvchunk.IsChunkKey(sessionID) || r.interests().RefusesRead(sessionID) != nil {
 		return nil
 	}
 	var onlyStated []string
@@ -658,7 +660,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 		if len(onlyStated) == statedFailuresOfARequest {
 			break
 		}
-		if bucket.RefusesWrite(role) != nil || named[role] {
+		if bucket.RefusesRead(role) != nil || named[role] {
 			continue
 		}
 		role = strings.Clone(role)
