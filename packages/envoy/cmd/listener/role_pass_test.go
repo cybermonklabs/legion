@@ -1325,6 +1325,18 @@ func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
 func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "role-pass-callers", time.Hour)
 	rig := newPassRig(t)
+	roleSends := func(t *testing.T, request native.RolePassRequest, status int) []string {
+		t.Helper()
+		before := len(lines.Entries(t))
+		rig.send(t, request).require(t, "the hand-over", status)
+		var sent []string
+		for _, entry := range lines.Entries(t)[before:] {
+			if entry["event"] == "envoy.role_send" {
+				sent = append(sent, fmt.Sprint(entry["path"], " ", entry["role"], " ", entry["caller_class"], " ", entry["caller"]))
+			}
+		}
+		return sent
+	}
 	for _, row := range []struct {
 		name         string
 		caller       native.VerifiedDelegatedCaller
@@ -1334,19 +1346,42 @@ func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
 	}{
 		{"a session", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "counted-"+id.New(), "from a session"), http.StatusAccepted, "session", passSender},
 		{"the daemon", passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "counted-"+id.New(), "from the daemon"), http.StatusNotFound, "daemon", ciphertoken.LegionDaemonSessionPrefix + "INFRA"},
-		{"Dispatch", passDispatch(), passEvent(passRole), http.StatusAccepted, "dispatch", "dispatch"},
+		{"a post of Dispatch's", passDispatch(), passPost(passRole), http.StatusAccepted, "dispatch", "dispatch"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before := len(lines.Entries(t))
-			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", row.status)
-			var sent []string
-			for _, entry := range lines.Entries(t)[before:] {
-				if entry["event"] == "envoy.role_send" {
-					sent = append(sent, fmt.Sprint(entry["path"], " ", entry["role"], " ", entry["caller_class"], " ", entry["caller"]))
-				}
-			}
-			if want := []string{"role_service " + passRole + " " + row.class + " " + row.named}; !slices.Equal(sent, want) {
+			want := "role_service " + passRole + " " + row.class + " " + row.named
+			if sent := roleSends(t, passOf(t, row.caller, row.item), row.status); !slices.Equal(sent, []string{want}) {
 				t.Fatalf("the hand-over wrote the role sends %q, want %q", sent, want)
+			}
+		})
+	}
+
+	const dispatchs = "role_service " + passRole + " dispatch dispatch"
+	altered := func(caller native.VerifiedDelegatedCaller, item contracts.Envelope, publicationID string) native.RolePassRequest {
+		request := passOf(t, caller, item)
+		request.PublicationID = publicationID
+		return request
+	}
+	post, event, words, elsewhere := passPost(passRole), passEvent(passRole), passEvent(passRole), passEvent(passRole)
+	words.SourceEventID, elsewhere.Topic = "an event", contracts.LegacyAgentSubject(passHolder)
+	for _, row := range []struct {
+		name    string
+		request native.RolePassRequest
+		status  int
+		want    []string
+	}{
+		{"an event, which Dispatch's outbox counts", passOf(t, passDispatch(), event), http.StatusAccepted, nil},
+		{"that event under a wrong id", altered(passDispatch(), event, "another-id"), http.StatusBadRequest, nil},
+		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.KeptAttemptMsgID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
+		{"a post under a wrong id", altered(passDispatch(), post, "another-id"), http.StatusBadRequest, []string{dispatchs}},
+		{"an event that no outbox sends", passOf(t, passDispatch(), words), http.StatusBadRequest, []string{dispatchs}},
+		{"a session's message under a wrong id", altered(passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "refused"), "another-id"),
+			http.StatusBadRequest, []string{"role_service " + passRole + " session " + passSender}},
+		{"a message to no role", passOf(t, passDispatch(), elsewhere), http.StatusBadRequest, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if sent := roleSends(t, row.request, row.status); !slices.Equal(sent, row.want) {
+				t.Fatalf("the hand-over wrote the role sends %q, want %q", sent, row.want)
 			}
 		})
 	}

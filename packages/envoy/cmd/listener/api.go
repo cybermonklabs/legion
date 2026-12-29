@@ -1106,6 +1106,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
+		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
+			record.enterRoleSend(r, d.dispatchPrincipal, eventline.ViaPublish, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
+		}
 		publishMessage(w, r, d, logger, record, request, arrived, nil)
 	}
 }
@@ -1113,14 +1116,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, record *requestRecord, request listenerwire.PublishRequest, arrived time.Time, vouched *vouchedSend) {
 	record.lane = request.Topic
 	record.source, record.sourceSession = request.Source, request.SourceSession
-	lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-	if isRole {
-		path := eventline.ViaPublish
-		if record.handedOver() {
-			path = eventline.ViaRoleService
-		}
-		record.enterRoleSend(r, d.dispatchPrincipal, path, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
-	}
 	if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 		return
@@ -1129,6 +1124,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages", "source_session")
 		return
 	}
+	lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
 	keepRole := ""
 	if isRole {
 		keepRole = lane

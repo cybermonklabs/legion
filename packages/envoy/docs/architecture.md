@@ -1943,6 +1943,8 @@ Each line's `path` names its place:
 
 - `role_service`: a send that the role service hands over (`rolePass.publish`), which takes the publish route's role path from there.
   Its caller is the one that the role service verified: a session, a daemon, or Dispatch, whose `caller` is `dispatch`.
+  An event of Dispatch's outbox has no line here, because the outbox writes its own, and neither has a post that Dispatch keeps again (`countedElsewhere`).
+  A hand-over that the listener refuses after it has read the role's topic, such as one with a wrong `publication_id`, has its line; one that is refused before that has none.
 
 - `core_lane`: the role lane of core NATS (`writeCoreLaneRoleSend`), before the listener ends a message whose subject is malformed or holds a wildcard (`endsUnlessConcrete`).
 
