@@ -482,8 +482,10 @@ func searchNearest(whole searchWholeKinds, kind int) string {
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, kinds searchKinds) string {
-	texts := searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
-	if ranksFirst {
+	var texts string
+	if !ranksFirst {
+		texts = searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
+	} else {
 		texts = "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(true, kinds.candidateKinds())
 	}
 	return searchQOpener(12, true) + texts +
