@@ -8,6 +8,44 @@ export interface ShellNavigation {
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
+export interface ShellSearch {
+  readonly open: boolean;
+  readonly onOpen: () => void;
+}
+
+export const ShellSearchContext = createContext<ShellSearch | undefined>(undefined);
+
+export function ShellSearchButton({ className }: { className: string }): ReactNode {
+  const search = useContext(ShellSearchContext);
+  if (search === undefined) return null;
+  return (
+    <button
+      aria-expanded={search.open}
+      aria-haspopup="dialog"
+      aria-label="Search and actions"
+      className={className}
+      onClick={search.onOpen}
+      type="button"
+    >
+      <span>
+        <svg
+          aria-hidden="true"
+          className="inline-block size-[1em] align-middle"
+          viewBox="0 0 16 16"
+        >
+          <path
+            d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9ZM10.5 10.5l3 3"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.5"
+          />
+        </svg>
+      </span>
+    </button>
+  );
+}
+
 export function ShellNavigationButton({ className }: { className: string }): ReactNode {
   const navigation = useContext(ShellNavigationContext);
   const hold = navigation?.hold;

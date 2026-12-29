@@ -729,7 +729,7 @@ function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | u
   const failed = rows.filter((row) => row.state === "failed");
   if (failed.length === 0) return undefined;
   const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));
-  return `Not made: ${named.join("; ")}.`;
+  return `Not made: ${named.join("; ")}. Ask for it again to make it.`;
 }
 
 function undoSentence(rows: readonly PlanRow[]): string {

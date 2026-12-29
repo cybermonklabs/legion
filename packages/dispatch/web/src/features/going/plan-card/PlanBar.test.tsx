@@ -397,7 +397,7 @@ test("the done card names the change that was not made", async () => {
     expect(foot.textContent).toContain("Made 2 of 3 changes");
     const notMade = foot.querySelector("[data-plan-not-made]");
     expect(notMade?.textContent).toBe(
-      "Not made: Move “Export the board as CSV” DEMO-15."
+      "Not made: Move “Export the board as CSV” DEMO-15. Ask for it again to make it."
     );
   } finally {
     bar.restore();

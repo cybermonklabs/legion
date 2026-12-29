@@ -249,6 +249,25 @@ test("the compact header opens the bar with one tap, where no key can be pressed
   expect(search.getAttribute("aria-expanded")).toBe("true");
 });
 
+test("the issue page on a phone opens the bar with one tap of its own header", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const search = await screen.findByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("aria-expanded")).toBe("false");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
 test("desktop exposes the persistent sidebar navigation and review margin", async () => {
   renderShellAt(1280);
 
