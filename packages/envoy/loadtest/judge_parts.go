@@ -69,7 +69,7 @@ var stepPartFiles = map[string][]string{
 	partBusStream:     {busStreamFile},
 	partCILane:        {ciLaneFile},
 	partOutbox:        {outboxHealthzFile, outboxWatchFile},
-	partSharedProof:   {attributionPassesFile, outboxOldestFile, outboxSamplerFile, natsRTTFile},
+	partSharedProof:   {attributionPassesFile, outboxOldestFile, outboxSamplerFile, outboxPopulationFile, natsRTTFile},
 }
 
 const measurePartFormat = "part.%s"

@@ -292,21 +292,27 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	j.Vectors = vectors
 	j.Outbox = outboxRun
 	j.SharedProof = slices.Contains(sum.Parts, partSharedProof)
-	if j.NATSRTT, _, err = readStepFile[[]natsRTTRecord](filepath.Join(dir, natsRTTFile), "direct NATS RTT", "an array of direct NATS RTT readings", true); err != nil {
+	if j.NATSRTT, _, err = readStepFile[[]natsRTTRecord](filepath.Join(step, natsRTTFile), "direct NATS RTT", "an array of direct NATS RTT readings", true); err != nil {
 		return j, err
 	}
-	if j.OutboxOldest, err = readOutboxOldest(filepath.Join(dir, outboxOldestFile)); err != nil {
+	if j.OutboxOldest, err = readOutboxOldest(filepath.Join(step, outboxOldestFile)); err != nil {
 		return j, err
 	}
-	if j.OutboxSampler, _, err = readStepFile[*outboxSamplerReading](filepath.Join(dir, outboxSamplerFile), "standalone outbox sampler", "sampler provenance", true); err != nil {
+	if j.OutboxSampler, _, err = readStepFile[*outboxSamplerReading](filepath.Join(step, outboxSamplerFile), "standalone outbox sampler", "sampler provenance", true); err != nil {
 		return j, err
 	}
+	if j.OutboxPopulation, _, err = readStepFile[*outboxPopulationRead](filepath.Join(step, outboxPopulationFile), "post-drain outbox population", "a bounded population snapshot", true); err != nil {
+		return j, err
+	}
+	j.OutboxACKs = outboxACKReadingOf(sentBatches, procs, ws)
+	j.OutboxOldest = publicOutboxOldest(j.OutboxOldest)
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client
 		j.AnswerSizes = sum.Mix.AnswerSizes
 	}
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
+		attribution = publicAttribution(attribution)
 		j.AttributionPasses = &attribution
 	}
 	parts := slices.Clone(sum.Parts)

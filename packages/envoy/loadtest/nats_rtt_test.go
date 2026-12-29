@@ -8,7 +8,7 @@ import (
 func TestSharedRunRTTRejectsTheHTTPPath(t *testing.T) {
 	t.Parallel()
 	good := natsRTTRecord{Path: "dispatch-to-nats", Source: "dispatch-pod", Target: "nats://nats.test.svc:4222", Proxy: "127.0.0.1:14222", ProductionSource: "production PING/PONG reading", ProductionRTTMS: 10, AddedRTTMS: 9,
-		DispatchTargets: "nats://nats.test.svc:4222", DispatchProxy: "127.0.0.1:14222", At: winStart, SamplesMS: []float64{10, 10, 10}, RouteChecked: true, Connections: 2}
+		DispatchTargets: "nats://nats.test.svc:4222", DispatchProxy: "127.0.0.1:14222", ShaperListen: "127.0.0.1:14222", ActiveConnections: 1, ExpectedAddedRTTMS: 9, DirectSamplesMS: []float64{1, 1, 1}, At: winStart, SamplesMS: []float64{10, 10, 10}, RouteChecked: true, Connections: 2}
 	for _, c := range []struct {
 		name   string
 		change func(*natsRTTRecord)
@@ -23,6 +23,11 @@ func TestSharedRunRTTRejectsTheHTTPPath(t *testing.T) {
 		{name: "missing samples", change: func(r *natsRTTRecord) { r.SamplesMS = nil }, want: measureUnmeasured},
 		{name: "wrong latency", change: func(r *natsRTTRecord) { r.SamplesMS = []float64{1, 1, 1} }, want: measureFail},
 		{name: "no time", change: func(r *natsRTTRecord) { r.At = time.Time{} }, want: measureUnmeasured},
+		{name: "only an old probe connection", change: func(r *natsRTTRecord) { r.ActiveConnections = 0 }, want: measureUnmeasured},
+		{name: "shaper listens elsewhere", change: func(r *natsRTTRecord) { r.ShaperListen = "127.0.0.1:19999" }, want: measureUnmeasured},
+		{name: "no direct baseline", change: func(r *natsRTTRecord) { r.DirectSamplesMS = nil }, want: measureUnmeasured},
+		{name: "wrong added delay", change: func(r *natsRTTRecord) { r.AddedRTTMS = 0 }, want: measureFail},
+		{name: "no observed added delay", change: func(r *natsRTTRecord) { r.DirectSamplesMS = []float64{10, 10, 10} }, want: measureFail},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := good

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -161,4 +162,79 @@ func attributionBurstMeasures(r *attributionPassesRecord) []measure {
 		out = append(out, m)
 	}
 	return out
+}
+
+const outboxPopulationFile = "outbox-population.json"
+
+type outboxPopulationRead struct {
+	Window             reportWindow `json:"window"`
+	At                 time.Time    `json:"at"`
+	Unsent             int64        `json:"unsent"`
+	OpenTransactions   int64        `json:"open_transactions"`
+	HiddenTransactions int64        `json:"hidden_transactions"`
+	Prepared           int64        `json:"prepared"`
+}
+
+func readOutboxPopulation(ctx context.Context, q store.Queryer, window reportWindow) (outboxPopulationRead, error) {
+	r := outboxPopulationRead{Window: window}
+	err := q.QueryRow(ctx, `select
+		(select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+		 and backend_type = 'client backend' and xact_start < $1),
+		(select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+		 and backend_type = 'client backend' and state is null),
+		(select count(*) from pg_prepared_xacts where database = current_database())`,
+		window.To).Scan(&r.OpenTransactions, &r.HiddenTransactions, &r.Prepared)
+	if err != nil {
+		return r, err
+	}
+	err = q.QueryRow(ctx, `select clock_timestamp(), count(*) from public.events
+		where created_at < $1 and published_at is null
+		and (payload ->> 'pending') is distinct from 'true'`, window.To).Scan(&r.At, &r.Unsent)
+	return r, err
+}
+
+func runOutboxPopulation(args []string) error {
+	fs := newCommandFlagSet("outbox-population", "-pg-file FILE -step DIR", "Read eligible unsent events after the drain, including transactions that started before the window.")
+	pgFile := fs.String("pg-file", "", "file holding the existing run database URL")
+	step := fs.String("step", "", "step directory containing meta.json")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *pgFile == "" || *step == "" {
+		return fmt.Errorf("outbox-population requires -pg-file and -step")
+	}
+	var pg string
+	if err := readCredentials(credentialFile{"-pg", "-pg-file", *pgFile, &pg}); err != nil {
+		return fmt.Errorf("read run database credential file")
+	}
+	meta, err := readStepMeta(*step)
+	if err != nil {
+		return err
+	}
+	from, to, err := stepWindow(meta)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, pg)
+	if err != nil {
+		return fmt.Errorf("connect for bounded outbox population read")
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("begin read-only outbox population snapshot")
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `set local statement_timeout = '2s'`); err != nil {
+		return fmt.Errorf("bound outbox population statement")
+	}
+	readCtx, readCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer readCancel()
+	r, err := readOutboxPopulation(readCtx, tx, reportWindow{From: from, To: to})
+	if err != nil {
+		return fmt.Errorf("bounded outbox population snapshot unavailable")
+	}
+	return writeIndentedJSON(filepath.Join(*step, outboxPopulationFile), r)
 }

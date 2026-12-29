@@ -103,9 +103,12 @@ type judgeInput struct {
 	CILane                *ciLaneRecord
 	Outbox                *outboxReading
 	NATSRTT               []natsRTTRecord
-	OutboxOldest           []outboxOldestRead
+	OutboxOldest          []outboxOldestRead
 	OutboxSampler         *outboxSamplerReading
 	SharedProof           bool
+	ProductCommit         string
+	OutboxPopulation      *outboxPopulationRead
+	OutboxACKs            *outboxACKReading
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
 	MigrateJobs           []migrateJobRecord
@@ -327,7 +330,11 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, natsRTTMeasures(in.NATSRTT)...)
 	oldestFrom, oldestTo, oldestWhy := busiestOutboxMinute(in)
 	out = append(out, outboxOldestMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy))
-	out = append(out, outboxSamplerMeasure(in.OutboxSampler))
+	oldestFrom, oldestTo, oldestWhy = burstOutboxMinute(in)
+	out = append(out, outboxOldestWindowMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy, "outbox.oldest_owner_destination.burst_age.p99", "rolling committed-spike minute"))
+	out = append(out, outboxOldestTimingMeasures(in.OutboxOldest, in.Measured)...)
+	out = append(out, outboxPopulationMeasure(in))
+	out = append(out, outboxSamplerMeasure(in.OutboxSampler, in.ProductCommit))
 	for _, path := range events.DeliveryPaths {
 		out = append(out, liveDeliveryMeasures(in.Window, path)...)
 	}
@@ -1010,9 +1017,11 @@ type judgeInputJSON struct {
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	Outbox                *outboxReading           `json:"outbox,omitempty"`
 	NATSRTT               []natsRTTRecord          `json:"nats_rtt,omitempty"`
-	OutboxOldest           []outboxOldestRead       `json:"outbox_oldest,omitempty"`
-	OutboxSampler         *outboxSamplerReading     `json:"outbox_sampler,omitempty"`
-	SharedProof            bool                    `json:"shared_proof,omitempty"`
+	OutboxOldest          []outboxOldestRead       `json:"outbox_oldest,omitempty"`
+	OutboxSampler         *outboxSamplerReading    `json:"outbox_sampler,omitempty"`
+	SharedProof           bool                     `json:"shared_proof,omitempty"`
+	OutboxPopulation      *outboxPopulationRead    `json:"outbox_population,omitempty"`
+	OutboxACKs            *outboxACKReading        `json:"outbox_acks,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
 	Vectors               copyVectorsReading       `json:"vectors"`
@@ -1081,9 +1090,12 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		CILane:                j.CILane,
 		Outbox:                j.Outbox,
 		NATSRTT:               j.NATSRTT,
-		OutboxOldest:           j.OutboxOldest,
+		OutboxOldest:          j.OutboxOldest,
 		OutboxSampler:         j.OutboxSampler,
 		SharedProof:           j.SharedProof,
+		ProductCommit:         j.Run.ServerCommit,
+		OutboxPopulation:      j.OutboxPopulation,
+		OutboxACKs:            j.OutboxACKs,
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 		CopyFill:              j.CopyFill,

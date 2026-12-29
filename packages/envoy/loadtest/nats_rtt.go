@@ -21,22 +21,26 @@ import (
 const natsRTTFile = "nats-rtt.json"
 
 type natsRTTRecord struct {
-	Path             string    `json:"path"`
-	Source           string    `json:"source"`
-	Pod              string    `json:"pod"`
-	Phase            string    `json:"phase"`
-	Target           string    `json:"target"`
-	Proxy            string    `json:"proxy"`
-	DispatchTargets  string    `json:"dispatch_targets"`
-	DispatchProxy    string    `json:"dispatch_proxy"`
-	ProductionSource string    `json:"production_source"`
-	ProductionRTTMS  float64   `json:"production_rtt_ms"`
-	AddedRTTMS       float64   `json:"added_rtt_ms"`
-	At               time.Time `json:"at"`
-	SamplesMS        []float64 `json:"samples_ms"`
-	RouteChecked     bool      `json:"route_checked"`
-	Connections      int       `json:"connections"`
-	Error            string    `json:"error,omitempty"`
+	Path               string    `json:"path"`
+	Source             string    `json:"source"`
+	Pod                string    `json:"pod"`
+	Phase              string    `json:"phase"`
+	Target             string    `json:"target"`
+	Proxy              string    `json:"proxy"`
+	DispatchTargets    string    `json:"dispatch_targets"`
+	DispatchProxy      string    `json:"dispatch_proxy"`
+	ProductionSource   string    `json:"production_source"`
+	ProductionRTTMS    float64   `json:"production_rtt_ms"`
+	AddedRTTMS         float64   `json:"added_rtt_ms"`
+	At                 time.Time `json:"at"`
+	SamplesMS          []float64 `json:"samples_ms"`
+	RouteChecked       bool      `json:"route_checked"`
+	Connections        int       `json:"connections"`
+	ActiveConnections  int       `json:"active_connections"`
+	ShaperListen       string    `json:"shaper_listen"`
+	ExpectedAddedRTTMS float64   `json:"expected_added_rtt_ms"`
+	DirectSamplesMS    []float64 `json:"direct_samples_ms"`
+	Error              string    `json:"error,omitempty"`
 }
 
 func natsRTTMeasures(readings []natsRTTRecord) []measure {
@@ -45,7 +49,7 @@ func natsRTTMeasures(readings []natsRTTRecord) []measure {
 		pods[r.Pod] = true
 	}
 	var out []measure
-	for _, phase := range []string{"before", "after"} {
+	for _, phase := range []string{"before", "load", "after"} {
 		m := measure{ID: "outbox.nats_rtt." + phase, Unit: "ms", State: measureUnmeasured, Reason: "no complete direct NATS RTT evidence"}
 		seen, reasons := map[string]bool{}, []string{}
 		worst, missing, failed := 0.0, false, false
@@ -72,7 +76,7 @@ func natsRTTMeasures(readings []natsRTTRecord) []measure {
 				m.State = measureFail
 			}
 		}
-		m.Reason += "; every observed Dispatch pod needs both phases; " + strings.Join(reasons, "; ")
+		m.Reason += "; every observed Dispatch pod needs before, under-load and after phases; " + strings.Join(reasons, "; ")
 		out = append(out, m)
 	}
 	return out
@@ -86,7 +90,7 @@ func natsRTTMeasure(r *natsRTTRecord) measure {
 	}
 	m.Reason = fmt.Sprintf("path %s from %s (%s, %s) to %s through %s at %s; production %g ms (%s); added %g ms; %d prior proxy connections; %s",
 		r.Path, r.Source, r.Pod, r.Phase, r.Target, r.Proxy, r.At.UTC().Format(time.RFC3339Nano), r.ProductionRTTMS, r.ProductionSource, r.AddedRTTMS, r.Connections, r.Error)
-	if r.Path != "dispatch-to-nats" || r.Source != "dispatch-pod" || !strings.HasPrefix(r.Target, "nats://") || r.Proxy == "" || !r.RouteChecked || r.DispatchProxy != r.Proxy || !slices.Contains(strings.Split(r.DispatchTargets, ","), r.Target) || r.Connections <= 0 || r.ProductionSource == "" || !(r.ProductionRTTMS > 0) || math.IsInf(r.ProductionRTTMS, 0) || r.At.IsZero() || len(r.SamplesMS) == 0 || r.Error != "" {
+	if r.Path != "dispatch-to-nats" || r.Source != "dispatch-pod" || !strings.HasPrefix(r.Target, "nats://") || r.Proxy == "" || !r.RouteChecked || r.DispatchProxy != r.Proxy || r.ShaperListen != r.Proxy || !slices.Contains(strings.Split(r.DispatchTargets, ","), r.Target) || r.Connections <= 0 || r.ActiveConnections <= 0 || r.ProductionSource == "" || !(r.ProductionRTTMS > 0) || math.IsInf(r.ProductionRTTMS, 0) || r.At.IsZero() || len(r.SamplesMS) == 0 || len(r.DirectSamplesMS) == 0 || r.Error != "" {
 		m.Reason += "; direct route, production measurement, or successful PING/PONG samples unavailable"
 		return m
 	}
@@ -97,15 +101,27 @@ func natsRTTMeasure(r *natsRTTRecord) measure {
 			return m
 		}
 	}
+	direct := slices.Clone(r.DirectSamplesMS)
+	for _, v := range direct {
+		if !(v > 0) || math.IsInf(v, 0) {
+			m.Reason += "; invalid unshaped NATS latency"
+			return m
+		}
+	}
+	if r.AddedRTTMS < 0 || math.IsNaN(r.AddedRTTMS) || math.IsInf(r.AddedRTTMS, 0) || r.ExpectedAddedRTTMS < 0 || math.IsNaN(r.ExpectedAddedRTTMS) || math.IsInf(r.ExpectedAddedRTTMS, 0) {
+		return m
+	}
+	slices.Sort(direct)
 	slices.Sort(values)
 	median := values[len(values)/2]
-	errorMS, tolerance := math.Abs(median-r.ProductionRTTMS), 0.5
+	added := median - direct[len(direct)/2]
+	errorMS, tolerance := max(math.Abs(median-r.ProductionRTTMS), math.Abs(added-r.ExpectedAddedRTTMS), math.Abs(r.AddedRTTMS-r.ExpectedAddedRTTMS)), 0.5
 	m.Value, m.Limit, m.Comparison = &errorMS, &tolerance, compareAtMost
 	m.State = measurePass
 	if errorMS > tolerance {
 		m.State = measureFail
 	}
-	m.Reason += fmt.Sprintf("; median %g ms of %d direct NATS PING/PONGs; value is absolute difference from production, matched to the nearest millisecond (0.5 ms tolerance)", median, len(values))
+	m.Reason += fmt.Sprintf("; shaped median %g ms, unshaped median %g ms; observed added %g ms versus configured %g ms and expected %g ms; value is worst absolute difference from production or expected added RTT, tolerance 0.5 ms; %d active shaper connections existed before this probe dialed", median, direct[len(direct)/2], added, r.AddedRTTMS, r.ExpectedAddedRTTMS, r.ActiveConnections)
 	return m
 }
 
@@ -118,8 +134,9 @@ func runNATSRTT(args []string) error {
 	samples := fs.Int("samples", 20, "number of sequential PING/PONG measurements (1 to 100)")
 	production := fs.Float64("production-rtt-ms", 0, "production's measured direct NATS round trip in milliseconds")
 	source := fs.String("production-source", "", "source and time of production's direct NATS PING/PONG reading")
+	expectedAdded := fs.Duration("expected-added-rtt", 0, "configured added round trip to verify against direct-versus-shaped PING/PONG")
 	pod := fs.String("pod", "", "Dispatch pod whose network runs this command")
-	phase := fs.String("phase", "", "before or after the measured load")
+	phase := fs.String("phase", "", "before, load or after the measured load")
 	dispatchTargets := fs.String("dispatch-targets", "", "NATS_URLS read back from this pod's envoy-dispatch container")
 	dispatchProxy := fs.String("dispatch-proxy", "", "ENVOY_NATS_SOCKS5_PROXY read back from this pod's envoy-dispatch container")
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -137,14 +154,22 @@ func runNATSRTT(args []string) error {
 	}
 	r := natsRTTRecord{Path: "dispatch-to-nats", Source: "dispatch-pod", Pod: *pod, Phase: *phase, Target: *target, Proxy: *proxy, DispatchTargets: *dispatchTargets, DispatchProxy: *dispatchProxy, At: time.Now().UTC(), ProductionRTTMS: *production, ProductionSource: *source,
 		RouteChecked: *proxy != "" && *proxy == *dispatchProxy && slices.Contains(strings.Split(*dispatchTargets, ","), *target)}
+	r.ExpectedAddedRTTMS = float64(*expectedAdded) / float64(time.Millisecond)
+	if values, err := directNATSPings(u.Host, *samples); err != nil {
+		r.Error = "unshaped NATS PING/PONG unavailable"
+	} else {
+		r.DirectSamplesMS = values
+	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	response, statsErr := client.Get(*stats)
 	if statsErr != nil {
 		r.Error = "read shaper stats: " + statsErr.Error()
 	} else {
 		var stats struct {
-			Connections int     `json:"connections"`
-			AddedRTTMS  float64 `json:"added_rtt_ms"`
+			Connections       int     `json:"connections"`
+			AddedRTTMS        float64 `json:"added_rtt_ms"`
+			ActiveConnections int     `json:"active_connections"`
+			Listen            string  `json:"listen"`
 		}
 		statsErr = json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&stats)
 		_ = response.Body.Close()
@@ -152,6 +177,7 @@ func runNATSRTT(args []string) error {
 			r.Error = "invalid shaper stats response"
 		} else {
 			r.Connections, r.AddedRTTMS = stats.Connections, stats.AddedRTTMS
+			r.ActiveConnections, r.ShaperListen = stats.ActiveConnections, stats.Listen
 		}
 	}
 	conn, err := dialNATSRoute(u.Host, *proxy)
@@ -196,6 +222,47 @@ func runNATSRTT(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(r)
 	}
 	return writeIndentedJSON(*out, r)
+}
+
+func directNATSPings(target string, count int) ([]float64, error) {
+	conn, err := dialNATSRoute(target, "")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "INFO ") {
+		return nil, errors.New("target did not answer with NATS INFO")
+	}
+	if _, err := io.WriteString(conn, "CONNECT {\"verbose\":false,\"pedantic\":false}\r\n"); err != nil {
+		return nil, err
+	}
+	var values []float64
+	for range count {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		start := time.Now()
+		if _, err := io.WriteString(conn, "PING\r\n"); err != nil {
+			return nil, err
+		}
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || strings.HasPrefix(line, "-ERR") {
+				return nil, errors.New("NATS PING/PONG unavailable")
+			}
+			if line == "PONG\r\n" {
+				values = append(values, float64(time.Since(start))/float64(time.Millisecond))
+				break
+			}
+			if line == "PING\r\n" {
+				if _, err := io.WriteString(conn, "PONG\r\n"); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return values, nil
 }
 
 func dialNATSRoute(target, proxy string) (net.Conn, error) {

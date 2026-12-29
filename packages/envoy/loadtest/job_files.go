@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -57,11 +58,18 @@ func runJobFiles(args []string) error {
 }
 
 func frameStepFile(w io.Writer, step, run, name string) error {
+	if filepath.Base(name) == outboxOldestFile {
+		return errors.New("private oldest-owner JSONL stays in the run artifacts")
+	}
 	path, err := stepFilePath(step, name)
 	if err != nil {
 		return err
 	}
 	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	b, err = publicStepFile(name, b)
 	if err != nil {
 		return err
 	}
@@ -79,6 +87,86 @@ func frameStepFile(w io.Writer, step, run, name string) error {
 	}
 	_, err = fmt.Fprintf(w, "%s %s %s end\n", loadtestFilePrefix, run, name)
 	return err
+}
+
+func publicStepFile(name string, b []byte) ([]byte, error) {
+	switch filepath.Base(name) {
+	case attributionPassesFile:
+		var r attributionPassesRecord
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, errors.New("invalid private attribution record")
+		}
+		return json.Marshal(publicAttribution(r))
+	case judgeInputFile:
+		var j judgeInputJSON
+		if err := json.Unmarshal(b, &j); err != nil {
+			return nil, errors.New("invalid judge input")
+		}
+		j.OutboxOldest = publicOutboxOldest(j.OutboxOldest)
+		if j.AttributionPasses != nil {
+			r := publicAttribution(*j.AttributionPasses)
+			j.AttributionPasses = &r
+		}
+		return json.Marshal(j)
+	default:
+		return b, nil
+	}
+}
+
+func publicOutboxOldest(readings []outboxOldestRead) []outboxOldestRead {
+	out := make([]outboxOldestRead, 0, len(readings))
+	for _, r := range readings {
+		if r.Owner != nil {
+			r.Owner = new("present")
+		}
+		if r.Error != nil {
+			if *r.Error == "timeout" || strings.Contains(*r.Error, "deadline exceeded") {
+				r.Error = new("timeout")
+			} else {
+				r.Error = new("unavailable")
+			}
+		}
+		destinations := make([]outboxOldestDestination, 0, len(r.Destinations))
+		for _, d := range r.Destinations {
+			destinations = append(destinations, outboxOldestDestination{Kind: d.Kind})
+		}
+		r.Destinations = destinations
+		out = append(out, r)
+	}
+	return out
+}
+
+func publicAttribution(r attributionPassesRecord) attributionPassesRecord {
+	owners := map[string]string{}
+	owner := func(key string) string {
+		if key == "" {
+			return ""
+		}
+		if _, ok := owners[key]; !ok {
+			owners[key] = fmt.Sprintf("owner-%d", len(owners)+1)
+		}
+		return owners[key]
+	}
+	r.Passes = append([]attributionPass(nil), r.Passes...)
+	for i := range r.Passes {
+		r.Passes[i].LargestLane.Owner = owner(r.Passes[i].LargestLane.Owner)
+		if r.Passes[i].AckUnmeasured != "" {
+			r.Passes[i].AckUnmeasured = "incomplete acknowledgement evidence"
+		}
+	}
+	r.Commits = append([]attributionCommit(nil), r.Commits...)
+	for i := range r.Commits {
+		r.Commits[i].Owner = owner(r.Commits[i].Owner)
+	}
+	if r.Staging != nil {
+		staging := *r.Staging
+		staging.Issue = owner(staging.Issue)
+		r.Staging = &staging
+	}
+	if r.CommitUnmeasured != "" {
+		r.CommitUnmeasured = "immutable commit capture unavailable"
+	}
+	return r
 }
 
 func stepFilePath(dir, name string) (string, error) {

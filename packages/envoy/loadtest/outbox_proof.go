@@ -145,12 +145,7 @@ func burstOutboxMinute(in judgeInput) (time.Time, time.Time, string) {
 			continue
 		}
 		if i+229 < len(commits) && commits[i+229].At.Sub(c.At) < time.Second && commits[i+229].At.Before(in.Measured.To) {
-			index := c.At.Sub(in.Measured.From) / time.Minute
-			from := in.Measured.From.Add(index * time.Minute)
-			if from.Add(time.Minute).After(in.Measured.To) {
-				return time.Time{}, time.Time{}, "the achieved spike has no complete measured minute"
-			}
-			return from, from.Add(time.Minute), ""
+			return c.At, c.At.Add(time.Minute), ""
 		}
 	}
 	return time.Time{}, time.Time{}, "no committed spike in the measured window"
@@ -211,6 +206,9 @@ func outboxProofMeasures(in judgeInput) []measure {
 			if _, exists := in.Window.Delta[metricKey(metric.name+"_count", map[string]string{"destination": kind})]; exists && !in.Window.Unmeasured {
 				count.Value, count.State, count.Reason = new(h.Count), measurePass, h.edgeReason()
 			}
+			if kind == "owner_topic" && metric.name == outboxRoundTripMetric && h.guaranteedCount() <= 0 {
+				count.Value, count.State, count.Reason = nil, measureUnmeasured, "no guaranteed in-window owner-topic acknowledgement"
+			}
 			out = append(out, count)
 			for _, q := range []struct {
 				name  string
@@ -230,4 +228,124 @@ func outboxProofMeasures(in judgeInput) []measure {
 		count.Value, count.State, count.Reason = new(h.Count), measurePass, h.edgeReason()
 	}
 	return append(out, count)
+}
+
+type outboxACKReading struct {
+	Sent           int64     `json:"sent"`
+	Stamped        int64     `json:"stamped"`
+	Unstamped      int64     `json:"unstamped"`
+	Live           float64   `json:"live"`
+	SlowAfterStart float64   `json:"slow_after_start"`
+	Through        time.Time `json:"through"`
+	Reason         string    `json:"reason,omitempty"`
+}
+
+func outboxACKReadingOf(batches []outboxSentBatch, procs []dispatchProcess, from time.Time) *outboxACKReading {
+	r := &outboxACKReading{}
+	bad := func(why string) *outboxACKReading {
+		r.Reason = why
+		return r
+	}
+	seen := map[outboxSentBatch]bool{}
+	for _, b := range batches {
+		if b.Instance == "" || b.Started == "" || b.Logged == "" || b.Unmeasured != "" || b.Sent < 0 || b.SentStamped < 0 || b.Unstamped < 0 || b.Sent != b.SentStamped+b.Unstamped {
+			return bad("sent-batch log is missing identity or does not reconcile sent with stamped plus unstamped acknowledgements")
+		}
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		r.Sent += int64(b.Sent)
+		r.Stamped += int64(b.SentStamped)
+		r.Unstamped += int64(b.Unstamped)
+	}
+	if len(seen) == 0 || len(procs) == 0 {
+		return bad("no complete sent-batch log and process population")
+	}
+	for _, p := range procs {
+		if p.Final == nil || !p.Final.Complete {
+			return bad("a Dispatch process has no complete final lifetime counters")
+		}
+		last, ok := busCountAndSlow(p.Final.Series)
+		if !ok {
+			return bad("a final process snapshot has no complete bus histogram")
+		}
+		r.Live += last[0]
+		var first map[string]float64
+		for _, s := range p.Scrapes {
+			if !s.At.After(from) {
+				first = s.Series
+			}
+		}
+		base := [2]float64{}
+		if first != nil {
+			var ok bool
+			base, ok = busCountAndSlow(first)
+			if !ok {
+				return bad("a process has no complete starting bus histogram")
+			}
+		} else if p.StartTime.IsZero() || p.StartTime.Before(from) {
+			return bad("a pre-window process has no starting bus counters")
+		}
+		if last[0] < base[0] || last[1] < base[1] {
+			return bad("bus counters reset without a separate process record")
+		}
+		r.SlowAfterStart += last[1] - base[1]
+		if len(p.Scrapes) == 0 {
+			return bad("a process has no timestamped scrape")
+		}
+		through := p.Scrapes[len(p.Scrapes)-1].At
+		if through.After(r.Through) {
+			r.Through = through
+		}
+	}
+	if float64(r.Stamped+r.Unstamped) != r.Live {
+		return bad("lifetime sent-batch acknowledgements do not equal the complete final live.bus count")
+	}
+	return r
+}
+
+func busCountAndSlow(series map[string]float64) ([2]float64, bool) {
+	count, ok := series[metricKey(liveDeliveryMetric+"_count", map[string]string{"path": "bus"})]
+	if !ok || count < 0 || math.IsNaN(count) || math.IsInf(count, 0) {
+		return [2]float64{}, false
+	}
+	h := aggregateHistogram(series, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == "bus" })
+	below, found := 0.0, false
+	for _, bucket := range h.Buckets {
+		if bucket.le <= 1 {
+			below, found = bucket.count, true
+		}
+	}
+	if !found || below < 0 || below > count {
+		return [2]float64{}, false
+	}
+	return [2]float64{count, count - below}, true
+}
+
+func outboxPopulationMeasure(in judgeInput) measure {
+	m := measure{ID: "outbox.commit_to_bus_ack.population", Unit: unitCount, State: measureUnmeasured}
+	m.Reason = "bounded post-drain eligible-unsent snapshot, including all starts before window end; complete lifetime sent-batch/live.bus reconciliation; conservative slow-tail bound through final metrics"
+	r, a := in.OutboxPopulation, in.OutboxACKs
+	if r == nil || a == nil || a.Reason != "" || !r.Window.From.Equal(in.Measured.From) || !r.Window.To.Equal(in.Measured.To) || r.At.Before(in.Measured.To) || a.Through.Before(r.At) || r.Unsent < 0 || r.OpenTransactions < 0 || r.HiddenTransactions < 0 || r.Prepared < 0 {
+		m.Reason += "; missing, mismatched or incomplete snapshot/counters/logs"
+		return m
+	}
+	if r.Unsent != 0 || r.OpenTransactions != 0 || r.HiddenTransactions != 0 || r.Prepared != 0 {
+		m.Reason += "; eligible unsent events, pre-end open/prepared transactions or hidden transaction state leave the population censored"
+		return m
+	}
+	h := in.Window.histogram(liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == "bus" })
+	if in.Window.Unmeasured || h.guaranteedCount() <= 0 || h.Count > a.Live {
+		m.Reason += "; measured-window bus population cannot be reconciled with final counters"
+		return m
+	}
+	limit, slow := h.guaranteedCount()*0.01, a.SlowAfterStart
+	m.Value, m.Limit, m.Comparison, m.State = &slow, &limit, compareAtMost, measurePass
+	if slow > limit {
+		m.State = measureFail
+	}
+	m.Reason += fmt.Sprintf("; %.0f acknowledgements above 1 s from the pre-start scrape through final metrics, including the drain, versus 1%% of %.0f guaranteed in-window acknowledgements; %d sent equals %d stamped plus %d unstamped, final live.bus %.0f",
+		slow, h.guaranteedCount(), a.Sent, a.Stamped, a.Unstamped, a.Live)
+	return m
 }

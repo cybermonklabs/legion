@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -33,7 +35,11 @@ func readOutboxOldest(path string) ([]outboxOldestRead, error) {
 }
 
 func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, windowReason string) measure {
-	m := measure{ID: "outbox.oldest_owner_destination.age.p99", Unit: unitSeconds, Limit: new(2.0), Comparison: compareAtMost, State: measureUnmeasured}
+	return outboxOldestWindowMeasure(readings, from, to, windowReason, "outbox.oldest_owner_destination.age.p99", "busiest request minute")
+}
+
+func outboxOldestWindowMeasure(readings []outboxOldestRead, from, to time.Time, windowReason, id, context string) measure {
+	m := measure{ID: id, Unit: unitSeconds, Limit: new(2.0), Comparison: compareAtMost, State: measureUnmeasured}
 	m.Reason = "bounded server OldestOwed reads (2 s each), every 5 s; owner and destination keys remain in private " + outboxOldestFile
 	unavailable := func(why string) measure {
 		m.Reason += "; " + why
@@ -49,7 +55,7 @@ func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, window
 		}
 	}
 	if len(reads) == 0 {
-		return unavailable("no bounded oldest-owner observation in the busiest minute")
+		return unavailable("no bounded oldest-owner observation in this minute")
 	}
 	slices.SortFunc(reads, func(a, b outboxOldestRead) int { return a.ObservedAt.Compare(b.ObservedAt) })
 	previous, peak, below := from, -1.0, int64(0)
@@ -67,7 +73,7 @@ func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, window
 				return unavailable("a none reading contains a partial oldest owner")
 			}
 		case "owed":
-			if r.Since == nil || r.Since.IsZero() || r.Since.After(r.ObservedAt) || r.EventID == nil || r.Owner == nil || len(r.Destinations) == 0 || r.Error != nil {
+			if r.Since == nil || r.Since.IsZero() || r.Since.Sub(r.ObservedAt) > 2*time.Second || r.EventID == nil || r.Owner == nil || len(r.Destinations) == 0 || r.Error != nil {
 				return unavailable("an owed reading lacks a complete owner and destination observation")
 			}
 			for _, d := range r.Destinations {
@@ -75,7 +81,7 @@ func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, window
 					return unavailable("an owed reading has an unsupported destination kind")
 				}
 			}
-			age = r.ObservedAt.Sub(*r.Since).Seconds()
+			age = max(0, r.ObservedAt.Sub(*r.Since).Seconds())
 		default:
 			return unavailable("an oldest-owner read failed or was unavailable")
 		}
@@ -88,7 +94,7 @@ func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, window
 		ages = append(ages, age)
 	}
 	if to.Sub(previous) > 10*time.Second {
-		return unavailable("oldest-owner reads do not cover the busiest minute's end within 10 s")
+		return unavailable("oldest-owner reads do not cover this minute's end within 10 s")
 	}
 	slices.Sort(ages)
 	value := ages[len(ages)-1]
@@ -101,7 +107,89 @@ func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, window
 	for _, d := range oldest.Destinations {
 		kinds = append(kinds, d.Kind)
 	}
-	m.Reason += fmt.Sprintf("; busiest minute [%s, %s); %d observations; nearest-rank p99 is their maximum; oldest owner's state %s at %s, destination kinds %v; find the owner and keys by observed_at in the private file",
-		from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), len(ages), oldest.State, oldest.ObservedAt.Format(time.RFC3339Nano), kinds)
+	m.Reason += fmt.Sprintf("; %s [%s, %s); %d observations; nearest-rank p99 is their maximum; oldest owner's state %s at %s, destination kinds %v; find the owner and keys by observed_at in the private file",
+		context, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), len(ages), oldest.State, oldest.ObservedAt.Format(time.RFC3339Nano), kinds)
 	return m
+}
+
+func outboxOldestTimingMeasures(readings []outboxOldestRead, window reportWindow) []measure {
+	if len(readings) == 0 || !window.To.After(window.From) {
+		return nil
+	}
+	to := window.To
+	if limit := window.From.Add(time.Hour); limit.Before(to) {
+		to = limit
+	}
+	elapsed := to.Sub(window.From).Seconds()
+	phases := []struct {
+		name string
+		get  func(*outboxOldestDurations) *float64
+	}{
+		{"total", func(d *outboxOldestDurations) *float64 { return d.Total }},
+		{"postgres", func(d *outboxOldestDurations) *float64 { return d.Postgres }},
+		{"role_claim", func(d *outboxOldestDurations) *float64 { return d.RoleClaim }},
+		{"session", func(d *outboxOldestDurations) *float64 { return d.Session }},
+	}
+	var samples, unavailable, timeouts int
+	var firstAt, lastAt time.Time
+	series := make([][]float64, len(phases))
+	totals := make([]float64, len(phases))
+	missingTiming := false
+	for _, r := range readings {
+		if r.ObservedAt.Before(window.From) || !r.ObservedAt.Before(to) {
+			continue
+		}
+		samples++
+		if firstAt.IsZero() || r.ObservedAt.Before(firstAt) {
+			firstAt = r.ObservedAt
+		}
+		if r.ObservedAt.After(lastAt) {
+			lastAt = r.ObservedAt
+		}
+		if r.State != "none" && r.State != "owed" {
+			unavailable++
+			if r.Error != nil && (*r.Error == "timeout" || strings.Contains(*r.Error, "deadline exceeded")) {
+				timeouts++
+			}
+		}
+		if r.ReadDurationSeconds == nil {
+			missingTiming = true
+			continue
+		}
+		for i, p := range phases {
+			v := p.get(r.ReadDurationSeconds)
+			if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 || (p.name == "total" && *v <= 0) {
+				missingTiming = true
+				continue
+			}
+			series[i] = append(series[i], *v)
+			totals[i] += *v
+		}
+	}
+	var out []measure
+	observedSpan := 0.0
+	if !firstAt.IsZero() && lastAt.After(firstAt) {
+		observedSpan = lastAt.Sub(firstAt).Seconds()
+	}
+	context := fmt.Sprintf("first-hour window [%s, %s), window wall %.3f s, observed span %.3f s; %d samples, %d unavailable, %d timeouts",
+		window.From.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano), elapsed, observedSpan, samples, unavailable, timeouts)
+	for i, p := range phases {
+		id := "outbox.oldest_owner_destination.read_duration." + p.name + ".p95"
+		if samples == 0 || missingTiming || len(series[i]) != samples {
+			out = append(out, measure{ID: id, Unit: unitSeconds, State: measureUnmeasured,
+				Reason: context + "; phase timing unavailable (missing or invalid read_duration_seconds)"})
+			continue
+		}
+		slices.Sort(series[i])
+		idx := max(0, int(math.Ceil(0.95*float64(len(series[i]))))-1)
+		m := diagnostic(id, series[i][idx], unitSeconds)
+		m.Reason = fmt.Sprintf("%s; summed %s phase %.6f s, nearest-rank p95 %.6f s (parallel phase sums may exceed total)",
+			context, p.name, totals[i], series[i][idx])
+		out = append(out, m)
+	}
+	sm := diagnostic("outbox.oldest_owner_destination.read_duration.samples", float64(samples), unitCount)
+	sm.Reason = context
+	tm := diagnostic("outbox.oldest_owner_destination.read_duration.timeouts", float64(timeouts), unitCount)
+	tm.Reason = context
+	return append(out, sm, tm)
 }

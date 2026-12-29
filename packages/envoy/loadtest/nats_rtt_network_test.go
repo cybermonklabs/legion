@@ -41,16 +41,16 @@ func TestSharedRunDirectNATSProbeUsesTheSOCKSRoute(t *testing.T) {
 		finished <- nil
 	}()
 	stats := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"connections":1,"added_rtt_ms":10}`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"connections": 1, "active_connections": 1, "listen": listener.Addr().String(), "added_rtt_ms": 10})
 	}))
 	defer stats.Close()
 	file := filepath.Join(t.TempDir(), "rtt.json")
 	proxy := listener.Addr().String()
-	if err := runNATSRTT([]string{"-target", target, "-proxy", proxy, "-stats", stats.URL, "-dispatch-targets", target, "-dispatch-proxy", proxy, "-pod", "dispatch-1", "-phase", "before", "-production-rtt-ms", "10", "-production-source", "fixture PING/PONG", "-samples", "3", "-out", file}); err != nil {
+	if err := runNATSRTT([]string{"-target", target, "-proxy", proxy, "-stats", stats.URL, "-dispatch-targets", target, "-dispatch-proxy", proxy, "-pod", "dispatch-1", "-phase", "before", "-expected-added-rtt", "10ms", "-production-rtt-ms", "10", "-production-source", "fixture PING/PONG", "-samples", "3", "-out", file}); err != nil {
 		t.Fatal(err)
 	}
 	r, _, err := readStepFile[natsRTTRecord](file, "direct RTT", "an object", false)
-	if err != nil || r.Error != "" || !r.RouteChecked || len(r.SamplesMS) != 3 || r.Connections != 1 || r.AddedRTTMS != 10 {
+	if err != nil || r.Error != "" || !r.RouteChecked || len(r.SamplesMS) != 3 || len(r.DirectSamplesMS) != 3 || r.Connections != 1 || r.ActiveConnections != 1 || r.ShaperListen != proxy || r.AddedRTTMS != 10 || r.ExpectedAddedRTTMS != 10 {
 		t.Fatalf("probe = %+v, err %v", r, err)
 	}
 	for _, latency := range r.SamplesMS {

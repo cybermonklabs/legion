@@ -7985,16 +7985,56 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json nats-rtt.json outbox-oldest.jsonl outbox-sampler.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log nats-rtt.json outbox-sampler.json outbox-population.json replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
+replay_outbox_product_processes() {
+  local config pods pod uid container image raw environment records='[]' expected current commit health
+  expected=$(state .images.dispatch)
+  [[ $expected =~ @sha256:[0-9a-f]{64}$ ]] || return 1
+  commit=$(state .dispatch_commit)
+  pods=$(replay_dispatch_pods) || return 1
+  [ -n "$pods" ] || return 1
+  while IFS= read -r pod; do
+    config=$(kube_read get pod "$pod" -o json) || return 1
+    jq -e '.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True")' <<<"$config" >/dev/null || return 1
+    uid=$(jq -er '.metadata.uid | select(length > 0)' <<<"$config") || return 1
+    container=$(jq -er '.status.containerStatuses[] | select(.name == "envoy-dispatch" and .ready == true) | .containerID | select(length > 0)' <<<"$config") || return 1
+    image=$(jq -er '.spec.containers[] | select(.name == "envoy-dispatch") | .image' <<<"$config") || return 1
+    [ "$image" = "$expected" ] || return 1
+    jq -e --arg digest "${expected##*@}" '.status.containerStatuses[] | select(.name == "envoy-dispatch") | .imageID | endswith($digest)' <<<"$config" >/dev/null || return 1
+    health=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz) || return 1
+    jq -e --arg commit "$commit" '.commit == $commit' <<<"$health" >/dev/null || return 1
+    raw=$(kube_read exec "$pod" -c envoy-dispatch -- sh -ec '
+      [ "$(readlink /proc/1/exe)" = /usr/local/bin/envoy-dispatch ]
+      entries=$(tr "\000" "\n" </proc/1/environ)
+      printf "%s\n" "$entries" |
+        awk '\''BEGIN { print "capture.begin" } /^ENVOY_SESSION_(LIVE_WINDOW|GONE_HORIZON)=/ { print } END { print "capture.end" }'\''') || return 1
+    environment=$(jq -cen --arg raw "$raw" '
+      ($raw | split("\n")) as $lines |
+      select($lines[0] == "capture.begin" and $lines[-1] == "capture.end") |
+      reduce ["ENVOY_SESSION_LIVE_WINDOW","ENVOY_SESSION_GONE_HORIZON"][] as $key ({};
+        [$lines[] | select(startswith($key + "=")) | ltrimstr($key + "=")] as $values |
+        if ($values | length) == 0 then . + {($key):null}
+        elif ($values | length) == 1 then . + {($key):$values[0]}
+        else error("duplicate session-window process entry") end)') || return 1
+    current=$(kube_read get pod "$pod" -o json) || return 1
+    jq -e --arg uid "$uid" --arg container "$container" '.metadata.uid == $uid and any(.status.containerStatuses[]?; .name == "envoy-dispatch" and .containerID == $container and .ready == true)' <<<"$current" >/dev/null || return 1
+    records=$(jq -c --arg pod "$pod" --arg uid "$uid" --arg container "$container" --arg image "$image" --arg commit "$commit" --argjson environment "$environment" \
+      '. + [{pod:$pod,uid:$uid,container_id:$container,image:$image,commit:$commit,environment:$environment}]' <<<"$records") || return 1
+  done <<<"$pods"
+  jq -ce '.[0].environment as $environment | select(all(.environment == $environment))' <<<"$records"
+}
+
 replay_outbox_sampler() {
-  local name=$1 dir=$2 image commit proof pod installed
+  local name=$1 dir=$2 image commit proof pod installed processes checked
   image=$(state '.outbox_sampler.image // empty')
   commit=$(state '.outbox_sampler.commit // empty')
   [[ $image =~ @sha256:[0-9a-f]{64}$ ]] && valid image "$image" && valid commit "$commit" ||
     die "replay-mix $name: --outbox-proof required needs explicit up --outbox-sampler-image and --outbox-sampler-commit"
+  [ "$commit" = "$(state .dispatch_commit)" ] ||
+    die "replay-mix $name: sampler and product must use the same full source revision"
   pod=$(kube_read get pod "$RUNNER_POD" -o json) ||
     die "replay-mix $name: cannot read the standalone sampler's pinned image from the runner pod"
   installed=$(jq -r '.spec.initContainers[]? | select(.name == "outbox-sampler-install") | .image' <<<"$pod")
@@ -8004,9 +8044,73 @@ replay_outbox_sampler() {
     die "replay-mix $name: installed standalone sampler did not report its source commit"
   jq -e --arg c "$commit" '.schema == 1 and .api == "outbox.OldestOwed" and .commit == $c' <<<"$proof" >/dev/null ||
     die "replay-mix $name: standalone sampler binary does not match --outbox-sampler-commit"
-  jq --arg c "$commit" --arg image "$image" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '. + {expected_commit: $c, image: $image, checked_at: $at}' <<<"$proof" >"$dir/outbox-sampler.json"
+  processes=$(replay_outbox_product_processes) ||
+    die "replay-mix $name: actual serving product process configuration is missing or divergent"
+  jq --arg c "$commit" --arg image "$image" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson processes "$processes" \
+    '. + {expected_commit: $c, product_commit: $c, fractional_age: true, image: $image, checked_at: $at, product_environment: $processes[0].environment, product_processes: $processes}' <<<"$proof" >"$dir/outbox-sampler.json"
   runner_put "$dir/outbox-sampler.json" "/work/steps/$name/outbox-sampler.json"
+  checked=$(runner_exec /work/outbox-oldest-sampler -expect-commit "$commit" -product-config "/work/steps/$name/outbox-sampler.json" -check-config) ||
+    die "replay-mix $name: standalone sampler refused the captured product configuration"
+  jq --argjson checked "$checked" '.checked_config = $checked' "$dir/outbox-sampler.json" >"$dir/outbox-sampler.next.json" &&
+    mv "$dir/outbox-sampler.next.json" "$dir/outbox-sampler.json"
+  runner_put "$dir/outbox-sampler.json" "/work/steps/$name/outbox-sampler.json"
+  runner_exec /work/loadgen outbox-sampler-proof -file "/work/steps/$name/outbox-sampler.json" ||
+    die "replay-mix $name: sampler effective windows differ from the captured product configuration"
+}
+
+OUTBOX_PROOF_PREFLIGHT_AWK='
+  /^# HELP envoy_dispatch_outbox_unsent_age_seconds The age in seconds and their fraction,/ { fraction = 1 }
+  /^envoy_dispatch_outbox_unsent\{destination=/ {
+    key = $0; sub(/^[^"]*"/, "", key); sub(/".*$/, "", key); counts[key] = 1
+  }
+  /^envoy_dispatch_outbox_unsent_age_seconds\{destination=/ {
+    key = $0; sub(/^[^"]*"/, "", key); sub(/".*$/, "", key); ages[key] = 1
+  }
+  /^envoy_dispatch_outbox_unsent_read_timestamp_seconds / { stamp = 1 }
+  /^envoy_dispatch_outbox_unsent_read_failures_total / { failures = 1 }
+  /^envoy_dispatch_outbox_publish_round_trip_seconds_count\{destination="owner_topic"\}/ { ack = 1 }
+  /^envoy_dispatch_live_delivery_seconds_count\{path="bus"\}/ { bus = 1 }
+  END {
+    split("owner_topic session task_dependency role_forward role_kept delivery_intent other", kinds, " ")
+    complete = 1
+    for (i = 1; i <= 7; i++) if (!counts[kinds[i]] || !ages[kinds[i]]) complete = 0
+    exit !(fraction && complete && stamp && failures && ack && bus)
+  }'
+
+replay_outbox_proof_preflight() {
+  local name=$1 dir=$2 pod metrics all="" count=0
+  [ -n "${OPT[outbox-proof]:-}" ] || return 0
+  [ -n "$(state '.nats_shaper // empty')" ] ||
+    die "replay-mix $name: --outbox-proof required needs a direct NATS shaper and production RTT input"
+  replay_outbox_sampler "$name" "$dir"
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    metrics=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/metrics) ||
+      die "replay-mix $name: product proof metrics cannot be read before load"
+    all+="$metrics"$'\n'
+    ((count += 1))
+  done < <(replay_dispatch_pods)
+  ((count > 0)) && awk "$OUTBOX_PROOF_PREFLIGHT_AWK" <<<"$all" ||
+    die "replay-mix $name: product lacks required fractional backlog, owner ACK or live.bus series before load"
+  replay_nats_rtt "$name" "$dir" before
+  jq -e 'length > 0 and all(.phase == "before" and .error == null and .active_connections > 0 and .shaper_listen == .proxy and (.direct_samples_ms | length) > 0)' "$dir/nats-rtt.json" >/dev/null ||
+    die "replay-mix $name: direct NATS route/shaper probe failed before load"
+}
+
+replay_outbox_window_ready() {
+  local name=$1 dir=$2 processes
+  [ -n "${OPT[outbox-proof]:-}" ] || return 0
+  processes=$(replay_outbox_product_processes) ||
+    die "replay-mix $name: cannot recapture actual product process configuration before the measured window"
+  jq -e --argjson processes "$processes" '$processes[0].environment == .product_environment' "$dir/outbox-sampler.json" >/dev/null ||
+    die "replay-mix $name: product process session-window environment changed between preflight and the measured window"
+  jq --argjson processes "$processes" '.product_processes = $processes' "$dir/outbox-sampler.json" >"$dir/outbox-sampler.next.json" &&
+    mv "$dir/outbox-sampler.next.json" "$dir/outbox-sampler.json" ||
+    die "replay-mix $name: cannot save the actual product process capture before the measured window"
+  runner_put "$dir/outbox-sampler.json" "/work/steps/$name/outbox-sampler.json"
+  replay_nats_rtt "$name" "$dir" before
+  jq -e 'length > 0 and all(.phase == "before" and .error == null and .active_connections > 0 and .shaper_listen == .proxy and (.direct_samples_ms | length) > 0)' "$dir/nats-rtt.json" >/dev/null ||
+    die "replay-mix $name: direct NATS route/shaper probe failed before the measured window"
 }
 
 replay_db_cpu() {
@@ -8225,7 +8329,7 @@ replay_nats_rtt() {
     target=${targets%%,*}
     if result=$(kube_read exec "$pod" -c nats-shaper -- /usr/local/bin/loadgen nats-rtt \
       -target "$target" -proxy "$proxy" -dispatch-targets "$targets" -dispatch-proxy "$proxy" \
-      -pod "$pod" -phase "$phase" -production-rtt-ms "$(state .nats_shaper.production_rtt_ms)" \
+      -pod "$pod" -phase "$phase" -expected-added-rtt "$(state .nats_shaper.rtt)" -production-rtt-ms "$(state .nats_shaper.production_rtt_ms)" \
       -production-source "$(state .nats_shaper.production_source)" -out -) &&
       jq -e 'type == "object" and .path == "dispatch-to-nats"' <<<"$result" >/dev/null; then
       records=$(jq -c --argjson r "$result" '. + [$r]' <<<"$records")
@@ -8621,6 +8725,8 @@ replay_mix_run() {
   if [ -n "${OPT[outbox-proof]:-}" ]; then
     [ -n "$(state '.outbox_sampler.image // empty')" ] && [ -n "$(state '.outbox_sampler.commit // empty')" ] ||
       die "replay-mix $name: --outbox-proof required needs explicit up --outbox-sampler-image and --outbox-sampler-commit"
+    [ -n "$(state '.nats_shaper // empty')" ] ||
+      die "replay-mix $name: --outbox-proof required needs a direct NATS shaper and production RTT input"
   fi
   local claim
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
@@ -8699,13 +8805,12 @@ replay_mix_run() {
   stub_embed_resolves "replay-mix $name"
   pg_settings_check
   replay_outbox_healthz "$name" "$dir"
-  replay_nats_rtt "$name" "$dir" before
+  if [ -n "${OPT[outbox-proof]:-}" ]; then replay_outbox_proof_preflight "$name" "$dir"; else replay_nats_rtt "$name" "$dir" before; fi
   outbox_watch_start "$name" "$dir"
   if [ -n "${OPT[outbox-proof]:-}" ]; then
-    replay_outbox_sampler "$name" "$dir"
     local oldest_script
-    oldest_script=$(printf '%s\nENVOY_ALLOW_REMOTE_NATS=1 /work/outbox-oldest-sampler -expect-commit %s -pg-file "$f" -nats %s -out %s &\nchild=$!\ntrap '\''kill -TERM "$child" 2>/dev/null; wait "$child"'\'' TERM INT\nwait "$child"\n' \
-      "$COPY_DSN_ENV_PREFIX" "$(state .outbox_sampler.commit)" "nats://nats.$NS.svc:4222" "/work/steps/$name/outbox-oldest.jsonl")
+    oldest_script=$(printf '%s\nENVOY_ALLOW_REMOTE_NATS=1 /work/outbox-oldest-sampler -expect-commit %s -product-config %s -pg-file "$f" -nats %s -out %s &\nchild=$!\ntrap '\''kill -TERM "$child" 2>/dev/null; wait "$child"'\'' TERM INT\nwait "$child"\n' \
+      "$COPY_DSN_ENV_PREFIX" "$(state .outbox_sampler.commit)" "/work/steps/$name/outbox-sampler.json" "nats://nats.$NS.svc:4222" "/work/steps/$name/outbox-oldest.jsonl")
     runner_start "oldest-$name" sh -c "$oldest_script"
   fi
   file_store_rewrite "$name"
@@ -8715,6 +8820,7 @@ replay_mix_run() {
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour" "$copy_source"
 
   replay_mix_hooks "$name"
+  replay_outbox_window_ready "$name" "$dir"
 
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
@@ -8775,6 +8881,11 @@ replay_mix_run() {
     -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+  local nats_load_pid=""
+  if [ -n "${OPT[outbox-proof]:-}" ]; then
+    (sleep "$((30 + $(duration_seconds "$duration") / 2))"; replay_nats_rtt "$name" "$dir" load) &
+    nats_load_pid=$!
+  fi
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
 
@@ -8783,6 +8894,7 @@ replay_mix_run() {
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
+  [ -z "$nats_load_pid" ] || wait "$nats_load_pid" || note "replay-mix $name: under-load NATS RTT probe unavailable"
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
@@ -8792,7 +8904,6 @@ replay_mix_run() {
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
   runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
   replay_background "$name" end
-  if [ -n "${OPT[outbox-proof]:-}" ]; then runner_stop "oldest-$name" TERM || note "replay-mix $name: stopping the bounded oldest reader returned non-zero"; fi
   if [ "$copy_source" = seed ] || [ -n "${OPT[attribution-stage]+set}" ]; then attribution_passes_read "$name"; fi
   replay_nats_rtt "$name" "$dir" after
 
@@ -8800,6 +8911,25 @@ replay_mix_run() {
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
   db_readings_wait "$name" "$dir"
+  if [ -n "${OPT[outbox-proof]:-}" ]; then
+    local population_script
+    population_script=$(printf '%s\n/work/loadgen outbox-population -pg-file "$f" -step %s\n' "$COPY_DSN_ENV_PREFIX" "/work/steps/$name")
+    runner_exec sh -c "$population_script" ||
+      note "replay-mix $name: bounded post-drain population read unavailable"
+    sleep "$((2 * REPLAY_SCRAPE_INTERVAL))"
+    runner_stop "oldest-$name" TERM || note "replay-mix $name: stopping the bounded oldest reader returned non-zero"
+    local end_processes
+    if end_processes=$(replay_outbox_product_processes); then
+      jq --argjson processes "$end_processes" '.end_processes = $processes' "$dir/outbox-sampler.json" >"$dir/outbox-sampler.next.json" &&
+        mv "$dir/outbox-sampler.next.json" "$dir/outbox-sampler.json"
+      runner_put "$dir/outbox-sampler.json" "/work/steps/$name/outbox-sampler.json"
+    else
+      note "replay-mix $name: final actual product process configuration unavailable"
+    fi
+    # shellcheck disable=SC2016 # $1 and $tmp are the runner's sh variables
+    runner_exec sh -c 'tmp=$(mktemp /tmp/outbox-sampler-runtime.XXXXXX) || exit 1; trap '\''rm -f "$tmp"'\'' EXIT; grep -m1 "^{" "/work/logs/oldest-$1.log" >"$tmp" && /work/loadgen outbox-sampler-proof -file "/work/steps/$1/outbox-sampler.json" -runtime "$tmp"' sh "$name" ||
+      note "replay-mix $name: sampler runtime configuration did not match product capture"
+  fi
   outbox_watch_stop "$name" "$dir"
 
   replay_pods_json "$name" "$dir"

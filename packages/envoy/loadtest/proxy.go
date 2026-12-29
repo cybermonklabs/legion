@@ -83,6 +83,7 @@ func runSOCKS5Shaper(listen, stats string, rtt time.Duration) error {
 	}
 	defer func() { _ = ln.Close() }()
 	var connections atomic.Int64
+	var active atomic.Int64
 	if stats != "" {
 		statsLn, err := net.Listen("tcp", stats)
 		if err != nil {
@@ -92,7 +93,7 @@ func runSOCKS5Shaper(listen, stats string, rtt time.Duration) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"connections": connections.Load(), "added_rtt_ms": float64(rtt) / float64(time.Millisecond)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"connections": connections.Load(), "active_connections": active.Load(), "listen": listen, "added_rtt_ms": float64(rtt) / float64(time.Millisecond)})
 		})
 		go func() { _ = http.Serve(statsLn, mux) }()
 	}
@@ -108,6 +109,8 @@ func runSOCKS5Shaper(listen, stats string, rtt time.Duration) error {
 				return
 			}
 			connections.Add(1)
+			active.Add(1)
+			defer active.Add(-1)
 			go relay(server, client, rtt/2, nil, nil)
 			relay(client, server, rtt/2, nil, nil)
 		}()

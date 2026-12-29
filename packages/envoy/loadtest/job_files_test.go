@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -88,7 +89,11 @@ func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
 	for i := range big {
 		big[i] = byte(i*31 + 7)
 	}
-	want["judge-input.json"] = big
+	encoded, err := json.Marshal(judgeInputJSON{Notes: []string{base64.StdEncoding.EncodeToString(big)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want["judge-input.json"] = encoded
 	want["final-metrics-10.0.0.1.log"] = []byte("envoy_dispatch_http_request_duration_seconds_count 123\n")
 	for name, b := range want {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
@@ -185,5 +190,53 @@ func TestJobFilesRefusesANameOutsideTheStep(t *testing.T) {
 		if err := frameStepFile(&bytes.Buffer{}, step, "run-7", name); err == nil {
 			t.Errorf("job-files framed %q, a name outside the step directory", name)
 		}
+	}
+}
+
+func TestSharedRunPrivateEvidenceNeverEntersFramedLogs(t *testing.T) {
+	t.Parallel()
+	step := t.TempDir()
+	private := outboxOldestRead{ObservedAt: winStart, State: "owed", Owner: new("private-owner"), EventID: new(int64(42)), Since: new(winStart),
+		Destinations: []outboxOldestDestination{{Kind: "session", Key: "private-session"}}, Error: new("private-database-error")}
+	record := attributionPassesRecord{Staging: &attributionStaging{Issue: "private-owner"}, CommitUnmeasured: "private-database-error",
+		Passes: []attributionPass{{LargestLane: attributionLane{Owner: "private-owner"}}},
+		Commits: []attributionCommit{{Owner: "private-owner"}, {Owner: "private-other-owner"}, {Owner: "private-owner"}}}
+	for _, c := range []struct {
+		name  string
+		value any
+	}{
+		{judgeInputFile, judgeInputJSON{OutboxOldest: []outboxOldestRead{private}, AttributionPasses: &record}},
+		{attributionPassesFile, record},
+	} {
+		b, err := json.Marshal(c.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(step, c.name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var framed bytes.Buffer
+		if err := frameStepFile(&framed, step, "private-test", c.name); err != nil {
+			t.Fatal(err)
+		}
+		assembler := newFileAssembler()
+		for _, line := range strings.Split(framed.String(), "\n") {
+			assembler.line("private-test", line)
+		}
+		files, refused := assembler.assemble()
+		if len(refused) != 0 || len(files[c.name]) == 0 || bytes.Contains(files[c.name], []byte("private-")) {
+			t.Fatalf("private evidence escaped framed %s: refused %v, content %s", c.name, refused, files[c.name])
+		}
+		stored, err := os.ReadFile(filepath.Join(step, c.name))
+		if err != nil || !bytes.Equal(stored, b) {
+			t.Fatalf("private source artifact was modified: %v", err)
+		}
+	}
+	if err := frameStepFile(&bytes.Buffer{}, step, "private-test", outboxOldestFile); err == nil {
+		t.Fatal("raw private JSONL was accepted for Cloud Logging")
+	}
+	public := publicAttribution(record)
+	if public.Commits[0].Owner != public.Commits[2].Owner || public.Commits[0].Owner == public.Commits[1].Owner {
+		t.Fatalf("owner grouping changed during redaction: %+v", public.Commits)
 	}
 }
