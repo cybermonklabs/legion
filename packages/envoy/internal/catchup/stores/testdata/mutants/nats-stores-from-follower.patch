@@ -1,0 +1,14 @@
+# nats-stores-from-follower: a follower's answer is accepted as a leader reading.
+# package: ./internal/catchup/stores/
+# must fail: TestPrivateProjectsNeverUseAnAnswerFromAFollower
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -233,7 +233,5 @@
+ 	cluster := page.Cluster
+-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
+-		return peer != nil && peer.Name == cluster.Leader
+-	}) {
++	if cluster == nil || cluster.Leader == "" {
+ 		return leaderAnswer{}, errors.New("the copy of the stream that answered is not its leader")
+ 	}
+ 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil

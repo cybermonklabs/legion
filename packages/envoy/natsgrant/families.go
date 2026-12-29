@@ -15,7 +15,7 @@ const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
 const (
 	writerBrokerWake    = "kind:broker-wake"
-	writerCatchupStore  = "kind:" + KindCatchupStore
+	writerCatchupStore  = "CatchupStore"
 	writerFanout        = "kind:" + KindFanout
 	writerOwner         = "kind:owner"
 	writerRoleService   = "kind:role-service"
@@ -62,6 +62,7 @@ func protectedFamilies() []protectedFamily {
 		family(bus.RoleDeadLetterSubjects, writerRoleService),
 		family(native.CatchupVisibilitySubject, writerCatchupStore),
 		family(envoyLane+"catchup.witness", writerCatchupStore),
+		family(bus.ListTopicPrefix+">", writerCatchupStore),
 		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
 		family(envoyLane+"mark.owner.>", writerOwner),

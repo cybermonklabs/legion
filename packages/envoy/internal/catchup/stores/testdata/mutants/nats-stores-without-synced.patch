@@ -1,0 +1,10 @@
+# nats-stores-without-synced: an incomplete private-project snapshot counts as whole.
+# package: ./internal/catchup/stores/
+# must fail: TestPrivateProjectsWithoutSyncedNeverCountAsWhole
+--- a/packages/envoy/internal/catchup/stores/auxiliary.go
++++ b/packages/envoy/internal/catchup/stores/auxiliary.go
+@@ -158,3 +158,3 @@
+-	if out.Synced.Seq == 0 {
++	if false {
+ 		return PrivateProjects{}, errors.New("stores: private projects have no synced key")
+ 	}

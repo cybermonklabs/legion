@@ -24,6 +24,16 @@ The three share one module, which pins their dependency versions, and one image;
   The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
   `cmd/catchup/README.md` holds its settings, metrics, logs and lifecycle.
 
+- `internal/catchup/stores` reads and writes what session mail keeps in NATS, and decides nothing about the mail.
+  A value that the leader's index names and that can't be read is an error, never an empty key: taken for empty, it would be written over.
+  A write without an answer counts as neither stored nor refused: each key keeps one value, so a later write can hide it, and another value there proves no failure.
+  All connections of one replica share 1,000 places for reads, divided among the kinds of request, so no kind keeps out another.
+  The bound exists because a NATS server drops every JetStream request that waits there once 10,000 do, those of other programs too.
+  A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
+  The list of private projects counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
+  `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
+  A store that names no `envoy_stream_id` is refused, and the topology step does not write one for `envoy_session_records` yet.
+
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
@@ -609,6 +619,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+  Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive, so a failed write is logged and counted but refuses no registration (`docs/architecture.md`, "The presence record").
   Dispatch's NATS user may read the records and write none.
@@ -702,8 +713,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
   The verifier judges those rows against the family table but reads only the captures the code declares.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
-  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  The transfers and session-records streams sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their storage routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+  `internal/catchup/stores` refuses a store without an identity, and the topology step does not write one yet.
 
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.

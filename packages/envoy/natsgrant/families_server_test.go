@@ -29,6 +29,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.deadletter.r.*.*":   {"notifications.envoy.deadletter.r.INFRA.r"},
 		"notifications.envoy.catchup.witness":    {"notifications.envoy.catchup.witness"},
 		"notifications.envoy.catchup.visibility": {"notifications.envoy.catchup.visibility"},
+		"notifications.envoy.list.>":             {"notifications.envoy.list.ses_a"},
 		"notifications.envoy.control.>":          {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
 		"notifications.envoy.hold.barrier":       {"notifications.envoy.hold.barrier"},
 		"notifications.envoy.brokerwake.>":       {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
@@ -160,10 +161,16 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			}
+			if name == "CatchupStore" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
+	}
+	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
+		require.True(t, published["CatchupStore "+subject], "CatchupStore published no %s", subject)
 	}
 	for _, name := range six[:5] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {

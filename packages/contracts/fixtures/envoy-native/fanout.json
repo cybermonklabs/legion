@@ -1,0 +1,119 @@
+{
+  "headers": {
+    "valid": [
+      [
+        ["Envoy-Mailbox-Id", "mailbox"],
+        ["Envoy-Mailbox-Before", "0"],
+        ["Envoy-Log-Seq", "18446744073709551615"],
+        ["Envoy-Log-Id", "log"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "message"],
+        ["Envoy-Kind", "message"],
+        ["Envoy-Log-Time", "9223372036854775807"],
+        ["Envoy-Change", "2"]
+      ],
+      [["Envoy-Mailbox-Id", "mailbox"], ["Envoy-Mailbox-Before", "7"], ["Envoy-Kind", "gap"]]
+    ],
+    "refused": [
+      [],
+      [["Envoy-Mailbox-Id", "mailbox"], ["Envoy-Mailbox-Before", "01"], ["Envoy-Kind", "gap"]],
+      [
+        ["Envoy-Mailbox-Id", "mailbox"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Kind", "gap"],
+        ["envoy-kind", "gap"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "mailbox"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Log-Seq", "1"]
+      ]
+    ]
+  },
+  "forms": {
+    "FanoutRow": {
+      "valid": [
+        "{\"copy\":\"7\",\"stored_at\":\"1798500000000000000\",\"mailbox_id\":\"mailbox\",\"log_id\":\"log\",\"log_seq\":\"10\",\"message_id\":\"message\",\"change\":\"2\",\"from_change\":\"1\",\"list\":{\"log_seq\":\"9\",\"first_seq\":\"8\",\"write_id\":\"0123456789abcdef0123456789abcdef\"},\"steps\":[\"5\",\"0\"]}",
+        "{\"copy\":\"0\",\"mailbox_id\":\"mailbox\",\"list\":{\"log_seq\":\"9\",\"first_seq\":\"8\",\"write_id\":\"0123456789abcdef0123456789abcdef\"},\"steps\":[],\"subagent_before_list\":{\"log_seq\":\"1\",\"stored_at\":\"1798400000000000000\"},\"ready_owed\":true}"
+      ],
+      "refused": [
+        "{}",
+        "{\"copy\":\"18446744073709551616\"}",
+        "{\"copy\":\"0\",\"mailbox_id\":\"mailbox\",\"message_id\":\"message\",\"steps\":[]}"
+      ]
+    },
+    "FanoutPlace": {
+      "valid": [
+        "{\"log_id\":\"log\",\"log_seq\":\"10\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"mailbox\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\"}",
+        "{\"log_id\":\"log\",\"log_seq\":\"0\",\"mailbox_id\":\"mailbox\",\"mailbox_seq\":\"0\",\"named_seq\":\"0\",\"named_at\":\"0\",\"empty_at\":\"0\"}",
+        "{\"log_id\":\"log\",\"log_seq\":\"1\",\"log_at\":\"0\",\"mailbox_id\":\"mailbox\",\"mailbox_seq\":\"0\",\"named_seq\":\"0\",\"named_at\":\"0\",\"empty_at\":\"0\"}"
+      ],
+      "refused": [
+        "{}",
+        "{\"log_id\":\"log\",\"log_seq\":\"01\",\"mailbox_id\":\"mailbox\",\"mailbox_seq\":\"11\",\"named_seq\":\"0\",\"named_at\":\"0\",\"empty_at\":\"0\"}",
+        "{\"log_id\":\"log\",\"log_seq\":\"10\",\"log_at\":\"9223372036854775808\",\"mailbox_id\":\"mailbox\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"0\"}"
+      ]
+    },
+    "FanoutOwner": {
+      "valid": ["{\"process\":\"process-a\"}"],
+      "refused": ["{}", "{\"process\":\"\"}", "{\"process\":\"p\",\"extra\":true}"]
+    },
+    "FanoutBehind": {
+      "valid": [
+        "{\"log_id\":\"log\",\"log_seq\":\"10\",\"list\":{ \"topics\" : [] },\"change\":\"2\",\"reason\":\"copies_in_line\"}"
+      ],
+      "refused": [
+        "{}",
+        "{\"log_id\":\"log\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"future\"}"
+      ]
+    },
+    "FanoutSign": {
+      "valid": [
+        "{\"store\":\"store\",\"bucket\":\"bucket\",\"seq\":\"10\",\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"stored_at\":\"1798500000000000000\"}"
+      ],
+      "refused": [
+        "{}",
+        "{\"store\":\"store\",\"bucket\":\"bucket\",\"seq\":\"10\",\"publication_digest\":\"bad\",\"stored_at\":\"0\"}"
+      ]
+    },
+    "FanoutLoss": {
+      "valid": [
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"\",\"through\":\"0\",\"stream_id\":\"log\"}",
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"fedcba9876543210fedcba9876543210\",\"through\":\"18446744073709551615\",\"stream_id\":\"mailboxes\"}"
+      ],
+      "refused": [
+        "{}",
+        "{\"value\":\"bad\",\"before\":\"\",\"through\":\"0\",\"stream_id\":\"log\"}",
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"bad\",\"through\":\"0\",\"stream_id\":\"log\"}",
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"\",\"through\":\"18446744073709551616\",\"stream_id\":\"log\"}",
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"\",\"through\":\"0\",\"stream_id\":\"bad id\"}"
+      ]
+    },
+    "CopyBody": {
+      "valid": [
+        "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}",
+        "{\"first_at\":1798500000000,\"origin_project\":\"ACME\"}"
+      ],
+      "refused": ["{}", "{\"first_at\":9007199254740992,\"origin_project\":\"ACME\"}"]
+    },
+    "FanoutGap": {
+      "valid": [
+        "{\"reason\":\"stood_still\",\"since\":1798500000000}",
+        "{\"reason\":\"message_id_too_long\",\"last_lost_log_seq\":\"18446744073709551615\",\"since\":1798500000000}"
+      ],
+      "refused": [
+        "{}",
+        "{\"reason\":\"future\",\"since\":1}",
+        "{\"reason\":\"stood_still\",\"last_lost_log_seq\":\"0\",\"since\":1}"
+      ]
+    }
+  },
+  "keys": [
+    { "kind": "row", "slice": 0, "session": "ses_a", "key": "newest.0.ses_a" },
+    { "kind": "behind", "slice": 7, "session": "ses_a", "key": "behind.7.ses_a" },
+    { "kind": "place", "slice": 3, "key": "place.3" },
+    { "kind": "owner", "slice": 4, "key": "owner.4" },
+    { "kind": "sign", "slice": 2, "key": "sign.2" }
+  ]
+}

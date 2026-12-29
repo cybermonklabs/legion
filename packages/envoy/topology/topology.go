@@ -155,6 +155,7 @@ func ciEventsLimit() *ByteLimit {
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return []Store{
+		SessionRecords(),
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,

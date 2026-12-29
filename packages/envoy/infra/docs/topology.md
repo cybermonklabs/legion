@@ -4,7 +4,8 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
+The table starts with the session-mail bucket `envoy_session_records`.
+It also contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 After them come the buckets `envoy_merge_state` and `envoy_webhook_redelivery`, and `KV_envoy_presence`, the stream of the bucket `envoy_presence`.
@@ -22,6 +23,15 @@ They do not report, change, or delete undeclared streams such as `ENVOY_CI_REVIS
 The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
 repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+`envoy_session_records` holds the read service's session records, list copies and duties, one value per key.
+Its backing stream uses file storage, three replicas, a 72-hour age and discard-new limits retention.
+It refuses message deletion, rollup headers, direct reads and per-message TTLs.
+`topology.SessionRecords` declares its byte bounds.
+The read service requires `envoy_stream_id` metadata before it uses this store.
+The current row and topology apply path do not assign that identity; an ordinary apply does not make the session-mail store ready.
+The retired catch-up request, sender-budget and positions stores are no longer declared.
+Topology apply never deletes undeclared stores, so this change alone removes no existing stream.
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`

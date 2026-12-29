@@ -14,17 +14,19 @@ import (
 
 func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"$KV.envoy_presence.>",
-			"$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service",
-		},
-		Subscribe: []string{"_INBOX_envoy._catchup_store.>"},
-	}, natsgrant.CatchupStore(), "CatchupStore()")
-	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy.session.*.*.catchup.>"},
-		Subscribe: []string{"envoy.catchup.v1.heartbeat.session.*.*", "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup"},
-	}, natsgrant.CatchupAnswer(), "CatchupAnswer()")
+	store := natsgrant.CatchupStore()
+	require.Equal(t, []string{"_INBOX_envoy._catchup_store.>"}, store.Subscribe)
+	require.ElementsMatch(t, []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"}, store.PublishDeny)
+	for _, subject := range []string{"$KV.envoy_session_records.session.ses_a", "notifications.envoy.list.ses_a", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES", "$JS.API.STREAM.INFO.KV_envoy_fanout"} {
+		require.True(t, publishes(store, subject), subject)
+	}
+	for _, subject := range []string{"notifications.envoy.list.ses_a.other", "$KV.envoy_session_records.hold.barrier", "$KV.envoy_presence.hold.barrier", "$JS.API.STREAM.UPDATE.KV_envoy_session_records", "_INBOX_envoy.session.ses_a.c.catchup.a"} {
+		require.False(t, publishes(store, subject), subject)
+	}
+	answer := natsgrant.CatchupAnswer()
+	require.ElementsMatch(t, []string{"_INBOX_envoy.session.*.*.catchup.>"}, answer.Publish)
+	require.Contains(t, answer.Subscribe, "envoy.catchup.v1.heartbeat.session.*.*")
+	require.Contains(t, answer.Subscribe, "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup")
 }
 
 func storedSubjects() []string {

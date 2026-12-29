@@ -17,7 +17,6 @@ A hub user with `permissions` is the exception: the hub adds none of these denie
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
-No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 The machine-id list also accepts `json=` followed by a JSON string array to preserve static ids with interior spaces.
@@ -30,7 +29,7 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 
 - `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
 
-- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
+- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `list.>`, `control.>` and `hold.barrier`;
 
 - `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
 
@@ -1144,15 +1143,21 @@ So the login that answers the sessions holds no right on a store, and the login 
 The auth service ends each connection 600 seconds after its sign-in at the latest (`natsgrant.MailLoginLife`), and the same token signs in again.
 
 - `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
+  It also publishes `$KV.envoy_session_records.>`, `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>`.
+  Its publish denies exclude `hold.barrier` in both the presence and session-records buckets.
+  It permits leader `STREAM.INFO` and `STREAM.MSG.GET` for `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `KV_envoy_session_records`, `KV_envoy_fanout`, `KV_envoy_private_projects`, `KV_envoy_session_marks` and `KV_envoy_transfers`, with no create, update or delete of those stores.
   It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
   The server sends the answer to a request to the reply address that the request names, and refuses the addresses that it reserves for itself, such as those under `_R_.` and `$JS.`.
   On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
 
 - `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` with no queue and in the queue `envoy-catchup`, and in no other queue.
   With no queue, each replica gets a copy of every heartbeat, which does no harm, since each copy writes the same key on no condition.
-  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and nothing else, so the service works out the address of each answer itself.
+  The queue also takes `list`, `mail`, `receipt`, `refuse` and `read` session calls.
+  It publishes session answers under `_INBOX_envoy.session.*.*.catchup.>`, so the service works out each answer's address itself.
 
 No static user that Envoy itself makes holds either grant.
+The production layout inputs supply none of these storage calls or session-answer crossings.
+At either layout step `CATCHUP_STORE` imports only `$JS.API.INFO`; the running heartbeat service still needs a hub with one account.
 
 An auth service from before these kinds refuses to start on either entry.
 To admit the read service, first bring the auth service to a release with these kinds, then add both entries to `BROKER_NATS_SERVICES`.

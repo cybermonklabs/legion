@@ -1,0 +1,12 @@
+# nats-stores-without-provenance: plain puts and deletes count as proved private-project writes.
+# package: ./internal/catchup/stores/
+# must fail: TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut
+--- a/packages/envoy/internal/catchup/stores/auxiliary.go
++++ b/packages/envoy/internal/catchup/stores/auxiliary.go
+@@ -141,5 +141,5 @@
+-		if value.Marker || key == bus.PrivateProjectsSyncedKey {
++		if false {
+ 			if err := privateProjectsProvenance(value); err != nil {
+ 				return PrivateProjects{}, err
+ 			}
+ 		}

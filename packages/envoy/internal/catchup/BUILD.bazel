@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
@@ -47,6 +48,7 @@ go_test(
         "lifecycle_live_test.go",
         "login_life_live_test.go",
         "record_live_test.go",
+        "record_places_live_test.go",
         "renewal_live_test.go",
         "rig_test.go",
         "rights_live_test.go",
@@ -59,6 +61,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
