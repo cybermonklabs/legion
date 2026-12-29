@@ -33,46 +33,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyAccount/keyRepo is the one repository of the key rig: its check runs 70000 and on, and the
-// commit statuses at readerSHA, which the App installation keyInstallation reads.
 const (
 	keyAccount      = "acme"
 	keyRepo         = keyAccount + "/app"
 	keyInstallation = int64(101)
-	// keyPass is the deadline of a pass the rig runs, the delivery reconcile's interval.
-	keyPass = 5 * time.Minute
+	keyPass         = 5 * time.Minute
 )
 
 type keySetup struct {
-	// objects is how many check runs the rig's one lost range names: receipt-N, of copy N, names
-	// check run 70000+N-1.
 	objects int
-	// cuts splits the rig's one lost range after each of these sequences.
-	cuts []int
-	// store, where set, is the rig's database in place of a fresh one at this tree's last migration.
-	store *store.Store
+	cuts    []int
+	store   *store.Store
 }
 
-// keyRig is a CI repair whose copies 1 to objects of the copy stream were purged unread, with one
-// receipt row for each and one proved range holding them all. The copy stream then holds one more
-// copy past the range, so the range's copies are proved applied or lost, and a read's boundary is
-// that copy's sequence or higher. Its GitHub answers the check runs and the commit statuses of
-// keyRepo; its CI intake (intake) applies the answers the repair stores, as the delivery intake does,
-// through ApplyBatch.
 type keyRig struct {
-	t      *testing.T
-	epoch  int64
-	pool   *store.Pool
-	client *bus.Client
-	js     natsgo.JetStreamContext
-	github *keyGitHub
-	step   *RepairStep
-	// applied is the last notification stream sequence the rig's intake applied.
-	applied uint64
-	// receiptSeq is the last receipts stream sequence a receipt the rig applied took.
+	t          *testing.T
+	epoch      int64
+	pool       *store.Pool
+	client     *bus.Client
+	js         natsgo.JetStreamContext
+	github     *keyGitHub
+	step       *RepairStep
+	applied    uint64
 	receiptSeq uint64
-	// crafted is how many answers the rig built by hand (keyAnswer).
-	crafted uint64
+	crafted    uint64
 }
 
 func newKeyRig(t *testing.T, objects int) *keyRig {
@@ -108,8 +92,6 @@ func newKeyRigWith(t *testing.T, setup keySetup) *keyRig {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// One receipt the receipts durable took and acknowledged, so the receipts stream's first
-	// sequence is 1 and the durable's floor covers its tail (readReceiptCoverage).
 	if _, err := js.Publish(cievidence.ReceiptsSubjectPrefix+keyAccount+".app.check_run.completed", []byte("receipt")); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +161,6 @@ func newKeyRigWith(t *testing.T, setup keySetup) *keyRig {
 			t.Fatal(err)
 		}
 	}
-	// The copy past the range: the range's copies left the stream below its first sequence.
 	if _, err := js.Publish(copyTopic, []byte("copy")); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +190,6 @@ func newKeyRigWith(t *testing.T, setup keySetup) *keyRig {
 	return rig
 }
 
-// pass runs one repair pass of step, the rig's own where step is nil.
 func (rig *keyRig) pass(step *RepairStep) {
 	rig.t.Helper()
 	if step == nil {
@@ -218,28 +198,17 @@ func (rig *keyRig) pass(step *RepairStep) {
 	step.Run(rig.t.Context(), time.Now().Add(keyPass))
 }
 
-// keyGitHub is the GitHub of the key rig: the App is installed on keyAccount, installation
-// keyInstallation. It answers the check runs of keyRepo and the commit statuses at readerSHA.
 type keyGitHub struct {
-	t  *testing.T
-	mu sync.Mutex
-	// objects counts the requests for an object GitHub answered, cut off answers included, by check
-	// run id or "status:<context>" for a GraphQL read and "statuses" for a REST list read.
-	objects map[string]int
-	// drops counts the answers GitHub cut off.
-	drops int
-	// dropped names check runs whose answer GitHub cuts off before the body ends.
-	dropped map[string]bool
-	// mismatched names check runs GitHub answers with 200 and another check run's body.
+	t          *testing.T
+	mu         sync.Mutex
+	objects    map[string]int
+	drops      int
+	dropped    map[string]bool
 	mismatched map[string]bool
-	// status names check runs GitHub answers with this HTTP status and a message.
-	status map[string]int
-	// padded names check runs GitHub answers with a details_url this many bytes long.
-	padded map[string]int
-	// rest is the REST status list at readerSHA; graph the GraphQL answer by context, a context
-	// GitHub holds no status of where absent.
-	rest  []map[string]any
-	graph map[string]string
+	status     map[string]int
+	padded     map[string]int
+	rest       []map[string]any
+	graph      map[string]string
 }
 
 func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -307,8 +276,6 @@ func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reads is how many requests for the object GitHub answered, cut off answers included: a check run
-// id, "statuses" for the REST status list, or "status:<context>" for a GraphQL read.
 func (rig *keyRig) reads(object string) int {
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
@@ -321,28 +288,24 @@ func (rig *keyRig) drops() int {
 	return rig.github.drops
 }
 
-// drop makes GitHub cut off, or no longer cut off, the answers to reads of check run id.
 func (rig *keyRig) drop(id string, cut bool) {
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
 	rig.github.dropped[id] = cut
 }
 
-// answerWith makes GitHub answer reads of check run id with HTTP status, or, at 0, with the run.
 func (rig *keyRig) answerWith(id string, status int) {
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
 	rig.github.status[id] = status
 }
 
-// mismatch makes GitHub answer reads of check run id with another run's body, or no longer.
 func (rig *keyRig) mismatch(id string, other bool) {
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
 	rig.github.mismatched[id] = other
 }
 
-// statuses sets GitHub's REST status list at readerSHA and its GraphQL answers by context.
 func (rig *keyRig) statuses(rest []map[string]any, graph map[string]string) {
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
@@ -352,8 +315,6 @@ func (rig *keyRig) statuses(rest []map[string]any, graph map[string]string) {
 	}
 }
 
-// keyCheckRunHandler applies a check run message as one that changes no stored check run: the key
-// rig's tests are of the receipt repair, which the intake runs after a message's handlers.
 func keyCheckRunHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2,
 		Apply: func(_ context.Context, _ pgx.Tx, msg Message) (Applied, error) {
@@ -366,8 +327,6 @@ func keyCheckRunHandler() Handler {
 
 func keyRegistry() *Registry { return NewRegistry(keyCheckRunHandler(), StatusHandler()) }
 
-// stored is each message the notification stream stored after the last one the rig's intake took,
-// as the CI intake reads it.
 func (rig *keyRig) stored() []Raw {
 	rig.t.Helper()
 	var raws []Raw
@@ -386,14 +345,11 @@ func (rig *keyRig) stored() []Raw {
 	}
 }
 
-// storedAnswers is how many repair answers the notification stream holds past the rig intake's.
 func (rig *keyRig) storedAnswers() int {
 	rig.t.Helper()
 	return len(rig.stored())
 }
 
-// intake applies, in one batch (ApplyBatch), every answer the repair stored that the rig's intake
-// has not applied, and answers their results.
 func (rig *keyRig) intake() []Result {
 	rig.t.Helper()
 	raws := rig.stored()
@@ -410,8 +366,6 @@ func (rig *keyRig) intake() []Result {
 	return results
 }
 
-// intakeAlone applies each answer the repair stored as the intake does a message it applies alone
-// (ApplyAlone), each in a transaction of its own.
 func (rig *keyRig) intakeAlone() []Result {
 	rig.t.Helper()
 	ctx := rig.t.Context()
@@ -431,7 +385,6 @@ func (rig *keyRig) intakeAlone() []Result {
 	return results
 }
 
-// skipStored leaves every stored answer unapplied for good, as an intake that lost them would.
 func (rig *keyRig) skipStored() {
 	rig.t.Helper()
 	if raws := rig.stored(); len(raws) != 0 {
@@ -439,8 +392,6 @@ func (rig *keyRig) skipStored() {
 	}
 }
 
-// receiptRaw is the receipt the listener stores for delivery guid, whose copy took raw in the rig's
-// copy stream epoch, as the receipts stream holds it.
 func (rig *keyRig) receiptRaw(guid string, receipt contracts.GitHubCIReceipt) Raw {
 	rig.t.Helper()
 	receipt.Repository = contracts.GitHubCIReceiptRepository{FullName: keyRepo, ID: 1}
@@ -463,7 +414,6 @@ func (rig *keyRig) receiptRaw(guid string, receipt contracts.GitHubCIReceipt) Ra
 	return raw
 }
 
-// receive applies a receipt as the receipt intake does (ApplyBatch).
 func (rig *keyRig) receive(guid string, receipt contracts.GitHubCIReceipt) {
 	rig.t.Helper()
 	if r := applyCommitted(rig.t, rig.pool, NewRegistry(), rig.receiptRaw(guid, receipt))[0]; r.Refused != "" || r.Parked != "" {
@@ -471,14 +421,11 @@ func (rig *keyRig) receive(guid string, receipt contracts.GitHubCIReceipt) {
 	}
 }
 
-// receiveRun applies a receipt of check run id at head, the copy at raw.
 func (rig *keyRig) receiveRun(guid string, id int64, head string, raw int64) {
 	rig.t.Helper()
 	rig.receive(guid, contracts.GitHubCIReceipt{Kind: contracts.GithubCheckRun, ObjectID: uint64(id), HeadSHA: head, RawSequence: uint64(raw)})
 }
 
-// receiveStatus applies a receipt of the commit status context at readerSHA, the copy at raw, that
-// names the status's version (created, id) where version is set.
 func (rig *keyRig) receiveStatus(guid, context string, raw int64, created time.Time, id int64, version bool) {
 	rig.t.Helper()
 	receipt := contracts.GitHubCIReceipt{Kind: contracts.GithubStatusKind, Context: context, RawSequence: uint64(raw)}
@@ -488,8 +435,6 @@ func (rig *keyRig) receiveStatus(guid, context string, raw int64, created time.T
 	rig.receive(guid, receipt)
 }
 
-// ownDelivery records, as the CI intake records a delivery it applied, that delivery guid applied
-// its effect on kind (ClaimEffect).
 func (rig *keyRig) ownDelivery(guid, kind string) {
 	rig.t.Helper()
 	ctx := rig.t.Context()
@@ -504,19 +449,16 @@ func (rig *keyRig) ownDelivery(guid, kind string) {
 	}
 }
 
-// uncovered is how many rows of ci_receipt_uncovered name delivery guid.
 func (rig *keyRig) uncovered(guid string) int {
 	rig.t.Helper()
 	return rig.count(`select count(*) from ci_receipt_uncovered where delivery_guid = $1`, guid)
 }
 
-// receipts is how many rows of ci_receipt_debts name delivery guid.
 func (rig *keyRig) receipts(guid string) int {
 	rig.t.Helper()
 	return rig.count(`select count(*) from ci_receipt_debts where delivery_guid = $1`, guid)
 }
 
-// owed is how many rows of ci_receipt_owed name delivery guid.
 func (rig *keyRig) owed(guid string) int {
 	rig.t.Helper()
 	return rig.count(`select count(*) from ci_receipt_owed where delivery_guid = $1`, guid)
@@ -540,14 +482,11 @@ func (rig *keyRig) exec(query string, args ...any) int64 {
 	return tag.RowsAffected()
 }
 
-// keyClaim is the claim row of one object: its generation, its boundary (0 for none), whether its
-// lease is live by the database's clock, and whether the broker stored its read's answer.
 type keyClaim struct {
 	gen, through int64
 	live, stored bool
 }
 
-// claim is the claim row of check run id, or of the commit status context where id is 0.
 func (rig *keyRig) claim(id int64, context string) keyClaim {
 	rig.t.Helper()
 	kind, head := contracts.GithubCheckRun, ""
@@ -566,21 +505,17 @@ func (rig *keyRig) claim(id int64, context string) keyClaim {
 	return c
 }
 
-// ageClaims moves every live claim's end back by d, as d passing would.
 func (rig *keyRig) ageClaims(d time.Duration) {
 	rig.t.Helper()
 	rig.exec(`update ci_receipt_repairs set claim_until = claim_until - $1::bigint * interval '1 microsecond'
 		where claim_until is not null`, d.Microseconds())
 }
 
-// endWindow moves each range's observed loss back 73 hours, past the receipt TTL, as the window's
-// end passing would.
 func (rig *keyRig) endWindow() {
 	rig.t.Helper()
 	rig.exec(`update ci_loss_recovery set observed_at = observed_at - interval '73 hours'`)
 }
 
-// rangeID is the id of the range that holds copy seq.
 func (rig *keyRig) rangeID(seq int64) int64 {
 	rig.t.Helper()
 	var id int64
@@ -590,7 +525,6 @@ func (rig *keyRig) rangeID(seq int64) int64 {
 	return id
 }
 
-// phase is the stored phase of range id.
 func (rig *keyRig) phase(id int64) string {
 	rig.t.Helper()
 	var phase string
@@ -600,7 +534,6 @@ func (rig *keyRig) phase(id int64) string {
 	return phase
 }
 
-// finished is the derived finish of range id (rangeFinished), as the pass reads it.
 func (rig *keyRig) finished(id int64) bool {
 	rig.t.Helper()
 	var finished bool
@@ -611,7 +544,6 @@ func (rig *keyRig) finished(id int64) bool {
 	return finished
 }
 
-// copies stores n more copies on the copy stream, so the next read's boundary is n higher.
 func (rig *keyRig) copies(n int) {
 	rig.t.Helper()
 	for range n {
@@ -621,7 +553,6 @@ func (rig *keyRig) copies(n int) {
 	}
 }
 
-// boundary is the copy stream's last sequence, a read's boundary now.
 func (rig *keyRig) boundary() int64 {
 	rig.t.Helper()
 	info, err := rig.client.CIStreamInfo(rig.t.Context(), cievidence.CopiesStream)
@@ -631,8 +562,6 @@ func (rig *keyRig) boundary() int64 {
 	return int64(info.LastSeq)
 }
 
-// rereads is the count the repair keeps of reads after a lapsed claim, by reason
-// (envoy_dispatch_ci_repair_rereads_total).
 func (rig *keyRig) rereads(reason string) int64 {
 	rig.t.Helper()
 	for _, sample := range rig.step.Rereads.Samples() {
@@ -643,9 +572,6 @@ func (rig *keyRig) rereads(reason string) int64 {
 	return 0
 }
 
-// hooked is a repair step on a pool of its own, as another Dispatch process runs it. Before each
-// statement of the step whose SQL holds fragment, in or out of a transaction, at runs with the
-// statement's backend process id (0 outside a transaction).
 func (rig *keyRig) hooked(fragment string, at func(ctx context.Context, pid uint32)) *RepairStep {
 	rig.t.Helper()
 	step := NewRepairStep(hookedPool(rig.t, rig.pool, fragment, at), rig.step.Publisher, nil)
@@ -653,7 +579,6 @@ func (rig *keyRig) hooked(fragment string, at func(ctx context.Context, pid uint
 	return step
 }
 
-// hookedPool opens a second pool on pool's database whose statements holding fragment first run at.
 func hookedPool(t *testing.T, pool *store.Pool, fragment string, at func(ctx context.Context, pid uint32)) *store.Pool {
 	t.Helper()
 	inner, err := pgxpool.NewWithConfig(t.Context(), pool.Config())
@@ -665,8 +590,6 @@ func hookedPool(t *testing.T, pool *store.Pool, fragment string, at func(ctx con
 	return hooked
 }
 
-// hookedAfterQuery opens a second pool on pool's database that runs at once a query whose SQL is
-// query has come back with no row.
 func hookedAfterQuery(t *testing.T, pool *store.Pool, query string, at func(ctx context.Context, pid uint32)) *store.Pool {
 	t.Helper()
 	inner, err := pgxpool.NewWithConfig(t.Context(), pool.Config())
@@ -680,9 +603,6 @@ func hookedAfterQuery(t *testing.T, pool *store.Pool, query string, at func(ctx 
 	return hooked
 }
 
-// hookConn runs at before each statement whose SQL holds fragment, on the pool or in a transaction
-// the pool begins; where afterEmpty is set, it runs at instead once a query whose SQL is fragment
-// has come back with no row.
 type hookConn struct {
 	store.Conn
 	fragment   string
@@ -690,8 +610,6 @@ type hookConn struct {
 	afterEmpty bool
 }
 
-// rows is the query's rows, which run at once they end with no row where the query is the hooked
-// one and afterEmpty is set.
 func (c hookConn) rows(ctx context.Context, sql string, rows pgx.Rows, err error) (pgx.Rows, error) {
 	if err != nil || !c.afterEmpty || sql != c.fragment {
 		return rows, err
@@ -699,7 +617,6 @@ func (c hookConn) rows(ctx context.Context, sql string, rows pgx.Rows, err error
 	return &emptyRows{Rows: rows, ctx: ctx, at: c.at}, nil
 }
 
-// emptyRows runs at once, when its rows end having held none.
 type emptyRows struct {
 	pgx.Rows
 	ctx        context.Context
@@ -787,7 +704,6 @@ func (t hookTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 	return t.Tx.Exec(ctx, sql, args...)
 }
 
-// backend is the process id of the session tx runs on.
 func backend(t *testing.T, tx pgx.Tx) uint32 {
 	t.Helper()
 	var pid uint32
@@ -797,9 +713,6 @@ func backend(t *testing.T, tx pgx.Tx) uint32 {
 	return pid
 }
 
-// lockWaitIn returns once backend waiter waits on a lock that backend blocker holds
-// (pg_blocking_pids), and fails the test where that does not happen within the test's deadline. A
-// blocker of 0 accepts any blocker.
 func lockWaitIn(t *testing.T, pool *store.Pool, waiter, blocker uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d waiting on a lock backend %d holds", waiter, blocker), func() ([]int32, bool) {

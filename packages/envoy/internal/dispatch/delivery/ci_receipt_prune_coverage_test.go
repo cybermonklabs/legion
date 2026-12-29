@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// pruneCoverageEpoch is the copy stream epoch of the prune coverage tests' receipts and answers.
 const pruneCoverageEpoch int64 = 1_797_000_000_000_101
 
-// pruneCoverage is a database whose CI intake applies receipts of octo-org/octo-repo's check run 91
-// and its commit statuses at sha, and the receipt repair's verified answers of them, through
-// cievents.ApplyBatch, as the intakes do.
 type pruneCoverage struct {
 	t    *testing.T
 	pool *store.Pool
@@ -34,7 +30,6 @@ type pruneCoverage struct {
 func newPruneCoverage(t *testing.T, sha string) *pruneCoverage {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	// The copy stream's position in the epoch, which a dedicated answer needs (cievents.finishReceipt).
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq,
 			last_applied_published_at, last_commit_at, consumer_created, ledger_from)
 		values ($1, 0, $2, 0, now(), now(), 0, null)`, bus.DispatchCICopiesPosition, pruneCoverageEpoch); err != nil {
@@ -54,9 +49,6 @@ func (p *pruneCoverage) raw(env contracts.Envelope, stream string) cievents.Raw 
 		PublishedAt: time.Now(), CanHold: func() bool { return true }, Hold: func(string, string, func(cievents.HeldMessage)) {}}
 }
 
-// receiptRaw is the receipt of delivery guid, a check run 91 receipt where context is empty and a
-// receipt of the status context otherwise, whose copy took raw; a status receipt names the version
-// (created, id) where id is not 0.
 func (p *pruneCoverage) receiptRaw(guid, context string, raw int64, created time.Time, id uint64) cievents.Raw {
 	p.t.Helper()
 	receipt := contracts.GitHubCIReceipt{Kind: contracts.GithubCheckRun, ObjectID: 91, RawSequence: uint64(raw),
@@ -78,7 +70,6 @@ func (p *pruneCoverage) receiptRaw(guid, context string, raw int64, created time
 		Payload: string(payload), DedupeKey: contracts.GitHubCIReceiptDedupeKey(guid)}, cievidence.ReceiptsStream)
 }
 
-// apply applies raws in one transaction of the intake and fails the test on a refusal or a park.
 func (p *pruneCoverage) apply(raws ...cievents.Raw) {
 	p.t.Helper()
 	ctx := p.t.Context()
@@ -95,8 +86,6 @@ func (p *pruneCoverage) apply(raws ...cievents.Raw) {
 	}
 }
 
-// pruneCoverageRegistry applies a check run answer as one that changes no stored check run, and a
-// status answer as the CI intake does.
 func pruneCoverageRegistry() *cievents.Registry {
 	return cievents.NewRegistry(cievents.Handler{Kind: contracts.GithubCheckRun, Effect: "ci_check_run", Version: 2,
 		Apply: func(_ context.Context, _ pgx.Tx, msg cievents.Message) (cievents.Applied, error) {
@@ -107,8 +96,6 @@ func pruneCoverageRegistry() *cievents.Registry {
 		}}, cievents.StatusHandler())
 }
 
-// answer is the receipt repair's verified answer of check run 91 (context empty) or the status
-// context, read through boundary, with body.
 func (p *pruneCoverage) answer(context string, boundary int64, body string) cievents.Raw {
 	p.t.Helper()
 	in := contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 91, Need: "11", HeadSHA: p.sha,
@@ -270,8 +257,6 @@ func TestPruneKeepsAReceiptReopenedDuringItsLockWait(t *testing.T) {
 	}
 }
 
-// pruneWaitsOn returns once a session of pool's database waits on a lock backend holder holds
-// (pg_blocking_pids), or an error once within has passed.
 func pruneWaitsOn(ctx context.Context, pool *store.Pool, holder int32, within time.Duration) error {
 	end := time.Now().Add(within)
 	for {

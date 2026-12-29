@@ -24,13 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file are the receipt repair's key coverage and claim lease. Each names the
-// assertion that fails without the rule it proves; "control" marks a test the release before
-// this one passes too.
-
-// keyAnswer is a verified answer of the receipt repair (need receiptNeed) the rig's intake applies
-// as the CI intake does: of kind's object id (a status context where kind is status), read through
-// boundary in the rig's copy stream epoch, with body, under claim generation gen.
 func (rig *keyRig) keyAnswer(kind string, id int64, context string, boundary int64, body string, gen int64) Raw {
 	rig.t.Helper()
 	rig.crafted++
@@ -42,7 +35,6 @@ func (rig *keyRig) keyAnswer(kind string, id int64, context string, boundary int
 	return raw
 }
 
-// applyAnswers applies raws in one batch of the CI intake (ApplyBatch) and answers the results.
 func (rig *keyRig) applyAnswers(raws ...Raw) []Result {
 	rig.t.Helper()
 	results := applyCommitted(rig.t, rig.pool, keyRegistry(), raws...)
@@ -59,8 +51,6 @@ func runBody(id int64) string {
 		`"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":900}}`, id, readerSHA)
 }
 
-// statusBody is a status answer naming each status of statuses (restStatus), as the repair stores
-// a REST list; a status map without an id is one GraphQL named.
 func statusBody(statuses ...map[string]any) string {
 	return string(contracts.StatusListAnswerBody(statuses))
 }
@@ -221,8 +211,6 @@ func TestALateReceiptAtTheFinishCheckIsReadByTheNextPass(t *testing.T) {
 	})
 }
 
-// afterEmptyPage opens a pool on pool's database that runs at once a loss page (rangeReceipts) came
-// back with no row.
 func afterEmptyPage(t *testing.T, pool *store.Pool, at func(context.Context, uint32)) *store.Pool {
 	t.Helper()
 	return hookedAfterQuery(t, pool, rangeReceipts, at)
@@ -614,7 +602,6 @@ func TestTheScanMarksNoReceiptWhoseVersionArrivesDuringTheMark(t *testing.T) {
 	}
 }
 
-// openBeforeRepairs is a database migrated through the release before this one's migrations.
 func openBeforeRepairs(t *testing.T) *store.Store {
 	t.Helper()
 	const before = 20261228151438
@@ -774,8 +761,6 @@ func TestAReceiptWhoseParkingEndsUnappliedIsRead(t *testing.T) {
 	}
 }
 
-// receiptsAge publishes n receipts on the receipts stream and purges every receipt before the last,
-// so the stream's first retained receipt is newer than any window the rig recorded.
 func (rig *keyRig) receiptsAge(n int) {
 	rig.t.Helper()
 	for range n {
@@ -1413,8 +1398,6 @@ func TestAnOlderGenerationsAnswerStillCovers(t *testing.T) {
 	}
 }
 
-// blockedBy returns once a session of pool's database waits on a lock that backend holder holds
-// (pg_blocking_pids), or an error once within has passed.
 func blockedBy(ctx context.Context, pool *store.Pool, holder uint32, within time.Duration) error {
 	end := time.Now().Add(within)
 	for {

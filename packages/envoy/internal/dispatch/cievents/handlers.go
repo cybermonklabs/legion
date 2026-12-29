@@ -87,8 +87,6 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			}
 		}
 	}
-	// The repair rows of the batch's verified read answers come after the handlers' rows, in key
-	// order (lockRepairKeys); a receipt takes none, so a receipts batch never waits on an answer's.
 	var keys []repairKey
 	for _, d := range batch {
 		if d.err != nil {
@@ -319,8 +317,6 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
-	// The batch takes its rows' locks in the intake's order (lockBatch) before any row's apply
-	// writes, so a replay never holds a repair row while it waits on a handler row.
 	batch := make([]decoded, 0, len(parked))
 	for _, row := range parked {
 		batch = append(batch, decodeRaw(Raw{Stream: parkedStream(row.subject), Subject: row.subject, Data: []byte(row.payload),

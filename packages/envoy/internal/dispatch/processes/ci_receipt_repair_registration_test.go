@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// ciReceiptRepairRow reads id's row in server_process_ci_receipt_repair: the ci_receipt_repair it
-// holds, and whether the process has a row there at all.
 func ciReceiptRepairRow(t *testing.T, database *store.Store, id string) (int64, bool) {
 	t.Helper()
 	var repair int64

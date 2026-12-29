@@ -67,10 +67,6 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			statusCreated, statusID = &created, &id
 		}
 	}
-	// A receipt row starts with no mark: only its own delivery's apply (the prune), a proof of its
-	// key or an end of its version covers or ends it, read when a query runs, so the insert copies
-	// nothing from another row. A newer status version opens the row again (covered_seq 0); the
-	// release before's columns are reset as that release reset them.
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, receipt_seq, raw_stream, status_created_at, status_id)
@@ -134,11 +130,6 @@ type receiptDebt struct {
 	statusID      *int64
 }
 
-// repairKey is the key of one GitHub read of a receipt's object: its copy stream and epoch,
-// repository, kind, object id, context and attempt, and its head for a commit status alone
-// (receiptObjectKey), since a check run, suite, job or run URL names no head. Its row of
-// ci_receipt_repairs holds the read's claim, and every writer of that object's proofs, ends and
-// claim locks it first (lockRepairKeys).
 type repairKey struct {
 	stream  string
 	epoch   int64
@@ -156,21 +147,17 @@ func (k repairKey) compare(o repairKey) int {
 		cmp.Compare(k.attempt, o.attempt), cmp.Compare(k.head, o.head))
 }
 
-// claimKey is the key of the reads of d's object on stream.
 func claimKey(stream string, d receiptDebt) repairKey {
 	o := receiptObjectKey(d.object)
 	return repairKey{stream: stream, epoch: d.epoch, repo: strings.ToLower(o.Repo), kind: o.Kind, id: o.ID,
 		context: o.Name, attempt: int64(o.Attempt), head: o.HeadSHA}
 }
 
-// lockRepairKeys creates each of keys' rows in ci_receipt_repairs that does not exist and locks
-// every one, in key order, so two writers of the same objects wait on each other and never deadlock.
 func lockRepairKeys(ctx context.Context, tx pgx.Tx, keys []repairKey) error {
 	keys = slices.Clone(keys)
 	slices.SortFunc(keys, repairKey.compare)
 	keys = slices.CompactFunc(keys, func(a, b repairKey) bool { return a.compare(b) == 0 })
 	for _, k := range keys {
-		// The insert waits on another writer's insert of the same key as the lock below waits on its row.
 		if err := store.ExecLockWait(ctx, tx, `insert into ci_receipt_repairs (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key)
 			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
 			k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head); err != nil {
@@ -185,8 +172,6 @@ func lockRepairKeys(ctx context.Context, tx pgx.Tx, keys []repairKey) error {
 	return nil
 }
 
-// releaseClaim ends the claim of d's object that generation gen holds, and no other: a read that
-// sent no request, or one whose answer ends its receipt's reads.
 func (s *RepairStep) releaseClaim(ctx context.Context, d receiptDebt, gen int64) error {
 	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -199,9 +184,6 @@ func (s *RepairStep) releaseClaim(ctx context.Context, d receiptDebt, gen int64)
 	return err
 }
 
-// keepStoredAnswer extends the live claim of generation gen to CIRepairStoredAnswerLease once the
-// broker stored its read's covering answer: the CI intake ends the claim when it applies that
-// answer, and until then a second read would only repeat it.
 func (s *RepairStep) keepStoredAnswer(ctx context.Context, d receiptDebt, gen int64) error {
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -215,9 +197,6 @@ func (s *RepairStep) keepStoredAnswer(ctx context.Context, d receiptDebt, gen in
 	return err
 }
 
-// endReceipt records that GitHub's answer through boundary ends reads of d's status version
-// (reason not_found, gone, unprocessable or too_large): the receipt stays uncovered evidence and is
-// no longer owed.
 func (s *RepairStep) endReceipt(ctx context.Context, d receiptDebt, boundary int64, reason string) error {
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -234,9 +213,6 @@ func (s *RepairStep) endReceipt(ctx context.Context, d receiptDebt, boundary int
 	return err
 }
 
-// recordUnproved counts a read of generation gen whose answer did not show d's status version (or
-// d's object at all), once per generation and version. At CIRepairUnprovedReads such reads it ends
-// reads of the version through boundary (reason unproved) and releases the claim.
 func (s *RepairStep) recordUnproved(ctx context.Context, d receiptDebt, gen, boundary int64) error {
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -283,10 +259,6 @@ func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha s
 	return nil
 }
 
-// answerKey is the repair key whose proofs a verified read answer m writes, and whether m is one:
-// a 200 object answer with a body of the receipt repair (need receiptNeed), a cold-start status
-// answer (both on the copy stream), or an answer through a boundary of the notification stream
-// that the CI intake applies after that boundary (the legacy path). It does not read the body.
 func answerKey(m Message) (repairKey, bool) {
 	r := m.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
@@ -311,14 +283,6 @@ func answerKey(m Message) (repairKey, bool) {
 		context: r.ObjectName, attempt: int64(r.Attempt), head: head}, true
 }
 
-// finishReceipt records what a verified read answer proves (answerKey): under its key's row lock,
-// one statement adds the answer's pair (its boundary, and for a commit status the newest version it
-// showed) to the key's proofs at the answer's head unless a proof there already covers all it does,
-// deletes the proofs it covers all of, starts again the unproved count of each version it now
-// proves, and ends the claim of the read's own generation. A receipt of the key at or below the
-// boundary and version is covered whenever it commits. A dedicated answer counts only while the copy
-// position is in its boundary's epoch. Where the pair is added, the answer's head is changed, so its
-// check states are owed though no receipt row changed.
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) ([]Applied, error) {
 	key, ok := answerKey(msg)
 	if !ok {
@@ -531,8 +495,6 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
-	// The read is counted before its answer is published, so neither a failed publish nor the
-	// intake's end of the claim lets a read past CIRepairUnprovedReads.
 	if ok && insufficient {
 		if err := s.recordUnproved(ctx, d, claim.gen, boundary); err != nil {
 			return err
@@ -564,10 +526,6 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 }
 
-// terminalAnswer is the reason an answer ends reads of its receipt's version, "" where it ends
-// none: the object is not found (404), gone (410) or unprocessable (422), or its body is past the
-// hub's payload. A refusal (401, 403, 429), a server error or a token answer tells nothing of the
-// object, so the receipt is read again once the claim's lease ends.
 func terminalAnswer(a *lanerepair.Answer) string {
 	switch {
 	case a.Phase == contracts.RepairPhaseToken:
@@ -598,8 +556,6 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-// receiptClaim is a claim claimExpiredReceipt took: its generation, its end by this process's clock,
-// whether it took over a claim whose lease had ended, and whether that claim's answer was stored.
 type receiptClaim struct {
 	gen       int64
 	until     time.Time
@@ -607,13 +563,6 @@ type receiptClaim struct {
 	stored    bool
 }
 
-// claimExpiredReceipt takes the claim of d's object, read through copy through, for the claim's
-// lease (ClaimLease, CIRepairClaimLease where 0). It creates the key's row, locks it, and then, in
-// one statement whose snapshot starts after the lock, takes the claim only where no live claim
-// holds it, no process of the release before serves (ci_receipt_repair_drained), the copy position
-// is in d's epoch, a range in discovery admits d's copy (or the read is an interior one), and d is
-// owed (ci_receipt_owes). A claim whose lease ended is taken over. It retries where the row is gone
-// before the lock.
 func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (receiptClaim, bool, error) {
 	lease := s.ClaimLease
 	if lease <= 0 {
@@ -652,8 +601,6 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	}
 	var c receiptClaim
 	var left int64
-	// The lease left is measured by the database before the commit; the deadline counts it from a
-	// moment before the statement, so a slow statement or commit never moves it past the lease.
 	start := time.Now()
 	err = tx.QueryRow(ctx, `update ci_receipt_repairs r
 		set claim_gen = nextval('ci_receipt_claim_gen'), claim_through = $9,

@@ -42,17 +42,11 @@ type RepairStep struct {
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
 	Logger       *slog.Logger
-	// ClaimLease is a claim's lease, CIRepairClaimLease where 0.
-	ClaimLease time.Duration
-	// Rereads counts the reads of an object whose earlier claim lapsed, by reason (RepairRereads).
-	Rereads *metrics.Counter
+	ClaimLease   time.Duration
+	Rereads      *metrics.Counter
 
-	// stopAfterStore, where set and true, ends a read right after the broker stored its answer, as
-	// a process that stops there would.
-	stopAfterStore func() bool
-	// afterClaim, where set, runs once a read's claim has committed, before the read.
-	afterClaim func()
-	// beforeClaimCommit, where set, runs after a claim's statement and before its commit.
+	stopAfterStore    func() bool
+	afterClaim        func()
 	beforeClaimCommit func()
 }
 

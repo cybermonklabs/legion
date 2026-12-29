@@ -387,8 +387,6 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 					}
 				})
 			}
-			// The receipt views call the coverage functions for each row, and a function reads its
-			// tables as the reader: one receipt row makes each view run them.
 			readerSQL(t, tx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
 				delivery_guid, stream_epoch, raw_seq, received_at) values ('acme/app', 1, 'abc', 'check_run', 1, '', 0, 'reader-receipt', 1, 1, now())`)
 			receiptViews := []string{"select * from public.ci_receipt_owed", "select * from public.ci_receipt_uncovered"}

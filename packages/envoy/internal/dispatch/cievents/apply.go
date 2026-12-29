@@ -339,8 +339,6 @@ func decodeRaw(raw Raw) decoded {
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	d := decodeRaw(raw)
 	if d.err == nil {
-		// The message takes its rows' locks in the batch's order (lockBatch) before its apply
-		// writes any row, under a savepoint, so a lock conflict parks it as one in its apply would.
 		locks, err := tx.Begin(ctx)
 		if err != nil {
 			return Result{}, err

@@ -147,8 +147,6 @@ func (rig *versionRig) debt(delivery string) lossReceipt {
 	return lossReceipt{}
 }
 
-// versionRow is a receipt row: its copy sequence, the release before's answer mark, this release's
-// mark, and whether it is uncovered (ci_receipt_uncovered) and owed (ci_receipt_owed).
 type versionRow struct {
 	raw, answered, covered int64
 	uncovered, owed        bool
@@ -166,8 +164,6 @@ func (rig *versionRig) row(delivery string) versionRow {
 	return r
 }
 
-// claimThrough is the copy through which a live or lapsed claim of status context holds its reads,
-// 0 where none does.
 func (rig *versionRig) claimThrough(context string) int64 {
 	rig.t.Helper()
 	var through int64

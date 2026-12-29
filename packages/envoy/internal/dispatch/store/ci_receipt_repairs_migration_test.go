@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// receiptRepairMigrations are the receipt repair's migrations, newest first, the order their down
-// files run in.
 var receiptRepairMigrations = []struct {
 	version int64
 	name    string
@@ -21,10 +19,8 @@ var receiptRepairMigrations = []struct {
 	{20261228225830, "20261228225830_ci_receipt_repairs"},
 }
 
-// beforeReceiptRepairs is the last migration before the receipt repair's.
 const beforeReceiptRepairs = 20261228151438
 
-// receiptRepairObjects is every object the receipt repair's migrations add, sorted.
 var receiptRepairObjects = []string{
 	"ci_loss_range_finished", "ci_loss_recovery_scan", "ci_receipt_claim_gen", "ci_receipt_covered",
 	"ci_receipt_debts.covered_seq", "ci_receipt_debts_open", "ci_receipt_ended", "ci_receipt_ends", "ci_receipt_owed",
@@ -32,7 +28,6 @@ var receiptRepairObjects = []string{
 	"ci_receipt_version_reopens", "server_process_ci_receipt_repair",
 }
 
-// presentReceiptRepairObjects is each object of receiptRepairObjects the database holds, sorted.
 func presentReceiptRepairObjects(t *testing.T, st *Store) []string {
 	t.Helper()
 	rows, err := st.Pool.Query(t.Context(), `select n from unnest($1::text[]) as n
@@ -123,9 +118,6 @@ func TestTheReceiptRepairMigrationsRunUpAndDownOnBothHistories(t *testing.T) {
 	}
 }
 
-// releaseBeforeReceiptUpsert is the CI intake's receipt upsert of the release before the receipt
-// repair's migrations (cievents.applyReceipt at 20261228151438), which knows nothing of
-// covered_seq.
 const releaseBeforeReceiptUpsert = `insert into ci_receipt_debts
 	(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 		received_at, claimed_through, answered_through, receipt_seq, raw_stream, status_created_at, status_id, claim_versioned)

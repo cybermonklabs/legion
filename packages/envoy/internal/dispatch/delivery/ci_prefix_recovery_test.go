@@ -122,14 +122,12 @@ func (r *stepFRig) waitExpired() {
 	}
 }
 
-// answeredDebt is true of a receipt row d that a stored repair answer covers.
 const answeredDebt = `exists (select from ci_receipt_proofs p
 			where (p.raw_stream, p.stream_epoch, p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt) =
 				(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
 			and p.covered_through >= d.raw_seq
 			and (d.status_created_at is null or (d.status_created_at, coalesce(d.status_id, 0)) <= (p.covered_status_at, p.covered_status_id)))`
 
-// debts counts the head's receipt rows, and those a repair answer covers.
 func (r *stepFRig) debts() (held, answered int) {
 	r.t.Helper()
 	if err := r.pool.QueryRow(r.t.Context(), `select count(*), count(*) filter (where `+answeredDebt+`)

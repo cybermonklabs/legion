@@ -30,9 +30,6 @@ const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream be
 
 const CIReceiptWindowIncomplete = "receipt_window_incomplete"
 
-// rangeFinished is whether loss range $1 is finished (ci_loss_range_finished): its receipt window
-// is complete and no receipt of it on stream $2 from copy $3 on is owed, $4 the receipt TTL. No pass
-// stores it; the scan reads it after its cursor write and logs it.
 const rangeFinished = `select ci_loss_range_finished(l, $2, $3, $4) from ci_loss_recovery l where id = $1`
 
 // LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
@@ -142,16 +139,11 @@ type lossPosition struct {
 	guid         string
 }
 
-// lossReceipt is a receipt row of a loss page, which is covered (ci_receipt_covered) and not yet
-// marked, or else owed (ci_receipt_owes).
 type lossReceipt struct {
 	receiptDebt
 	covered bool
 }
 
-// pendingLossRanges is the discovery of a pass: every range not 'unknown', 'finished' as 'ready'
-// (no pass stores a finish), the least recently inspected first. The pass moves the checked_at of
-// each range it reads (inspectedLossRanges), so ranges it defers go behind the others.
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,
 	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery
@@ -159,8 +151,6 @@ const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retaine
 
 const inspectedLossRanges = `update ci_loss_recovery set checked_at = now() where id = any($1)`
 
-// windowComplete is whether c's dedicated receipt window is recorded complete: the receipts stream
-// held every receipt from before the loss through GitHubCIReceiptTTL after it.
 func (c lossCursor) windowComplete() bool {
 	return c.receiptEpoch != 0 && !c.receiptThrough.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
 }
@@ -200,10 +190,6 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	return err
 }
 
-// rangeReceipts is a loss page: the receipt rows of a stream's epoch between two copy sequences,
-// after a position, that no mark covers (index ci_receipt_debts_open), and that are covered or
-// owed; an ended receipt and one parked for a replay are neither. Each row says whether it is
-// covered, which the scan then marks (markCovered).
 const rangeReceipts = `with page as materialized (
 	select r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.raw_seq, r.delivery_guid,
 		coalesce(r.receipt_seq,0) as receipt_seq, r.status_created_at, r.status_id, c.covered
@@ -316,14 +302,11 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
 				continue
 			}
-			// A range whose receipt window is recorded complete needs no receipts stream any more:
-			// its receipts may have aged out of it since, and the range stays in discovery.
 			if !c.windowComplete() {
 				if !readCoverage {
 					receipts, coverageErr = s.readReceiptCoverage(ctx)
 					readCoverage = true
 				}
-				// A receipts stream the pass cannot read defers only the ranges that need it.
 				if coverageErr != nil {
 					continue
 				}
@@ -383,8 +366,6 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			r := page[processed-1]
 			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 		}
-		// The cursor is a hint: it moves only from where this pass read it, and wraps to the start
-		// after a page the pass took to its end. No pass stores that a range is finished.
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4, checked_at=now()
 			where id=$1 and phase in ('ready','finished') and (after_raw,after_receipt,after_guid)=($5,$6,$7)`,
 			c.id, next.raw, next.receipt, next.guid, c.after.raw, c.after.receipt, c.after.guid); err != nil {
@@ -428,9 +409,6 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	return len(page), started, err
 }
 
-// saveInteriorCursor stores the interior scan's cursor of c's epoch at through and next, only
-// from the position c read it at: of two passes that read the same cursor, the second write is
-// left out.
 func (s *RepairStep) saveInteriorCursor(ctx context.Context, c interiorCursor, through int64, next lossPosition) error {
 	_, err := s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
 		(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
@@ -442,9 +420,6 @@ func (s *RepairStep) saveInteriorCursor(ctx context.Context, c interiorCursor, t
 	return err
 }
 
-// processLossReceipts takes a loss page's rows in order until the pass's requests are spent: it
-// marks each covered row (markCovered), and reads each owed one whose object no earlier row of the
-// pass named (readExpiredReceipt), an interior one only once its copy is proved missing.
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
 	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started, marked int, err error) {
 	for _, r := range page {
@@ -619,10 +594,6 @@ func (s *RepairStep) recordLossCover(ctx context.Context, set, where string, id 
 	return true, nil
 }
 
-// restoreCompleteWindows moves back to discovery each range left 'unknown' for an incomplete
-// receipt window whose recorded window is complete, as a release before this one, or a pass that
-// read the range before another pass completed its window, could leave it. Each restore is one
-// statement that checks the window on the row it writes.
 func (s *RepairStep) restoreCompleteWindows(ctx context.Context) error {
 	ids, err := collect(ctx, s.Pool, `select id from ci_loss_recovery
 		where phase = 'unknown' and unknown_reason = $1 and receipt_covered_epoch <> 0
@@ -648,10 +619,6 @@ func (s *RepairStep) markLossReady(ctx context.Context, c lossCursor) (bool, err
 	return err == nil && tag.RowsAffected() != 0, err
 }
 
-// unknownLoss moves c's range out of discovery for reason, only while its receipt window is the one
-// the pass read (receipt_covered_epoch and receipt_covered_at): a pass that read the range before
-// another pass completed its window leaves the range in discovery. A window recorded complete is
-// never demoted for an incomplete window.
 func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason string) error {
 	where := `l.phase in ('waiting','ready','finished') and l.receipt_covered_epoch=$3
 		and coalesce(l.receipt_covered_at, l.earliest_at)=$4`
@@ -673,11 +640,6 @@ func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason strin
 	return err
 }
 
-// markCovered marks d's row covered (covered_seq = raw_seq), in one statement that checks, on the
-// row it updates, that the row is still covered (ci_receipt_covered) by this release's rule: a row
-// that a newer status version opened while the mark waited for its lock is left as it is, and so is
-// every row while a process of the release before serves again (a rollback that started after the
-// pass's drain check), whose marks this release cannot prove.
 func (s *RepairStep) markCovered(ctx context.Context, d receiptDebt) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `update ci_receipt_debts set covered_seq = raw_seq
 		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)
