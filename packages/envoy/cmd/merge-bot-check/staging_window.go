@@ -746,9 +746,14 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
 	// The bot runs the group again for a cancelled job that is not the report job, and for a
 	// failure of ci before its work step: a failed setup step, or a failure with no failed step,
-	// the lost runner (mergebot.StagingConfig.recoveryOf). It reads the restart before it judges
-	// the run (mergebot.Bot.tryStagingTransition), and passes over the report job and the exempt
-	// job before it reads a time limit, so the time limit of either stops no restart.
+	// the lost runner (mergebot.StagingConfig.recoveryOf).
+	//
+	// This tally keeps the narrower timeout, not anyTimeout, and the difference is deliberate.
+	// mergebot.Bot.tryStagingTransition asks recoveryOf for a restart before it judges the run,
+	// and recoveryOf passes over the report job and the exempt job before it reads a time limit,
+	// so the time limit of either stops no restart: the bot pushes the staging again. Only the
+	// time limit of another job keeps the run as it is. The verdict rules below read anyTimeout,
+	// because every time limit, the report job's too, makes the recorded cause unknown.
 	setupFailure := windowFailedInSetup(*ci, actions)
 	restart := (cancelled != nil || setupFailure) && timeout == nil && !windowWorkStepFailure(*ci, actions)
 	judged := ci.Conclusion != "" && class != cievidence.ClassNoResult
