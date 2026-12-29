@@ -9,8 +9,8 @@ dirname, readlink and uname, which Playwright's pw_run.sh and the archive's Mini
 A launcher gives the browser the declared fonts and ignores FONTCONFIG_FILE, FONTCONFIG_PATH and
 FONTCONFIG_SYSROOT from its caller, so the host's fonts draw no page. The one exception is the
 file a test names in LEGION_BROWSER_FONTCONFIG_FILE, for a test that draws without the declared
-fonts; a launcher refuses a name it cannot read rather than let fontconfig fall back to the
-host's configuration.
+fonts; a launcher refuses a name that is not an absolute path to a readable file that is not
+empty, since fontconfig would read the host's configuration instead.
 Fetching a repository never runs a host command or reads the host's libraries or fonts.
 """
 
