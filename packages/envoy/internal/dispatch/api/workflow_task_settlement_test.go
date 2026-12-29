@@ -1114,13 +1114,13 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 		_, err := f.served.background().RelayIntent(t.Context(), intent, turn, model.Fence{})
 		result <- err
 	}()
-	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
-		var prepared bool
-		if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(claimed_at > first_tried_at, false)
-			from delivery_intents where id = $1`, intent.ID).Scan(&prepared); err != nil {
+	testwait.UntilBeforeAnswer(t, "the outbox to claim the delivery", "the held relay", result, func() (bool, bool) {
+		var claimed bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select claimed_at is distinct from $2
+			from delivery_intents where id = $1`, intent.ID, intent.ClaimedAt).Scan(&claimed); err != nil {
 			t.Fatal(err)
 		}
-		return prepared, prepared
+		return claimed, claimed
 	})
 	whileHeld()
 	blocked.Release(true)
