@@ -154,7 +154,7 @@ type acceptDeliveryStateInput struct {
 	State         string       `json:"state"`
 	Actor         *model.Actor `json:"actor"`
 	FirstHandling string       `json:"first_handling,omitempty"`
-	WriteReceipt  string       `json:"write_receipt,omitempty" enum:"required"`
+	WriteReceipt  *string      `json:"write_receipt,omitempty" enum:"required"`
 }
 
 type messageRepliesV2Query struct {
@@ -641,7 +641,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		present := body
 		present.State = "accepted"
-		present.WriteReceipt = promisedAs(attempt)
+		present.WriteReceipt = promisedAs(attempt, body.WriteReceipt)
 		accepter := setBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
 			accepter = setBy(actorIdentity(actor))

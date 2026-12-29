@@ -260,6 +260,37 @@ func TestTheV2AcceptRepeatedWithItsPromiseChangesNothing(t *testing.T) {
 	}
 }
 
+// An empty promise is not a left-out member. An accept repeated without the member after the
+// session reported the row written answers the stored attempt and writes nothing.
+func TestTheV2AcceptRepeatedWithoutTheMemberAfterTheReceiptChangesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, root, _, _ := directConversationFrom(t, "alice")
+	empty := putDeliveryState(t, handler, root.ID, 1, map[string]any{"state": "accepted", "actor": receiptActor("s1"), "write_receipt": ""})
+	if empty.Code != http.StatusBadRequest || responseCode(t, empty) != "WRITE_RECEIPT_INPUT" {
+		t.Fatalf("an accept with an empty write_receipt: status=%d body=%s, want 400 WRITE_RECEIPT_INPUT", empty.Code, empty.Body.String())
+	}
+	body := map[string]any{"state": "accepted", "actor": receiptActor("s1")}
+	if first := putDeliveryState(t, handler, root.ID, 1, body); first.Code != http.StatusOK {
+		t.Fatalf("accept: status=%d body=%s", first.Code, first.Body.String())
+	}
+	written := putDeliveryState(t, handler, root.ID, 1, map[string]any{"state": "written", "actor": receiptActor("s1")})
+	if written.Code != http.StatusOK {
+		t.Fatalf("receipt: status=%d body=%s", written.Code, written.Body.String())
+	}
+	stored := decodeBody[receiptAttempt](t, written)
+	again := putDeliveryState(t, handler, root.ID, 1, body)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the same accept after the receipt: status=%d body=%s, want 200", again.Code, again.Body.String())
+	}
+	if repeated := decodeBody[receiptAttempt](t, again); receiptOf(repeated) != "written" ||
+		repeated.WriteReceiptAt == nil || !repeated.WriteReceiptAt.Equal(*stored.WriteReceiptAt) {
+		t.Fatalf("the repeat answered %+v, want the receipt written at %v", repeated, stored.WriteReceiptAt)
+	}
+	if n := len(acceptedEvents(t, database, root.ID)); n != 1 {
+		t.Fatalf("the repeat left %d message.accepted events, want one", n)
+	}
+}
+
 // A receipt only goes forward. An accept that promises a receipt again after the session reported
 // the row written, as a second build can send during a roll, leaves it written.
 func TestAReceiptAlreadyWrittenStaysWrittenAfterAnotherPromisingAccept(t *testing.T) {
