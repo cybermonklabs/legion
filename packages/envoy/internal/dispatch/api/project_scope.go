@@ -110,7 +110,7 @@ func pathObjectOf(collection, wildcard string) projectPath {
 	if collection == "agents" && wildcard == "{session_id}" {
 		return projectPathSession
 	}
-	return projectPathOf("/" + collection + "/" + wildcard)
+	return projectPathOf(projectPathNone, "/"+collection+"/"+wildcard)
 }
 
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {

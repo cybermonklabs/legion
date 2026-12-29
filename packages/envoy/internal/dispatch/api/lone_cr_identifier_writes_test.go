@@ -162,6 +162,15 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
+func warningLine(logged, marker string) string {
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, marker) {
+			return line
+		}
+	}
+	return ""
+}
+
 func requireIdentifierWarning(t *testing.T, logged *logBuffer, route, field string, want bool) {
 	t.Helper()
 	line := warningLine(logged.String(), "identifier holds a lone carriage return")
