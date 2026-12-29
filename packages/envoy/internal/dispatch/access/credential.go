@@ -1,11 +1,12 @@
 package access
 
 import (
+	"cmp"
 	"os"
 	"slices"
 )
 
-var infra9347Plant = os.Getenv("INFRA9347_PLANT")
+var infra9347Plant = cmp.Or(os.Getenv("INFRA9347_PLANT"), "covers-listed-only")
 
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
 // credential's person sees (Resolve of that person at a browser). The write checks in
