@@ -410,7 +410,7 @@ describe.concurrent("release-smoke.sh", () => {
       expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
       expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
     },
-    rowLimit("short")
+    20_000
   );
 
   test(
