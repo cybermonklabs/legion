@@ -93,6 +93,40 @@ test("a verb with nothing after it, a search, a question or a key does not read 
   }
 });
 
+test("a change verb whose next word is not an object reads as a search", () => {
+  for (const words of [
+    "close issue",
+    "reopen issue",
+    "set priority p1",
+    "mark all read",
+    "release notes",
+    "file viewer",
+    "label colours",
+    "change history",
+    "block editor",
+    "p1 bugs",
+    "this week",
+    "start page",
+    "split view",
+    "tag list",
+    "it support",
+    "release notes for DEMO-12",
+    "move the",
+  ]) {
+    expect(readsAsChange(words), words).toBe(false);
+  }
+});
+
+test("a statement that starts with several keys reads as a change", () => {
+  for (const words of [
+    "DEMO-17 and DEMO-18 are both blocked by this one",
+    "DEMO-14 and DEMO-30 both have PRs up, move them to testing",
+    "these are done",
+  ]) {
+    expect(readsAsChange(words), words).toBe(true);
+  }
+});
+
 test("punctuation and case around the verb do not change the reading", () => {
   expect(readsAsChange("SET, this to P1")).toBe(true);
   expect(readsAsChange("Please, set this to P1.")).toBe(true);
