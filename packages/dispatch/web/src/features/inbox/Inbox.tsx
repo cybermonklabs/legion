@@ -1090,7 +1090,7 @@ export function Inbox({
  * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
  * component alone: what it draws re-renders only when the writes it provides change.
  */
-function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
+export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
