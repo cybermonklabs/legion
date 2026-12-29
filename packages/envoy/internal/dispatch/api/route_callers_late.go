@@ -17,11 +17,15 @@ import (
 )
 
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
+	lateRefuses := facts.lateRefuses
+	if facts.lateRefusesUnlisted {
+		lateRefuses = outsideServiceList(facts.services, lateRefuses)
+	}
 	var gate func(http.HandlerFunc) http.HandlerFunc
 	switch {
-	case facts.lateRefuses != nil:
-		return s.refusingGate(route, facts.lateRefuses, next)
+	case lateRefuses != nil:
+		return s.refusingGate(route, lateRefuses, next)
 	case facts.lateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.lateGate(s, route, next) }
 	case facts.ownSession && !route.decoded():
@@ -44,7 +48,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 }
 
 func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
 	personWrites := rule.Kind == callerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
@@ -77,7 +81,7 @@ func provesResultsToken(credential *model.Credential) bool {
 }
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -105,7 +109,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
 	issue, decoded := PatternNames(route.Pattern, "key"), route.decoded()
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
@@ -195,7 +199,7 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 }
 
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, v2Body[projectControllerInput](r).Actor)
 		if err != nil {
@@ -212,7 +216,7 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 
 // gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
 func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -248,7 +252,7 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, nil)
 		if err != nil {
@@ -283,7 +287,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 }
 
 func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, nil)
 		if err != nil {
@@ -310,7 +314,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 }
 
 func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	id := route.Caller.Kind.facts().path
+	id := callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok || !s.requireResultV2(w, r, r.PathValue(id)) {
