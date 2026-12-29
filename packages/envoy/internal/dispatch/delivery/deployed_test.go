@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -250,6 +252,47 @@ func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at == nil || !at.Equal(*marked) {
 		t.Fatalf("the second pass moved the marker to %v, want the first pass's %v", at, marked)
 	}
+}
+
+// A pass whose lease another process took over writes no issue.deployed and leaves the pull request
+// unmarked, and its successor's pass writes the event.
+func TestAFormerHolderWritesNoDeployedEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeployedIssues(t, ctx, pool)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
+	pass := func() func() (int, error) {
+		t.Helper()
+		fence, err := duty.AdvanceGeneration(ctx, pool, "deployed-event-test")
+		if err != nil {
+			t.Fatalf("take the lease: %v", err)
+		}
+		return func() (int, error) {
+			held, end := duty.WithFence(ctx, fence)
+			defer end()
+			return RecordDeployedEvents(held, pool, settings, events.NewBroker())
+		}
+	}
+	former := pass()
+	successor := pass()
+
+	if written, err := former(); !errors.Is(err, duty.ErrFenced) || written != 0 {
+		t.Errorf("the former holder's pass wrote %d events, %v; want none, %v", written, err, duty.ErrFenced)
+	}
+	if found := deployedEvents(t, ctx, pool, deployedIssue); len(found) != 0 {
+		t.Fatalf("the former holder left %d issue.deployed events, want none", len(found))
+	}
+	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at != nil {
+		t.Fatalf("the former holder set the marker to %v, want it unset", at)
+	}
+	if written, err := successor(); err != nil || written != 1 {
+		t.Fatalf("the successor's pass wrote %d events, %v; want 1", written, err)
+	}
+	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
 }
 
 func TestReconcileWritesTheDeployedEvent(t *testing.T) {
