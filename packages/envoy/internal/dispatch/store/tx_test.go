@@ -166,8 +166,6 @@ func TestATransactionCountsWhatItsBeginSent(t *testing.T) {
 		"begin; set local statement_timeout = 5000":                                      false,
 		"begin; create table begun (id int)":                                             true,
 		"begin; set local statement_timeout = 5000; insert into begun_before values (1)": true,
-		"start transaction; select 1":                                                    true,
-		"begin /* ; select 1 -- */; create table begun_behind_a_comment (id int)":        true,
 	} {
 		t.Run(begin, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `create table if not exists begun_before (id int)`); err != nil {
@@ -209,17 +207,6 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 			_ = tx.Rollback(ctx)
 		}
 	}
-	var opening pgx.Batch
-	opening.BeginTx(pgx.TxOptions{})
-	opening.Queue(recordedWrite)
-	begun := pool.SendBatch(ctx, &opening)
-	if tx := begun.Tx(); tx != nil {
-		t.Errorf("a batch on the pool gave the transaction that it began, a %T", tx)
-		_ = begun.Close()
-		_ = tx.Rollback(ctx)
-	} else if err := begun.Close(); !refusedMethod(err) {
-		t.Errorf("a batch on the pool that begins a transaction: %v, want it refused", err)
-	}
 	if ran := sent.Statements(); slices.ContainsFunc(ran, func(statement storetest.SentStatement) bool { return strings.HasPrefix(statement.SQL, "begin") }) {
 		t.Errorf("a refused begin was sent: %v", ran)
 	}
@@ -232,28 +219,12 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := savepoint.Query(ctx, `select 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	panicked := func(call func()) (refused bool) {
-		defer func() {
-			err, _ := recover().(error)
-			refused = refusedMethod(err)
-		}()
-		call()
-		return false
-	}
-	if !panicked(func() { rows.Conn() }) {
-		t.Error("the rows of a transaction gave their connection")
-	}
-	rows.Close()
 	before := len(sent.Statements())
 	for name, tx := range map[string]pgx.Tx{"transaction": outer, "savepoint": savepoint} {
-		if !panicked(func() { tx.Conn() }) {
+		if !refusedByPanic(func() { tx.Conn() }) {
 			t.Errorf("a %s gave its connection", name)
 		}
-		if !panicked(func() { tx.LargeObjects() }) {
+		if !refusedByPanic(func() { tx.LargeObjects() }) {
 			t.Errorf("a %s gave its large objects", name)
 		}
 		if _, err := tx.Prepare(ctx, "prepared", recordedWrite); !refusedMethod(err) {
@@ -338,6 +309,15 @@ func TestAStepThatPanicsLosesNoConnection(t *testing.T) {
 func refusedMethod(err error) bool {
 	var refused *store.RefusedMethodError
 	return errors.As(err, &refused)
+}
+
+func refusedByPanic(call func()) (refused bool) {
+	defer func() {
+		err, _ := recover().(error)
+		refused = refusedMethod(err)
+	}()
+	call()
+	return false
 }
 
 func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {

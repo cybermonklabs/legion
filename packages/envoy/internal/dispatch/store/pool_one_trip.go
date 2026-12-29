@@ -12,8 +12,8 @@ import (
 )
 
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
-// texts, and in one exchange under a cut too. A statement whose arguments lead with an option of
-// pgx's is refused. Close the results to finish the batch and release its connection. An error that
+// texts, and in one exchange under a cut too. A batch that begins a transaction (pgx.Batch.BeginTx) is
+// refused, and so is a statement whose arguments lead with an option of pgx's. Close the results to finish the batch and release its connection. An error that
 // a callback makes itself, such as a missing row, ends the callbacks and is Close's answer; pgx never
 // sees it, because pgx drops each prepared statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -57,14 +57,19 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	switch opened := tx.(type) {
 	case *classedTx:
-		if err := opened.recordBatch(batch); err != nil {
+		recorded, err := opened.recordBatch(batch)
+		if err != nil {
 			return errBatchResults{err: err}
 		}
-		tx = opened.inner
+		return refusingResults(c.sendTxUnnamed(ctx, opened.inner, recorded))
 	case *pgxpool.Tx:
+		return c.sendTxUnnamed(ctx, opened, batch)
 	default:
 		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
 	}
+}
+
+func (c baseConn) sendTxUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}
@@ -116,6 +121,9 @@ func (r *preparedResults) Close() error {
 }
 
 func refuseOneTripOptions(batch *pgx.Batch) error {
+	if err := refuseBatchBegin(batch); err != nil {
+		return err
+	}
 	for _, queued := range batch.QueuedQueries {
 		if len(queued.Arguments) == 0 {
 			continue

@@ -2024,9 +2024,8 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	refusal := &RefusedMethodError{Method: "Batch.BeginTx"}
-	if pgx.FailedBatchResults(batch, refusal).Tx() != nil {
-		return errBatchResults{err: refusal}
+	if err := refuseBatchBegin(batch); err != nil {
+		return errBatchResults{err: err}
 	}
 	return p.conn.SendBatch(ctx, batch)
 }

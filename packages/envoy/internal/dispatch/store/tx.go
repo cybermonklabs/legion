@@ -142,11 +142,14 @@ func beginWrites(query string) (bool, error) {
 		return false, nil
 	}
 	begin, rest, _ := strings.Cut(query, ";")
+	if !plainBegin.MatchString(begin) {
+		return false, &RefusedMethodError{Method: "a BeginQuery that does not start with a plain begin"}
+	}
 	after := statementClasses.of(rest)
 	if after.control != "" {
 		return false, &TransactionControlError{Command: after.control}
 	}
-	return !plainBegin.MatchString(begin) || writesRows(after.class), nil
+	return writesRows(after.class), nil
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -278,22 +281,25 @@ func (t *classedTx) record(sql string, args []any) error {
 	return nil
 }
 
-func (t *classedTx) recordBatch(batch *pgx.Batch) error {
+func (t *classedTx) recordBatch(batch *pgx.Batch) (*pgx.Batch, error) {
 	if t.closed {
-		return pgx.ErrTxClosed
+		return nil, pgx.ErrTxClosed
+	}
+	if err := refuseBatchBegin(batch); err != nil {
+		return nil, err
 	}
 	classes := make([]Class, len(batch.QueuedQueries))
 	for i, item := range batch.QueuedQueries {
 		class, err := admittedClass(item.SQL, item.Arguments)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		classes[i] = class
 	}
 	for i, item := range batch.QueuedQueries {
 		t.state.record(item.SQL, classes[i])
 	}
-	return nil
+	return batchOver(batch, refusingResults), nil
 }
 
 func writesRows(class Class) bool { return class == Write || class == Copy }
@@ -332,21 +338,22 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		return failedRows(err), err
 	}
 	rows, err := t.inner.Query(ctx, sql, args...)
-	return classedRows{rows}, err
+	return refusingRows(rows), err
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := t.record(sql, args); err != nil {
 		return errRow{err: err}
 	}
-	return t.inner.QueryRow(ctx, sql, args...)
+	return classedRow{t.inner.QueryRow(ctx, sql, args...)}
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if err := t.recordBatch(batch); err != nil {
-		return pgx.FailedBatchResults(batch, err)
+	recorded, err := t.recordBatch(batch)
+	if err != nil {
+		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
-	return t.inner.SendBatch(ctx, batch)
+	return refusingResults(t.inner.SendBatch(ctx, recorded))
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
@@ -366,10 +373,6 @@ func (t *classedTx) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Tx.Con
 func (t *classedTx) LargeObjects() pgx.LargeObjects {
 	panic(&RefusedMethodError{Method: "Tx.LargeObjects"})
 }
-
-type classedRows struct{ pgx.Rows }
-
-func (classedRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
 
 func failedRows(err error) pgx.Rows {
 	rows, _ := pgx.FailedBatchResults(&pgx.Batch{}, err).Query()
