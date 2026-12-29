@@ -1,6 +1,8 @@
 package contracts
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strings"
 )
@@ -48,8 +50,10 @@ func IsLegionOutboxKey(key string) bool {
 	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionOutboxKeyPrefix)
 }
 
+const agentSendKeyPrefix = "agent."
+
 func AgentSendDedupeKey(sessionID, idempotencyKey string) string {
-	return "agent." + sessionID + "." + idempotencyKey
+	return agentSendKeyPrefix + sessionID + "." + idempotencyKey
 }
 
 func RoleForwardDedupeKey(item Envelope, holder string) string {
@@ -60,6 +64,17 @@ func RoleForwardDedupeKey(item Envelope, holder string) string {
 		return item.DedupeKey
 	}
 	return RoleForwardDedupePrefix + item.DedupeKey
+}
+
+// ReceiverDedupeKey is the key of the frame that receiver gets of an item keyed key. The key of another session's send
+// holds that session's id, so its digest stands for it: the same one for each copy, by which receiver knows a repeat.
+func ReceiverDedupeKey(key, receiver string) string {
+	send := strings.TrimPrefix(key, RoleForwardDedupePrefix)
+	if !strings.HasPrefix(send, agentSendKeyPrefix) || strings.HasPrefix(send, AgentSendDedupeKey(receiver, "")) {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return RoleForwardDedupePrefix + hex.EncodeToString(sum[:])
 }
 
 func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {

@@ -605,6 +605,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			w.Header().Set("Retry-After", "1")
+			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+			return
+		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
@@ -926,6 +931,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			conditions.NotRegisteredAfter = moment
 		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			refusal.write(w)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		_, entryErr := d.sessions.Get(sessionID)
@@ -1083,6 +1092,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		if strings.TrimSpace(request.Message) == "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "message is required", "message")
+			return
+		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			w.Header().Set("Retry-After", "1")
+			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
 		if refusal := edgePublishRefusal(r, request.Topic); refusal != nil {
@@ -1418,10 +1432,14 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
+			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
+			if hold.identifiersOnly(err) {
+				result = append(result, listenerwire.SessionInfo{SessionID: entry.SessionID, Capabilities: []string{}, Topics: []string{}, Roles: []string{}})
+				continue
+			}
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
-			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -1627,6 +1645,11 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeLiveMoveRegistration(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.SessionAccessView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeSessionAccessRegistration(ctx, w, r, d, sessionID)
+			return
 		case listenerwire.StoppedMoveOwnerView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
@@ -1651,7 +1674,14 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
 			if scope == nil {
-				if hidden, err := hold.hidesStopped(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+				hidden, hideErr := hold.hidesStopped(d.known, sessionID, entry, false)
+				if hold.identifiersOnly(hideErr) && includes(query.Get("include"), sessionStateStopped) {
+					if _, recorded := d.known.Get(sessionID); recorded {
+						writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{SessionID: sessionID, Capabilities: []string{}, Topics: []string{}})
+						return
+					}
+				}
+				if writeHiddenPrivateSession(w, sessionID, hidden, hideErr) {
 					return
 				}
 			}
@@ -1683,7 +1713,12 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			if hidden, err := hold.hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+			hidden, hideErr := hold.hidesScope(entryScope(entry))
+			if hold.identifiersOnly(hideErr) {
+				writeJSON(w, http.StatusOK, listenerwire.SessionInfo{SessionID: sessionID, Capabilities: []string{}, Topics: []string{}, Roles: []string{}})
+				return
+			}
+			if writeHiddenPrivateSession(w, sessionID, hidden, hideErr) {
 				return
 			}
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
@@ -1736,7 +1771,16 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
+			hold := private.holdOf(r)
 			items, err := registry.ListMatching(subject)
+			var followers map[string]bool
+			if err == nil && subject != "" && hold.unplaced() != nil {
+				followers = make(map[string]bool, len(items))
+				for _, item := range items {
+					followers[item.SessionID] = true
+				}
+				items, err = registry.List()
+			}
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -1746,9 +1790,12 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
-			hold := private.holdOf(r)
 			for _, item := range items {
 				hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+				if hold.identifiersOnly(err) {
+					rows = append(rows, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: item.SessionID, Topics: []string{}}})
+					continue
+				}
 				if err == nil && !hidden {
 					item.Topics, err = hold.topics(item.SessionID, item.Topics)
 				}
@@ -1761,7 +1808,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				}
 				if subject != "" {
 					item.Topics = store.MatchingTopics(item.Topics, subject)
-					if len(item.Topics) == 0 {
+					if len(item.Topics) == 0 || followers != nil && !followers[item.SessionID] {
 						continue
 					}
 				}
@@ -1777,6 +1824,20 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			defer cancel()
 			hold := private.holdOf(r)
 			hidden, err := hold.hidesSession(sessions, known, sessionID)
+			if hold.identifiersOnly(err) {
+				_, readErr := registry.Get(ctx, sessionID)
+				switch {
+				case errors.Is(readErr, nats.ErrKeyNotFound):
+					writeJSONError(w, http.StatusNotFound, readErr.Error())
+				case errors.Is(readErr, store.ErrMalformedInterest):
+					writeInterestRecordUnreadable(w, sessionID, readErr)
+				case readErr != nil:
+					writeBusUnavailable(w, readErr)
+				default:
+					writeJSON(w, http.StatusOK, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: sessionID, Topics: []string{}}})
+				}
+				return
+			}
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -1963,6 +2024,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // and the claimant's - and, for the guard, the arm that refused - so an operator sees a second
 // process being held off rather than a bare 409.
 func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
+	d.initReceivingReports(logger)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2009,6 +2071,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		if refusal := edgeRoleRefusal(r, body.Role); refusal != nil {
+			refusal.write(w)
+			return
+		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
 			refusal.write(w)
 			return
 		}
@@ -2092,6 +2158,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
+		}
+		if brokerToken || !own {
+			ctx = d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
 		}
 		d.consumers.resumeHeld(r, body.SessionID)
 		registeredInstanceID := entry.ClientInstanceID
@@ -2296,7 +2365,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			landed = true
 			if brokerToken || !own {
-				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
+				var credentials []session.ReceivingCredential
+				if receiving := receivingFromContext(ctx); receiving != nil {
+					credentials = append(credentials, *receiving)
+				}
+				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken, credentials...); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
 					return
 				}
@@ -2415,8 +2488,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refusal.write(w)
 			return
 		}
-		if refusal := d.privateProjects.holdOf(r).roleRefusal(name); refusal != nil {
-			refusal.write(w)
+		hold := d.privateProjects.holdOf(r)
+		roleRefusal, unplacedRole := hold.judgeRole(name)
+		if roleRefusal != nil && !unplacedRole {
+			roleRefusal.write(w)
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
@@ -2439,14 +2514,21 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		result = confirmed
 		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
-			if err != nil {
+			hidden, err := hold.hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
+			switch {
+			case hidden:
+				result = roles.Resolution{State: roles.Unclaimed}
+			case result.State == roles.Live && (hold.identifiersOnly(err) || unplacedRole && err == nil):
+				writeJSON(w, http.StatusOK, listenerwire.RoleHolder{Holder: result.Holder, Role: role, Capabilities: []string{}})
+				return
+			case err != nil && !unplacedRole:
 				writePrivateHoldError(w, err)
 				return
 			}
-			if hidden {
-				result = roles.Resolution{State: roles.Unclaimed}
-			}
+		}
+		if unplacedRole {
+			privateProjectsUnknownRefusal().write(w)
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
@@ -2974,6 +3056,7 @@ func (d *listenerDeps) registerPass(
 	}
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
+	entry.Receiving = receivingFromContext(ctx)
 	entry.AdmissionToken = id.New()
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
@@ -3003,6 +3086,7 @@ func (d *listenerDeps) registerPass(
 }
 
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
+	d.initReceivingReports(logger)
 	errRegistrationContinuity := errors.New("changing the registration principal requires its current key, its current proof, or a token of the person it names; with none of them this session's owner asks an operator to reset its record (`nats kv del envoy_known_sessions <session-id>`), which no caller does for itself: packages/envoy/README.md, \"Recovering a session whose registration key is lost\", holds the checks the operator makes first")
 	registrationAnswer := func(ctx context.Context, r *http.Request, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession) (listenerwire.SubscribeResponse, map[string]struct{}) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
@@ -3074,7 +3158,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		for _, role := range released {
 			warnings = append(warnings, hold.releasedRoleWarning(role))
 		}
-		if registered.returning {
+		if registered.returning || receivingChanged(ctx) {
 			for _, role := range renewal.Set {
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
@@ -3153,6 +3237,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if hold != nil {
 			hold.checkCounters = d.checkCounters
 		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			d.registry.RecordRenewalFailures(body.SessionID, errPrivateProjectsUnknown)
+			if hold != nil {
+				hold.renewThroughOutage(ctx, d.sessions, machineID)
+			}
+			refusal.writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+			return
+		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
@@ -3194,6 +3286,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
+		var reported context.Context
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
@@ -3201,6 +3294,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					return errRegistrationContinuity
 				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+				reported = d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
 				return nil
 			})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
@@ -3214,6 +3308,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 			return
 		}
+		if reported == nil {
+			reported = d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
+		}
+		ctx = reported
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
@@ -3623,6 +3721,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			refusal.write(w)
+			return
+		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
@@ -3671,10 +3773,17 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
 	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
 
-	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
+	interests := adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
-	}, logger, d.checkCounters, d.privateProjects, d.known))
+	}, logger, d.checkCounters, d.privateProjects, d.known)
+	v1.HandleFunc("/v1/interests/", func(w http.ResponseWriter, r *http.Request) {
+		if refusal := d.privacy.personRefusal(r); r.Method == http.MethodDelete && refusal != nil {
+			refusal.write(w)
+			return
+		}
+		interests.ServeHTTP(w, r)
+	})
 	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, d.privateProjects))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))

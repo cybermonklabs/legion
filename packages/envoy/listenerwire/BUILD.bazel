@@ -8,6 +8,7 @@ go_library(
         "legion_project_token_generated.go",
         "listenerwire.go",
         "moveback_sender.go",
+        "session_access.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",

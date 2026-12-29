@@ -118,9 +118,11 @@ const roleKeptDeliveryStatus = "kept"
 type roleKeepReason string
 
 const (
-	roleKeptUnclaimed                = roleKeepReason(roles.Unclaimed)
-	roleKeptLapsed                   = roleKeepReason(roles.Lapsed)
-	roleClaimUnread   roleKeepReason = "claim_unread"
+	roleKeptUnclaimed                    = roleKeepReason(roles.Unclaimed)
+	roleKeptLapsed                       = roleKeepReason(roles.Lapsed)
+	roleClaimUnread       roleKeepReason = "claim_unread"
+	roleRecipientWithheld roleKeepReason = "recipient_withheld"
+	roleRecipientUnread   roleKeepReason = "recipient_unread"
 )
 
 const roleKeepFailedLine = "listener kept role message publish failed"
@@ -747,6 +749,13 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 	return true
 }
 
+func logRecipientUnread(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope, err error) {
+	cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read whether the role's holder may take the message",
+		holder, item.Topic, item.EventID, string(roleRecipientUnread),
+		slog.String("role", role),
+		slog.String("error", err.Error()))
+}
+
 func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
@@ -970,6 +979,13 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		item := judged.item
+		if allowed, err := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin); err != nil || !allowed {
+			if err != nil {
+				logRecipientUnread(cfg, role, holder, item, err)
+			}
+			result.end, result.waiting = roleKeepCopyWaits, stored.Sequence
+			return result, nil
+		}
 		if err := lane.write(ctx, bus.KeptRoleCursor{Kept: kept, Claiming: stored.Sequence}); err != nil {
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
@@ -1015,6 +1031,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
+		}
+		if allowed, authErr := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin); authErr != nil || !allowed {
+			if authErr != nil {
+				logRecipientUnread(cfg, role, holder, item, authErr)
+			}
+			cfg.attemptCache.Clear(key, holder)
+			result.end, result.waiting, result.unconfirmed = roleKeepCopyWaits, stored.Sequence, true
+			return result, lane.release(ctx, kept, stored.Sequence, authErr)
 		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		report := func() {

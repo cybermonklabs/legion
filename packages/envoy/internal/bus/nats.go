@@ -1234,6 +1234,24 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	return sub, nil
 }
 
+// UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
+func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if sub == nil || subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		return nil
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	if !active.IsValid() {
+		return nil
+	}
+	return active.Unsubscribe()
+}
+
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
 	if sub == nil {
 		return nil, nil
