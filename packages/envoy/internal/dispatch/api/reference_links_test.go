@@ -68,6 +68,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	kept := ""
 	for _, test := range []struct{ name, content, stored string }{
 		{"text.md", "text\n[a]: /u\n", "text \\[a]: /u\n"},
+		{"title.md", "# [x][r]\n\nText.\n\n[r]: /u \"one\ntwo\"\n", "# [x](/u \"one&#10;two\")\n\nText.\n"},
 		{"image.md", "![x][img]\n\n[img]: /i.png\n", "![x](/i.png)\n"},
 		{"kept.md", "See [x][a].\n\n[a]: /u\nThis line stays.\n", "See [x](/u).\n\nThis line stays.\n"},
 	} {

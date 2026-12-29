@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
-	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -22,7 +21,7 @@ var (
 	misplacedLineKey          = parser.NewContextKey()
 )
 
-var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*\S`)
+var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*(?:<(?:[^>\\]|\\.)*>|\S+)`)
 
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
@@ -72,8 +71,17 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 	kept := make([]int, 0, len(written))
 	for ; block != next; block = block.NextSibling() {
 		kept = lineStarts(kept, block.Lines(), reader.Source())
-		if definition, ok := block.(*ast.LinkReferenceDefinition); ok && !holdsItsAddress(definition, reader.Source()) {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		if !ok {
+			continue
+		}
+		text := segmentsText(definition.Lines(), reader.Source())
+		address := addressBehindLabel.FindString(text)
+		if address == "" {
 			break
+		}
+		if address == text {
+			definition.Title = nil
 		}
 	}
 	for index, start := range written {
@@ -81,10 +89,6 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 			pc.Set(misplacedLineKey, start)
 		}
 	}
-}
-
-func holdsItsAddress(definition *ast.LinkReferenceDefinition, source []byte) bool {
-	return addressBehindLabel.MatchString(segmentsText(definition.Lines(), source))
 }
 
 func lineStarts(starts []int, lines *gmtext.Segments, source []byte) []int {
@@ -133,7 +137,6 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 	}
 	var definitions []*ast.LinkReferenceDefinition
 	var empty []referenceUse
-	var broken referenceUse
 	used := map[string]bool{}
 	for node := root; node != nil; node = nextInTree(root, node) {
 		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
@@ -155,9 +158,6 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		switch {
 		case use.image || holdsText(node, source):
 			used[use.label] = true
-			if broken.node == nil && use.breaksItsLine() {
-				broken = use
-			}
 		case node.FirstChild() == nil:
 			empty = append(empty, use)
 		}
@@ -177,10 +177,6 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 			continue
 		}
 		used[label] = false
-		if broken.node != nil && label == broken.label {
-			return read, fmt.Errorf("%w: line %d defines a link whose title holds a line break, and line %d uses it in a heading or a table cell, which is written on one line; write the title on one line",
-				ErrSchema, lineOf(definition.Pos()), lineOf(nodeOffset(broken.node)))
-		}
 		lines := definition.Lines()
 		read.left = append(read.left, source[from:lineStart(source, lines.At(0).Start)]...)
 		from = lines.At(lines.Len() - 1).Stop
@@ -260,10 +256,4 @@ func holdsText(parent ast.Node, source []byte) bool {
 		}
 	}
 	return false
-}
-
-func (use referenceUse) breaksItsLine() bool {
-	_, heading := ancestor[*ast.Heading](use.node)
-	_, cell := ancestor[*extensionast.TableCell](use.node)
-	return (heading || cell) && strings.Contains(titleOrNil(use.title).Value(), "\n")
 }
