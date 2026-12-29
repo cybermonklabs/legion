@@ -3233,7 +3233,7 @@ case $sql in
   # The meaning_vectors fill's row (prepare's PREPARE_FILL_SQL): FAKE_FILL_STATE where set, else
   # filling at the first read and done at every later one, so prepare's wait reads it again.
   "select case when done then 'done'"*)
-    if [ -n "${FAKE_FILL_STATE:-}" ]; then
+    if [ -n "${FAKE_FILL_STATE:-}" ] && [ ! -e "$FAKE_DIR/fill-resumed" ]; then
       echo "$FAKE_FILL_STATE"
     elif [ -f "$FAKE_DIR/fill-read" ]; then
       echo done
@@ -3241,6 +3241,11 @@ case $sql in
       : >"$FAKE_DIR/fill-read"
       echo filling
     fi
+    ;;
+  "update public.meaning_vectors_fill set backup_ref = "*)
+    [ -z "${FAKE_FILL_RESUME_FAIL:-}" ] || { echo 'ERROR: permission denied for table meaning_vectors_fill' >&2; exit 1; }
+    : >"$FAKE_DIR/fill-resumed"
+    echo filling
     ;;
   "select (select count(*) from pg_locks "*)
     case ${FAKE_SEARCH_BUILD:-}:$(cat -- "$FAKE_DIR/search-build-reads" 2>/dev/null || echo 0) in
@@ -9328,12 +9333,19 @@ pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refus
 part_prepare_fill_paused() {
 
 prepare_stop_setup "$tmp/root-prepare-paused"
-FAKE_FILL_STATE=paused run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
-((RC == 1)) || fail "prepare on a paused fill exited $RC, not 1: $(cat "$tmp/out")"
-grep -qF "meaning_vectors fill is paused" "$tmp/out" || fail "prepare's stop does not name the paused fill: $(cat "$tmp/out")"
-! grep -qF 'dispatch-fill' "$fake/kubectl.log" || fail "prepare started dispatch-fill on a paused fill"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] || fail "prepare on a paused fill cloned or deleted an instance: $(scratch_verbs)"
-grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on a paused fill does not name the instance's delete command: $(cat "$tmp/out")"
+FAKE_FILL_STATE=paused FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) || fail "prepare did not resume the migrated copy's paused fill: $(cat "$tmp/out")"
+in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" \
+  "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "fill=$(kline 'scale deployment dispatch-fill --replicas 1')"
+grep -qF "paused = false" "$fake/pod-calls" || fail "prepare left the fill paused"
+
+prepare_stop_setup "$tmp/root-prepare-resume-failed"
+FAKE_FILL_STATE=paused FAKE_FILL_RESUME_FAIL=1 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "resuming public.meaning_vectors_fill" "$tmp/out" ||
+  fail "prepare did not refuse a failed fill resume: $(cat "$tmp/out")"
+! grep -qF 'scale deployment dispatch-fill --replicas 1' "$fake/kubectl.log" ||
+  fail "prepare started the fill server after its resume failed"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-search-build-never
