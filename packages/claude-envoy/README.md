@@ -1195,7 +1195,7 @@ as the session's own page draws its rows. A page says that the sessions its rows
 unknown. The prompt the parent wrote opens a record and shows as a row of Claude Code, since the
 runtime records no person behind it. Where a subagent's call has no result yet, as with a
 foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the
-subagent to its call; the plugin reads the meta files it has not read before when it finds the
+subagent to its call; the plugin reads the meta files it does not hold already when it finds the
 session's transcript and on each watch or replay message. It writes nothing in a subagent record.
 
 The plugin keeps a private row-identity index at
