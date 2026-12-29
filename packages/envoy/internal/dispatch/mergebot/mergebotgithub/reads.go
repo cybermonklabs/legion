@@ -232,7 +232,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, config mergebot.StagingConfig, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs, config.SingleJob)
+	_, oneJob := runJobLayout(jobs, staging, config)
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {

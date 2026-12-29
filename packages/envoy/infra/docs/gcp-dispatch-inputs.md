@@ -90,10 +90,11 @@ GitHub's queue capacity, concurrent builds and the merge-window queue cap are se
 `mergeBotStaging` selects Actions evidence for groups and historical runs.
 Its `workflow` is a filename under `.github/workflows`.
 Set `verdictJob` for a split workflow, `singleJob` for a sole job, or both when the deployment still reads both layouts.
+`skippedJobs` is an array of the jobs that a run may list beside `singleJob`, each skipped. Set it whenever `singleJob` is set; an empty array accepts `singleJob` alone.
 `exemptJob` names an optional job whose conclusion is covered by the workflow's conclusion.
 `failedTargetsStep` and `buildStep` identify the exact steps whose failures the split and sole-job artifacts can explain.
 `setupSteps` and `singleSetupSteps` are arrays of step names that count as setup for each layout.
-The component renders the names in `ENVOY_MERGE_BOT_STAGING_*` and encodes both arrays as JSON.
+The component renders the names in `ENVOY_MERGE_BOT_STAGING_*` and encodes the arrays as JSON.
 
 `mergeBotOwnCI` selects the separate pull request workflow, job and work step through `workflow`, `job` and `buildStep`.
 The component renders these as `ENVOY_MERGE_BOT_OWN_CI_WORKFLOW`, `ENVOY_MERGE_BOT_OWN_CI_JOB` and `ENVOY_MERGE_BOT_OWN_CI_BUILD_STEP`.

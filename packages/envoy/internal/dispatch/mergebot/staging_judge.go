@@ -17,14 +17,53 @@ const (
 
 const StagingRunEvent = "push"
 
+// StagingCIIndex returns the index of the configured single job, alone or with every configured
+// skipped job, or -1 for any other layout. The caller judges the single job itself.
+func (c StagingConfig) StagingCIIndex(jobs []RunJob) int {
+	if c.SingleJob == "" {
+		return -1
+	}
+	if len(jobs) == 1 && jobs[0].Name == c.SingleJob {
+		return 0
+	}
+	if len(c.SkippedJobs) == 0 || len(jobs) != 1+len(c.SkippedJobs) || jobs[0].HeadSHA == "" {
+		return -1
+	}
+	ci := -1
+	skipped := make(map[string]bool, len(c.SkippedJobs))
+	for index, job := range jobs {
+		if job.HeadSHA != jobs[0].HeadSHA {
+			return -1
+		}
+		if job.Name == c.SingleJob {
+			ci = index
+			continue
+		}
+		if !slices.Contains(c.SkippedJobs, job.Name) ||
+			job.Status != "completed" || !cievidence.Conclusion(job.Conclusion).RanNothing() || job.Steps != 0 {
+			return -1
+		}
+		skipped[job.Name] = true
+	}
+	if len(skipped) != len(c.SkippedJobs) {
+		return -1
+	}
+	return ci
+}
+
+// SingleLayoutJob reports whether name is a job that a run may list only in the single-job layout.
+func (c StagingConfig) SingleLayoutJob(name string) bool {
+	return name != "" && name != c.VerdictJob && (name == c.SingleJob || slices.Contains(c.SkippedJobs, name))
+}
+
 // JudgeRun reads the staging's exact head and the configured verdict job.
 func (c StagingConfig) JudgeRun(jobs []RunJob, head string) RunState {
+	single := c.StagingCIIndex(jobs) >= 0
 	verdict := c.VerdictJob
-	if verdict == "" || !slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == verdict }) {
+	if single {
+		verdict = c.SingleJob
+	} else if !slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == verdict }) {
 		verdict = ""
-		if c.SingleJob != "" && len(jobs) == 1 && jobs[0].Name == c.SingleJob {
-			verdict = c.SingleJob
-		}
 	}
 	if verdict == "" {
 		return RunIncomplete
@@ -32,6 +71,9 @@ func (c StagingConfig) JudgeRun(jobs []RunJob, head string) RunState {
 	ci, red := false, false
 	for _, job := range jobs {
 		if job.Status != "completed" {
+			return RunIncomplete
+		}
+		if !single && c.SingleLayoutJob(job.Name) {
 			return RunIncomplete
 		}
 		if c.ExemptJob != "" && job.Name == c.ExemptJob {

@@ -165,6 +165,7 @@ type DispatchMergeBotStagingArgs struct {
 	Workflow          string   `pulumi:"workflow,optional"`
 	VerdictJob        string   `pulumi:"verdictJob,optional"`
 	SingleJob         string   `pulumi:"singleJob,optional"`
+	SkippedJobs       []string `pulumi:"skippedJobs,optional"`
 	ExemptJob         string   `pulumi:"exemptJob,optional"`
 	FailedTargetsStep string   `pulumi:"failedTargetsStep,optional"`
 	BuildStep         string   `pulumi:"buildStep,optional"`
@@ -198,6 +199,7 @@ func dispatchMergeBotActions(args *DispatchArgs) []mergeBotActionSetting {
 			mergeBotActionSetting{"mergeBotStaging.workflow", "ENVOY_MERGE_BOT_STAGING_WORKFLOW", a.Workflow},
 			mergeBotActionSetting{"mergeBotStaging.verdictJob", "ENVOY_MERGE_BOT_STAGING_VERDICT_JOB", a.VerdictJob},
 			mergeBotActionSetting{"mergeBotStaging.singleJob", "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB", a.SingleJob},
+			mergeBotActionSetting{"mergeBotStaging.skippedJobs", "ENVOY_MERGE_BOT_STAGING_SKIPPED_JOBS", actionJobsJSON(a.SkippedJobs)},
 			mergeBotActionSetting{"mergeBotStaging.exemptJob", "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB", a.ExemptJob},
 			mergeBotActionSetting{"mergeBotStaging.failedTargetsStep", "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP", a.FailedTargetsStep},
 			mergeBotActionSetting{"mergeBotStaging.buildStep", "ENVOY_MERGE_BOT_STAGING_BUILD_STEP", a.BuildStep},
@@ -213,6 +215,15 @@ func dispatchMergeBotActions(args *DispatchArgs) []mergeBotActionSetting {
 		)
 	}
 	return settings
+}
+
+// actionJobsJSON keeps an empty list apart from an absent one: Dispatch refuses to start without the setting.
+func actionJobsJSON(jobs []string) string {
+	if jobs == nil {
+		return ""
+	}
+	data, _ := json.Marshal(jobs)
+	return string(data)
 }
 
 func actionStepsJSON(steps []string) string {

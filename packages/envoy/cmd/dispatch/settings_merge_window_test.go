@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	stagingWorkflow:                         TestMergeBotActionsSettings,
 	stagingVerdict:                          TestMergeBotActionsSettings,
 	stagingSingle:                           TestMergeBotActionsSettings,
+	stagingSkippedJobs:                      TestMergeBotActionsSettings,
 	stagingExempt:                           TestMergeBotActionsSettings,
 	stagingFailedTargetsStep:                TestMergeBotActionsSettings,
 	stagingBuildStep:                        TestMergeBotActionsSettings,
@@ -61,7 +63,7 @@ func retiredMergeBotCISetting(t *testing.T) {
 func withMergeBotFixtureEnv(t testing.TB, overrides map[string]string) map[string]string {
 	t.Helper()
 	fixture := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile))
-	for _, name := range []string{stagingWorkflow, stagingVerdict, stagingSingle, stagingExempt,
+	for _, name := range []string{stagingWorkflow, stagingVerdict, stagingSingle, stagingSkippedJobs, stagingExempt,
 		stagingFailedTargetsStep, stagingBuildStep, stagingSetupSteps, stagingSingleSetupSteps,
 		ownCIWorkflow, ownCIJob, ownCIBuildStep} {
 		if _, set := overrides[name]; !set {
@@ -79,19 +81,21 @@ func TestMergeBotActionsSettings(t *testing.T) {
 		"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=stage",
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
 		stagingWorkflow:                    "groups.yml", stagingVerdict: "Final verdict", stagingSingle: "Test all",
-		stagingExempt: "Release notes", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group",
+		stagingSkippedJobs: `["Plan groups", "Test group"]`,
+		stagingExempt:      "Release notes", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group",
 		stagingSetupSteps: `["Prepare runner, sandbox"]`, stagingSingleSetupSteps: `["Start runner"]`,
 		ownCIWorkflow: "heads.yaml", ownCIJob: "Test head", ownCIBuildStep: "Exercise head",
 	}
 	boot := resolveWith(t, env)
 	staging, own := boot.MergeBotStaging, boot.MergeBotOwnCI
 	if staging.Workflow != "groups.yml" || staging.VerdictJob != "Final verdict" || staging.SingleJob != "Test all" ||
+		!slices.Equal(staging.SkippedJobs, []string{"Plan groups", "Test group"}) ||
 		staging.ExemptJob != "Release notes" || staging.FailedTargetsStep != "Compare targets" || staging.BuildStep != "Exercise group" ||
 		!staging.IsSetupStep("Prepare runner, sandbox", false) || !staging.IsSetupStep("Start runner", true) ||
 		own.Workflow != "heads.yaml" || own.Job != "Test head" || own.BuildStep != "Exercise head" {
 		t.Fatalf("read staging settings %+v and own CI settings %+v", staging, own)
 	}
-	for _, name := range []string{stagingWorkflow, ownCIWorkflow, ownCIJob, ownCIBuildStep} {
+	for _, name := range []string{stagingWorkflow, stagingSkippedJobs, ownCIWorkflow, ownCIJob, ownCIBuildStep} {
 		t.Run("missing "+name, func(t *testing.T) {
 			missing := maps.Clone(env)
 			delete(missing, name)
@@ -104,10 +108,31 @@ func TestMergeBotActionsSettings(t *testing.T) {
 		delete(missing, stagingSingle)
 		refusedWith(t, missing, "needs a verdict job or a single job")
 	})
+	t.Run("an empty list names no skipped job", func(t *testing.T) {
+		alone := maps.Clone(env)
+		alone[stagingSkippedJobs] = "[]"
+		if boot := resolveWith(t, alone); len(boot.MergeBotStaging.SkippedJobs) != 0 {
+			t.Fatalf("read skipped jobs %q, want none", boot.MergeBotStaging.SkippedJobs)
+		}
+	})
+	t.Run("a split run alone needs no skipped jobs", func(t *testing.T) {
+		split := maps.Clone(env)
+		delete(split, stagingSingle)
+		delete(split, stagingSkippedJobs)
+		resolveWith(t, split)
+	})
+	for _, value := range []string{`["Test all"]`, `["Final verdict"]`, `["Plan groups", "Plan groups"]`, `[""]`, `"Plan groups"`, `null`} {
+		t.Run("refused skipped jobs "+value, func(t *testing.T) {
+			wrong := maps.Clone(env)
+			wrong[stagingSkippedJobs] = value
+			refusedWith(t, wrong, stagingSkippedJobs)
+		})
+	}
 	t.Run("print accepts no verdict or single job", func(t *testing.T) {
 		printOnly := maps.Clone(env)
 		delete(printOnly, stagingVerdict)
 		delete(printOnly, stagingSingle)
+		delete(printOnly, stagingSkippedJobs)
 		printOnly["DISPATCH_MERGE_BOT_MODES"] = "acme/widgets=print"
 		resolveWith(t, printOnly)
 	})

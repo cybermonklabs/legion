@@ -25,8 +25,15 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
-func onlyCIJob(jobs []delivery.FetchedJob, single string) bool {
-	return single != "" && len(jobs) == 1 && jobs[0].Name == single
+func runJobLayout(jobs []delivery.FetchedJob, staging bool, config mergebot.StagingConfig) ([]mergebot.RunJob, bool) {
+	out := make([]mergebot.RunJob, len(jobs))
+	for index, job := range jobs {
+		out[index] = mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
+		if job.Conclusion != nil {
+			out[index].Conclusion = *job.Conclusion
+		}
+	}
+	return out, (staging || len(jobs) == 1) && config.StagingCIIndex(out) >= 0
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -38,24 +45,19 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
-	oneJob := onlyCIJob(jobs, r.stagingConfig.SingleJob)
-	out := make([]mergebot.RunJob, len(jobs))
-	for i, job := range jobs {
-		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
-		if job.Conclusion != nil {
-			j.Conclusion = *job.Conclusion
-		}
+	out, oneJob := runJobLayout(jobs, r.staging, r.stagingConfig)
+	for index, job := range jobs {
+		summary := &out[index]
 		if job.CompletedAt != nil {
-			j.CompletedAt = *job.CompletedAt
+			summary.CompletedAt = *job.CompletedAt
 		}
 		for _, step := range job.Steps {
 			if step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
-				j.FailedSteps++
+				summary.FailedSteps++
 			}
 		}
-		j.FailedInGroupsStep = explains(job, r.stagingConfig)
-		j.FailedInSetupStep = failedInSetup(job, oneJob, r.stagingConfig)
-		out[i] = j
+		summary.FailedInGroupsStep = explains(job, r.stagingConfig)
+		summary.FailedInSetupStep = failedInSetup(job, oneJob, r.stagingConfig)
 	}
 	return out, nil
 }
