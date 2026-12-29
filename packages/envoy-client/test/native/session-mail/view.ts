@@ -46,7 +46,7 @@ export interface ServiceView extends Recovery {
   readonly isListLost: boolean;
   /** @internal Fan-out copies by the list in force. */
   readonly isRead: boolean;
-  readonly writeBack: SessionRecord["write_back"];
+  readonly toldList: SessionRecord["told_list"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
   /** @internal Another gap can go into the session's record. */
   readonly canNote: boolean;
@@ -145,18 +145,13 @@ export function serviceView(
   const isPlaced = fanout.place.log_id === log.id;
   const passed = isPlaced ? fanout.place.log_seq : 0n;
   const above = wanted?.above ?? 0n;
-  const pending = record.write_back?.write_id === current?.write_id ? record.write_back : undefined;
-  const floor = highest(
-    passed,
-    placeIn(log.id, records.lists.get(session)),
-    above,
-    pending?.log_id === log.id ? pending.above : 0n
-  );
+  const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above);
   const isLogClosed = !isPlaced || log.last < floor;
   const isRenewalDue =
     !isLogClosed &&
     above > highest(placeIn(log.id, current), placeIn(log.id, logged)) &&
     now - (wanted?.since ?? now) >= WHOLE_WAIT_MS;
+  const isTold = current !== undefined && record.told_list === current.write_id;
   const isPassedOver =
     byRow === 0n &&
     current?.list.log_id === log.id &&
@@ -166,11 +161,9 @@ export function serviceView(
   const isLacking =
     current !== undefined &&
     (isPassedOver ||
-      (isOutOfPlace &&
-        (pending !== undefined || current.list.log_id !== log.id || isBelowCopy || isRefused)));
+      (isOutOfPlace && (current.list.log_id !== log.id || isBelowCopy || isTold || isRefused)));
   const isListLost =
-    isNamedLost ||
-    (!isNewLog && pending === undefined && (isLacking || (isCopyOlder && !isNewRecords)));
+    isNamedLost || (!isNewLog && ((isLacking && !isTold) || (isCopyOlder && !isNewRecords)));
   const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
@@ -183,7 +176,7 @@ export function serviceView(
     isRenewalDue,
     isListLost,
     isRead: current !== undefined && !current.ended && isSameEntry(row, current),
-    writeBack: isLacking ? { write_id: current.write_id, log_id: log.id, above: floor } : undefined,
+    toldList: isLacking ? current.write_id : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
     canNote,
     canSettle: canNote || (losses.length === 0 && !isListLost),

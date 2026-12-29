@@ -146,7 +146,7 @@ export function recoveryOf(
   );
   const losses: readonly Loss[] = [
     ...(isNewMailbox ? [recovered(mailboxes.recovery, record.mailbox_id, now)] : []),
-    ...(isNewLog ? [recovered(log.returns.at(-1), record.log_id, now)] : []),
+    ...(isNewLog ? [recovered(log.recovery, record.log_id, now)] : []),
     ...(isNewRecords || record.fanout_id !== state.fanout.id ? [unknownLoss(now)] : []),
     ...entriesLost(entries, untold, now),
   ];

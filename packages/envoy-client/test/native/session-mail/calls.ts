@@ -123,8 +123,8 @@ export class Calls {
     if (!this.ledger.settle(connection.session))
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
     const { current, isLacking } = this.ledger.view(connection.session);
-    if (isLacking) return fail({ code: "unavailable", retry_after_ms: 1_000 });
     if (current === undefined || current.ended) return fail({ code: "no_list" });
+    if (isLacking) return fail({ code: "unavailable", retry_after_ms: 1_000 });
     return encodeSessionMailAnswer({
       request_id,
       result: this.mailbox.page(

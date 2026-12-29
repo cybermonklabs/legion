@@ -18,16 +18,13 @@ function mailboxTime(mailboxes: MailboxStore, through: bigint, now: number): num
 }
 
 function restoreLog(state: ServiceState, stored: Moment["log"], id: string, now: number): void {
-  const { id: before, returns } = state.log;
+  const before = state.log.id;
   const log = structuredClone(stored);
-  const at = log.last === 0n ? undefined : log.lastAt;
-  const end = { at: at ?? now - RETAIN_MS, through: log.last };
-  const last = returns.at(-1);
   log.id = id;
-  log.returns = returns;
-  if (id !== before) log.returns = [...returns, { before, ...end }];
-  else if (last !== undefined && end.through < last.through)
-    log.returns = [...returns.slice(0, -1), { ...last, ...end }];
+  if (id !== before) {
+    const at = log.last === 0n ? undefined : log.lastAt;
+    log.recovery = { before, at: at ?? now - RETAIN_MS, through: log.last };
+  }
   if (id !== stored.id) {
     for (const entry of log.lists.values()) entry.list = { ...entry.list, log_id: id };
     log.entries = log.entries.map((read) =>

@@ -24,35 +24,30 @@ import {
   type ToldLosses,
 } from "./service-order-lists";
 import { OwedMail } from "./service-order-mail";
+import { badPredecessor, GapCauses, type GapCredits } from "./service-order-gaps";
+import { PendingWrites, type PendingFloor } from "./service-order-pending";
 import type { Moment } from "./types";
 
 const NOTHING: ServiceAnswer = { gives: false, absent: false, waits: false };
 const KEEPS_WRITE_BACK = ["second-program", "checkpoint", "deny-topic", "allow-topic"];
 
-/** @internal Everything but the session's record that can give a call a loss to note. */
-function causes({ log, records, mailboxes }: Moment, { read, row }: Reader, now: number): string {
-  const [logged, copy] = [log, records].map(({ lists }) => lists.get(SESSION));
-  return text([
-    now,
-    [log.id, log.last, records.id, mailboxes.id, mailboxes.last, read],
-    [logged, copy, row].map((list) => [list?.write_id, list?.log_seq]),
-  ]);
-}
 
 class Order {
   readonly bench = bench();
   readonly callers: ServiceCaller[] = [];
   readonly checkpoints = new Map<
     number,
-    { readonly moment: Moment; readonly reader: Reader; readonly told: ToldLosses }
+    { readonly moment: Moment; readonly reader: Reader; readonly told: ToldLosses;
+      readonly pending?: PendingFloor; readonly used: GapCredits }
   >();
   readonly lists = new ConfirmedLists();
   readonly mail = new OwedMail();
+  readonly pending = new PendingWrites();
+  readonly gaps = new GapCauses();
   moment = this.bench.service.moment();
   reader: Reader = { read: { log_id: "log-1", log_seq: 0n } };
   held = false;
   isWritingBack = false;
-  last?: { readonly event: ServiceOrderEvent; readonly causes: string };
   requests = 0;
 
   constructor(readonly mode: Mode) {
@@ -74,7 +69,9 @@ class Order {
 
   save(id: number) {
     const { moment, reader } = this;
-    this.checkpoints.set(id, { moment, reader, told: this.lists.told });
+    this.checkpoints.set(id, {
+      moment, reader, told: this.lists.told, pending: this.pending.floor, used: this.gaps.used,
+    });
   }
 
   restore(event: ServiceRestore) {
@@ -95,6 +92,8 @@ class Order {
     );
     this.bench.service.restore(back, ids, saved.moment.mailboxes.last);
     this.lists.restored(event, saved.told);
+    this.pending.restore(event, saved.pending);
+    this.gaps.restored(event, saved.used);
     if (stores.includes("fanout")) this.reader = saved.reader;
     return true;
   }
@@ -154,10 +153,12 @@ class Order {
   }
 
   async step(event: ServiceOrderEvent): Promise<ServiceOrderResult> {
-    const { moment: before, last } = this;
+    const { moment: before } = this;
     const { read } = this.reader;
     const floor = read.log_id === before.log.id ? read.log_seq : 0n;
-    const cause = causes(before, this.reader, this.bench.clock.now());
+    const caller = "program" in event ? this.callers[event.program] : undefined;
+    const base = caller?.nullBase ? undefined : caller?.saved;
+    const isWhole = event.kind === "list" && caller?.whole === true;
     const shown = this.lists.shown(before, this.reader);
     const isNamed = this.isNamed(event);
     const findings: ServiceOrderFinding[] = [];
@@ -173,7 +174,6 @@ class Order {
     const after = this.bench.service.moment();
     const now = this.bench.clock.now();
     this.moment = after;
-    this.last = { event, causes: cause };
     const [prior, list] = [before, after].map(({ log }) => log.lists.get(SESSION));
     const isWritten =
       event.kind !== "restore" &&
@@ -183,15 +183,16 @@ class Order {
       find("write-floor", `list ${list.log_seq} went into ${after.log.id}, read through ${floor}`);
     const known = gapsIn(before);
     const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
-    if (event.kind !== "restore" && this.lists.answered(before, after, answer, shown, isNamed))
+    if (event.kind !== "restore" && this.lists.answered(before, after, answer, shown, isNamed, now))
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
-    if (
-      (event.kind === "heartbeat" || event.kind === "mail") &&
-      told.length > 0 &&
-      last?.causes === cause &&
-      Bun.deepEquals(last.event, event)
-    )
-      find("repeated-gap", `the same call again brought the gap ${told[0]?.[0]}`);
+    const gapFault = this.gaps.observe(event, before, after, this.reader, now, base, isWhole);
+    if (gapFault !== undefined) find("repeated-gap", gapFault);
+    if (event.kind !== "restore") {
+      const pending = this.pending.observe(before, after, this.reader, answer, base);
+      if (pending !== undefined) find("pending-floor", pending);
+      const predecessor = badPredecessor(before, after);
+      if (predecessor !== undefined) find("write-before", predecessor);
+    }
     if (this.isWritingBack && answer.absent && event.kind !== "heartbeat")
       find("pending-absent", "no list is said to be there while one goes back into the log");
     if (isWritten || answer.gives || !("program" in event || KEEPS_WRITE_BACK.includes(event.kind)))
@@ -210,7 +211,7 @@ class Order {
       now
     );
     if (answer.absent) this.mail.absent();
-    const late = this.mail.copiedLate(after, copiedTo);
+    const late = this.mail.copiedLate(after, copiedTo, this.reader);
     if (late !== undefined) find("later-list", late);
     if (answer.gives && this.mail.lost !== undefined)
       find("message-loss", `message ${this.mail.lost} has no copy, and no gap covers it`);
@@ -238,12 +239,15 @@ class Order {
 
 export async function replayServiceOrder(
   events: readonly ServiceOrderEvent[],
-  mode: Mode = "public"
+  mode: Mode = "public",
+  check?: ServiceOrderFinding["check"]
 ): Promise<ServiceOrderResult & { readonly undecided: boolean }> {
   const order = new Order(mode);
   for (const event of events) {
     const result = await order.step(event);
-    if (result.invalid || result.findings.length > 0) return { ...result, undecided: false };
+    const findings = check === undefined ? result.findings :
+      result.findings.filter((finding) => finding.check === check);
+    if (result.invalid || findings.length > 0) return { ...result, findings, undecided: false };
   }
   return { findings: [], invalid: false, undecided: order.lists.isOpen(order.moment) };
 }
@@ -254,7 +258,7 @@ export async function reduceServiceOrder(
   check: ServiceOrderFinding["check"]
 ) {
   return reduceEvents(events, async (candidate) => {
-    const result = await replayServiceOrder(candidate, mode);
+    const result = await replayServiceOrder(candidate, mode, check);
     return !result.invalid && result.findings.some((finding) => finding.check === check);
   });
 }
@@ -286,10 +290,12 @@ export async function searchServiceOrders(
       events.push(event);
       const { invalid, findings } = await order.step(event);
       if (invalid) throw new Error(`impossible event: ${text(event)}`);
-      const first = findings.find(({ check }) => check !== "execution") ?? findings[0];
+      const eligible = options.check === undefined ? findings :
+        findings.filter(({ check }) => check === options.check);
+      const first = eligible.find(({ check }) => check !== "execution") ?? eligible[0];
       if (first !== undefined) {
         const reduced = await reduceServiceOrder(events, mode, first.check);
-        const failure = await replayServiceOrder(reduced, mode);
+        const failure = await replayServiceOrder(reduced, mode, first.check);
         throw new Error(
           `service order seed=${current} mode=${mode}\n${text(failure.findings)}\nevents=${text(events)}\nreduced=${text(reduced)}`
         );

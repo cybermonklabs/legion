@@ -19,15 +19,18 @@ export interface ServiceOrderOptions {
   count: number;
   steps: number;
   mode: Mode;
+  check?: ServiceOrderFinding["check"];
 }
 export interface ServiceOrderFinding {
   check:
     | "write-floor"
+    | "pending-floor"
     | "confirmed-loss"
     | "message-loss"
     | "later-list"
     | "repeated-gap"
     | "pending-absent"
+    | "write-before"
     | "execution";
   detail: string;
 }
@@ -162,6 +165,7 @@ export function choose(
     "allow-topic",
     "checkpoint",
     "restore",
+    "restore",
     "pass-time",
   ];
   if (state.programs === 1) kinds.push("second-program");
@@ -188,7 +192,10 @@ export function choose(
       : ["log", "records", "mailboxes", "fanout"];
   const mask = pick((1 << available.length) - 1) + 1;
   const stores = available.filter((_, index) => (mask & (1 << index)) !== 0);
-  const fresh = stores.filter((store) => store === "mailboxes" || pick(2) === 1);
+  const isRenewed = pick(2) === 1;
+  const fresh = stores.filter(
+    (store) => store === "mailboxes" || (isRenewed && pick(2) === 1)
+  );
   return {
     kind: "restore",
     checkpoint: state.checkpoints[pick(state.checkpoints.length)] as number,
