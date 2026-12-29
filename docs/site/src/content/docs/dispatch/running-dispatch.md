@@ -744,7 +744,6 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
-No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
@@ -821,10 +820,12 @@ No label holds a repository, a path or a token.
 The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
 
 - A `window_slot` is local to its process, so never join two processes by a slot.
-- An absent refusal series is no zero, and a refusal before the first scrape opens `github_api_rate_limit_refusals_total` above 0.
+
+- An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape, or in the first answer to a credential, opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
-- The first answer to a credential in each clock hour logs `github_quota_seen`.
-  Without that line the process did not use the credential in that hour, so the hour says nothing about refusals.
+
+- The first counted answer in each clock hour for a credential and resource logs `github_quota_seen`; a `304` does not count.
+  Without that line, the hour says nothing about refusals there.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
@@ -1721,7 +1722,8 @@ migration that declares one for a build is refused; a migration that itself drop
 that run.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
-To undo it, run its `.down.sql` by hand, as the same role in the same database: a rollback of the image alone leaves the setting.
+To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
+A release that carries it sets the timeout again.
 
 Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
