@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "builder",
+    srcs = [
+        "backend.go",
+        "engine.go",
+        "fault.go",
+        "identity.go",
+        "measure.go",
+        "request.go",
+        "retention.go",
+        "run.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/builder",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/codegraphbases",
+        "//packages/envoy/internal/codegraphbases/jobspec",
+        "//packages/envoy/internal/codegraphbases/testguard",
+        "//packages/envoy/internal/procgroup",
+        "@com_github_google_uuid//:uuid",
+        "@com_google_cloud_go_compute_metadata//:metadata",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//iterator",
+    ],
+)
+
+go_test(
+    name = "builder_test",
+    size = "small",  # keep
+    srcs = [
+        "engine_test.go",
+        "fault_test.go",
+        "identity_test.go",
+        "measure_test.go",
+        "publish_storage_test.go",
+        "publish_test.go",
+        "result_test.go",
+        "retention_test.go",
+        "run_test.go",
+        "source_test.go",
+    ],
+    data = ["//packages/envoy/internal/codegraphbases:run_result_schema"],  # keep
+    embed = [":builder"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases",
+        "//packages/envoy/internal/codegraphbases/jobspec",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_google_cloud_go_compute_metadata//:metadata",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+    ],
+)

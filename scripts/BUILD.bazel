@@ -881,5 +881,6 @@ exports_files(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/codegraph-bases:__pkg__",
     ],
 )
