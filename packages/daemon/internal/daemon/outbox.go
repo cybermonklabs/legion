@@ -119,6 +119,7 @@ type outbox struct {
 	repositories          *repositories
 	release               *projectRelease
 	releaseStopped        *releaseStoppedClaims
+	taskBootStarts        func(ctx context.Context, issue string) (map[claim.Token]bool, error)
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	beforeStatusWrite     func(record.OutboxRow)

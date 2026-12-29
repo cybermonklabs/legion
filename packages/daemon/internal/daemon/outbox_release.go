@@ -26,6 +26,26 @@ type releaseStoppedClaims struct {
 	tokens            map[claim.Token]struct{}
 	deliveryNow       func(claim.Token) time.Time
 	projectReleaseIDs []int64
+	leftClosed        map[string]bool
+}
+
+// leaveClosed records that the boot left closed the task a project release it ended closed under releaseID:
+// Dispatch refused the boot's close or open of it, or the close was not this daemon's. This boot opens it
+// no more.
+func (s *releaseStoppedClaims) leaveClosed(releaseID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leftClosed == nil {
+		s.leftClosed = map[string]bool{}
+	}
+	s.leftClosed[releaseID] = true
+}
+
+// closedForGood reports whether the boot left closed the task closed under releaseID (leaveClosed).
+func (s *releaseStoppedClaims) closedForGood(releaseID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.leftClosed[releaseID]
 }
 
 func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project string, claims []supervise.Claim, log *slog.Logger) (*releaseStoppedClaims, error) {
@@ -140,6 +160,16 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if !record.InWorkflow(issue) {
 		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
 		return time.Time{}, waits, err
+	}
+	if r.taskBootStarts != nil {
+		// On the task path only the issue's task reconcile starts the claim again (bootLeaves). A read that
+		// fails does not say no start is coming: the delivery waits and reads again.
+		starts, err := r.taskBootStarts(ctx, issue.Key)
+		if err != nil {
+			return time.Time{}, false, wait.Routine(wait.Errorf("%s's %s waits for a read of whether the boot's task reconcile starts it again after the project release: %v",
+				held.Issue, held.Role, err))
+		}
+		return time.Time{}, starts[held.Token], nil
 	}
 	runs, err := r.inRunningTree(ctx, issue)
 	if err != nil || !runs {

@@ -286,8 +286,22 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {
-		if err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot); err != nil {
+		opened, err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot)
+		if err != nil {
 			return err
+		}
+		if opened {
+			// The snapshot shows the tasks closed, as the ended release left them; apply what Dispatch holds
+			// after their open, which the release's own notice would have brought (R64).
+			if snapshot, err = q.client.WorkflowSnapshot(ctx, hint.Issue); err != nil {
+				return err
+			}
+			if snapshot.Issue != hint.Issue {
+				return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
+			}
+			if !snapshot.PositionalPlan() {
+				snapshot.Admission.BlockedBy = nil
+			}
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject && !hint.Reload && !resumed {

@@ -408,7 +408,7 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if f.opened.Load() {
 				t.Fatal("process teardown opened the standing release")
 			}
-			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil {
+			if _, err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil {
 				t.Fatal(err)
 			}
 			if f.opened.Load() != tc.own {

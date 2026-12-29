@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -150,40 +151,64 @@ func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProje
 	return nil
 }
 
-func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot) error {
+// resumeProjectTaskReleases opens each task a project release closed and left closed, when the daemon that
+// ran the release ended before it opened them and the boot ended the release (R64: restart sees the current
+// completion even if its notice was missed). It answers whether it opened any, so the caller applies what
+// Dispatch holds after the open, not the snapshot that shows the task closed. A close or open Dispatch
+// refuses (409, 404) is custody this daemon no longer holds: it opens nothing, leaves the task there and
+// records that it does (leaveClosed), so no delivery waits for a start from it.
+func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	if w.releaseStopped == nil || len(w.releaseStopped.projectReleaseIDs) == 0 {
-		return nil
+		return false, nil
 	}
+	var opened bool
 	for _, slot := range snapshot.Tasks {
-		if slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.Cancelled {
-			continue
-		}
-		if !slices.ContainsFunc(w.releaseStopped.projectReleaseIDs, func(id int64) bool {
-			return taskReleaseID("project", id, snapshot.Issue, snapshot.Issue, slot) == slot.ReleaseID
-		}) {
+		if slot.ClosedAt == nil || slot.Attempt == "" || slot.Cancelled || !w.closedByProjectRelease(snapshot.Issue, slot, slot.ReleaseID) {
 			continue
 		}
 		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 		if err != nil {
-			return err
+			return opened, err
 		}
 		if team == "" || team != slot.TeamRun {
 			continue
 		}
 		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
-		if taskCustodyRefusal(err) {
+		if taskCustodyRefusal(err) || err == nil && !owned {
+			w.releaseStopped.leaveClosed(slot.ReleaseID)
 			continue
 		}
 		if err != nil {
-			return err
+			return opened, err
 		}
-		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
-				return err
-			}
+		err = w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt)
+		if taskCustodyRefusal(err) {
+			w.releaseStopped.leaveClosed(slot.ReleaseID)
+			continue
 		}
+		if err != nil {
+			return opened, err
+		}
+		opened = true
 	}
-	return nil
+	return opened, nil
+}
+
+// closedByProjectRelease reports whether releaseID is the ID a project release the boot ended closed the
+// slot's attempt under (taskReleaseID). Dispatch keeps that ID on the slot across the open and the next
+// take.
+func (w *workflowRuntime) closedByProjectRelease(issue string, slot dispatch.WorkflowTaskSlot, releaseID string) bool {
+	return w.releaseStopped != nil && releaseID != "" && slices.ContainsFunc(w.releaseStopped.projectReleaseIDs, func(id int64) bool {
+		return taskReleaseID("project", id, issue, issue, slot) == releaseID
+	})
+}
+
+// projectReleaseRetake reports whether attempt is the take that follows a project release's close and open
+// of the slot's attempt before it: the same task again, not a new one.
+func (w *workflowRuntime) projectReleaseRetake(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
+	previous, found := taskAttemptOf(snapshot, attempt.Previous)
+	return found && previous.TaskKey == slot.Key && w.closedByProjectRelease(snapshot.Issue,
+		dispatch.WorkflowTaskSlot{Key: slot.Key, TeamRun: previous.TeamRun, Attempt: previous.ID}, slot.ReleaseID)
 }
 
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
@@ -461,6 +486,10 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	}
 }
 
+// bootLeaves answers which claims the project release stopped the next boot leaves stopped. On the task
+// path the boot starts a claim of a workflow issue only through its task reconcile, so those claims are
+// read from current Dispatch facts (taskBootStarts); a claim with no issue, or of an issue out of the
+// workflow, is read from the issue's records.
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
 	leaves := map[claim.Token]bool{}
 	keys := make([]string, 0, len(stop))
@@ -473,6 +502,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return leaves, nil
 	}
 	slices.Sort(keys)
+	var onTasks []store.ProjectReleaseClaim
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -490,6 +520,8 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			switch {
 			case !ok:
 				leaves[c.Token] = true
+			case record.InWorkflow(issue) && r.taskBootStarts != nil:
+				onTasks = append(onTasks, c)
 			case record.InWorkflow(issue):
 				if _, runs := running[issue.Tree]; !runs {
 					leaves[c.Token] = true
@@ -512,7 +544,119 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	}); err != nil {
 		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
+	starts := map[string]map[claim.Token]bool{}
+	for _, c := range onTasks {
+		of, read := starts[c.Issue]
+		if !read {
+			var err error
+			if of, err = r.taskBootStarts(ctx, c.Issue); err != nil {
+				return nil, fmt.Errorf("read which claims of %s the next boot's task reconcile starts: %w", c.Issue, err)
+			}
+			starts[c.Issue] = of
+		}
+		leaves[c.Token] = !of[c.Token]
+	}
 	return leaves, nil
+}
+
+// taskBootStarts answers which claims of a workflow issue the boot's task reconcile starts, from current
+// Dispatch facts and the decision that reconcile makes (taskgraph.Decide): each task it launches starts the
+// worker that runs it, unless the task's attempt has its report. Nothing else on the task path starts a
+// claim a project release stopped, so a release by itself starts nothing (Envoy ebfa6d47). A project
+// release's claim lines and the deliveries that wait for those starts both read it.
+func (w *workflowRuntime) taskBootStarts(ctx context.Context, issue string) (map[claim.Token]bool, error) {
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return nil, fmt.Errorf("the daemon cannot read Dispatch task custody for %s", issue)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if dispatch.Missing(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read Dispatch task custody for %s: %w", issue, err)
+	}
+	local, err := w.readLocalTaskIssueFacts(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	team, err := w.bootStore.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Tasks = slices.Clone(snapshot.Tasks)
+	for i, slot := range snapshot.Tasks {
+		// A task a release closed and left closed, which the boot opens again (resumeProjectTaskReleases),
+		// is read as Dispatch holds it after that open: ready to take unless its attempt has its report. One
+		// the boot left closed, its custody lost, stays as Dispatch shows it.
+		if slot.ClosedAt == nil || slot.Attempt == "" || slot.Cancelled || team == "" || slot.TeamRun != team ||
+			!w.closedByProjectRelease(issue, slot, slot.ReleaseID) || w.releaseStopped.closedForGood(slot.ReleaseID) {
+			continue
+		}
+		closed, found := taskAttemptOf(snapshot, slot.Attempt)
+		slot.ClosedAt, slot.Attempt, slot.TeamRun, slot.LaunchReady = nil, "", "", false
+		slot.Ready = found && closed.Report == nil
+		snapshot.Tasks[i] = slot
+	}
+	facts, slots, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
+	starts := map[claim.Token]bool{}
+	for _, action := range taskgraph.Decide(facts) {
+		if action.Kind != taskgraph.Launch {
+			continue
+		}
+		worker, starting, err := w.taskBootWorker(ctx, snapshot, slots[action.Task], team)
+		if err != nil {
+			return nil, err
+		}
+		if starting {
+			starts[worker] = true
+		}
+	}
+	return starts, nil
+}
+
+// taskBootWorker answers the worker a launch of the slot starts, as launchSelectedTask and runSelectedTask
+// choose it for a task of the issue's own team: a slot ready to take starts its next attempt, which follows
+// the attempt before it; a slot this team holds starts the worker of its attempt's latest launch, or of
+// the attempt, unless the attempt has its report.
+func (w *workflowRuntime) taskBootWorker(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) (claim.Token, bool, error) {
+	var attempt dispatch.WorkflowAttempt
+	switch {
+	case slot.Ready && snapshot.Plan != nil:
+		task := slices.IndexFunc(snapshot.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == slot.ID })
+		if task < 0 {
+			return "", false, nil
+		}
+		attempt = dispatch.WorkflowAttempt{TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: snapshot.Plan.Tasks[task],
+			Previous: lastTaskAttempt(snapshot, slot.Key)}
+	case slot.LaunchReady && slot.Attempt != "" && team != "" && slot.TeamRun == team:
+		held, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || held.Report != nil || held.TeamIssue != "" && held.TeamIssue != snapshot.Issue {
+			return "", false, nil
+		}
+		launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, held.ID)
+		if err != nil || found {
+			return launch.Claim, err == nil, err
+		}
+		attempt = held
+	default:
+		return "", false, nil
+	}
+	worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskWorkerName(taskAgentKey(snapshot, attempt))))
+	return worker, err == nil, err
+}
+
+// lastTaskAttempt answers the slot's newest attempt: the one no other attempt of the slot follows.
+func lastTaskAttempt(snapshot dispatch.WorkflowSnapshot, key string) string {
+	var last string
+	for _, a := range snapshot.Attempts {
+		if a.TaskKey == key && !slices.ContainsFunc(snapshot.Attempts, func(b dispatch.WorkflowAttempt) bool {
+			return b.TaskKey == key && b.Previous == a.ID
+		}) {
+			last = a.ID
+		}
+	}
+	return last
 }
 
 func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) map[string][]claim.Token {
