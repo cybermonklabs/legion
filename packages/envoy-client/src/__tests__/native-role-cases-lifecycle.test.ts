@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { encodeRoleCatchupAnswer } from "@legion/contracts/envoy-native";
 import {
   MINUTE,
   names,
@@ -132,23 +133,43 @@ describe("host and gaps", () => {
     });
   }
 
-  test("G2: after a crash the newer saved gap covers the earlier session's two gaps", async () => {
+  test("G2: a page that a new read overtakes still leaves its gap owed", async () => {
+    const bench = await heldWithOpen("m1");
+    const page = (next: bigint, more: boolean, gap_at: number | null) => ({
+      answer: { raw: encodeRoleCatchupAnswer({ result: "page", next, more, gap_at, copies: [] }) },
+    });
+    bench.service.plan("catchup", page(1n, true, null), {
+      request: { lateBy: 1_000 },
+      ...page(2n, false, 100),
+    });
+    bench.program.loseConnection();
+    await bench.run(0.5);
+    bench.host = () => "handled";
+    bench.answer("m1", "not-now");
+    bench.service.role("reviewer").gapAt = 200;
+    await bench.run(30);
+    expect(bench.asked("catchup").map((text) => text.split(" ").at(-1))).toEqual(["0", "1", "0"]);
+    expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual(["gap 100", "gap 200"]);
+  });
+
+  test("G2: a gap that comes after a crash covers the one that the crash left unsaved", async () => {
     const bench = await held();
-    bench.host = () => "open";
-    for (const at of [100, 200]) {
-      bench.service.role("reviewer").gapAt = at;
-      bench.service.push("reviewer");
-      await bench.run(1);
-      expect(bench.hears()).toEqual([`gap ${at}`]);
-    }
+    const role = bench.service.role("reviewer");
+    bench.host = () => "not-now";
+    role.gapAt = 100;
+    bench.service.push("reviewer");
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["gap 100"]);
     bench.program.crash();
+    role.gapAt = 200;
     bench.start({ process: "process-2" });
     await bench.run(6 * MINUTE);
-    expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual(["gap 200"]);
-    bench.answer("gap 200", "not-now");
-    await bench.run(6);
+    expect(new Set(bench.hears())).toEqual(
+      new Set(["reviewer pending", "reviewer held", "gap 200"])
+    );
+    bench.host = () => "handled";
+    await bench.run(10);
     expect(bench.hears()).toEqual(["gap 200"]);
-    bench.answer("gap 200", "handled");
     bench.service.push("reviewer");
     await bench.run(10);
     expect(bench.hears()).toEqual([]);

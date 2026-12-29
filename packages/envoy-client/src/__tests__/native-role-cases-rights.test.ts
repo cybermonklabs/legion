@@ -52,6 +52,21 @@ describe("rights", () => {
     });
   }
 
+  for (const word of ["handled", "never"] as const) {
+    test(`A3: ${word} once the role's own project is hidden leaves the copy stored`, async () => {
+      const bench = newBench();
+      bench.host = () => "open";
+      bench.service.store("about OPS", { about: "OPS" });
+      bench.start({ rights: MORE });
+      await bench.run(1);
+      bench.program.signInAgain(rightsTo("OPS"));
+      bench.answer("about OPS", word);
+      await bench.run(1);
+      expect(bench.asked("receipt", "refuse")).toHaveLength(1);
+      expect([bench.service.waiting(), bench.service.reasons]).toEqual([1, []]);
+    });
+  }
+
   test("A1: not allowed ends a hold without first waiting for receipts", async () => {
     const page = await heldWithOpen("m1");
     page.service.plan("receipt", { request: "lost" });

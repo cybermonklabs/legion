@@ -318,7 +318,7 @@ export class CaseService {
     if (answer.result === "done" && (verb === "receipt" || verb === "refuse")) {
       const copy = "copy" in body ? body.copy : "";
       const endsCopy = (stored: (typeof role.mail)[number]) =>
-        stored.copy.copy === copy && maySee(stored.about);
+        stored.copy.copy === copy && maySee(body.project) && maySee(stored.about);
       const there = role.mail.some(endsCopy);
       role.mail = role.mail.filter((stored) => !endsCopy(stored));
       if (verb === "refuse" && there && "reason" in body) {
