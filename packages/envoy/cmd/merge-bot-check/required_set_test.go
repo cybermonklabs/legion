@@ -190,8 +190,6 @@ func withoutParameter(kind, key string) func(map[string]any) {
 	}
 }
 
-// noApprovalFailure is the gate's refusal of the fourth state of the rules: zero approving reviews
-// and no Dispatch verification from Dispatch's App (spec R39).
 const noApprovalFailure = "FAIL: ruleset 12331919 requires no approving review and not Dispatch verification on main; a pull request would merge on no approval at all"
 
 func TestRequiredSetFromFile(t *testing.T) {

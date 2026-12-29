@@ -38,8 +38,6 @@ func ciCheckRefusalOf(id, value, rule string) string {
 	return "check " + id + ` (ci_check "` + value + `"): ` + rule
 }
 
-// ciCheckSelfDependentNames are the checks that Dispatch's or Legion's own processes post (spec
-// R32), in the order the refusal names them.
 var ciCheckSelfDependentNames = []string{
 	"Dispatch verification", "Legion verification", "legion-verdict",
 	"Legion merge order", "merge-window", "merge-bot",
@@ -54,8 +52,9 @@ func ciCheckSelfDependentMarkdown(name string) string {
 }
 
 // Each text that tells an agent which checks prove nothing names every check that Dispatch's or
-// Legion's own processes post: the tool specs whose descriptions carry the ci_check rule, and the
-// descriptions of the routes that refuse such a ci_check.
+// Legion's own processes post: the tool specs that carry the ci_check rule, in their own description
+// or an argument's, the descriptions of the routes that refuse such a ci_check, and those of the
+// results and checks reads, which list the runs Dispatch writes itself.
 func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciCheckSelfDependentNames {
@@ -77,7 +76,11 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	}
 	tools := make(map[string]string, len(toolspec.DispatchTools))
 	for _, tool := range toolspec.DispatchTools {
-		tools[tool.Name] = tool.Description
+		texts := []string{tool.Description}
+		for _, argument := range tool.Arguments {
+			texts = append(texts, argument.Description)
+		}
+		tools[tool.Name] = strings.Join(texts, "\n")
 	}
 	for _, name := range []string{"dispatch_issue", "dispatch_artifact", "dispatch_doc_edit"} {
 		requireNames("the tool "+name, tools[name])
@@ -90,6 +93,8 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	}{
 		{v1, "/api/v1/markdown/round-trip", "post"},
 		{v2, "/api/v2/markdown-round-trips", "post"},
+		{v1, "/api/v1/issues/{key}/results", "get"},
+		{v2, "/api/v2/issues/{key}/checks", "get"},
 	} {
 		description, _ := openAPIAt(route.document.(map[string]any), "paths", route.path, route.method)["description"].(string)
 		requireNames(route.method+" "+route.path, description)

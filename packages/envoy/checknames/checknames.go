@@ -15,8 +15,6 @@ const (
 	MergeBotCheck             = "merge-bot"
 )
 
-// dispatchWritten is every check that Dispatch's or Legion's own processes post, in the order a
-// sentence names them. Such a check is no CI evidence of any check (spec R32).
 var dispatchWritten = [...]string{
 	DispatchVerificationCheck, LegionVerificationCheck, LegionVerdictCheck,
 	MergeOrderCheck, MergeWindowCheck, MergeBotCheck,

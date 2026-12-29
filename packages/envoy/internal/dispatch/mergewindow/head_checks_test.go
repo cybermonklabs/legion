@@ -79,7 +79,6 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 		t.Fatalf("no admission entry for #%d", number)
 		return ""
 	}
-	// approved is the readiness line of a pull request the window holds ready on its approval.
 	const approved = "approved at h70"
 	passes := func(p *mergewindow.PullRequest) {
 		p.PassedChecks = append(p.PassedChecks, verification)

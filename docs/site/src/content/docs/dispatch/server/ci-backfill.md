@@ -122,6 +122,8 @@ a fact with no such time counts as before.
   A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none.
   `<v>` counts the heads covered.
 
+- A status of a check that Dispatch's or Legion's own processes post ([Dispatch verification](/legion/dispatch/server/dispatch-verification/)) holds only its own context: neither it nor a newer status that replaces it holds the head as a whole.
+
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
   An exit code of 0 does not mean that the record is complete.
   Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.

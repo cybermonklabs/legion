@@ -52,8 +52,6 @@ func CheckRepoEntries(raw string) error {
 	return err
 }
 
-// parseRepoEntries is ParseRepoEntries, with inWindow, where it is not nil, the rule an entry's
-// repository keeps.
 func parseRepoEntries(raw string, inWindow func(repo string) bool) (RepoEntries, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

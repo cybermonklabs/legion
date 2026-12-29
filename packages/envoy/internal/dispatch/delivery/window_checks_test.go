@@ -634,3 +634,46 @@ func TestTheLegacyFailedChecksColumnLeavesOutSelfPostedStatuses(t *testing.T) {
 		t.Fatalf("the summary's own FailedChecks = %v, want it to keep every failed status (the control)", got)
 	}
 }
+
+// A legacy row an older build wrote keeps a failed status of a check that Dispatch's or Legion's own
+// processes post in its failed_checks. The next observation of its head mends the column though the
+// settlement it observes is unchanged, and it leaves updated_at and unread as they were and reports
+// no write. A row whose failed_checks already holds what the settlement gives is left alone.
+// Mutant: the unchanged settlement returning before it compares failed_checks.
+func TestAnUnchangedLegacySettlementMendsItsFailedChecks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	s := cistore.Summary{SHA: "h1", Statuses: []cistore.StatusRef{
+		{Context: "Dispatch verification", State: "failure"},
+		{Context: "lint", State: "failure"},
+	}}
+	s.Failed.Checks = []string{"build"}
+	if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_window_checks set failed_checks = $1, updated_at = '2026-12-01T00:00:00Z'
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`, []string{"Dispatch verification", "build", "lint"}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (failed []string, updated time.Time, unread bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select failed_checks, updated_at, unread from pull_request_window_checks
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &updated, &unread); err != nil {
+			t.Fatal(err)
+		}
+		return failed, updated, unread
+	}
+	stale, before, _ := read()
+	for _, pass := range []string{"the observation after the older build's write", "the observation after that"} {
+		wrote, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", s, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", pass, err)
+		}
+		failed, updated, unread := read()
+		if want := []string{"build", "lint"}; wrote || !slices.Equal(failed, want) || !updated.Equal(before) || unread {
+			t.Errorf("%s from failed_checks %v: wrote %t, failed_checks %v, updated_at %s, unread %t; want no write, %v, %s, false",
+				pass, stale, wrote, failed, updated, unread, want, before)
+		}
+	}
+}

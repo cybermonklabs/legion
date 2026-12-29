@@ -1949,6 +1949,59 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 }
 
+func (r *WindowReconcile) rebuildSelfPostedViews(ctx context.Context, full string, cost *windowPassCost) error {
+	if r.legacyCI != nil {
+		event, err := cievents.Serving(ctx, r.pool)
+		if err != nil || !event {
+			return err
+		}
+	}
+	repo, err := settingRepo(full)
+	if err != nil {
+		return err
+	}
+	rows, err := r.pool.Query(ctx, `
+		select c.number, c.head_sha, c.settlement from pull_request_event_window_checks c
+		where c.repo = $1 and jsonb_typeof(c.settlement->'not_passed') = 'object' and c.settlement->'not_passed' <> '{}'::jsonb
+			and exists (select from pull_request_heads h where lower(h.repo) = lower(c.repo) and h.number = c.number
+				and h.head_sha = c.head_sha and h.state = 'open')
+		order by c.number`, full)
+	if err != nil {
+		return err
+	}
+	type storedView struct {
+		number int
+		head   string
+		stale  bool
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedView, error) {
+		var v storedView
+		var settlement []byte
+		if err := row.Scan(&v.number, &v.head, &settlement); err != nil {
+			return v, err
+		}
+		var view cievents.WindowChecks
+		if err := json.Unmarshal(settlement, &view); err != nil {
+			return v, fmt.Errorf("read event checks of #%d at %s: %w", v.number, v.head, err)
+		}
+		v.stale = view.SelfPostedUnread()
+		return v, nil
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, v := range held {
+		if !v.stale {
+			continue
+		}
+		if err := r.readChecks(ctx, repo, v.number, v.head, cost); err != nil {
+			errs = append(errs, fmt.Errorf("#%d at %s: %w", v.number, v.head, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 type windowChecksRow struct {
 	found   bool
 	version *int64

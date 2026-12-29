@@ -41,10 +41,6 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 	return nil
 }
 
-// refuseDispatchVerificationRepos refuses, in preview, each verificationRepos item that Dispatch's
-// boot would refuse in DISPATCH_VERIFICATION_REPOS (verification.ParseRepoEntries), naming the
-// item. An item is one entry: a blank item, or one holding a comma, which the rendered list would
-// read as several entries, is refused too.
 func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
 	for i, entry := range entries {
 		if strings.TrimSpace(entry) == "" || strings.Contains(entry, ",") {

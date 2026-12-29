@@ -323,8 +323,6 @@ func (a requiredSetAudit) checkSettings(out *result, verification, verificationR
 			case reviews < 0 || reviews > 1:
 				out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", id, reviews)
 			case reviews == 0 && verificationRead && !verification:
-				// The fourth state of the rules (spec R39): neither a person's review nor Dispatch's
-				// own check stands between a pull request and main.
 				out.fail("ruleset %d requires no approving review and not Dispatch verification on %s; a pull request would merge on no approval at all", id, branch)
 			}
 		})

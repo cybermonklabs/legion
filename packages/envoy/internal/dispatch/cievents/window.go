@@ -111,8 +111,6 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	for _, name := range names {
 		for _, gap := range h.Touching(name) {
 			if gap.FromStatus && checknames.DispatchWritten(name) {
-				// A status of a check that Dispatch's or Legion's own processes post is no evidence
-				// of it (spec R32), so a gap in the statuses of its name hides nothing of its runs.
 				continue
 			}
 			delete(view.Passed, name)
@@ -125,15 +123,14 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	return view
 }
 
-// unreadPrefix begins the NotPassed detail of a name a gap of the record touches.
 const unreadPrefix = "unread: "
 
 // RedecideSelfPosted takes the decision of each name checknames.DispatchWritten holds that v holds
 // a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
 // statuses of those names were left out (spec R32) can still hold such a name passed, failed or
 // running by its status; a reader of a stored view calls this before it reads the four sets. A name
-// that a gap left unread stays unread, the safe side, until the record is projected again; a name
-// with no run is in no set.
+// that a gap left unread stays unread, the safe side, until the record is projected again
+// (SelfPostedUnread); a name with no run is in no set.
 func (v *WindowChecks) RedecideSelfPosted() {
 	for _, status := range v.Statuses {
 		name := status.Context
@@ -163,6 +160,17 @@ func (v *WindowChecks) RedecideSelfPosted() {
 		}
 		v.decide(runs)
 	}
+}
+
+// SelfPostedUnread reports whether v leaves unread a name that checknames.DispatchWritten holds and
+// that v holds a status of. A view stored before a gap in the statuses of such a name stopped hiding
+// its runs (spec R32) can leave the name unread by that gap alone, and only a new view of the record
+// tells such a gap from a gap of the name's runs, so the merge window's reconcile takes each such
+// stored view again from the record.
+func (v WindowChecks) SelfPostedUnread() bool {
+	return slices.ContainsFunc(v.Statuses, func(status WindowStatus) bool {
+		return checknames.DispatchWritten(status.Context) && strings.HasPrefix(v.NotPassed[status.Context], unreadPrefix)
+	})
 }
 
 func (v *WindowChecks) decide(runs []RunRef) {

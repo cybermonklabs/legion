@@ -117,8 +117,9 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 }
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
-// reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole.
+// reconcile where one is owed (windowColdStartOwed), and its repair otherwise, and then its stored
+// views of a self-posted check that a gap left unread taken again (rebuildSelfPostedViews). With no
+// event feed it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return r.sweep(ctx, r.events == nil)
 }
@@ -179,6 +180,11 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		} else {
 			files = append(files, full)
+		}
+		if ctx.Err() == nil {
+			if err := r.rebuildSelfPostedViews(ctx, full, &cost); err != nil {
+				errs = append(errs, fmt.Errorf("merge window %s: take again its stored views of self-posted checks: %w", full, err))
+			}
 		}
 	}
 	caughtUp := false

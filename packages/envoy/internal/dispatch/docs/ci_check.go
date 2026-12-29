@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// ciCheckRuleSelfDependent refuses a ci_check naming a check that Dispatch's or Legion's own
-// processes post (checknames.DispatchWritten, spec R32). Such a run reports Dispatch's or the
-// merge window's own judgement of the head, or waits on the decision it would gate, so it is no CI
-// evidence of the check that names it.
 var ciCheckRuleSelfDependent = "ci_check names a check that Dispatch's or Legion's own processes post (" +
 	checknames.DispatchWrittenList() + "), which is no CI evidence of a check"
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1814,5 +1815,76 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 		if len(unread) != 0 {
 			t.Fatalf("answered pull #%d marked unread: %v", number, unread)
 		}
+	}
+}
+
+// A view an older build stored can leave a check that Dispatch's or Legion's own processes post
+// unread by a gap in its status alone, which its view keeps (RedecideSelfPosted). The repair pass
+// takes such a view of an open head again from the CI record, though the pull request has no
+// approval and so no read of its checks of its own: the check's passing run now counts. Where a gap
+// of the check's run touches it, the new view leaves it unread for that gap (the control).
+// Mutants: no rebuild in the pass; a rebuild that finds no stale view.
+func TestTheRepairPassTakesAgainAViewThatAStatusGapLeftASelfPostedCheckUnread(t *testing.T) {
+	t.Parallel()
+	verification := checknames.DispatchVerificationCheck
+	record := func(gap cievents.Gap) cievents.Head {
+		return cievents.Head{Known: true, Generation: 1, Runs: []cievidence.CheckRun{
+			{ID: 1, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart},
+			{ID: 3, Name: verification, AppID: 5341305, CheckSuiteID: 3, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart},
+		}, Statuses: []cievidence.Status{{Context: verification, State: cievidence.StateFailure, CreatedAt: windowRunStart}},
+			Missing: []cievents.Gap{gap}}
+	}
+	statusGap := cievents.Gap{Name: verification, Reason: cievents.GapStatusBeforeLaneGap, FromStatus: true}
+	runGap := cievents.Gap{SuiteID: 3, Name: verification, Reason: cievents.GapUnresolved}
+	ci := &windowTestCI{present: true, head: record(statusGap)}
+	r, fake := newWindowTestReconcile(t, ci)
+	r.WithEventFeed(caughtUpFeed())
+	unapproved := windowTestPull(7, "main")
+	unapproved["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{unapproved}
+	fake.mu.Unlock()
+	ctx := t.Context()
+	stale := `"unread: the newest status of the context \"Dispatch verification\" the record holds is older than a gap of the CI lane, so a newer one may have been lost"`
+	storeStale := func() {
+		t.Helper()
+		recordWindowView(t, ctx, r.pool, 7, "head-7", record(statusGap))
+		tag, err := r.pool.Exec(ctx, `
+			update pull_request_event_window_checks
+			set settlement = jsonb_set(settlement #- '{passed,Dispatch verification}', '{not_passed,Dispatch verification}', $1::jsonb)
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`, stale)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the view an older build stored: %v, %v", tag, err)
+		}
+	}
+	stored := func() cievents.WindowChecks {
+		t.Helper()
+		var view cievents.WindowChecks
+		if err := r.pool.QueryRow(ctx, `select settlement from pull_request_event_window_checks
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	storeStale()
+	if view := stored(); !view.SelfPostedUnread() {
+		t.Fatalf("the stored view %+v does not leave %s unread beside its status", view, verification)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if view := stored(); view.Passed[verification] != "success" || view.NotPassed[verification] != "" || view.SelfPostedUnread() {
+		t.Errorf("after the repair pass %s reads passed %q and not passed %q, want its passing run counted", verification,
+			view.Passed[verification], view.NotPassed[verification])
+	}
+
+	ci.set(record(runGap), true, nil)
+	storeStale()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with a gap of the run: %v", err)
+	}
+	if view := stored(); view.Passed[verification] != "" || !strings.HasPrefix(view.NotPassed[verification], "unread: two completed states") {
+		t.Errorf("with a gap of its run %s reads passed %q and not passed %q, want it unread for the run's gap", verification,
+			view.Passed[verification], view.NotPassed[verification])
 	}
 }

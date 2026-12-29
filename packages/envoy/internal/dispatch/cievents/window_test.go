@@ -321,3 +321,26 @@ func TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlon
 		t.Errorf("a stored view with no sets: Passed = %v, Failed = %v, want Dispatch verification passed", bare.Passed, bare.Failed)
 	}
 }
+
+// SelfPostedUnread holds a view that leaves unread a check Dispatch's or Legion's own processes post
+// beside a status of it, and no other: not one with no status of the name, not an ordinary name
+// unread beside its status, and not one of the six that its runs decide.
+// Mutants: every view held; the status or the unread detail not asked for.
+func TestSelfPostedUnreadHoldsOnlyASelfPostedCheckUnreadBesideItsStatus(t *testing.T) {
+	t.Parallel()
+	status := func(context string) []WindowStatus { return []WindowStatus{{Context: context, State: "success"}} }
+	for _, row := range []struct {
+		name string
+		view WindowChecks
+		want bool
+	}{
+		{"unread beside its status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("Dispatch verification")}, true},
+		{"unread with no status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("lint")}, false},
+		{"an ordinary name unread beside its status", WindowChecks{NotPassed: map[string]string{"lint": "unread: a gap"}, Statuses: status("lint")}, false},
+		{"decided by its runs beside its status", WindowChecks{Passed: map[string]string{"legion-verdict": "success"}, Statuses: status("legion-verdict")}, false},
+	} {
+		if got := row.view.SelfPostedUnread(); got != row.want {
+			t.Errorf("%s: SelfPostedUnread = %t, want %t", row.name, got, row.want)
+		}
+	}
+}

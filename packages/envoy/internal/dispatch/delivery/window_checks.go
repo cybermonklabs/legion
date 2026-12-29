@@ -129,8 +129,6 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	}
 	for _, status := range s.Statuses {
 		if checknames.DispatchWritten(status.Context) {
-			// A check that Dispatch's or Legion's own processes post stands only on its runs (spec
-			// R32, R11e): a commit status of its name is no evidence of it.
 			continue
 		}
 		r := results[status.Context]
@@ -362,10 +360,6 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-// legacyWindowFailedChecks is the failed_checks column of a legacy window checks row: every failed
-// or cancelled check and failed status of s, sorted (Summary.FailedChecks), less a status of a check
-// that Dispatch's or Legion's own processes post, which the window reads as nothing (spec R32,
-// windowCheckResults). A failed run of such a name is still in it.
 func legacyWindowFailedChecks(s cistore.Summary) []string {
 	statuses := make([]cistore.StatusRef, 0, len(s.Statuses))
 	for _, status := range s.Statuses {
@@ -402,9 +396,10 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	var raw []byte
 	var unread bool
+	var storedFailed []string
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+		select settlement, unread, failed_checks from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread, &storedFailed); err != nil {
 		return false, err
 	}
 	var held cistore.Summary
@@ -413,6 +408,13 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
+		if failed := legacyWindowFailedChecks(view); !slices.Equal(storedFailed, failed) {
+			if _, err := tx.Exec(ctx, `
+				update pull_request_window_checks set failed_checks = $4
+				where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, failed); err != nil {
+				return false, err
+			}
+		}
 		return false, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
