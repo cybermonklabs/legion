@@ -523,7 +523,9 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		if answer.err != nil {
 			return nil, answer.err
 		}
-		return decodeStoredMessage[T](answer.reply)
+		message, err := decodeStoredMessage[T](answer.reply)
+		eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
+		return message, err
 	}
 }
 
@@ -762,7 +764,9 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, ag
 	if err != nil {
 		return nil, err
 	}
-	return decodeStoredMessage[T](reply)
+	message, err := decodeStoredMessage[T](reply)
+	eventline.APIError("requestStoredMessage", "STREAM.MSG.GET", err)
+	return message, err
 }
 
 func decodeStoredMessage[T any](reply *nats.Msg) (*T, error) {
@@ -774,7 +778,6 @@ func decodeStoredMessage[T any](reply *nats.Msg) (*T, error) {
 		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("requestStoredMessage", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	if response.Message == nil {

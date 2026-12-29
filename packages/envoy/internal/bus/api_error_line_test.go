@@ -63,6 +63,84 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	})
 }
 
+// The reads of the expiry walk and the read of a stored message by its subject share the decoding of
+// the answer, and each error answer names the function that asked.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestEachReadOfTheStreamsEndNamesItselfInItsAPIErrorLine(t *testing.T) {
+	url := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	ctx := testwait.Context(t)
+	admin, err := testnats.Connect(t, url).JetStream(nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("open the admin's JetStream: %v", err)
+	}
+	info, err := admin.StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the stream's settings: %v", err)
+	}
+	info.Config.Retention = nats.InterestPolicy
+	if _, err := admin.UpdateStream(&info.Config); err != nil {
+		t.Fatalf("give the stream interest retention: %v", err)
+	}
+	const absent = 4242
+	expiryStream := func() error {
+		_, err := client.ExpiryStream(ctx)
+		return err
+	}
+	for _, row := range []struct {
+		name    string
+		prepare func() error
+		read    func() error
+		refused bool
+		want    eventlinetest.APIError
+	}{
+		{
+			name: "a message by its number",
+			read: func() error { _, err := client.StoredMessageExists(ctx, absent); return err },
+			want: eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "readStoredAt", Code: 10037},
+		},
+		{
+			name: "a message by its subject",
+			read: func() error {
+				_, err := client.storedMessage(ctx, lastStoredMessageRequest{LastFor: "notifications.agent.ses_absent"}, leaderReadTry)
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "requestStoredMessage", Code: 10037},
+		},
+		{
+			name: "the retention durable, which does not exist",
+			read: expiryStream,
+			want: eventlinetest.APIError{Family: "CONSUMER.INFO", Caller: "Client.keptToMaxAge", Code: 10014},
+		},
+		{
+			name: "the stream's settings, with the stream deleted", prepare: func() error { return admin.DeleteStream(Stream) },
+			read: expiryStream, refused: true,
+			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "Client.streamInfo", Code: 10059},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.prepare != nil {
+				if err := row.prepare(); err != nil {
+					t.Fatalf("prepare the read: %v", err)
+				}
+			}
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+			if err := row.read(); (err != nil) != row.refused {
+				t.Fatalf("the read answered %v, want an error: %t", err, row.refused)
+			}
+			if got, want := lines.APIErrors(t), []eventlinetest.APIError{row.want}; !slices.Equal(got, want) {
+				t.Fatalf("the read wrote the API error lines %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 	const durable, misdirected = "bound", "envoy.test.bind.read"
