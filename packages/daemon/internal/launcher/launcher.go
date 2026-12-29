@@ -705,7 +705,6 @@ type child struct {
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
-	agentStarted chan struct{}
 	agentSpawned chan struct{}
 	agentOpened  bool
 	runEnded     chan struct{}
@@ -1007,7 +1006,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
 			login:    login,
-			unproven: make(chan struct{}), done: make(chan struct{}), agentStarted: make(chan struct{}),
+			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
 		stopped := ctx.Err() != nil || command.Generation <= m.lastStop

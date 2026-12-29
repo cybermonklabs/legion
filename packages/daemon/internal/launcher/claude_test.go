@@ -825,7 +825,7 @@ func (r *runKeeperRig) keeper(conversation string) *claudeKeeper {
 
 func (r *runKeeperRig) opens(k *claudeKeeper) func(conversation string) {
 	daemon := &agentDaemon{m: &manager{role: "tester"}, generation: 1,
-		active: &child{generation: 1, keeper: k, agentStarted: make(chan struct{}), runEnded: make(chan struct{})}}
+		active: &child{generation: 1, keeper: k, runEnded: make(chan struct{})}}
 	return func(conversation string) { daemon.Changed(agentrun.State{Conversation: conversation}) }
 }
 

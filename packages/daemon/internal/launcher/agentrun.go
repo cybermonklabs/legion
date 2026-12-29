@@ -41,8 +41,6 @@ const (
 
 const agentEndBound = 15 * time.Second
 
-const agentWriteGrace = time.Second
-
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
 
 type agentProcess struct {
@@ -373,12 +371,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
 	}
 	d.active.keeper.follow(state.Conversation)
-	first := !d.active.agentOpened
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
-	if first {
-		close(d.active.agentStarted)
-	}
 	go func() { _ = d.m.state() }()
 }
 
@@ -432,7 +426,7 @@ type agentCalls struct {
 func (c *agentCalls) closeUnlessWritten(wrote <-chan error) {
 	select {
 	case <-wrote:
-	case <-time.After(agentWriteGrace):
+	case <-time.After(agentEndBound):
 		_ = c.conn.Close()
 	}
 }
