@@ -79,7 +79,8 @@ func TestASearchRequestAtACutReadsTheSearchVectors(t *testing.T) {
 	w := newSearchAtCutWorld(t, "SVREQ", "Tide tables", "The harbour keeps a tide table.")
 	message := w.message(t, "The ferry leaves at noon.")
 	w.settle(t)
-	w.embedPost(t, "message", message, queryVector())
+	w.embedPost(t, "message", message, angledVector(0.9, 2))
+	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	fillSearchVectors(t, w.database)
@@ -91,20 +92,18 @@ func TestASearchRequestAtACutReadsTheSearchVectors(t *testing.T) {
 		}
 		return answer.hit("message", message) != nil
 	}
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := w.database.Pool.Exec(t.Context(), sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
 	if !found() {
 		t.Fatal("a search over the filled copy misses the message")
 	}
-	exec(`delete from search_vectors where kind = 'message_block'`)
+	if tag, err := w.database.Pool.Exec(t.Context(), `delete from search_vectors where kind = 'message_block'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the message out of the copy: %d rows, %v; want 1", tag.RowsAffected(), err)
+	}
 	if found() {
 		t.Error("a search still finds the message that only the copy misses, so the request compared embeddings")
 	}
-	exec(`update search_vectors_fill set ready = false`)
+	if _, err := w.database.Pool.Exec(t.Context(), `update search_vectors_fill set ready = false`); err != nil {
+		t.Fatal(err)
+	}
 	if !found() {
 		t.Error("a search with the copy not ready misses the message")
 	}
