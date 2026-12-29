@@ -164,22 +164,24 @@ export function authorLiteral(author: Actor): string {
   return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
 }
 
-export async function seedBulkReplyThreads({
-  count,
-  issueKey,
-  login = "alice",
-  olderThan = 0,
-  prefix,
-  session = THREAD_SESSION,
-}: {
+type BulkReplyThreads = {
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
   session?: FakeSession;
-}): Promise<void> {
-  await sql(`
+};
+
+function bulkReplyThreadsInsert({
+  count,
+  issueKey,
+  login = "alice",
+  olderThan = 0,
+  prefix,
+  session = THREAD_SESSION,
+}: BulkReplyThreads): string {
+  return `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
@@ -193,7 +195,32 @@ export async function seedBulkReplyThreads({
            replace(roots.body, ' root ', ' reply '), roots.id,
            roots.created_at + interval '1 minute'
     from roots
-  `);
+  `;
+}
+
+export async function seedBulkReplyThreads(seed: BulkReplyThreads): Promise<void> {
+  await sql(bulkReplyThreadsInsert(seed));
+}
+
+const COMMENT_QUEUE_TRIGGERS = [
+  "comments_item_blocks_owed",
+  "comments_refs_forms_owed_insert",
+  "comments_refs_grammar_owed_insert",
+  "comments_search_items_queue",
+  "comments_search_term_queue",
+];
+
+export async function quietBulkReplyThreads(seed: BulkReplyThreads): Promise<void> {
+  const each = (verb: string) =>
+    COMMENT_QUEUE_TRIGGERS.map((name) => `alter table comments ${verb} trigger ${name}`);
+  await sql(
+    "begin",
+    ...each("disable"),
+    bulkReplyThreadsInsert(seed),
+    "set constraints all immediate",
+    ...each("enable"),
+    "commit"
+  );
 }
 
 export async function seedBulkAgentThreads({

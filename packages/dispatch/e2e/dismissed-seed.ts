@@ -3,7 +3,12 @@ import type { Request, Response } from "@playwright/test";
 
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
-import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
+import {
+  agentRowId,
+  quietBulkReplyThreads,
+  replyRowId,
+  seedBulkReplyThreads,
+} from "./inbox-threads";
 
 export async function seedDismissedThreads({
   count,
@@ -11,14 +16,17 @@ export async function seedDismissedThreads({
   login = "alice",
   olderThan = 0,
   prefix,
+  quiet = false,
 }: {
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
+  quiet?: boolean;
 }): Promise<void> {
-  await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  const seed = quiet ? quietBulkReplyThreads : seedBulkReplyThreads;
+  await seed({ count, issueKey, login, olderThan, prefix });
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
