@@ -575,14 +575,23 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 	return model.Event{Type: eventType, Actor: actor, Payload: payload}
 }
 
-func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		return "", errorf(apicode.InvalidMessage, "message body is required")
+func messageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", errorf(blank, "message body is required")
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return "", err
 	}
+	return body, nil
+}
+
+func validateCreateMessage(input *createMessageInput) (string, error) {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
+		return "", err
+	}
+	input.Body = body
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
 		return "", errorf(apicode.MessageInput, "%s", err)

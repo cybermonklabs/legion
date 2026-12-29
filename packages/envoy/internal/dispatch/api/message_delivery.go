@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/roleholder"
@@ -709,28 +707,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
-		input.Body = &body
-		if strings.TrimSpace(*input.Body) == "" {
-			writeError(w, r, apicode.MessageInput, "message body is required")
-			return
-		}
-		if err := blockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
+		body, err := messageBody(*input.Body, apicode.MessageInput)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		input.Body = &body
 	}
 	input.Error = lineFeedsOf(input.Error)
-	if input.InReplyToBlock != nil && input.Body == nil {
-		writeError(w, r, apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
-		return
-	}
-	if err := replyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	if err := replyInputRefusal(input); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
-		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
 		return
 	}
 
@@ -957,6 +943,19 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.publish(r.Context(), events...)
 	WriteJSON(w, status, response)
+}
+
+func replyInputRefusal(input messageReplyInput) error {
+	if input.InReplyToBlock != nil && input.Body == nil {
+		return errorf(apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
+	}
+	if err := replyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return err
+	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		return errorf(apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+	}
+	return nil
 }
 
 func (s *server) keptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {
