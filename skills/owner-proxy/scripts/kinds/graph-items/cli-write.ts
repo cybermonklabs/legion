@@ -81,7 +81,7 @@ export async function writeCommand(
   deps: GraphCliDeps,
   reversing: boolean
 ): Promise<number> {
-  const found = parseFlags(argv, WRITE_FLAGS);
+  const found = parseFlags(argv, WRITE_FLAGS, reversing ? [] : ["--dry-run"]);
   const path = found.one("--path");
   const expect = found.one("--expect-sha256");
   const entry = found.one("--entry");
@@ -94,6 +94,7 @@ export async function writeCommand(
     entry,
     change: changeOf(found, entry, reversing),
     reverseOf: reversing ? undefined : reversalOf(found, path, entry),
+    dryRun: found.has("--dry-run"),
   });
   return answer({ ...result }, EXIT[result.result] as number);
 }

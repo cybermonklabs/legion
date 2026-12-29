@@ -8,6 +8,7 @@ const PUT_TIMEOUT_MS = 120_000;
 export type WriteOutcome =
   | "written"
   | "unchanged"
+  | "planned"
   | "stale"
   | "refused"
   | "not_written"
@@ -52,6 +53,8 @@ export interface WriteRequest {
   entry: string;
   change: RecordChange;
   reverseOf?: (before: ShownRecord, shaAfter: string) => string;
+  // Edit and answer as a write would, with sha_expected and the reverse, and put nothing.
+  dryRun?: boolean;
 }
 
 function failure(result: WriteOutcome, over: Partial<WriteResult> = {}): WriteResult {
@@ -102,6 +105,7 @@ export async function runWrite(run: RunCtx, request: WriteRequest): Promise<Writ
   if (text === before.text) {
     return { ...landed(expect), result: "unchanged", reverse: null };
   }
+  if (request.dryRun) return { ...landed(shaExpected), result: "planned", sha_after: null };
 
   const put = await run(["--json", "record", "put", path, "-", "--expect-sha256", expect], {
     timeoutMs: PUT_TIMEOUT_MS,

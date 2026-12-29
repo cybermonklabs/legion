@@ -35,12 +35,14 @@ const ASK = {
   drafts: ["Hi Grace.\nOwner proxy graph item: questions/b.md"],
 };
 const ASKED = { ...ASK, ask_id: ASK_ID, tracked_by: ASK_REF };
-const making = (run: string) => ["read", "unknown", run, "in_progress", "write", "final"];
+const WROTE = ["plan", "in_progress", "write", "final"];
+const making = (run: string) => ["read", "unknown", run, "in_progress", ...WROTE];
 
 interface Stub {
   begun?: boolean;
   read?: { code?: number; sha256?: string; front?: unknown; github?: string[] };
   write?: { code: number; json: Record<string, unknown> };
+  plan?: { code: number; json: Record<string, unknown> };
   dispatch?: { code: number; stdout: string };
   dryRunAsks?: boolean;
   killed?: boolean;
@@ -65,6 +67,10 @@ async function perform(given: unknown, stub: Stub = {}) {
         order.push(String(argv[0]));
         const { code = 0, ...json } = stub.read ?? {};
         if (argv[0] === "read") return { code, json: { sha256: ITEM.revision, ...json } };
+        if (argv.at(-1) === "--dry-run") {
+          order[order.length - 1] = "plan";
+          return stub.plan ?? { code: 0, json: { result: "planned", sha_expected: AFTER } };
+        }
         sent.write = argv;
         return stub.write ?? { code: 0, json: { sha_after: AFTER, reverse: "undo" } };
       },
@@ -94,7 +100,7 @@ async function perform(given: unknown, stub: Stub = {}) {
 
 test("a link act writes its URLs with the judged hash and adds a final entry", async () => {
   const r = await perform(LINK.act);
-  expect(r.order).toEqual(["read", "write", "final"]);
+  expect(r.order).toEqual(["read", ...WROTE]);
   expect(r.write.slice(0, -1)).toEqual([...GUARD, "--tracked-by", HELD, "--note"]);
   expect(r.write.at(-1)).toContain("slack:C1/1");
   expect(r.last).toMatchObject({ sha_after: AFTER, reverse: "undo" });
@@ -148,7 +154,7 @@ test.each([
   "a resumed act reuses the URL of its in_progress entry and makes no second %s",
   async (_, act, url) => {
     const r = await perform(act, { begun: true });
-    expect(r.order).toEqual(["read", "write", "final"]);
+    expect(r.order).toEqual(["read", ...WROTE]);
     expect(r.write.slice(0, -1)).toEqual([...GUARD, "--tracked-by", url, "--note"]);
     const { write } = await perform(act, { begun: true, read: { front: { tracked_by: [url] } } });
     expect(write).toEqual([...GUARD, "--tracked-by", url]);

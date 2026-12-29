@@ -120,12 +120,16 @@ export function makePoll(mode: string, ctx: CtxStub): Poll {
         return { code: 0, stdout: "Created ACME-9\n" };
       },
       graphCommand: async (argv) => {
-        calls.push(`graph.ts ${argv[0]}`);
+        const planned = argv.includes("--dry-run");
+        calls.push(`graph.ts ${argv[0]}${planned ? " --dry-run" : ""}`);
         if (argv[0] === "read") {
           const path = argv[argv.indexOf("--path") + 1] as string;
           return { code: 0, json: { sha256: sha256Hex(recordText(path)), front: {}, github: [] } };
         }
-        return { code: 0, json: { sha_after: sha256Hex("written"), reverse: "undo" } };
+        const after = sha256Hex("written");
+        if (planned)
+          return { code: 0, json: { result: "planned", sha_expected: after, reverse: "undo" } };
+        return { code: 0, json: { result: "written", sha_after: after, reverse: "undo" } };
       },
       now: () => new Date(),
       newId: () => `01930000-0000-7000-8000-${String(++n).padStart(12, "0")}`,

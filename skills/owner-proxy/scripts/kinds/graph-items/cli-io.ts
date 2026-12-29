@@ -21,6 +21,7 @@ export interface GraphCliDeps {
 export const EXIT: Record<string, number> = {
   written: 0,
   unchanged: 0,
+  planned: 0,
   confirmed: 0,
   requeued: 0,
   usage: 2,

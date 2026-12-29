@@ -100,7 +100,7 @@ export const graphWork = (r: object) =>
   ("work" in r ? (r.work as WorkItem[]) : []).filter((w) => w.kind === "graph_items");
 export const judge = (work: WorkItem) =>
   registeredKind("graph_items")?.judge(work, loadConfig(current.configPath));
-export const writes = () => current.calls.filter((c) => /^(graph\.ts write|dispatch )/.test(c));
+export const writes = () => current.calls.filter((c) => /^(graph\.ts write$|dispatch )/.test(c));
 
 // The engine's own wake over the registered graph source, with its failure reports
 // captured: an engine report spawns envoy and dispatch from the PATH the test process

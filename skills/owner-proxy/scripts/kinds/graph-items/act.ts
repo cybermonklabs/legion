@@ -1,18 +1,20 @@
 import type { GraphConfig } from "../../lib/graph-config.ts";
 import { stringField, stringsField } from "../../lib/json.ts";
 import { ActRefused, ActUnconfirmed, ask, handOn } from "./act-dispatch.ts";
+import { type ActRows, type GraphCommand, writeAct } from "./act-write.ts";
 import type { GraphAct, GraphEntry } from "./entry.ts";
 import { parseJudgedAct } from "./entry-act.ts";
 import type { GraphWorkItem } from "./listing.ts";
 import { itemProjectOf } from "./projects.ts";
 
 export interface ActDeps {
-  graph: (argv: string[]) => Promise<{ code: number; json: Record<string, unknown> }>;
+  graph: GraphCommand;
   dispatch: (argv: string[], stdin?: string) => Promise<{ code: number; stdout: string }>;
   appendEntry: (entry: GraphEntry) => Promise<void>;
   now: () => Date;
   repoProjects: ReadonlyMap<string, string>;
-  // Runs right before each write in the owner's name: each Dispatch act and the graph write.
+  // Runs before and after the intent row of each write in the owner's name: each Dispatch
+  // act and the graph write. It throws to hold the write.
   beforeWrite?: () => Promise<void>;
 }
 
@@ -30,34 +32,6 @@ export function isDispatchAct(act: GraphAct | null): boolean {
   return act !== null && (act.type === "hand_on" || act.type === "ask");
 }
 
-function trackedBy(act: GraphAct): string[] {
-  switch (act.type) {
-    case "close":
-      return [];
-    case "link":
-      return act.urls;
-    case "hand_on":
-      return [act.url];
-    case "ask":
-      return act.tracked_by === null ? [] : [act.tracked_by];
-  }
-}
-
-function changeOf(act: GraphAct, answer: GraphEntry, front: unknown): string[] {
-  const evidence = answer.evidence.length === 0 ? "" : ` Evidence: ${answer.evidence.join(", ")}`;
-  const text = `Owner proxy entry ${answer.id}: ${answer.reason}${evidence}`;
-  const note = ["--note", text.replace(/\s+/g, " ").trim()];
-  if (act.type === "close") {
-    const { quote, source, tier } = act.evidence;
-    const claim = ["--quote", quote, "--source", source, "--tier", String(tier)];
-    return ["--status", act.status, ...claim, ...note];
-  }
-  const urls = trackedBy(act);
-  const linked = stringsField(front, "tracked_by");
-  const links = urls.flatMap((url) => ["--tracked-by", url]);
-  return urls.every((url) => linked.includes(url)) ? links : [...links, ...note];
-}
-
 export async function performAct(
   answer: GraphEntry,
   item: GraphWorkItem,
@@ -69,7 +43,8 @@ export async function performAct(
   let made = answer.state === "in_progress" ? judged : null;
   const record = async (over: Partial<GraphEntry>): Promise<GraphEntry> => {
     const at = deps.now().toISOString();
-    const entry = { ...answer, at, revision: item.revision, ...over };
+    const clear = { sha_after: null, sha_expected: null, reverse: null };
+    const entry = { ...answer, at, revision: item.revision, ...clear, ...over };
     await deps.appendEntry(entry);
     return entry;
   };
@@ -87,17 +62,44 @@ export async function performAct(
           sha_expected: item.revision,
           reason: `${reason}; ${PARKED}`,
         });
+  // When the gate holds the write, a verdict nothing was made for is kept as a shadow one
+  // on a change to shadow; an intent row already written is replaced by a true row.
+  const gate = async (superseding: boolean) => {
+    try {
+      await deps.beforeWrite?.();
+    } catch (error) {
+      if (made === null && error instanceof ActHeld && error.mode === "shadow") {
+        await record({ mode: "shadow" });
+      } else if (superseding) {
+        await unfinished(error instanceof Error ? error.message : String(error));
+      }
+      throw error;
+    }
+  };
+  const rows: ActRows = {
+    record,
+    unfinished,
+    parked,
+    ready: async (intent) => {
+      await gate(false);
+      await record(intent);
+      await gate(true);
+    },
+  };
 
   const read = await deps.graph(["read", "--path", item.item]);
   if (read.code !== 0) return unfinished(`graph.ts read exited ${read.code}`);
-  if (stringField(read.json, "sha256") !== item.revision) {
-    return unfinished("the record changed after it was listed");
+  const sha = stringField(read.json, "sha256");
+  if (sha !== item.revision) return unfinished("the record changed after it was listed");
+  // The record reads the hash this in_progress row planned: its write landed, and the
+  // final row was lost.
+  if (answer.state === "in_progress" && answer.sha_expected === sha) {
+    const { revision, reverse } = answer;
+    return record({ state: "final", act: judged, revision, sha_after: sha, reverse });
   }
 
-  const calling = async () => {
-    await deps.beforeWrite?.();
-    return record({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
-  };
+  const calling = () =>
+    rows.ready({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
   let act = judged;
   try {
     const project = itemProjectOf(
@@ -127,30 +129,5 @@ export async function performAct(
     made = act;
     await record({ state: "in_progress", act });
   }
-
-  const change = changeOf(act, answer, read.json.front);
-  if (change.length === 0) return record({ state: "final", act });
-  const guard = ["--path", item.item, "--expect-sha256", item.revision, "--entry", item.entry_id];
-  await deps.beforeWrite?.();
-  const { code, json } = await deps.graph(["write", ...guard, ...change]);
-  const reverse = stringField(json, "reverse") || null;
-  switch (code) {
-    case 0:
-      return record({ state: "final", act, sha_after: stringField(json, "sha_after"), reverse });
-    case 3:
-      return unfinished("the record changed before the write");
-    case 4:
-      return parked(`the graph refused the write: ${stringsField(json, "findings").join("; ")}`);
-    case 5:
-      return unfinished("the write did not land");
-    case 6:
-      return record({
-        state: "unknown",
-        act,
-        sha_expected: stringField(json, "sha_expected"),
-        reverse,
-      });
-    default:
-      return parked(`graph.ts write exited ${code}`);
-  }
+  return writeAct(act, answer, item, read.json.front, deps.graph, rows);
 }
