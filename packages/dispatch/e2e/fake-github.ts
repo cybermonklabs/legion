@@ -93,26 +93,25 @@ function listedPulls(
   base: string | undefined
 ) {
   const baseName = base ?? own;
-  return (numbers ?? []).map((number) => ({
-    base: {
-      ref: "main",
-      repo: {
-        name: baseName.split("/")[1] ?? baseName,
-        url: `https://api.github.com/repos/${baseName}`,
+  return (numbers ?? []).map((number) => {
+    const pull = repos.get(baseName)?.pulls?.[String(number)];
+    return {
+      base: {
+        ref: "main",
+        repo: {
+          name: baseName.split("/")[1] ?? baseName,
+          url: `https://api.github.com/repos/${baseName}`,
+        },
       },
-    },
-    head: {
-      ref: `topic-${number}`,
-      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
-    },
-    id: pullDatabaseIdOf(
-      baseName,
+      head: {
+        ref: `topic-${number}`,
+        repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+      },
+      id: pullDatabaseIdOf(pull?.base_repo ?? baseName, number, pull),
       number,
-      repos.get(baseName)?.pulls?.[String(number)] ?? repos.get(own)?.pulls?.[String(number)]
-    ),
-    number,
-    url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
-  }));
+      url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
+    };
+  });
 }
 
 type FakeCheckRunFault = { readonly status: number } | { readonly hold_ms: number };
@@ -227,7 +226,8 @@ function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
 
 function pullDatabaseIdOf(baseName: string, number: number, pull: FakePull | undefined): number {
   if (pull?.id !== undefined) return pull.id;
-  const digest = createHash("sha256").update(`${baseName}#${number}`).digest();
+  const repository = databaseIdOf(baseName, repos.get(baseName));
+  const digest = createHash("sha256").update(`${repository}#${number}`).digest();
   return 1_000_000_000 + (digest.readUInt32BE(0) % 1_000_000_000);
 }
 

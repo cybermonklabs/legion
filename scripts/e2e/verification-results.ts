@@ -413,7 +413,7 @@ async function seedRepositories(
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
-        commits: Object.values(heldCommits),
+        commits: [...Object.values(heldCommits), commits.releaseOldBase],
         commit_pulls: githubCommitPulls,
         contents: "read",
         database_id: repositoryIds[repo],
@@ -430,6 +430,7 @@ async function seedRepositories(
       },
       [sweepRepo]: {
         actions: "read",
+        commits: [commits.mainHead],
         contents: "read",
         database_id: repositoryIds[sweepRepo],
         default_branch: "main",
@@ -1226,6 +1227,7 @@ function proofEnvelope(
   repository = repo
 ): Record<string, string> {
   return {
+    ...(pull.base_sha === undefined ? {} : { base_sha: pull.base_sha }),
     action,
     author: pull.author ?? "octocat",
     base_ref: pull.base_ref ?? "main",
