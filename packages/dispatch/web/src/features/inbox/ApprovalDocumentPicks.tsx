@@ -55,7 +55,7 @@ export function VersionControl({
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
-  if (versions.length === 0) return null;
+  if (versions.length < 2) return null;
   return (
     <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}

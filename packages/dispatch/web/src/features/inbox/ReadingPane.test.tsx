@@ -1191,7 +1191,7 @@ test("on a phone the card of an approved one-document request shows Approved in 
   }
 });
 
-test("on a phone the card lists the second document with no state, and holds Approve, while that document is still being read", async () => {
+test("on a phone the card lists the second document with no state, holds Approve and opens no document, while that document is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
   const verification = verificationDocument({
     approval: { carries_version: null, latest_version: 2, state: "awaiting" },
@@ -1206,8 +1206,8 @@ test("on a phone the card lists the second document with no state, and holds App
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
     const pane = screen.getByTestId("inbox-pane");
     const item = approvalItem();
-    await within(item).findByLabelText("Document version 4");
-    expectUnknownSecondDocument(pane);
+    await waitFor(() => expectUnknownSecondDocument(pane));
+    expect(within(item).queryByLabelText(/^Document version/)).toBeNull();
     expectNoApprovalState(item);
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
@@ -1221,6 +1221,7 @@ test("on a phone the card lists the second document with no state, and holds App
         "verification.md v2 · Awaiting approval",
       ])
     );
+    expect(shownTab()).toBe("verification.md v2");
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
@@ -1261,7 +1262,7 @@ test("on a phone the card lists the waiting lead document as awaiting approval w
 test("on a phone the card lists verification.md v2 as awaiting approval, not the request as Approved, when the spec is approved at v1", async () => {
   const { mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval(undefined, 1), 1),
-    seed: (client) => seedTwoDocuments(client, 1),
+    seed: (client) => seedWaitingVerification(client, 1),
   });
   try {
     const item = approvalItem();
@@ -1269,7 +1270,8 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
     expect(pane.querySelector("[data-ask-question]")).toHaveTextContent(
       "Approve spec.md (version 1) and verification.md (version 1)?"
     );
-    const drawn = await within(item).findByLabelText("Document version 1");
+    const drawn = await within(item).findByLabelText("Document version 2");
+    expect(shownTab()).toBe("verification.md v2");
     expect(requestDocumentLines()).toEqual([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
@@ -1345,7 +1347,7 @@ test("on a phone the card lists every document approved, under the lead's approv
   }
 });
 
-test("on a phone the card lists the second document with no state when its read fails, and its foot offers Approve", async () => {
+test("on a phone the card lists the second document with no state when its read fails, opens on it, and its foot offers Approve", async () => {
   const quiet = quietConsoleError();
   getArtifact.mockRejectedValue(new Error("Verification could not be read"));
   const { client, mark, view } = renderPhonePane({
@@ -1359,7 +1361,8 @@ test("on a phone the card lists the second document with no state when its read 
     const pane = screen.getByTestId("inbox-pane");
     expectUnknownSecondDocument(pane);
     const item = approvalItem();
-    await within(item).findByLabelText("Document version 4");
+    await within(item).findByText("Could not open that version of the document.");
+    expect(shownTab()).toBe("verification.md v2");
     expectNoApprovalState(item);
     expect(item).not.toHaveTextContent("Approved");
     expectNoApprovalState(mark);
@@ -1371,6 +1374,107 @@ test("on a phone the card lists the second document with no state when its read 
     quiet.mockRestore();
   }
 });
+
+function shownTab(): string | null {
+  const tabs = within(
+    screen.getByRole("tablist", { name: "Documents of the request" })
+  ).getAllByRole("tab");
+  return tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent ?? null;
+}
+
+function seedWaitingVerification(client: QueryClient, specVersion = 4): void {
+  seedTwoDocuments(client, specVersion);
+  client.setQueryData(
+    ["artifact", "artifact-v", "version", 2],
+    versionText(2, "# Verification\n\nThe check reads the ledger.\n")
+  );
+}
+
+test("an approval opens on the first of its documents that awaits review, and a tab the reader presses still draws the lead", async () => {
+  const user = userEvent.setup();
+  const { view } = renderPane({
+    ask: withSpecGate(twoDocumentApproval()),
+    seed: seedWaitingVerification,
+  });
+  try {
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 4")).toBeNull();
+    expect(shownTab()).toBe("verification.md v2");
+    await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 2")).toBeNull();
+    expect(shownTab()).toBe("spec.md v4");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval none of whose documents awaits review opens on its lead document", async () => {
+  const { view } = renderPane({
+    ask: withSpecGate(twoDocumentApproval()),
+    seed: seedApprovedPair,
+  });
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    expect(shownTab()).toBe("spec.md v4");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval of a document with one version draws no version picker", async () => {
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) => seedPhoneSpec(client, "awaiting"),
+  });
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /^Version / })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+const LINKED_REQUESTS = [
+  {
+    ask: () => approvalAsk(),
+    links: [["spec.md", "/issues/CORE-1/artifacts/spec?v=4"]],
+    seed: (client: QueryClient) => seedPhoneSpec(client, "awaiting"),
+    what: "one document",
+  },
+  {
+    ask: () => twoDocumentApproval(),
+    links: [
+      ["spec.md", "/issues/CORE-1/artifacts/spec?v=4"],
+      ["verification.md", "/issues/CORE-1/artifacts/verification-md?v=2"],
+    ],
+    seed: (client: QueryClient) => {
+      seedTwoDocuments(client);
+      seedPhoneSpec(client, "awaiting");
+    },
+    what: "two documents",
+  },
+];
+
+for (const { ask, links, seed, what } of LINKED_REQUESTS) {
+  test(`an approval of ${what} links each document in its documents line, and draws no other link to them`, async () => {
+    const { view } = renderPane({ ask: ask(), seed });
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      const list = screen.getByRole("list", { name: "Documents of this request" });
+      await waitFor(() =>
+        expect(
+          within(list)
+            .getAllByRole("link")
+            .map((link) => [link.textContent, link.getAttribute("href")])
+        ).toEqual(links)
+      );
+      expect(screen.queryByRole("link", { name: /, version \d/ })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("on a phone the card keeps its documents' states while an edited approval is read again", async () => {
   const refusal = Promise.withResolvers<Ask>();
@@ -1904,7 +2008,7 @@ for (const state of ["awaiting", "approved"] as const) {
   });
 }
 
-test("an approval whose document could not be read keeps both of its decisions and a send on the card", async () => {
+test("an approval whose document could not be read keeps both of its decisions, a send and its link to the document on the card", async () => {
   const quiet = quietConsoleError();
   await warmMarkdownRenderer();
   const { view } = renderPane({ ask: approvalAsk(undefined, APPROVAL_OPTIONS) });
@@ -1914,6 +2018,7 @@ test("an approval whose document could not be read keeps both of its decisions a
     expect(pane.getByRole("radio", { name: /Request changes/ })).toBeDefined();
     expect(pane.getByRole("textbox", { name: "Ask a question back" })).toBeDefined();
     expect(pane.getByRole("button", { name: "Ask back" })).toBeDefined();
+    expect(pane.getByRole("link", { name: "spec.md, version 4" })).toBeDefined();
   } finally {
     view.unmount();
     quiet.mockRestore();

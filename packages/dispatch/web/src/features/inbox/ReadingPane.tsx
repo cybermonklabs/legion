@@ -35,6 +35,7 @@ import {
   ApprovalRequestReview,
   HeldApprove,
   RequestAwaits,
+  type RequestDocument,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
@@ -253,6 +254,14 @@ function MarkingLine({
   );
 }
 
+function documentToOpen(documents: readonly RequestDocument[], lead: string): string | undefined {
+  for (const { document, state } of documents) {
+    if (state === "pending") return undefined;
+    if (state !== "approved") return document.artifact_id;
+  }
+  return lead;
+}
+
 function ApprovalBody({
   approval,
   artifactId,
@@ -268,8 +277,6 @@ function ApprovalBody({
     { artifactId: string; askId: string; version?: number } | undefined
   >(undefined);
   const askedHere = asked?.askId === ask.id ? asked : undefined;
-  const shownId = askedHere?.artifactId ?? artifactId;
-  const settled = useSettledOnDocument(shownId);
   const leadSettled = useSettledOnDocument(artifactId);
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
@@ -277,6 +284,10 @@ function ApprovalBody({
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
+  const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
+  if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
+  const shownId = askedHere?.artifactId ?? artifactId;
+  const settled = useSettledOnDocument(shownId) && askedHere !== undefined;
   const shownQuery = useQuery({ ...artifactQueryOptions(shownId), enabled: settled });
   const shownArtifact = shownQuery.data;
   const shownVersions =
@@ -412,6 +423,7 @@ function ApprovalBody({
           />
         }
         ask={ask}
+        documentLink={failed}
         documents={
           failed ? undefined : (
             <div data-inbox-approval-content="">

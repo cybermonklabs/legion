@@ -192,7 +192,7 @@ export function RequestDocumentList({
     >
       {documents.map(({ artifact, state, document }) => (
         <li data-request-document={document.artifact_id} key={document.artifact_id}>
-          {documents.length < 2 || artifact === undefined ? (
+          {artifact === undefined ? (
             <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>
           ) : (
             <Link
