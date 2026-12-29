@@ -290,3 +290,24 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 		t.Fatalf("replies = %q, want only the answer from before the restart", got)
 	}
 }
+
+func TestTheCapabilitySaysTheServerAnswersOnlyWithBothModelsAndItsAnswerCode(t *testing.T) {
+	t.Parallel()
+	read := func(w commandWitness) goingCapability {
+		res := dispatchRequest(t, w.alice, http.MethodGet, "/api/v1/going/capability", nil, "")
+		requireCommandStatus(t, "read the capability", res, http.StatusOK)
+		return decodeBody[goingCapability](t, res)
+	}
+	if got := read(newCommandWitness(t)); got.CanAnswer || got.CanChange {
+		t.Fatalf("a server with no decision model says %+v, want neither can_answer nor can_change", got)
+	}
+	w := newCommandWitness(t)
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "")
+	if got := read(w); !got.CanAnswer || !got.CanChange {
+		t.Fatalf("a server with both models and its answer code says %+v, want can_answer and can_change", got)
+	}
+	w.server.agentReads = nil
+	if got := read(w); got.CanAnswer || !got.CanChange {
+		t.Fatalf("a server with both models and no answer code says %+v, want can_change alone", got)
+	}
+}
