@@ -470,6 +470,50 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	}
 }
 
+// A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it
+// has ended, as it is where init is its parent then.
+func TestWhatAnOrphanUsesCountsForTheTestThatStartedIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":     "package project\n",
+		"late.txt": "one",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestAlone(t *testing.T) { time.Sleep(time.Second) }
+
+func TestOrphan(t *testing.T) {
+	to := filepath.Join(t.TempDir(), "number")
+	out, err := exec.Command("sh", "-c", "(sleep 0.3; cat late.txt; echo; exec sh -c 'echo $$') >\"$1\" 2>&1 & echo started", "sh", to).Output()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		text, _ := os.ReadFile(to)
+		_, line, _ := strings.Cut(string(text), "\n")
+		number, err := strconv.Atoi(strings.TrimSpace(line))
+		if err == nil && syscall.Kill(number, 0) == syscall.ESRCH {
+			return
+		}
+	}
+	t.Fatal("the program that this test started is still there")
+}
+`,
+	})
+	w.settled()
+	w.write("late.txt", "two")
+	w.expect("an edit to what a process reads whose parent has ended", "TestOrphan")
+}
+
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
 func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})

@@ -113,6 +113,9 @@ func marked(args []string) (int, error) {
 	if err := h.make(); err != nil {
 		return 2, err
 	}
+	if err := takeOrphans(); err != nil {
+		return 2, err
+	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = os.Stdout, os.Stderr, endWithUs()
 	// A test that starts this plug-in itself makes no mark in the name of the one outside.
@@ -130,15 +133,41 @@ func marked(args []string) (int, error) {
 	if err := os.WriteFile(h.number(), fmt.Append(nil, cmd.Process.Pid), 0o644); err != nil {
 		return 2, err
 	}
-	var failed *exec.ExitError
-	if err := cmd.Wait(); err != nil && !errors.As(err, &failed) {
+	ended, err := waitFor(cmd.Process.Pid)
+	if err != nil {
 		return 2, err
 	}
 	mark(units, "end")
-	if code := cmd.ProcessState.ExitCode(); code >= 0 {
-		return code, nil
+	if ended.Exited() {
+		return ended.ExitStatus(), nil
 	}
-	return 2, fmt.Errorf("the test process: %s", cmd.ProcessState)
+	return 2, fmt.Errorf("the test process: signal: %s", ended.Signal())
+}
+
+// takeOrphans makes this process the parent of each one below it whose own parent ends first. Whose work such a process does
+// is known by the processes above it. Without that the engine would count what it does for every unit of the run.
+func takeOrphans() error {
+	const setChildSubreaper = 36
+	if _, _, err := syscall.RawSyscall(syscall.SYS_PRCTL, setChildSubreaper, 1, 0); err != 0 {
+		return os.NewSyscallError("prctl", err)
+	}
+	return nil
+}
+
+// waitFor waits until this process ends. It takes away each orphan that ends before, as init does: a test can wait until
+// a process that it stopped is gone.
+func waitFor(number int) (syscall.WaitStatus, error) {
+	for {
+		var ended syscall.WaitStatus
+		one, err := syscall.Wait4(-1, &ended, 0, nil)
+		switch {
+		case errors.Is(err, syscall.EINTR):
+		case err != nil:
+			return ended, os.NewSyscallError("wait4", err)
+		case one == number:
+			return ended, nil
+		}
+	}
 }
 
 // mark looks at the place that says where these units begin or end. Nothing is there: the look is what counts.
