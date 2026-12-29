@@ -1,9 +1,11 @@
 package api
 
 type deploysDeps struct {
-	DeployRecorderRows DeployRecorderRows
+	DeployRecorderRows   DeployRecorderRows
+	DeployRecorderOrigin int64
 }
 
 type DeploysDepsInput struct {
-	DeployRecorderRows DeployRecorderRows
+	DeployRecorderRows   DeployRecorderRows
+	DeployRecorderOrigin int64
 }

@@ -33,14 +33,15 @@ func validDeployFingerprint(fingerprint string) bool {
 }
 
 type deployInput struct {
-	Repo              string     `json:"repo" required:"true"`
-	Program           string     `json:"program" required:"true"`
-	Commit            string     `json:"commit" required:"true"`
-	DeployedAt        *time.Time `json:"deployed_at"`
-	URL               string     `json:"url"`
-	Generation        *int64     `json:"generation"`
-	ImageDigest       *string    `json:"image_digest"`
-	ConfigFingerprint *string    `json:"config_fingerprint"`
+	Repo              string             `json:"repo" required:"true"`
+	Program           string             `json:"program" required:"true"`
+	Commit            string             `json:"commit" required:"true"`
+	DeployedAt        *time.Time         `json:"deployed_at"`
+	URL               string             `json:"url"`
+	Generation        *int64             `json:"generation"`
+	ImageDigest       *string            `json:"image_digest"`
+	ConfigFingerprint *string            `json:"config_fingerprint"`
+	ApplyReceipt      *applyReceiptInput `json:"apply_receipt"`
 }
 type deployResponse struct {
 	Deploy displaymodel.Deploy `json:"deploy"`
@@ -52,11 +53,13 @@ type deploysResponse struct {
 
 type deploysQuery struct {
 	Repo string `query:"repo" required:"true"`
+	deployKeyQuery
 }
 
 type deploysV2Query struct {
 	pageQuery
 	Repo string `query:"repo"`
+	deployKeyQuery
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -190,6 +193,9 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
+	if input.ApplyReceipt != nil {
+		return s.recordReceiptDeploy(ctx, actor, input, record)
+	}
 	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
@@ -216,7 +222,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 }
 
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
-	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
+	repo, deploys, err := s.deploysIn(r.Context(), r.URL.Query().Get("repo"), deployKeyOf(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -226,7 +232,7 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[deploysV2Query](r)
-	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
+	_, deploys, err := s.deploysIn(r.Context(), query.Repo, query.deployKeyQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -234,11 +240,21 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(deploys, query.pageQuery))
 }
 
-func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
+// deploysIn answers the repository's current deploys, or, where the request names a durable Apply
+// key, the one row that key names.
+func (s *server) deploysIn(ctx context.Context, value string, key deployKeyQuery) (string, []displaymodel.Deploy, error) {
 	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err
 	}
+	if !key.empty() {
+		deploys, err := s.keyedDeploy(ctx, repo, key)
+		return repo, deploys, err
+	}
+	return s.currentDeploysIn(ctx, repo)
+}
+
+func (s *server) currentDeploysIn(ctx context.Context, repo string) (string, []displaymodel.Deploy, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}

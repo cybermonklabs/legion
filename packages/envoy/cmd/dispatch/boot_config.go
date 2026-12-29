@@ -149,6 +149,7 @@ type bootConfig struct {
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows
+	DeployRecorderOrigin      int64
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string

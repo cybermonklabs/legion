@@ -1,0 +1,469 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+const (
+	receiptRepo     = "example-org/deployment"
+	receiptProgram  = "frontend"
+	receiptOther    = "database"
+	receiptService  = receiptRepo + "/.github/workflows/deploy.yaml@refs/heads/main"
+	receiptSession  = "deploy-workflow-deploys"
+	receiptOrigin   = int64(171972716)
+	receiptDigest   = "sha256:" + "aa" + "00000000000000000000000000000000000000000000000000000000000000"
+	otherDigest     = "sha256:" + "bb" + "00000000000000000000000000000000000000000000000000000000000000"
+	receiptApplyURL = "https://example.test/runs/900/apply/"
+)
+
+type storedReceipt struct {
+	OriginRepositoryID string `json:"origin_repository_id"`
+	RunID              string `json:"run_id"`
+	RunAttempt         string `json:"run_attempt"`
+	RecordKey          string `json:"record_key"`
+	ArchiveDigest      string `json:"archive_digest"`
+	Status             string `json:"receipt_status"`
+}
+
+type receiptDeploy struct {
+	ID           int64          `json:"id"`
+	Repo         string         `json:"repo"`
+	Program      string         `json:"program"`
+	Commit       string         `json:"commit"`
+	DeployedAt   time.Time      `json:"deployed_at"`
+	URL          string         `json:"url"`
+	Receipt      *storedReceipt `json:"receipt"`
+	OrderOutcome string         `json:"order_outcome"`
+}
+
+type receiptRig struct {
+	*brokerTokenRig
+	caller *brokerCaller
+	t      *testing.T
+}
+
+// newReceiptRig serves the recorder of example-org/deployment's two programs, with receipts
+// admitted: the switch an operator throws once the pointer agrees with every pair.
+func newReceiptRig(t *testing.T, switched bool) *receiptRig {
+	t.Helper()
+	policy := receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptProgram + " " +
+		receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptOther
+	rig := newBrokerTokenRigOn(t, testServerOptions{deploysTestOptions: deploysTestOptions{
+		deployRecorderRows:   mustDeployRecorderRows(t, policy),
+		deployRecorderOrigin: receiptOrigin,
+	}})
+	caller := newBrokerCaller(t)
+	answer := deploysOnlyToken(caller.jkt)
+	answer.Service, answer.Session = receiptService, receiptSession
+	rig.broker.Says(receiptSession, answer)
+	stranger := deploysOnlyToken(caller.jkt)
+	stranger.Service, stranger.Session = receiptService, "another-session"
+	rig.broker.Says("another-session", stranger)
+	if switched {
+		if _, err := delivery.SwitchDeployPointer(t.Context(), rig.database.Pool, true, true); err != nil {
+			t.Fatalf("admit Apply receipts: %v", err)
+		}
+	}
+	return &receiptRig{brokerTokenRig: rig, caller: caller, t: t}
+}
+
+func receiptBody(program, commit, key string, at time.Time) map[string]any {
+	body := map[string]any{
+		"repo": receiptRepo, "program": program, "commit": commit,
+		"deployed_at": at.UTC().Format(time.RFC3339Nano), "url": receiptApplyURL + key,
+		"apply_receipt": map[string]any{
+			"origin_repository_id": "171972716", "run_id": "900", "run_attempt": "1",
+			"record_key": key, "archive_digest": receiptDigest,
+		},
+	}
+	return body
+}
+
+func (r *receiptRig) post(version, session string, body map[string]any, want int) receiptDeploy {
+	r.t.Helper()
+	path := "/api/" + version + "/deploys"
+	response := r.serve(r.caller.presenting(r.t, http.MethodPost, path, session, body))
+	if response.Code != want {
+		r.t.Fatalf("%s: HTTP %d, want %d: %s", path, response.Code, want, response.Body)
+	}
+	if want != http.StatusOK && want != http.StatusCreated {
+		return receiptDeploy{}
+	}
+	if version == "v1" {
+		return decodeBody[struct {
+			Deploy receiptDeploy `json:"deploy"`
+		}](r.t, response).Deploy
+	}
+	return decodeBody[receiptDeploy](r.t, response)
+}
+
+func (r *receiptRig) refusal(version, session string, body map[string]any, status int, code apicode.Code) {
+	r.t.Helper()
+	path := "/api/" + version + "/deploys"
+	response := r.serve(r.caller.presenting(r.t, http.MethodPost, path, session, body))
+	if response.Code != status || !strings.Contains(response.Body.String(), code.Name()) {
+		r.t.Fatalf("%s: HTTP %d %s; want %d %s", path, response.Code, response.Body, status, code.Name())
+	}
+}
+
+func (r *receiptRig) rows(program string) int {
+	r.t.Helper()
+	var rows int
+	if err := r.database.Pool.QueryRow(r.t.Context(),
+		`select count(*) from deploys where repo = $1 and program = $2`, receiptRepo, program).Scan(&rows); err != nil {
+		r.t.Fatal(err)
+	}
+	return rows
+}
+
+func (r *receiptRig) current(program string) int64 {
+	r.t.Helper()
+	deploy, err := delivery.CurrentDeployByPointer(r.t.Context(), r.database.Pool, receiptRepo, program)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return deploy.ID
+}
+
+func (r *receiptRig) written(program string) []bool {
+	r.t.Helper()
+	rows, err := r.database.Pool.Query(r.t.Context(),
+		`select coalesce((payload->>'current')::bool, false) from events
+		where type = $1 and payload->>'program' = $2 order by id`, delivery.DeployWrittenEventType, program)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	var selections []bool
+	for rows.Next() {
+		var current bool
+		if err := rows.Scan(&current); err != nil {
+			r.t.Fatal(err)
+		}
+		selections = append(selections, current)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return selections
+}
+
+// TestOneApplyKeepsOneDeployRowThroughEveryRetry is the contract's five arrival cases: a retry of
+// the same key, a reapply of the same commit under a new key, an older Apply arriving after a
+// newer one, the same key with other facts, and the same key posted twice at once.
+func TestOneApplyKeepsOneDeployRowThroughEveryRetry(t *testing.T) {
+	t.Parallel()
+	for _, version := range deployVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newReceiptRig(t, true)
+			applied := appliedHoursAgo(6)
+			first := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC1, "apply-one", applied), http.StatusCreated)
+			if first.ID == 0 || first.Receipt == nil || first.Receipt.Status != "stored" || first.OrderOutcome != "current" ||
+				first.Receipt.RecordKey != "apply-one" || first.Receipt.RunID != "900" || first.Receipt.OriginRepositoryID != "171972716" {
+				t.Fatalf("the first receipt answered %+v (receipt %+v); want a stored row, current, with its key", first, first.Receipt)
+			}
+
+			retry := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC1, "apply-one", applied), http.StatusOK)
+			if retry.ID != first.ID || retry.Receipt == nil || retry.Receipt.Status != "already_stored" {
+				t.Fatalf("a retry of the stored key answered %+v; want row %d already_stored", retry, first.ID)
+			}
+
+			again := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC1, "apply-two", applied.Add(time.Hour)), http.StatusCreated)
+			if again.ID == first.ID || again.OrderOutcome != "current" || rig.current(receiptProgram) != again.ID {
+				t.Fatalf("the same commit under a second key answered %+v; want its own row, current", again)
+			}
+
+			older := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC2, "apply-late", applied.Add(-time.Hour)), http.StatusCreated)
+			if older.ID == 0 || older.OrderOutcome != "superseded" || rig.current(receiptProgram) != again.ID {
+				t.Fatalf("an older Apply arriving late answered %+v and left current %d; want its own row, superseded, current %d",
+					older, rig.current(receiptProgram), again.ID)
+			}
+
+			conflicting := receiptBody(receiptProgram, afterMergeC2, "apply-one", applied)
+			rig.refusal(version, receiptSession, conflicting, http.StatusConflict, apicode.DeployReceiptConflict)
+			if rows := rig.rows(receiptProgram); rows != 3 {
+				t.Fatalf("after the conflict the program holds %d rows, want 3", rows)
+			}
+
+			race := receiptBody(receiptProgram, afterMergeC1, "apply-at-once", applied.Add(30*time.Minute))
+			codes := make([]int, 2)
+			var wait sync.WaitGroup
+			for i := range codes {
+				wait.Add(1)
+				go func() {
+					defer wait.Done()
+					codes[i] = rig.serve(rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, race)).Code
+				}()
+			}
+			wait.Wait()
+			if codes[0]+codes[1] != http.StatusCreated+http.StatusOK {
+				t.Fatalf("two servers posting one key answered %v; want one 201 and one 200", codes)
+			}
+			if rows := rig.rows(receiptProgram); rows != 4 {
+				t.Fatalf("two servers posting one key left %d rows, want 4", rows)
+			}
+			if selections := rig.written(receiptProgram); len(selections) != 0 {
+				t.Fatalf("deploy.written selections are %v; want none, since this repository has no linked project", selections)
+			}
+		})
+	}
+}
+
+// TestEqualApplyCompletionsLeaveTheCurrentBuildWhereItIs: the producer gives no order within one
+// second, so an equal completion is history and the window does not reopen.
+func TestEqualApplyCompletionsLeaveTheCurrentBuildWhereItIs(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	applied := appliedHoursAgo(6)
+	first := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "tied-one", applied), http.StatusCreated)
+	second := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC2, "tied-two", applied), http.StatusCreated)
+	if second.OrderOutcome != "same_clock" || rig.current(receiptProgram) != first.ID {
+		t.Fatalf("an equal completion answered %s and left current %d; want same_clock and row %d",
+			second.OrderOutcome, rig.current(receiptProgram), first.ID)
+	}
+	third := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "tied-three", applied), http.StatusCreated)
+	if third.OrderOutcome != "same_clock" || rig.current(receiptProgram) != first.ID || rig.rows(receiptProgram) != 3 {
+		t.Fatalf("a third Apply at that second answered %s and left current %d of %d rows; want same_clock and row %d",
+			third.OrderOutcome, rig.current(receiptProgram), rig.rows(receiptProgram), first.ID)
+	}
+}
+
+// TestAProvedLaterRollbackBecomesCurrentOverALegacyIncumbent: a later Apply promotes whatever its
+// commit, and an Apply that cannot be ordered against a server-stamped row holds current.
+func TestAProvedLaterRollbackBecomesCurrentOverALegacyIncumbent(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	applied := appliedHoursAgo(6)
+	forward := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC2, "forward", applied), http.StatusCreated)
+	rollback := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "rollback", applied.Add(time.Minute)), http.StatusCreated)
+	if rollback.OrderOutcome != "current" || rig.current(receiptProgram) != rollback.ID || rollback.ID == forward.ID {
+		t.Fatalf("a proved later rollback answered %s and left current %d; want current and its own row %d",
+			rollback.OrderOutcome, rig.current(receiptProgram), rollback.ID)
+	}
+
+	legacy := deployBody(receiptOther, afterMergeC2)
+	legacy["repo"] = receiptRepo
+	legacy["deployed_at"] = applied.Add(time.Hour).Format(time.RFC3339Nano)
+	stamped := rig.post("v2", receiptSession, legacy, http.StatusCreated)
+	unresolved := rig.post("v2", receiptSession, receiptBody(receiptOther, afterMergeC1, "after-legacy", applied), http.StatusCreated)
+	if unresolved.OrderOutcome != "order_unresolved" || rig.current(receiptOther) != stamped.ID {
+		t.Fatalf("an earlier Apply against a server-stamped row answered %s and left current %d; want order_unresolved and row %d",
+			unresolved.OrderOutcome, rig.current(receiptOther), stamped.ID)
+	}
+}
+
+// TestAFiveFieldPostAtAPairThatHoldsAReceiptIsHistoryOnly: after the switch the legacy publisher's
+// post cannot move a program whose current build an Apply receipt proves.
+func TestAFiveFieldPostAtAPairThatHoldsAReceiptIsHistoryOnly(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	applied := appliedHoursAgo(6)
+	proved := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "proved", applied), http.StatusCreated)
+
+	later := deployBody(receiptProgram, afterMergeC2)
+	later["repo"] = receiptRepo
+	later["deployed_at"] = applied.Add(time.Hour).Format(time.RFC3339Nano)
+	stored := rig.post("v2", receiptSession, later, http.StatusCreated)
+	if stored.OrderOutcome != "order_unresolved" || stored.Receipt != nil || rig.current(receiptProgram) != proved.ID {
+		t.Fatalf("a later five-field post answered %+v and left current %d; want order_unresolved, no receipt and row %d",
+			stored, rig.current(receiptProgram), proved.ID)
+	}
+	timeless := deployBody(receiptProgram, newHeadCommit)
+	timeless["repo"] = receiptRepo
+	byTheClock := rig.post("v2", receiptSession, timeless, http.StatusCreated)
+	if byTheClock.OrderOutcome != "order_unresolved" || rig.current(receiptProgram) != proved.ID {
+		t.Fatalf("a five-field post with no time answered %s and left current %d; want order_unresolved and row %d",
+			byTheClock.OrderOutcome, rig.current(receiptProgram), proved.ID)
+	}
+	earlier := deployBody(receiptProgram, afterMergeC2)
+	earlier["repo"] = receiptRepo
+	earlier["deployed_at"] = applied.Add(-time.Hour).Format(time.RFC3339Nano)
+	rig.refusal("v2", receiptSession, earlier, http.StatusConflict, apicode.DeployNotNewest)
+
+	var owed int
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select count(*) from deploys where repo = $1 and program = $2 and fanned_out_at is null`,
+		receiptRepo, receiptProgram).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != 1 {
+		t.Fatalf("%d rows owe fan-out, want only the current one", owed)
+	}
+}
+
+// TestOneRunsReceiptsReachEveryDestinationAndNoOtherCaller: one origin run writes a row at each
+// destination it applied, and a caller that is not the configured recorder claims neither key.
+func TestOneRunsReceiptsReachEveryDestinationAndNoOtherCaller(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	applied := appliedHoursAgo(6)
+	front := rig.post("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "destination", applied), http.StatusCreated)
+	back := rig.post("v2", receiptSession, receiptBody(receiptOther, afterMergeC1, "destination", applied), http.StatusCreated)
+	if front.ID == back.ID || rig.current(receiptProgram) != front.ID || rig.current(receiptOther) != back.ID {
+		t.Fatalf("one key at two destinations gave rows %d and %d; want one current row at each", front.ID, back.ID)
+	}
+	stranger := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/deploys",
+		receiptBody(receiptProgram, afterMergeC1, "stranger", applied), "alice")
+	if stranger.Code != http.StatusForbidden || !strings.Contains(stranger.Body.String(), apicode.DeployReceiptForbidden.Name()) {
+		t.Fatalf("a caller that is not the recorder answered %d %s; want 403 %s",
+			stranger.Code, stranger.Body, apicode.DeployReceiptForbidden.Name())
+	}
+	rig.refusal("v2", receiptSession,
+		withReceiptField(receiptBody(receiptProgram, afterMergeC1, "elsewhere", applied), "origin_repository_id", "12345"),
+		http.StatusBadRequest, apicode.DeployReceiptInvalid)
+	if rows := rig.rows(receiptProgram); rows != 1 {
+		t.Fatalf("refused posts left %d rows at the frontend, want 1", rows)
+	}
+}
+
+func withReceiptField(body map[string]any, name string, value any) map[string]any {
+	receipt := map[string]any{}
+	for key, held := range body["apply_receipt"].(map[string]any) {
+		receipt[key] = held
+	}
+	receipt[name] = value
+	body["apply_receipt"] = receipt
+	return body
+}
+
+// TestTheKeyedReadFindsTheRowOfEachApplyKey is the readback the replay ledger resolves a key with:
+// one row per key, the key as the server stored it, and no row where it holds none.
+func TestTheKeyedReadFindsTheRowOfEachApplyKey(t *testing.T) {
+	t.Parallel()
+	for _, version := range deployVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newReceiptRig(t, true)
+			applied := appliedHoursAgo(6)
+			first := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC1, "read-one", applied), http.StatusCreated)
+			second := rig.post(version, receiptSession, receiptBody(receiptProgram, afterMergeC2, "read-two", applied.Add(time.Minute)), http.StatusCreated)
+			for key, want := range map[string]int64{"read-one": first.ID, "read-two": second.ID} {
+				read := rig.read(version, receiptQuery(receiptProgram, key))
+				if len(read) != 1 || read[0].ID != want || read[0].Receipt == nil || read[0].Receipt.RecordKey != key ||
+					read[0].Receipt.ArchiveDigest != receiptDigest || read[0].Receipt.Status != "" {
+					t.Fatalf("the keyed read of %s answered %+v; want only row %d with its stored key", key, read, want)
+				}
+			}
+			if read := rig.read(version, receiptQuery(receiptProgram, "never-posted")); len(read) != 0 {
+				t.Fatalf("a key that holds no row answered %+v; want no row", read)
+			}
+			if read := rig.read(version, "&program="+receiptProgram+"&run_id=900"); read != nil {
+				t.Fatal("a partial key answered rows; want 400 DEPLOY_INPUT")
+			}
+			current := rig.read(version, "")
+			if len(current) != 1 || current[0].ID != second.ID || current[0].Receipt != nil {
+				t.Fatalf("the plain current list answered %+v; want the current row alone, with no receipt", current)
+			}
+		})
+	}
+}
+
+// appliedHoursAgo keeps every Apply completion in the past: a deployed_at more than five minutes
+// ahead of the server's clock is refused.
+func appliedHoursAgo(hours int) time.Time {
+	return time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Truncate(time.Second)
+}
+
+func receiptQuery(program, key string) string {
+	return "&program=" + program + "&origin_repository_id=171972716&run_id=900&run_attempt=1&record_key=" + key
+}
+
+func (r *receiptRig) read(version, query string) []receiptDeploy {
+	r.t.Helper()
+	path := "/api/" + version + "/deploys?repo=example-org%2Fdeployment" + query
+	response := dispatchRequest(r.t, r.handler, http.MethodGet, path, nil, "alice")
+	if response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), apicode.DeployInput.Name()) {
+		return nil
+	}
+	if response.Code != http.StatusOK {
+		r.t.Fatalf("%s: HTTP %d %s", path, response.Code, response.Body)
+	}
+	if version == "v1" {
+		return decodeBody[struct {
+			Deploys []receiptDeploy `json:"deploys"`
+		}](r.t, response).Deploys
+	}
+	return decodeBody[struct {
+		Items []receiptDeploy `json:"items"`
+	}](r.t, response).Items
+}
+
+// TestAnExactLegacyRowIsAdoptedOnceAndNoOther: during the drain a receipt claims the row the
+// legacy publisher wrote for that same Apply, and the server refuses every weaker claim.
+func TestAnExactLegacyRowIsAdoptedOnceAndNoOther(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	applied := appliedHoursAgo(6)
+	legacy := deployBody(receiptProgram, afterMergeC1)
+	legacy["repo"] = receiptRepo
+	legacy["deployed_at"] = applied.Format(time.RFC3339Nano)
+	legacy["url"] = receiptApplyURL + "adopt"
+	stamped := rig.post("v2", receiptSession, legacy, http.StatusCreated)
+
+	adopting := func(key string) map[string]any {
+		body := receiptBody(receiptProgram, afterMergeC1, key, applied)
+		body["url"] = receiptApplyURL + "adopt"
+		return withReceiptField(body, "adopts", strconv.FormatInt(stamped.ID, 10))
+	}
+	adopted := rig.post("v2", receiptSession, adopting("adopt-one"), http.StatusOK)
+	if adopted.ID != stamped.ID || adopted.Receipt == nil || adopted.Receipt.Status != "already_stored" ||
+		adopted.OrderOutcome != "current" || rig.rows(receiptProgram) != 1 {
+		t.Fatalf("the adoption answered %+v over %d rows; want row %d already_stored, current, with no second row",
+			adopted, rig.rows(receiptProgram), stamped.ID)
+	}
+	rig.refusal("v2", receiptSession, adopting("adopt-two"), http.StatusBadRequest, apicode.DeployReceiptInvalid)
+
+	other := deployBody(receiptOther, afterMergeC1)
+	other["repo"] = receiptRepo
+	other["deployed_at"] = applied.Format(time.RFC3339Nano)
+	other["url"] = receiptApplyURL + "other"
+	elsewhere := rig.post("v2", receiptSession, other, http.StatusCreated)
+	wrongURL := receiptBody(receiptOther, afterMergeC1, "adopt-three", applied)
+	rig.refusal("v2", receiptSession, withReceiptField(wrongURL, "adopts", strconv.FormatInt(elsewhere.ID, 10)),
+		http.StatusBadRequest, apicode.DeployReceiptInvalid)
+	if rig.rows(receiptOther) != 1 {
+		t.Fatalf("a refused adoption left %d rows at the other program, want 1", rig.rows(receiptOther))
+	}
+}
+
+// TestBeforeTheSwitchTheBuildAnswersAsTheOneBeforeIt: the merged build is inert until an operator
+// throws the switch. A receipt is refused, and a five-field post is recorded and read exactly as
+// the release before this one records and reads it.
+func TestBeforeTheSwitchTheBuildAnswersAsTheOneBeforeIt(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, false)
+	applied := appliedHoursAgo(6)
+	rig.refusal("v2", receiptSession, receiptBody(receiptProgram, afterMergeC1, "too-early", applied),
+		http.StatusConflict, apicode.DeployReceiptsNotAdmitted)
+	if rows := rig.rows(receiptProgram); rows != 0 {
+		t.Fatalf("a refused receipt left %d rows, want none", rows)
+	}
+	body := deployBody(receiptProgram, afterMergeC1)
+	body["repo"] = receiptRepo
+	body["deployed_at"] = applied.Format(time.RFC3339Nano)
+	first := rig.post("v2", receiptSession, body, http.StatusCreated)
+	if first.OrderOutcome != "" || first.Receipt != nil {
+		t.Fatalf("an ordinary post answered %+v; want main's shape, with no receipt and no order outcome", first)
+	}
+	later := deployBody(receiptProgram, afterMergeC2)
+	later["repo"] = receiptRepo
+	later["deployed_at"] = applied.Add(time.Hour).Format(time.RFC3339Nano)
+	second := rig.post("v2", receiptSession, later, http.StatusCreated)
+	read := rig.read("v2", "")
+	if len(read) != 1 || read[0].ID != second.ID {
+		t.Fatalf("the current list answered %+v; want the newest row %d", read, second.ID)
+	}
+	earlier := deployBody(receiptProgram, afterMergeC1)
+	earlier["repo"] = receiptRepo
+	earlier["deployed_at"] = applied.Add(-time.Hour).Format(time.RFC3339Nano)
+	rig.refusal("v2", receiptSession, earlier, http.StatusConflict, apicode.DeployNotNewest)
+}

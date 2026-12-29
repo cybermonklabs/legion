@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -70,6 +71,21 @@ func outageIssueProjects(value string) ([]string, error) {
 		}
 	}
 	return projects, nil
+}
+
+// deployRecorderOrigin reads DISPATCH_DEPLOY_RECORDER_ORIGIN: the GitHub id of the one repository
+// whose runs produce the Apply receipts this deployment takes. Unset, it is zero and every receipt
+// is refused.
+func deployRecorderOrigin(value string) (int64, error) {
+	const setting = "DISPATCH_DEPLOY_RECORDER_ORIGIN"
+	if strings.TrimSpace(value) == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id < 1 || value != strconv.FormatInt(id, 10) {
+		return 0, fmt.Errorf("%s (%q) is no GitHub repository id: write it as a positive decimal number", setting, value)
+	}
+	return id, nil
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -266,6 +282,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
 	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
+	boot.DeployRecorderOrigin, err = deployRecorderOrigin(env.get("DISPATCH_DEPLOY_RECORDER_ORIGIN"))
+	problems.invalid("DISPATCH_DEPLOY_RECORDER_ORIGIN", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

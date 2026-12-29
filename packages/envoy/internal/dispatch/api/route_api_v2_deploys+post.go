@@ -27,7 +27,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
 			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
-			"deployment-wide fact, so a credential scoped to one project is refused it.",
+			"deployment-wide fact, so a credential scoped to one project is refused it." +
+			"\n\n" +
+			"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
+			"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
+			"or hyphens, naming the Apply within that attempt, and archive_digest, sha256: and 64 lowercase " +
+			"hexadecimal characters. With it, this repository and program's configured recorder is the only writer " +
+			"(403 DEPLOY_RECEIPT_FORBIDDEN), origin_repository_id must be the deployment's configured origin " +
+			"repository, deployed_at is required and is the Apply's completion, and no generation is taken (400 " +
+			"DEPLOY_RECEIPT_INVALID). The durable key, the receipt with this repo and program, holds one row for " +
+			"ever: the same key with the same facts answers 200 the stored row, and with other facts 409 " +
+			"DEPLOY_RECEIPT_CONFLICT. An Apply completed later than the program's current one becomes current; an " +
+			"earlier or equal one is stored as history alone. order_outcome says which: current, superseded, " +
+			"same_clock, or order_unresolved where no proved completion orders the two. adopts names one existing " +
+			"row of this repository and program, with no receipt, this Apply's commit, deployed_at and url, this " +
+			"caller as its writer and no generation, image_digest or config_fingerprint: the receipt claims that row " +
+			"instead of writing a second, answers 200 already_stored, and neither promotes nor demotes the current " +
+			"build. Before the deployment admits receipts, a post carrying apply_receipt is 409 " +
+			"DEPLOY_RECEIPTS_NOT_ADMITTED.",
 		Handler:  s.createDeployV2,
 		Resource: "deploys", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: deployInput{}},
@@ -43,6 +60,10 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
+			{Condition: apicode.DeployReceiptWriterNotGranted, Code: apicode.DeployReceiptForbidden},
+			{Condition: apicode.DeployReceiptUnprovable, Code: apicode.DeployReceiptInvalid},
+			{Condition: apicode.DeployReceiptKeyTaken, Code: apicode.DeployReceiptConflict},
+			{Condition: apicode.DeployReceiptsHeld, Code: apicode.DeployReceiptsNotAdmitted},
 		},
 	}
 })
