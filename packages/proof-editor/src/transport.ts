@@ -171,7 +171,7 @@ export function createDocumentConnection({
         if (focusProbe?.socket === this) {
           clearFocusProbe();
         }
-        if (websocket.webSocket === this && isUpdateRefusedClose(event)) {
+        if (websocket.webSocket === (this as WebSocket) && isUpdateRefusedClose(event)) {
           websocket.shouldConnect = false;
         }
       });

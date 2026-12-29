@@ -1298,8 +1298,9 @@ test("focus recovery reads a rebuilt history, keeps the silent page's waiting ed
         serveInYgoOrder(silent, old, "read-write", artifact);
         await waitFor(() => expect(synced()).toBe(true));
         typeInto(connection.doc, " waiting");
-        typedKey = newFormKey(artifact, connection.doc.clientID, 1);
-        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([typedKey]));
+        const key = newFormKey(artifact, connection.doc.clientID, 1);
+        typedKey = key;
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([key]));
 
         await onFakeClock(async () => {
           connection.reconnect();
@@ -1314,7 +1315,7 @@ test("focus recovery reads a rebuilt history, keeps the silent page's waiting ed
         expect(OpenSocket.opened).toHaveLength(2);
         replacement.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
         await waitFor(() => expect(outsideSchema()).toBe(1));
-        expect(await rowsOf(artifact)).toEqual([typedKey]);
+        expect(await rowsOf(artifact)).toEqual([key]);
       },
       0.5,
       HandshakeSocket
