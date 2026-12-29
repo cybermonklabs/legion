@@ -104,6 +104,7 @@ test("the version list's last row reads a failed page again, then the older vers
         <ArtifactHeader
           artifact={artifact}
           highlight={false}
+          read={["artifact", artifact.id]}
           showVersionPicker
           toolbar={{
             artifactId: artifact.id,

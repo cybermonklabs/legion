@@ -15,6 +15,7 @@ import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { CollaboratorsTab } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { PlanTab } from "../plan/PlanTab";
+import { takesText } from "../shell/keymap";
 import { VerificationTab } from "../verification/VerificationTab";
 import { useKeyedWrite } from "./useKeyedWrite";
 
@@ -174,7 +175,8 @@ test.each(Object.keys(PANELS) as (keyof typeof PANELS)[])(
     try {
       const held = await waitFor(() => {
         const drawn = view.container.querySelector(part);
-        const first = drawn === null ? undefined : firstFocusableIn(drawn, () => true);
+        const first =
+          drawn === null ? undefined : firstFocusableIn(drawn, (control) => !takesText(control));
         if (first === undefined) throw new Error(`${name} draws no control`);
         return first;
       });

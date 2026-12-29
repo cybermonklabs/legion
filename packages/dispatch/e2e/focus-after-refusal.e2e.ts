@@ -344,6 +344,24 @@ const AFTER_A_SAVE: Record<
       await expect(opener).toBeFocused();
     },
   },
+  "typed in the title's box": {
+    moves: false,
+    goesOn: async (page) => {
+      await page.getByRole("button", { exact: true, name: "Edit title" }).press("Enter");
+      await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
+      await page.keyboard.type("more");
+    },
+  },
+  "typed in the text of the spec": {
+    at: "/spec",
+    moves: false,
+    goesOn: async (page) => {
+      const text = page.locator('.ProseMirror[contenteditable="true"]').first();
+      await text.click();
+      await expect(text).toBeFocused();
+      await page.keyboard.type("more");
+    },
+  },
   "left for the Inbox by its link and come back": {
     moves: false,
     goesOn: async (page) => {

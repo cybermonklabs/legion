@@ -15,6 +15,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
+  armHandOff,
   armHeldControl,
   endPressOnLeaving,
   endSavesOfPage,
@@ -763,29 +764,42 @@ function HeldSave({
       <button {...heldPress(save.isPending, () => save.mutate())} type="button">
         Save
       </button>
+      <input
+        aria-label="Name"
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          armHandOff(event.currentTarget);
+          save.mutate();
+        }}
+      />
     </main>
   );
 }
 
 test.each([
-  ["a reader who stays on a pressed control is handed on to", false, "Retry"],
-  ["a reader who left a pressed control with Escape is not moved to", true, "the page"],
+  ["a reader who stays on a pressed control is handed on to", "Save", "", "Retry"],
+  [
+    "a reader who left a pressed control with Escape is not moved to",
+    "Save",
+    "{Escape}",
+    "the page",
+  ],
+  ["a reader who stays in the box they sent is handed on to", "Name", "", "Retry"],
+  ["a reader who types on in the box they sent is not moved to", "Name", "more", "the page"],
 ] as const)(
   "%s an error that takes the page's place while its write is out",
-  async (_who, leaves, lands) => {
+  async (_who, from, then, lands) => {
     jest.useFakeTimers();
     const answer = Promise.withResolvers<unknown>();
     const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
     const view = drawn(ui(false));
     try {
       const user = userOnFakeClock();
-      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      act(() => screen.getByRole(from === "Name" ? "textbox" : "button", { name: from }).focus());
       await user.keyboard("{Enter}");
       expect(pressLive(pressOfWrite())).toBe(true);
-      if (leaves) {
-        await user.keyboard("{Escape}");
-        expect(document.body).toHaveFocus();
-      }
+      if (then !== "") await user.keyboard(then);
+      if (then === "{Escape}") expect(document.body).toHaveFocus();
       await tick(100, 100);
       view.rerender(ui(true));
       const focused = document.activeElement;
@@ -1117,6 +1131,8 @@ test.each([
   }
 );
 
+const LATER_MS = 1_000;
+
 function Unarmed({
   attempt,
   failed,
@@ -1191,6 +1207,15 @@ function Unarmed({
       </button>
       <button onClick={() => writtenByThePage(() => save.mutate("page"))} type="button">
         Page
+      </button>
+      <input
+        aria-label="Due"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") window.setTimeout(() => save.mutate("due"), LATER_MS);
+        }}
+      />
+      <button onClick={() => window.setTimeout(() => save.mutate("later"), LATER_MS)} type="button">
+        Later
       </button>
     </main>
   );
@@ -1368,12 +1393,60 @@ const UNARMED_WRITES: Record<
       focusOn("Actions");
     },
   },
+  "after a write that a box sent with Enter": {
+    from: "Title",
+    key: "Lamp{Enter}",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
   "after the reader typed on in the box that sent the write": {
     from: "Title",
-    lands: "Retry",
+    lands: "the page",
     happens: async ({ answer, user }) => {
       await answer();
       await user.keyboard("more");
+    },
+  },
+  "after the reader typed in a box, where a write that had waited then started": {
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      focusOn("Later");
+      await user.keyboard("{Enter}");
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+      await user.keyboard("more");
+      await tick(LATER_MS, 100);
+      await answer();
+      await answer();
+    },
+  },
+  "after a write that waited, sent with Enter from a box": {
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      act(() => screen.getByRole("textbox", { name: "Due" }).focus());
+      await user.keyboard("Friday{Enter}");
+      await tick(LATER_MS, 100);
+      await answer();
+      await answer();
+    },
+  },
+  "after the reader typed in two boxes and came back to the first": {
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      for (const name of ["Title", "Due"]) {
+        act(() => screen.getByRole("textbox", { name }).focus());
+        await user.keyboard("more");
+      }
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+    },
+  },
+  "after the reader typed in a box and went on to a button": {
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      await answer();
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+      await user.keyboard("more");
+      focusOn("Actions");
     },
   },
   "after a write that a box sent as the reader left it by Tab": {

@@ -13,13 +13,19 @@ import { signedInHolding } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerAskDeclines, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskDeclines,
+  answerIssueComments,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
   Ask,
+  Comment,
   CommentRead,
   IssueDetails,
   PriorityRow,
@@ -114,46 +120,116 @@ function openOutlinePage({
   };
 }
 
-test.each([
-  ["with another question below it", "the next question", 2],
-  ["as the last question", "Dashboard", 1],
-] as const)(
-  "Decline to answer on the Dashboard, %s, hands the focus to %s once its card goes",
-  async (_where, lands, count) => {
+async function fillAnswer(card: HTMLElement, user: UserEvent, words: string): Promise<void> {
+  await user.click(within(card).getByRole("textbox"));
+  await user.paste(words);
+}
+
+async function pressIn(card: HTMLElement, user: UserEvent, name: string): Promise<void> {
+  const button = await within(card).findByRole("button", { name });
+  act(() => button.focus());
+  await user.keyboard("{Enter}");
+}
+
+const CHOICES = [{ label: "Newest first" }, { label: "Oldest first" }];
+
+const ENDS_OF_A_QUESTION: Record<string, (card: HTMLElement, user: UserEvent) => Promise<void>> = {
+  Answer: async (card, user) => {
+    await fillAnswer(card, user, "Newest first");
+    await pressIn(card, user, "Answer");
+  },
+  "Answer with it anyway": async (card, user) => {
+    await fillAnswer(card, user, "Is it newest first?");
+    await pressIn(card, user, "Answer");
+    await pressIn(card, user, "Answer with it anyway");
+  },
+  "Ask back": async (card, user) => {
+    await fillAnswer(card, user, "Which list?");
+    await pressIn(card, user, "Ask back");
+  },
+  "Ask back instead": async (card, user) => {
+    await fillAnswer(card, user, "Which list?");
+    await pressIn(card, user, "Answer");
+    await pressIn(card, user, "Ask back instead");
+  },
+  "Ctrl+Enter in the answer": async (card, user) => {
+    await fillAnswer(card, user, "Newest first");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+  "Decline to answer": async (card, user) => {
+    await pressIn(card, user, "More actions");
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await pressIn(
+      await screen.findByRole("dialog", { name: "Decline to answer" }),
+      user,
+      "Decline to answer"
+    );
+  },
+};
+
+test.each(
+  Object.keys(ENDS_OF_A_QUESTION).flatMap((way) => [
+    [way, "with another question below it", "a control of the next question", 2] as const,
+    [way, "as the last question", "Dashboard", 1] as const,
+    [way, "with a Tab before the reads after it answer", "no other control", 2] as const,
+  ])
+)(
+  "%s on the Dashboard, %s, hands the focus to %s once its card goes",
+  async (way, _where, lands, count) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openOutlinePage();
-    const waiting = asksOpenBody.filter(
-      (ask) => ask.waiting_on === "human" && ask.waiting_on_person === "alice"
-    );
-    let asks = waiting.slice(0, count).map((ask) => ({ ...ask, issue_key: "CORE-1" }));
+    let asks = asksOpenBody
+      .filter((ask) => ask.waiting_on === "human" && ask.waiting_on_person === "alice")
+      .slice(0, count)
+      .map((ask) => ({ ...ask, issue_key: "CORE-1", options: way === "Ask back" ? CHOICES : [] }));
+    const readAgain = Promise.withResolvers<void>();
+    let ended = false;
+    const end = async (id: string, state: string) => {
+      const ask = asks.find((each) => each.id === id);
+      asks = asks.filter((each) => each !== ask);
+      ended = true;
+      return { ...ask, state } as unknown as Ask;
+    };
     const reads = [
-      spyOn(api, "listIssueAsks").mockImplementation(async () => asks as never),
+      spyOn(api, "listIssueAsks").mockImplementation(async () => {
+        if (ended) await readAgain.promise;
+        return asks as never;
+      }),
       spyOn(api, "getAsk").mockImplementation(() => new Promise(() => undefined)),
     ];
-    const declines = answerAskDeclines().mockImplementation(async (id) => {
-      const [declined] = asks.filter((ask) => ask.id === id);
-      asks = asks.filter((ask) => ask.id !== id);
-      return { ...declined, state: "declined" } as unknown as Ask;
+    answerAskAnswers().mockImplementation((id) => end(id, "answered"));
+    answerAskDeclines().mockImplementation((id) => end(id, "declined"));
+    answerIssueComments().mockImplementation(async (_key, { ask_id }) => {
+      await end(ask_id ?? "", "open");
+      return { ...commentDeliveryFields(), id: "reply-1" } as unknown as Comment;
     });
     await act(() => page.queryClient.invalidateQueries({ queryKey: ["asks"] }));
-    document.querySelector("main")?.setAttribute("tabindex", "-1");
+    const main = document.querySelector("main");
+    main?.setAttribute("tabindex", "-1");
     try {
-      const [more, below] = await screen.findAllByRole("button", { name: "More actions" });
-      if (more === undefined) throw new Error("the Dashboard draws no question");
-      act(() => more.focus());
-      await user.keyboard("{Enter}");
-      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
-      const dialog = within(await screen.findByRole("dialog", { name: "Decline to answer" }));
-      act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(declines).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(more).not.toBeInTheDocument());
+      const cards = (await screen.findAllByRole("button", { name: "More actions" })).map((more) =>
+        more.closest("li")
+      );
+      const [card, below] = cards;
+      if (card == null) throw new Error("the Dashboard draws no question");
+      await ENDS_OF_A_QUESTION[way]?.(card, user);
+      await waitFor(() => expect(ended).toBe(true));
+      await afterFrameAndTasks();
+      if (lands === "no other control") {
+        do await user.tab();
+        while (card.contains(document.activeElement));
+      }
+      const went = document.activeElement;
+      await act(async () => readAgain.resolve());
+      await waitFor(() => expect(card).not.toBeInTheDocument());
+      await afterFrameAndTasks();
       await afterFrameAndTasks();
       const focused = document.activeElement;
-      if (below === undefined) expect(focused).toHaveAccessibleName(lands);
-      else expect(below.closest("li")).toContainElement(focused as HTMLElement);
-      expect(focused).not.toBe(document.querySelector("main"));
+      expect(focused).not.toBe(main);
+      if (lands === "no other control") expect(focused).toBe(went);
+      else if (below == null) expect(focused).toHaveAccessibleName(lands);
+      else expect(below).toContainElement(focused as HTMLElement);
     } finally {
       for (const read of reads) read.mockRestore();
       page.restore();

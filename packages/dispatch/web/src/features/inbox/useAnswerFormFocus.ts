@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "r
 
 import type { ApiError } from "../../api/client";
 import {
+  afterSavesOfPage,
   causedByReader,
   focusableIn,
   focusLost,
@@ -29,18 +30,26 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
-function landBeside(form: HTMLElement, lost: Element): (() => void) | undefined {
-  if (!(lost instanceof HTMLElement)) return undefined;
+function landIn(places: readonly (Element | null | undefined)[]): boolean {
+  const controls = places.flatMap((place) =>
+    place?.isConnected === true ? focusableIn(place).filter((control) => !takesText(control)) : []
+  );
+  return landFirstInSight(controls) !== null;
+}
+
+function landWithQuestion(form: HTMLElement, lost: HTMLElement, main: HTMLElement, shown: string) {
   const row = form.closest(ROW_SELECTOR);
-  const rows = [row?.nextElementSibling, row?.previousElementSibling];
+  const beside = [row?.nextElementSibling, row?.previousElementSibling];
   const toNearest = returnFromPlaceOf(lost);
-  return () => {
-    if (row?.isConnected === true) return;
-    const controls = rows.flatMap((each) =>
-      each?.isConnected === true ? focusableIn(each).filter((control) => !takesText(control)) : []
-    );
-    if (landFirstInSight(controls) === null) toNearest();
+  const card = () => (form.isConnected ? form : main.querySelector(shown));
+  const land = () => {
+    if (document.activeElement !== main) return;
+    if (!landIn([card()]) && !landIn(beside)) toNearest();
   };
+  queueMicrotask(() => {
+    if (card() === null) land();
+    else afterSavesOfPage(land);
+  });
 }
 
 export function handOffFocus(form: HTMLElement, byReader = false): void {
@@ -57,13 +66,10 @@ export function handOffFrom(form: HTMLElement, lost: Element, byReader: boolean)
   const id = CSS.escape(form.getAttribute("data-ask-answer-form") ?? "");
   const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
   if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
-    const beside = place.matches("main") ? landBeside(form, lost) : undefined;
+    if (place.matches("main") && lost instanceof HTMLElement) {
+      landWithQuestion(form, lost, place, shown);
+    }
     place.focus({ preventScroll: true });
-    if (beside === undefined) return;
-    queueMicrotask(() => {
-      const stays = form.isConnected || place.querySelector(shown) !== null;
-      if (!stays && document.activeElement === place) beside();
-    });
     return;
   }
   queueMicrotask(() => {

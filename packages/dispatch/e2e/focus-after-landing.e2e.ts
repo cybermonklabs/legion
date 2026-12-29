@@ -1196,45 +1196,81 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
 
-// SLOW(>=2s): Open the new issue page and decline two questions, each through its dialog.
-test("Decline to answer on the new issue page's Dashboard hands the focus to the question beside it, and after the last one to a control of the page", async ({
-  page,
-}) => {
-  await setLiveSessions([THREAD_SESSION]);
-  await seedProject();
-  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Lease handover" });
-  for (const question of ["Which mirror?", "How far back?"]) {
-    await createAsk(
-      issue.key,
-      { options: [{ label: "Ship" }, { label: "Hold" }], question },
-      asSession()
-    );
-  }
-  await withIssuePage(page.context(), "alice");
-  await page.goto(`/issues/${issue.key}`);
-  const items = page.getByRole("region", { name: "Waiting on you" }).locator("ol > li");
-  await expect(items).toHaveCount(2);
-  const decline = async () => {
-    await items.first().getByRole("button", { exact: true, name: "More actions" }).press("Enter");
-    await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
-    const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-    await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
-    await expect(dialog).toHaveCount(0);
-  };
-  const focusIn = (selector: string) =>
-    page.evaluate((within) => {
-      const focused = document.activeElement;
-      return focused?.matches("a[href], button") === true && focused.closest(within) !== null;
-    }, selector);
+const ENDS_OF_A_QUESTION: Readonly<
+  Record<string, { readonly options: boolean; readonly end: (item: Locator) => Promise<void> }>
+> = {
+  Answer: {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("radio", { name: "Ship" }).press("Space");
+      await item.getByRole("button", { exact: true, name: "Answer" }).press("Enter");
+    },
+  },
+  "Answer with it anyway": {
+    options: false,
+    end: async (item) => {
+      await item.getByRole("textbox").fill("Is it the first one?");
+      await item.getByRole("button", { exact: true, name: "Answer" }).press("Enter");
+      await item.getByRole("button", { name: "Answer with it anyway" }).press("Enter");
+    },
+  },
+  "Ask back": {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("textbox").fill("Which one do you mean?");
+      await item.getByRole("button", { exact: true, name: "Ask back" }).press("Enter");
+    },
+  },
+  "Decline to answer": {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("button", { exact: true, name: "More actions" }).press("Enter");
+      const page = item.page();
+      await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+      await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
+    },
+  },
+};
 
-  await decline();
-  await expect(items).toHaveCount(1);
-  await expect
-    .poll(() => focusIn("ol > li"), { message: "the other question has the focus" })
-    .toBe(true);
-  await decline();
-  await expect(items).toHaveCount(0);
-  await expect
-    .poll(() => focusIn("main"), { message: "a control of the page has the focus" })
-    .toBe(true);
-});
+for (const [way, { end, options }] of Object.entries(ENDS_OF_A_QUESTION)) {
+  // SLOW(>=2s): Open the new issue page and end two questions, each with its write and the reads after it.
+  test(`${way} on the new issue page's Dashboard hands the focus to the question beside it, and after the last one to a control of the page`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await seedProject();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The plan.",
+      title: "Lease handover",
+    });
+    for (const question of ["Which mirror?", "How far back?"]) {
+      await createAsk(
+        issue.key,
+        { ...(options ? { options: [{ label: "Ship" }, { label: "Hold" }] } : {}), question },
+        asSession()
+      );
+    }
+    await withIssuePage(page.context(), "alice");
+    await page.goto(`/issues/${issue.key}`);
+    const items = page.getByRole("region", { name: "Waiting on you" }).locator("ol > li");
+    const focusIn = (selector: string) =>
+      page.evaluate((within) => {
+        const focused = document.activeElement;
+        return focused?.matches("a[href], button") === true && focused.closest(within) !== null;
+      }, selector);
+
+    await expect(items).toHaveCount(2);
+    await end(items.first());
+    await expect(items).toHaveCount(1);
+    await expect
+      .poll(() => focusIn("ol > li"), { message: "the other question has the focus" })
+      .toBe(true);
+    await end(items.first());
+    await expect(items).toHaveCount(0);
+    await expect
+      .poll(() => focusIn("main"), { message: "a control of the page has the focus" })
+      .toBe(true);
+  });
+}

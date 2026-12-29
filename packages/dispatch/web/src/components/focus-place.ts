@@ -990,16 +990,29 @@ interface SavesOfPage {
   endedAt: number;
   lost: FocusedControl | null;
   out: number;
+  waiting: (() => void)[];
 }
 
-const noSaves = (): SavesOfPage => ({ endedAt: Number.NEGATIVE_INFINITY, lost: null, out: 0 });
+const noSaves = (): SavesOfPage => ({
+  endedAt: Number.NEGATIVE_INFINITY,
+  lost: null,
+  out: 0,
+  waiting: [],
+});
 
 let lastFocused: FocusedControl | null = null;
 let savesOfPage = noSaves();
+let typedSinceSave = new WeakSet<Element>();
+let pressedSinceTyping = false;
 
 export function endSavesOfPage(): void {
   savesOfPage = noSaves();
   if (focusLost()) lastFocused = null;
+}
+
+export function afterSavesOfPage(then: () => void): void {
+  if (savesOfPage.out === 0) afterComponents(then);
+  else savesOfPage.waiting.push(then);
 }
 
 function savesHoldUntil({ endedAt, out }: SavesOfPage): number {
@@ -1211,6 +1224,7 @@ export function pressSaveOut(press: WritePress): (landed: boolean) => void {
   if (saves.out === 0 && armed === null && saves.lost !== lastFocused && focusLost()) {
     lastFocused = null;
   }
+  if (pressedSinceTyping) typedSinceSave = new WeakSet();
   let out = true;
   saves.out += 1;
   return (landed) => {
@@ -1219,7 +1233,10 @@ export function pressSaveOut(press: WritePress): (landed: boolean) => void {
     out = false;
     saves.out -= 1;
     if (landed) saves.endedAt = Date.now();
-    if (saves.out === 0) saves.lost = focusLost() && !lastFocusedStands() ? lastFocused : null;
+    if (saves.out > 0) return;
+    saves.lost = focusLost() && !lastFocusedStands() ? lastFocused : null;
+    const waiting = saves.waiting.splice(0);
+    if (saves === savesOfPage) for (const then of waiting) afterComponents(then);
   };
 }
 
@@ -1406,6 +1423,24 @@ if (typeof window !== "undefined") {
     listen
   );
   document.addEventListener(
+    "input",
+    ({ target }) => {
+      if (!(target instanceof Element && takesText(target))) return;
+      typedSinceSave.add(target);
+      pressedSinceTyping = false;
+    },
+    listen
+  );
+  document.addEventListener(
+    "keydown",
+    ({ key, target }) => {
+      if (!(target instanceof Element && takesText(target)) || key === "Enter" || key === "Tab") {
+        pressedSinceTyping = true;
+      }
+    },
+    listen
+  );
+  document.addEventListener(
     "focusout",
     () => {
       queueMicrotask(() => {
@@ -1414,6 +1449,15 @@ if (typeof window !== "undefined") {
     },
     listen
   );
+  for (const press of ["click", "pointerdown"]) {
+    document.addEventListener(
+      press,
+      () => {
+        pressedSinceTyping = true;
+      },
+      listen
+    );
+  }
   document.addEventListener(
     "pointerdown",
     () => {
@@ -1800,6 +1844,7 @@ function pressOfLostFocus(): ArmedPress | null {
 }
 
 export function takeFocusOfReplaced(control: HTMLElement, goes: boolean): void {
+  if (lastFocused !== null && typedSinceSave.has(lastFocused.control)) return;
   const press = pressOfLostFocus();
   if (press !== null) {
     if (landWhole(control)) press.follow(control);

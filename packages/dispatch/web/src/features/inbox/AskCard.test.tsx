@@ -2044,7 +2044,7 @@ test("keyboard Send from a decision option outside Inbox hands focus back to its
   }
 });
 
-test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
+test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to a button of the card once their question back lands", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: [string, CreateCommentInput][] = [];
@@ -2063,7 +2063,7 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
     await user.keyboard("{Enter}");
     await waitFor(() => expect(instead).not.toBeInTheDocument());
     expect(sent).toHaveLength(1);
-    expect(view.getByTestId("main-content")).toHaveFocus();
+    await waitFor(() => expect(view.getByRole("button", { name: "Answer" })).toHaveFocus());
   } finally {
     view.unmount();
   }
@@ -2121,10 +2121,9 @@ test("an answer outside an Inbox that lands with no answer to give lands the foc
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
-    expect(
-      document.activeElement,
-      "the form the reader's own answer closed left the focus off its nearest focusable ancestor"
-    ).toBe(view.getByTestId("main-content"));
+    await waitFor(() =>
+      expect(view.getByTestId("ask-ask-1")).toContainElement(document.activeElement as HTMLElement)
+    );
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
     await readAgain(open);

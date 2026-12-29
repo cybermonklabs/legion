@@ -1152,7 +1152,7 @@ for (const [press, name, control, previous] of [
     }
   });
 
-  test(`guard: returning ${press} without another Save does not reclaim its failed refresh's focus`, async () => {
+  test(`returning ${press} without another Save hands focus to Retry when its refresh fails`, async () => {
     const user = userEvent.setup();
     const form = renderHeldReread();
     try {
@@ -1166,13 +1166,13 @@ for (const [press, name, control, previous] of [
       const retry = await form.failReread();
       expect(pressed).not.toBeInTheDocument();
       expect(retry).toBeEnabled();
-      expect(focusedName(retry, "Retry")).toBe("BODY");
+      expect(focusedName(retry, "Retry")).toBe("Retry");
     } finally {
       form.release();
     }
   });
 
-  test(`guard: leaving a second accepted Enter ${press} and returning without a third Save does not reclaim its refresh`, async () => {
+  test(`leaving a second accepted Enter ${press} and returning without a third Save hands focus to Retry when its refresh fails`, async () => {
     const user = userEvent.setup();
     const form = renderHeldReread();
     try {
@@ -1190,14 +1190,14 @@ for (const [press, name, control, previous] of [
       });
       expect(pressed).not.toBeInTheDocument();
       expect(retry).toBeEnabled();
-      expect(focusedName(retry, "Retry")).toBe("BODY");
+      expect(focusedName(retry, "Retry")).toBe("Retry");
     } finally {
       form.release();
     }
   });
 }
 
-test("guard: clicking back into a field without submitting does not reclaim the first Save's refresh", async () => {
+test("clicking back into a field without submitting hands focus to Retry when the first Save's refresh fails", async () => {
   const user = userEvent.setup();
   const form = renderHeldReread();
   try {
@@ -1215,7 +1215,7 @@ test("guard: clicking back into a field without submitting does not reclaim the 
     }
     expect(pressed).not.toBeInTheDocument();
     expect(retry).toBeEnabled();
-    expect(focusedName(retry, "Retry")).toBe("BODY");
+    expect(focusedName(retry, "Retry")).toBe("Retry");
   } finally {
     form.release();
   }
