@@ -175,7 +175,9 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
-const prePrivateWakeGeneration = 9
+// The last generation without the private wake family. Generation 10 holds generation 9's subjects
+// and changes only how a write treats allow_batched.
+const prePrivateWakeGeneration = 10
 
 var prePrivateWakeStream = struct {
 	maxAge, duplicates time.Duration
@@ -202,7 +204,7 @@ var prePrivateWakeStream = struct {
 	},
 }
 
-func TestThePrivateWakeFamilyTakesAGenerationAfterNine(t *testing.T) {
+func TestThePrivateWakeFamilyTakesAGenerationAfterTen(t *testing.T) {
 	t.Parallel()
 	if streamConfigGeneration <= prePrivateWakeGeneration {
 		t.Fatalf("stream generation %d carries the private wake family, which generation %d does not; a changed subject list takes a new generation", streamConfigGeneration, prePrivateWakeGeneration)
