@@ -14,7 +14,7 @@ _PACKAGE = glob(
 
 _BUILD_SOURCES = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
@@ -470,7 +470,7 @@ filegroup(
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
-        "//packages/envoy-client:dispatch_cli",
+        "//packages/dispatch-client:dispatch_cli",
         "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],

@@ -217,6 +217,18 @@
   },
   {
     "Package": "internal/bus",
+    "Function": "Client.BoundKeyRead",
+    "Helper": "BoundedOnConnection",
+    "Calls": 1,
+    "RecoversIn": "internal/roles.Buckets.read; reads again once the client has reconnected",
+    "Kind": "read",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
+    "Source": "INFRA-9586"
+  },
+  {
+    "Package": "internal/bus",
     "Function": "Client.HandoverSuccessors",
     "Helper": "RequestOnConnection",
     "Calls": 1,
@@ -346,6 +358,18 @@
     "Holds": "none",
     "Test": "internal/bus.TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop",
     "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "KeyReader.Get",
+    "Helper": "KeyValue.Get",
+    "Calls": 1,
+    "RecoversIn": "internal/roles.Buckets.read; reads again once the client has reconnected",
+    "Kind": "read",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
+    "Source": "INFRA-9586"
   },
   {
     "Package": "internal/bus",
@@ -1150,42 +1174,6 @@
     "Holds": "none",
     "Test": "internal/legionagents.TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/roles",
-    "Function": "Buckets.Holder",
-    "Helper": "KeyValue.Get",
-    "Calls": 1,
-    "RecoversIn": "within",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/roles",
-    "Function": "Buckets.RoleClaim",
-    "Helper": "KeyValue.Get",
-    "Calls": 1,
-    "RecoversIn": "within",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/roles",
-    "Function": "within",
-    "Helper": "BoundedOnConnection",
-    "Calls": 1,
-    "RecoversIn": "within",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
-    "Source": "main"
   },
   {
     "Package": "internal/session",

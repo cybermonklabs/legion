@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -78,13 +79,15 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
 			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
-			naming := p.logLines("level=ERROR", bus.Stream)
+			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+bus.Stream, func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, bus.Stream)
+			}))
 			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
 				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
 			}
 			for _, line := range naming {
-				if refusal := logAttributes(line); refusal["msg"] != "dispatch: refusing the start" || refusal["stream"] != bus.Stream || refusal["error"] != want {
-					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line, "dispatch: refusing the start", bus.Stream, want)
+				if !logLine("dispatch: refusing the start", "stream", bus.Stream, "error", want).holds(line) {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line.Raw, "dispatch: refusing the start", bus.Stream, want)
 				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -140,9 +143,13 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL())
+	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
+	outbox := p.loggedAt(t, "envoy nats reconnect attempt failed", "name=dispatch-outbox")
+	if checked := p.loggedAt(t, "dispatch: NATS did not answer at start"); outbox.After(checked) {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
+	}
 }
 
 func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
@@ -154,7 +161,7 @@ func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.loggedLine(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p
