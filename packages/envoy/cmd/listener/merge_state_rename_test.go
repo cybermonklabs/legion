@@ -20,16 +20,22 @@ type renameMergeGitHub struct {
 	calls int
 }
 
-func (g *renameMergeGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+func (g *renameMergeGitHub) MergeStates(_ context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	if owner != "cybermonklabs" || repo != "legion" {
-		g.t.Fatalf("read former or guessed repository %s/%s", owner, repo)
+	for _, p := range pulls {
+		if p.Owner != "cybermonklabs" || p.Repo != "legion" {
+			g.t.Fatalf("read former or guessed repository %s/%s", p.Owner, p.Repo)
+		}
 	}
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head", Base: "main", Mergeable: mergestate.Conflicting}
+	return conflictingRead(pulls, "head"), nil
+}
+
+func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Read {
+	read := mergestate.Read{Answers: map[mergestate.PullRequest]mergestate.Answer{}, Sent: true}
+	for _, p := range pulls {
+		read.Answers[p] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: head, Base: "main", Mergeable: mergestate.Conflicting}
 	}
-	return out, nil
+	return read
 }
 
 //nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.

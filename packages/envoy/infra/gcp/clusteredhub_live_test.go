@@ -666,8 +666,16 @@ var monitorClient = &http.Client{
 	Timeout:   2 * time.Second,
 }
 
-func getJSON(url string, into any) error {
-	resp, err := monitorClient.Get(url)
+func getJSON(url string, into any) error { return getJSONFrom(monitorClient, url, into) }
+
+func requireJSON(t *testing.T, url string, into any) {
+	t.Helper()
+	client := &http.Client{Transport: monitorClient.Transport, Timeout: testwait.UntilGiveUp(t)}
+	require.NoError(t, getJSONFrom(client, url, into))
+}
+
+func getJSONFrom(client *http.Client, url string, into any) error {
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
@@ -1005,7 +1013,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		clusterName[1], formed.Round(time.Millisecond), metaLeader)
 
 	for _, s := range servers {
-		conn, err := testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
@@ -1021,7 +1029,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	relay := bus.DeliverSubject("live")
 	for _, s := range servers {
 		errs := make(chan error, 16)
-		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "a client with no credential is the session user")
 		_, err = conn.SubscribeSync(relay)
@@ -1501,11 +1509,11 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		require.Equal(t, before[i], s.count(reloaded), "%s applied nothing", s.name)
 		t.Logf("(e) %s refused the reload; its log: %s", s.name, strings.TrimSpace(line))
 
-		conn, err := testnats.ConnectSeed(t, s.url(), "")
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "")
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "the previous session user stays in force")
 		conn.Close()
-		conn, err = testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err = testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		conn.Close()
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
@@ -1553,7 +1561,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return nil
 	})
-	conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
+	conn, err := testnats.AwaitConnectSeed(t, restarted.url(), addedSeed)
 	if err == nil {
 		conn.Close()
 	}

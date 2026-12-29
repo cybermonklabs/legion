@@ -46,7 +46,7 @@ export function ChildBlockers({
           >
             {title === undefined ? key : `${key} · ${title}`}
           </Link>
-          {status === undefined ? null : <StatusPill>{statusText(status)}</StatusPill>}
+          {status === undefined ? null : <StatusPill status={status}>{statusText(status)}</StatusPill>}
         </span>
       ))}
     </span>
@@ -150,14 +150,14 @@ export function ChildRows({
               <span
                 className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
               >
-                <StatusPill>{statusText(child.status)}</StatusPill>
+                <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
                 <span>
                   {child.subtree_done}/{child.subtree_total} done
                 </span>
               </span>
             ) : (
               <>
-                <StatusPill>{statusText(child.status)}</StatusPill>
+                <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
                 <span className={`text-sm ${textSecondaryOnSurface}`}>
                   {child.subtree_done}/{child.subtree_total} done
                 </span>

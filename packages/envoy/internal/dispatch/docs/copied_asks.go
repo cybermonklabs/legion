@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -431,10 +432,10 @@ func likeLiteral(text string) string {
 }
 
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == pmdoc.LineFeeds(content.Question) &&
+	return block.question == lineending.ToLF(content.Question) &&
 		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
-			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
-				read.Description == pmdoc.LineFeeds(stored.Description)
+			return read.ID == stored.ID && read.Label == lineending.ToLF(stored.Label) &&
+				read.Description == lineending.ToLF(stored.Description)
 		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }

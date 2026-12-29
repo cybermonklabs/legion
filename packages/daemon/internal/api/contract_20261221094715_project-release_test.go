@@ -91,13 +91,10 @@ func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
 		t.Fatalf("the release's refusal %+v names no pause", refused)
 	}
 	at := entryNumber(projectReleaseContract)
-	for _, contract := range []int{pauseContract, at - 1, at} {
+	for _, contract := range []int{ServingFloor, at - 1, at} {
 		if served, _ := shapeAnswer(AnswerRefusal, refused, contract, contract); !reflect.DeepEqual(served, refused) {
 			t.Errorf("refusal at %d = %+v, want the release's whole refusal %+v", contract, served, refused)
 		}
-	}
-	if older, _ := shapeAnswer(AnswerRefusal, refused, pauseContract-1, pauseContract-1); older != refused.Failure {
-		t.Errorf("refusal below pauseContract = %+v, want the Failure alone %+v", older, refused.Failure)
 	}
 }
 

@@ -189,3 +189,30 @@ func architectOf(session string) issueRoleHolder {
 }
 
 func legionStatusChangePath(key string) string { return "/api/v1/issues/" + key + "/status-change" }
+
+func (rig *legionStatusRig) managedTree(t *testing.T, shape treeShape) managedTree {
+	t.Helper()
+	tree := managedTree{root: rig.issue(t, []string{"legion"}, "", "in_progress")}
+	rootHolders := []issueRoleHolder{architectOf(childStatusArchitect)}
+	if shape.whole {
+		rootHolders = append(rootHolders, issueRoleHolder{Role: "implementer", Session: implementerOfTheRoot})
+	}
+	rig.publishRoles(t, tree.root, rootHolders...)
+	if shape.child != "" {
+		tree.child = rig.issue(t, nil, tree.root, shape.child)
+	}
+	if shape.whole {
+		requireTaken(t, "the daemon publishes the child's task holder", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+			"/api/v2/issues/"+tree.child+"/role-holder-session-set", map[string]any{"holders": []issueRoleHolderSetEntry{
+				{Role: "implementer", Session: taskHolderOfTheChild, Claim: claimTokenOf(tree.child, "implementer"), WorksStep: true},
+			}}), http.StatusOK)
+		tree.sibling = rig.issue(t, nil, tree.root, "todo")
+		tree.other = rig.issue(t, []string{"legion"}, "", "in_progress")
+		otherArchitect := architectOfAnotherTree
+		if shape.sharedArchitect {
+			otherArchitect = childStatusArchitect
+		}
+		rig.publishRoles(t, tree.other, architectOf(otherArchitect))
+	}
+	return tree
+}

@@ -467,6 +467,21 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
   );
 }
 
+/**
+ * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
+ * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
+ * under a 200, says nothing about what was asked for.
+ */
+export function isReadRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -1931,8 +1946,14 @@ export class DispatchApiClient {
     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  getMessage(key: string, id: string) {
-    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
+  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(
+      DISPATCH_TIMING_GET_ROUTES.issueMessage,
+      { id, key },
+      undefined,
+      press,
+      signal
+    );
   }
 
   getMessageThread(id: string) {
@@ -1994,8 +2015,8 @@ export class DispatchApiClient {
     );
   }
 
-  listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
-    return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
+  listProjectArtifacts(key: string, query: Query<"/api/v2/projects/{key}/artifacts", "get">) {
+    return this.read("/api/v2/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {

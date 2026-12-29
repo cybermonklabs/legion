@@ -58,6 +58,8 @@ jobs:
           path: workflow-runner
           fetch-depth: 1
           filter: blob:none
+          sparse-checkout: /.github/scripts/test-target.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Preserve workflow checkout outside tested workspace
@@ -121,7 +123,12 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash bazel/tools/test-docker.sh stop
+        run: |
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop
 
       - name: Collect and verify test evidence
         if: always()
@@ -131,7 +138,7 @@ jobs:
             --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
       - name: Upload commit-bound evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-target-${{ github.run_id }}-${{ github.run_attempt }}

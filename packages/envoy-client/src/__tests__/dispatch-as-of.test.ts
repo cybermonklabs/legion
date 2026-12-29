@@ -622,7 +622,7 @@ const ABSENT_FIELDS = join(
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
 describe("the words of the Left out at line", () => {
-  test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
+  test("name each field a route's declaration can name absent, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );

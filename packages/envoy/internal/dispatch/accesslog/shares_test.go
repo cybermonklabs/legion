@@ -45,10 +45,13 @@ func newLedgerRig(t *testing.T) *ledgerRig {
 		shares.Run(ctx)
 	}()
 	rig := &ledgerRig{shares: shares, registry: registry, clock: fake, logged: logged}
-	rig.stop = sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the share loop to return once its context ended", returned)
-	})
+	var stopOnce sync.Once
+	rig.stop = func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the share loop to return once its context ended", returned)
+		})
+	}
 	t.Cleanup(rig.stop)
 	fake.AwaitArmedAt(t, "the share loop's first minute boundary", minutesAfter(1))
 	return rig
