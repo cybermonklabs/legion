@@ -1,6 +1,6 @@
 """plant.py <dsn> <replay.json> <count.jsonl> <planted.json> <number of the fixture> [<try>]: gives each search the number of word matches that production's had.
-The generated texts have no rare words, so a short search matches thousands of them. A search that matches more than half
-as much again as its row wants, or less than it, gets a word of its own in place of its last one, or of its last ones where
+The generated texts have no rare words, so a short search matches thousands of them. A search that matches a twentieth
+more than its row wants, or less than it, gets a word of its own in place of its last one, or of its last ones where
 too few texts hold the others. That word is added to the match vectors of as many texts as the row wants, chosen by chance
 among the texts of the search's kinds and project, at its past time, that hold its other words. What a text says does not
 change: this is an index-only fixture. A query keeps its number of words. The vectors for the meaning are fitted afterwards."""
@@ -29,7 +29,7 @@ for (query, project, kinds, want, mode), some in groups.items():
     lack = max([0] + [r['matching'] - (count[r['n']]['total'] or 0) for r in some if r['union_known']]) if len(sys.argv) > 6 and int(sys.argv[6]) >= 2 else 0
     if not want or lack > max(5, some[0]['matching'] / 20): lack = 0  # words close a small gap that no vector closes, and never give one to a search that matches none
     if held or lack: extra = max(want - min(have), lack, 0) if held else want + lack; extra += extra // 10
-    elif min(have) < want or max(have) > (max(1.5 * want, want + 20) if want else 0) or ' OR ' in query or len(query.split()) != size: extra = want
+    elif min(have) < want or max(have) > (max(1.05 * want, want + 5) if want else 0) or ' OR ' in query or len(query.split()) != size: extra = want
     else:
         for r in some: state[r['n']] = dict(query=query, found=min(have), word=None)
         kept += 1; continue

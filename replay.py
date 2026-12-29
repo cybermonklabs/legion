@@ -55,7 +55,7 @@ if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real cou
         status, found, words, degraded = done[key]; row.update(status=status, total=found, total_by_words=words)
         under = 0 if extra(row) else max([0] + [(want - have) / want for want, have in ((row['by_words'], words or 0), (row['matching'] if row['union_known'] else 0, found or 0)) if want])
         if not extra(row) and row['words_known'] and not row['by_words'] and words: under = 1.0  # a search of no match by words is one of none
-        if under or status != 200 or degraded: short.append((round(under, 3), row['n'])); raised[row['n']] = row['raise'] * max(1.15, 1.1 / max(1 - under, 0.1))
+        if under or status != 200 or degraded: short.append((round(under, 3), row['n'])); raised[row['n']] = row['raise'] * 1.01 / max(1 - under, 0.1)
         out.write(json.dumps({k: v for k, v in row.items() if k != 'vector'}) + '\n')
         print(f"{'MISS' if under else 'COUNT'} row {row['n']} {row['mode']} {row['project']} {row['kinds']}, {row['words']} words: {words} texts by words of {row['by_words']}{'' if row['words_known'] else ' (declared)'}, {found} in all of {row['matching']}{'' if row['union_known'] else ' (an estimate, not held to)'}, {row['found_by_meaning']} by meaning{f', {100 * under:.1f}% under' if under else ''}{'' if status == 200 and not degraded else f' STATUS {status} degraded {degraded}'}")
     over = lambda have, want: sorted((r[have] or 0) / r[want] for r in rows if r[want])

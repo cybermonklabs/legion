@@ -555,24 +555,31 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 		return
 	}
 	want := int(math.Ceil(float64(one.Matching)*one.Raise)) - one.FoundWords
-	least, most := 0.0, 1.0
-	one.Vector, one.FoundNear = lean(0), near(0)
-	if want <= one.FoundNear {
-		return
-	}
-	if full := near(1); zOff(full, want) < zOff(one.FoundNear, want) {
-		one.Vector, one.FoundNear, chosen = lean(1), full, 1
-	}
-	for range 10 {
-		share := (least + most) / 2
-		found := near(share)
-		if zOff(found, want) < zOff(one.FoundNear, want) {
-			one.Vector, one.FoundNear, chosen = lean(share), found, share
+	fit := func(steps int) {
+		least, most := 0.0, 1.0
+		one.Vector, one.FoundNear, chosen = lean(0), near(0), 0
+		if want <= one.FoundNear {
+			return
 		}
-		if found < want && share < 1 {
-			least = share
-		} else {
-			most = share
+		if full := near(1); zOff(full, want) < zOff(one.FoundNear, want) {
+			one.Vector, one.FoundNear, chosen = lean(1), full, 1
 		}
+		for range steps {
+			share := (least + most) / 2
+			found := near(share)
+			if zOff(found, want) < zOff(one.FoundNear, want) {
+				one.Vector, one.FoundNear, chosen = lean(share), found, share
+			}
+			if found < want {
+				least = share
+			} else {
+				most = share
+			}
+		}
+	}
+	fit(10)
+	order = "(embedding <=> $1::vector) + 0"
+	if found := near(chosen); found < want || found > want+max(5, want/20) {
+		fit(12)
 	}
 }
