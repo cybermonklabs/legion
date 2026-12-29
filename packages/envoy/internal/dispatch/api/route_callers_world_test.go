@@ -380,7 +380,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served, _ := mountComposed(composedByApp, mux, w.served.lifetime, deps)
+		served, _ := mountComposed(t, mux, w.served.lifetime, deps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps

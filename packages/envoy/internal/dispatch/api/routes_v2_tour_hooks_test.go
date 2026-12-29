@@ -112,11 +112,11 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				route := tour.stepRoute(t, step)
 				tour, request := step.setup(t, tour)
 				response := tour.send(t, route, request, "")
+				visits.add(route)
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 				contract.hold(t, route, response)
-				visits.add(route)
 			})
 		}
 	})

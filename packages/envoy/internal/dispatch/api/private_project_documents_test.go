@@ -280,8 +280,9 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	compared, residuals := 0, 0
 	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method == http.MethodGet && namesADocument(route) })
+	table := composedTable(false)
 	for _, caller := range callers {
-		for _, route := range composedTable(false) {
+		for _, route := range table {
 			if route.Method != http.MethodGet || !namesADocument(route) {
 				continue
 			}
@@ -368,8 +369,9 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	compared, residuals := 0, 0
 	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method != http.MethodGet && namesADocument(route) })
+	table := composedTable(false)
 	for sent, caller := range callers {
-		for index, route := range composedTable(false) {
+		for index, route := range table {
 			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route, documentPathOf(route)) {
 				continue
 			}
