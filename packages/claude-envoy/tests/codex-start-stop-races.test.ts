@@ -1,20 +1,15 @@
 import { expect, jest, test } from "bun:test"
-import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import {
-  DIRECT_POST,
-  type DirectReplyStandIn,
-  directReplyStandIn,
-} from "@legion/envoy-client/test/direct-reply-stand-in"
+import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
-import type { OpenHostRecords } from "../src/envoy-channel-server"
-import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
+import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answering-session"
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, pass, passThrough, passUntil, start } = useAnsweringSessions()
+const { machineOf, machineThatOpens, machineWithHeldSave, pass, passThrough, passUntil, start } =
+  useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
@@ -86,23 +81,10 @@ class StoredMail extends FakeNats {
   }
 }
 
-type Opening = ReturnType<OpenHostRecords>
-
-async function codexThatOpens(around: (open: () => Opening) => Opening) {
-  const machine = await machineOf("Codex")
-  const { hostRecords } = machine
-  if (hostRecords === undefined || !("open" in hostRecords)) {
-    throw new Error("a Codex session opens its own records")
-  }
-  const { file, open } = hostRecords
-  const watched: OpenHostRecords = (request) => around(() => open(request))
-  return { ...machine, hostRecords: { file, open: watched } }
-}
-
 async function relayedAtOnce(body: string) {
   const asked = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const machine = await codexThatOpens(async (open) => {
+  const machine = await machineThatOpens("Codex", async (open) => {
     asked.resolve()
     await release.promise
     return await open()
@@ -180,28 +162,8 @@ test("a Codex session whose follows cannot be read opens no relay, and shows eac
   ])
 })
 
-async function codexWithHeldSave(held: "completion" | "owed") {
-  const order: string[] = []
-  const release = Promise.withResolvers<void>()
-  const machine = await codexThatOpens(async (open) => {
-    const opened = await open()
-    if (opened.kind !== "found") return opened
-    const { records, view } = opened.value
-    const append: DeliveryRecords["append"] = async (address, batch) => {
-      if (!batch.some(({ kind }) => kind === held)) return await records.append(address, batch)
-      order.push("the save began")
-      await release.promise
-      const saved = await records.append(address, batch)
-      order.push(saved.kind)
-      return saved
-    }
-    return { kind: "found", value: { records: { ...records, append }, view } }
-  })
-  return { machine, order, release: release.resolve }
-}
-
 test("a stop of a Codex session waits for an answer whose save is not done, posts it and records it", async () => {
-  const { machine, order, release } = await codexWithHeldSave("owed")
+  const { machine, order, release } = await machineWithHeldSave("Codex", "owed")
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const session = await start(machine, standIn)
   session.relay(post("/compact"))
@@ -221,7 +183,7 @@ test("a stop of a Codex session waits for an answer whose save is not done, post
 })
 
 test("a stop of a Codex session waits for the record of a command that its router just refused", async () => {
-  const { machine, order, release } = await codexWithHeldSave("completion")
+  const { machine, order, release } = await machineWithHeldSave("Codex", "completion")
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const nats = new FakeNats()
   const session = await start(machine, standIn, { nats })
@@ -240,21 +202,6 @@ test("a stop of a Codex session waits for the record of a command that its route
   expect(order).toEqual(["the save began", "committed", "stopped"])
   expect(await machine.completions()).toEqual(["answered-command"])
 })
-
-/** Dispatch does what each request to a path that ends in `path` asks, and its response stays on the way until `release`. */
-function heldResponses(standIn: DirectReplyStandIn, path: string) {
-  const release = Promise.withResolvers<void>()
-  const keys: (string | null)[] = []
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const response = await standIn.fetchImpl(input, init)
-    if (new URL(input instanceof Request ? input.url : input).pathname.endsWith(path)) {
-      keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER))
-      await release.promise
-    }
-    return response
-  }) as typeof fetch
-  return { keys, release: release.resolve, standIn: { ...standIn, fetchImpl } }
-}
 
 const REPLIES_PATH = "/direct-replies"
 /** A store that finds its file locked by another session of the process tries again after 5 ms. */

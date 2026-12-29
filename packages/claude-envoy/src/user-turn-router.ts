@@ -19,7 +19,12 @@ import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
-import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
+import type {
+  ConfirmedOutcome,
+  DeliveryWork,
+  DurableEffect,
+  RecordView,
+} from "@legion/envoy-client/host/records"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
@@ -996,12 +1001,14 @@ export function createModUserTurnRouter<Effort>(
               false,
               shownPictures,
             )
+            const isHeld = await runtime.isHeld(identity)
             checked()
             const blocks = claudeContentBlocks(pictures.content)
             const uuid = personInputUuid(identity)
+            let end: DeliveredMessage["end"]
             if (options.inbox !== undefined) {
               await runtime.attribute(identity, uuid, acceptedTurn.body)
-            } else if (losesRow) await runtime.attempt(identity, acceptedTurn.body)
+            } else if (losesRow && !isHeld) await runtime.attempt(identity, acceptedTurn.body)
             const sent = await guard(async (): Promise<PersonWriteOutcome> => {
               checked()
               if (options.inbox !== undefined) {
@@ -1017,9 +1024,13 @@ export function createModUserTurnRouter<Effort>(
                 return await sending
               }
               start()
+              if (isHeld) {
+                admit()
+                return "taken"
+              }
               let attempted = false
               try {
-                await mod.deliver({
+                const delivered = await mod.deliver({
                   text: acceptedTurn.body,
                   messageId: delivery.id,
                   attempt: delivery.attempt,
@@ -1038,6 +1049,8 @@ export function createModUserTurnRouter<Effort>(
                   },
                   recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
                 })
+                end = delivered.end
+                if (end === undefined) runtime.carried(identity)
               } catch (error) {
                 if (error instanceof MessageWithdrawn) {
                   admit()
@@ -1074,7 +1087,7 @@ export function createModUserTurnRouter<Effort>(
             if (sent === "refused") {
               return { kind: "refused", shown: false, reason: "Claude Code refused the prompt" }
             }
-            const known = await runtime.find(identity)
+            const known = end === undefined ? await runtime.find(identity) : undefined
             checked()
             if (known !== undefined) return { kind: "conversation", shown: true, effect: known }
             const unsure = typeof sent === "object" && "outcome" in sent ? sent : undefined
@@ -1085,7 +1098,15 @@ export function createModUserTurnRouter<Effort>(
               unsure?.outcome === "not-known" ? "not-known" : undefined
             if (stop === undefined) {
               const polling = new AbortController()
-              const row = runtime.row(identity, checked, polling.signal)
+              const row = (async (): Promise<DurableEffect | "withdrawn"> => {
+                if (
+                  end !== undefined &&
+                  (await runtime.carriedEnd(identity, end, checked, polling.signal)) === "withdrawn"
+                ) {
+                  return "withdrawn"
+                }
+                return await runtime.row(identity, checked, polling.signal, isHeld)
+              })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
               try {
                 const result = await (inDoubt ? Promise.race([row, stopped]) : row)
