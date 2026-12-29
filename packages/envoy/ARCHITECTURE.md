@@ -389,7 +389,9 @@ The three share one module, which pins their dependency versions, and one image;
   A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
-  The gating probes, `/healthz` and `/readyz`, take their readiness from `Status()` alone (`/healthz` also reports, without deciding on it, whether the outbox sends one publish at a time and whether it holds the publisher hold): a process with a life ever confirmed is ready for good; until then `RefusedOutcome` is not ready, whatever the current life, and with nothing settled `ReplyPending` is not ready and every other state is.
+  Of the outbox's readings, the gating probes, `/healthz` and `/readyz`, use `Status()` alone to decide readiness.
+  `/healthz` also reports, without deciding readiness from them, whether the outbox sends one publish at a time and whether it holds the publisher hold.
+  A process whose inbox was confirmed once remains ready from the outbox's side; until then `RefusedOutcome` is not ready, whatever the current life, and with nothing settled `ReplyPending` is not ready and every other state is.
   So neither a NATS outage nor a grant withdrawn later takes a confirmed replica out of service: each reaches every replica at once, and probes that followed it would take the whole web app down for a fault that only the outbox has.
   A withdrawn grant shows instead in health's body and in one line at ERROR for each life's first refusal, whose words a deployment's alert matches.
   A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.

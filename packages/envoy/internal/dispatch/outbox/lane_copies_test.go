@@ -388,27 +388,38 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	scene.assertPublishedWithoutAttempts(t, written)
 }
 
-// An event whose wake went while its own topic publish never left the process may be on the stream, so
-// the next pass sends it alone, and the events behind it as a run.
+// An event whose wake went, with no answer, while its own topic publish never left the process may be on
+// the stream, so the next pass sends each of its sends alone, and the topics behind it as a run.
 func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t)
+	acknowledgements := clocktest.New(time.Now())
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
 	}
 	wakes := laneWakes()
 	written := wakes.append(scene, t, 6)
 	const stuck = 2
+	// The stream holds two topics of each event before the stuck one, then a wake of each up to it.
+	held := scene.proxy.WithholdPublishAck(bus.Stream, 2*stuck+stuck+1)
+	defer held.Release()
 	id := fmt.Sprint(written[stuck].ID)
 	scene.publisher.neverWritten = func(item contracts.Envelope) bool {
 		return item.SourceEventID == id && item.Topic != wakes.subject
 	}
-	scene.scan(t).await(t)
+	run := scene.scan(t)
+	testwait.Receive(t, "the answer to the stuck event's wake withheld after the stream stored it", held.Held())
+	expireAcknowledgement(t, acknowledgements, "the wake's acknowledgement wait")
+	run.await(t)
+	if _, _, reached := eventState(t, scene.database, written[stuck].ID); len(reached) != 0 {
+		t.Fatalf("setup: event %s records %v reached, want its wake and both its topics owed", id, reached)
+	}
 	bySubject, _ := streamOrder(t, scene.conn)
 	if want := eventNumbers(written[:stuck+1]); !slices.Equal(bySubject[wakes.subject], want) || !slices.Equal(bySubject[wakes.topics[0]], want[:stuck]) {
 		t.Fatalf("setup: the stream holds %v, want the wakes of events %v and the topics of all but the last", bySubject, want)
 	}
 	scene.publisher.neverWritten = nil
+	held.Release()
 	scene.makeDue(t)
 	before := scene.mark()
 	scene.scan(t).await(t)
@@ -423,6 +434,9 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 		if alone := scene.singlesOn(before, topic); !slices.Equal(alone, []string{id}) || !slices.Equal(batched[topic], laneEventIDs(written[stuck+1:])) {
 			t.Errorf("%s got events %v alone and %v in a run, want event %s, whose wake is stored, alone and the rest in a run", topic, alone, batched[topic], id)
 		}
+	}
+	if alone := scene.singlesOn(before, wakes.subject); len(alone) == 0 || alone[0] != id || slices.Contains(batched[wakes.subject], id) {
+		t.Errorf("the wakes of events %v went alone and of %v in a run, want event %s's alone and first", alone, batched[wakes.subject], id)
 	}
 	scene.assertStoredOn(t, written, append(wakes.topics, wakes.subject)...)
 }
