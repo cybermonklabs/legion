@@ -48,7 +48,7 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 		t.Helper()
 		run := uuid.NewString()
 		caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, run)
-		reader, err := rig.served.goingReplyReader(t.Context(), caller.actor)
+		reader, err := rig.served.graphReader(t.Context(), caller.actor)
 		if err != nil {
 			t.Fatal(err)
 		}

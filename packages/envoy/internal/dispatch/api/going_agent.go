@@ -430,7 +430,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
-		reader, err := a.s.goingReplyReader(ctx, caller.actor)
+		reader, err := a.s.graphReader(ctx, caller.actor)
 		if err != nil {
 			return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
 		}
