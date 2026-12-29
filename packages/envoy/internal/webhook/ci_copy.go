@@ -162,10 +162,9 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 // is unreachable every publish fails and every read waits its whole timeout,
 // so at most one of these reads runs at a time; a failure during it sends none.
 func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
-	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
+	if o.ciCopyRefreshing == nil {
 		return
 	}
-	defer o.ciCopyRefreshing.Store(false)
 	_, _ = o.readCICopyEpoch(ctx)
 }
 
