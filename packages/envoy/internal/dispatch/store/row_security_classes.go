@@ -1022,6 +1022,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
 	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},

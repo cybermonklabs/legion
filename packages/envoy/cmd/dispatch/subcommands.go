@@ -114,6 +114,9 @@ var subcommands = []subcommand{
 	{"key-fill", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"row-security", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"config", configCommand},
 	{"migrate", migrateCommand},
 	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
