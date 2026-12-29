@@ -160,10 +160,20 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	ctx := testwait.Context(t)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 10)
 	slowCopies(t, ctx, db, "0.3", "")
-	bounded, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	if _, err := RepairMeaningVectorOwners(bounded, db.Pool, 10); err == nil {
-		t.Fatal("control: the pass ended before it was interrupted")
+	interrupted, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := RepairMeaningVectorOwners(interrupted, db.Pool, 10)
+		ended <- err
+	}()
+	testwait.Until(t, "the repair to have written a copy", func() (int, bool) {
+		copies := copiesOf(t, db, repairedDocument, "second")
+		return copies, copies != 0
+	})
+	interrupt()
+	if err := testwait.Receive(t, "the interrupted pass", ended); err == nil {
+		t.Error("control: the pass ended before it was interrupted")
 	}
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies == 0 || copies == 10 {
 		t.Errorf("the interrupted repair left %d of 10 copies repaired, want a part", copies)
@@ -280,4 +290,155 @@ func queuedOwners(t *testing.T, ctx context.Context, db *Store) []string {
 		t.Fatal(err)
 	}
 	return slices.Clone(owners)
+}
+
+func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
+	t.Parallel()
+	const item = "11111111-1111-4111-8111-111111111111"
+	for _, owner := range []struct{ kind, name, mistake, make, remove string }{
+		{"document_block", item, "document/" + item, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `delete from artifacts where id = $1::uuid`},
+		{"comment_block", "comment/" + item, "comment/" + item + "/x", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, `delete from comments where id = $1::uuid`},
+		{"message_block", "message/" + item, "message/" + item + "/x", `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, `delete from messages where id = $1::uuid`},
+		{"ask_part", "ask/" + item, "ask/" + item + "/x", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = $1::uuid`},
+	} {
+		t.Run(owner.kind, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			source := func(id string) {
+				t.Helper()
+				execFixture(t, ctx, db, "write the source "+id, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ($1, $2, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, owner.kind, id)
+			}
+			requireCopies := func(when string, want int) {
+				t.Helper()
+				if copies := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2`, owner.kind, owner.name); copies != want {
+					t.Errorf("%s the owner has %d copies, want %d", when, copies, want)
+				}
+			}
+			execFixture(t, ctx, db, "make the owner", owner.make, item)
+			for _, window := range []string{"#b1", "#b2", "#b3"} {
+				source(owner.name + window)
+			}
+			finishRepairs(t, ctx, db)
+			source(owner.mistake + "#bad")
+			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{owner.mistake}) {
+				t.Fatalf("the source with a mistake in its id queued %q, want %q", queued, owner.mistake)
+			}
+			finishRepairs(t, ctx, db)
+			requireCopies("after the repair of an owner that does not exist", 3)
+			execFixture(t, ctx, db, "remove the owner", owner.remove, item)
+			finishRepairs(t, ctx, db)
+			requireCopies("after its removal and the repair", 0)
+		})
+	}
+}
+
+func TestMeaningVectorRepairOfAnOwnerThatNamesNoItemDeletesNoCopy(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	finishRepairs(t, ctx, db)
+	withoutTriggers(t, ctx, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select v.project_key, k.kind, k.noun || '/' || v.owner_id || '#b1', v.owner_id, v.author_kind, v.model, v.embedding
+		from meaning_vectors v cross join (values ('comment_block', 'comment'), ('message_block', 'message'), ('ask_part', 'ask')) k (kind, noun)
+		where v.kind = 'document_block'`)
+	for _, owner := range []struct{ kind, queued string }{
+		{"document_block", "document/" + repairedDocument},
+		{"document_block", repairedDocument + "/x"},
+		{"comment_block", repairedDocument},
+		{"comment_block", "document/" + repairedDocument},
+		{"comment_block", "comment/" + repairedDocument + "/x"},
+		{"message_block", repairedDocument},
+		{"message_block", "comment/" + repairedDocument},
+		{"message_block", "message/" + repairedDocument + "/x"},
+		{"ask_part", repairedDocument},
+		{"ask_part", "comment/" + repairedDocument},
+		{"ask_part", "ask/" + repairedDocument + "/x"},
+	} {
+		execFixture(t, ctx, db, "queue an owner that names no item", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, owner.kind, owner.queued)
+		finishRepairs(t, ctx, db)
+		if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, owner.kind, repairedDocument); n != 1 {
+			t.Fatalf("the repair of the %s owner %q left %d copies of %s, want 1", owner.kind, owner.queued, n, repairedDocument)
+		}
+	}
+}
+
+func TestAnOwnerWithManyEntriesHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []struct {
+		name, seconds, before string
+		written               bool
+		limit, errors, left   int
+	}{
+		{"an owner under an open write", "0", "", true, 1, 0, MeaningVectorOwnerRepairBatch},
+		{"an owner whose repair fails", "0", "raise exception 'this vector cannot be copied';", false, 2, 1, MeaningVectorOwnerRepairBatch},
+		{"an owner that needs more than its turn", "0.6", "", false, 2, 0, MeaningVectorOwnerRepairBatch - 1},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 3)
+			execFixture(t, ctx, db, "queue the owner many times", `insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at)
+				select 'document_block', $1, clock_timestamp() from generate_series(2, $2::int)`, repairedDocument, MeaningVectorOwnerRepairBatch)
+			seedOwnerToRepair(t, ctx, db, documentBehind, 1)
+			slowCopies(t, ctx, db, owner.seconds, owner.before)
+			times := func() string {
+				var times string
+				if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(id || ' ' || queued_at || ' ' || seen_at, ', ' order by id), '') from meaning_vectors_owner_repairs where owner_id = $1`, repairedDocument).Scan(&times); err != nil {
+					t.Fatal(err)
+				}
+				return times
+			}
+			before := times()
+			if owner.written {
+				writer, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+				readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
+			}
+			_, err := RepairMeaningVectorOwners(ctx, db.Pool, owner.limit)
+			told := 0
+			if err != nil {
+				told = strings.Count(err.Error(), repairedDocument)
+			}
+			if told != owner.errors {
+				t.Errorf("the pass names the owner in %d errors, want %d: %v", told, owner.errors, err)
+			}
+			if copies := copiesOf(t, db, documentBehind, "second"); copies != 1 {
+				t.Errorf("the pass repaired %d copies of the owner behind, want 1", copies)
+			}
+			if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where owner_id = $1`, repairedDocument); left != owner.left {
+				t.Errorf("after the pass the owner has %d entries, want %d", left, owner.left)
+			}
+			if after := times(); owner.written && after != before {
+				t.Errorf("the entries of an owner under a write stand at %s, want them where they were, at %s", after, before)
+			}
+		})
+	}
+}
+
+func TestACopyWithTheWrongOwnerIsLeftToItsOwn(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "create the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
+	seedOwnerToRepair(t, ctx, db, documentBehind, 1)
+	execFixture(t, ctx, db, "move the document", `update artifacts set project_key = 'MVTO' where id = $1::uuid`, documentBehind)
+	finishRepairs(t, ctx, db)
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	execFixture(t, ctx, db, "give its copy to the wrong owner", `update meaning_vectors set owner_id = $1 where owner_id = $2`, repairedDocument, documentBehind)
+	repairRun(t, db, 10, 1)
+	if copies := repairCount(t, db, `select count(*) from meaning_vectors where id = $1 || '#b01'`, documentBehind); copies != 1 {
+		t.Errorf("after the repair of the wrong owner the document has %d copies, want 1", copies)
+	}
+	execFixture(t, ctx, db, "queue the right owner", `insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('document_block', $1, clock_timestamp())`, documentBehind)
+	finishRepairs(t, ctx, db)
+	if copies := copiesOf(t, db, documentBehind, "second"); copies != 1 {
+		t.Errorf("after the repair of the right owner %d copies stand under it, want 1", copies)
+	}
 }
