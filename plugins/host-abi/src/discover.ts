@@ -14,34 +14,36 @@ function parsePointerPid(filename: string): number | undefined {
   return Number(pidStr);
 }
 
-async function collectCandidates(dir: string): Promise<Map<number, string>> {
-  const candidates = new Map<number, string>();
-  let entries: string[];
+async function collectPointerEntries(dir: string): Promise<Map<number, string>> {
+  const entries = new Map<number, string>();
+  let dirEntries: string[];
   try {
-    entries = await readdir(dir);
+    dirEntries = await readdir(dir);
   } catch {
-    return candidates;
+    return entries;
   }
-  for (const entry of entries) {
+  for (const entry of dirEntries) {
     const pid = parsePointerPid(entry);
     if (pid === undefined) continue;
-    const pointerPath = join(dir, entry);
-    const socket = await readPointer(pointerPath);
-    if (socket !== undefined) candidates.set(pid, pointerPath);
+    entries.set(pid, join(dir, entry));
   }
-  return candidates;
+  return entries;
 }
 
-function nearestAncestorPointer(candidates: Map<number, string>): string | undefined {
-  if (candidates.size === 0) return undefined;
+async function walkNearestPointer(
+  entries: Map<number, string>,
+): Promise<string | undefined> {
+  if (entries.size === 0) return undefined;
   const visited = new Set<number>();
   let current = process.pid;
-  while (current >= 1) {
-    const match = candidates.get(current);
-    if (match !== undefined) return match;
+  while (current > 1) {
+    const path = entries.get(current);
+    if (path !== undefined) {
+      const socket = await readPointer(path);
+      if (socket !== undefined) return path;
+    }
     if (visited.has(current)) return undefined;
     visited.add(current);
-    if (current === 1) break;
     const parent = readPpid(current);
     if (parent === undefined) return undefined;
     current = parent;
@@ -49,11 +51,15 @@ function nearestAncestorPointer(candidates: Map<number, string>): string | undef
   return undefined;
 }
 
-export async function findHostAbiPointerFile(dir: string): Promise<string | undefined> {
-  return nearestAncestorPointer(await collectCandidates(dir));
+export async function findHostAbiPointerFile(
+  dir: string,
+): Promise<string | undefined> {
+  return walkNearestPointer(await collectPointerEntries(dir));
 }
 
-export async function discoverSocketPath(dataDir?: string): Promise<string | undefined> {
+export async function discoverSocketPath(
+  dataDir?: string,
+): Promise<string | undefined> {
   const envSocket = process.env["HOST_ABI_SOCKET"];
   if (envSocket !== undefined && envSocket !== "") return envSocket;
 
@@ -76,15 +82,15 @@ export async function discoverSocketPath(dataDir?: string): Promise<string | und
     return undefined;
   }
 
-  const siblingCandidates = new Map<number, string>();
+  const siblingEntries = new Map<number, string>();
   for (const entry of parentEntries) {
     if (entry === "." || entry === "..") continue;
-    const dirCandidates = await collectCandidates(join(parent, entry));
-    for (const [pid, path] of dirCandidates) {
-      siblingCandidates.set(pid, path);
+    const dirEntries = await collectPointerEntries(join(parent, entry));
+    for (const [pid, path] of dirEntries) {
+      if (!siblingEntries.has(pid)) siblingEntries.set(pid, path);
     }
   }
-  const siblingPointer = nearestAncestorPointer(siblingCandidates);
+  const siblingPointer = await walkNearestPointer(siblingEntries);
   if (siblingPointer !== undefined) return readPointer(siblingPointer);
 
   return undefined;

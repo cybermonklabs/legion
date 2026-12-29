@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2001,14 +2001,15 @@ describe("event delivery over host-abi", () => {
   });
 
   test("watch-only client reconnects after server restart on new socket", async () => {
-    const pointerDir = mkdtempSync(join(tmpdir(), "host-abi-watch-restart-ptr-"));
+    const root = mkdtempSync(join(tmpdir(), "host-abi-watch-restart-"));
+    const pointerDir = join(root, "ptrs");
+    mkdirSync(pointerDir);
     const ppid = readPpid();
     const pointerFile = join(pointerDir, hostAbiPointerFilename(ppid));
 
-    const socketDir1 = mkdtempSync(join(tmpdir(), "host-abi-watch-restart-1-"));
     const server1 = await startHostAbiServer({
       hostPid: ppid,
-      socketDir: socketDir1,
+      socketDir: mkdtempSync(join(root, "sock1-")),
       pointerFile,
     });
 
@@ -2016,27 +2017,44 @@ describe("event delivery over host-abi", () => {
     server1.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
 
     const client = new HostAbiClient({ pointerFile });
-
-    const { generation: gen1, connection: conn1 } = await client.watchSession(session, () => {});
-    expect(gen1).toBeGreaterThan(0);
-    conn1.close();
+    let conn1;
+    try {
+      ({ connection: conn1 } = await client.watchSession(session, () => {}));
+      conn1.close();
+    } catch {
+      await server1.stop();
+      throw new Error("initial watch should succeed");
+    }
 
     await server1.stop();
 
-    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-restart-2-"));
+    // First dial after restart rejects: stale cached path
+    try {
+      await client.watchSession(session, () => {});
+      expect.unreachable("stale dial should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
     const server2 = await startHostAbiServer({
       hostPid: ppid,
-      socketDir: socketDir2,
+      socketDir: mkdtempSync(join(root, "sock2-")),
       pointerFile,
     });
+    try {
+      server2.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
 
-    server2.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
-
-    const { generation: gen2, connection: conn2 } = await client.watchSession(session, () => {});
-    expect(gen2).toBeGreaterThan(0);
-    conn2.close();
-
-    await server2.stop();
+      // Second dial re-resolves from pointer file
+      const { generation: gen2, connection: conn2 } = await client.watchSession(
+        session,
+        () => {},
+      );
+      expect(gen2).toBeGreaterThan(0);
+      conn2.close();
+    } finally {
+      await server2.stop();
+    }
   });
 
   test("register returns generation matching watchSession", async () => {

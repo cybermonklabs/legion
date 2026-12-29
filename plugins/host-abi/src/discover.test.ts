@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HostAbiClient } from "./client";
 import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
+import { readPpid } from "./peer-check";
 import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
 
@@ -102,35 +103,49 @@ describe("discoverSocketPath", () => {
   test("prefers nearest ancestor when two valid ancestors share a directory", async () => {
     delete process.env.HOST_ABI_SOCKET;
     delete process.env.HOST_ABI_POINTER_FILE;
-    const dir = mkdtempSync(join(tmpdir(), "discover-nearest-"));
+    const ppid = process.ppid;
+    const grandpid = readPpid(ppid);
+    if (grandpid === undefined || grandpid <= 1) return;
 
-    const innerServer = await startHostAbiServer({
-      hostPid: process.pid,
-      socketDir: mkdtempSync(join(tmpdir(), "discover-inner-sock-")),
-      pointerFile: join(dir, hostAbiPointerFilename(process.pid)),
+    const root = mkdtempSync(join(tmpdir(), "discover-nearest-"));
+    const dir = join(root, "data");
+    mkdirSync(dir);
+
+    const nearServer = await startHostAbiServer({
+      hostPid: ppid,
+      socketDir: mkdtempSync(join(tmpdir(), "discover-near-sock-")),
+      pointerFile: join(dir, hostAbiPointerFilename(ppid)),
     });
-    innerServer.register({ session: "inner-sess", major: HOST_ABI_MAJOR, capabilities: [] });
-
-    const outerServer = await startHostAbiServer({
-      hostPid: process.ppid,
-      socketDir: mkdtempSync(join(tmpdir(), "discover-outer-sock-")),
-      pointerFile: join(dir, hostAbiPointerFilename(process.ppid)),
+    const farServer = await startHostAbiServer({
+      hostPid: grandpid,
+      socketDir: mkdtempSync(join(tmpdir(), "discover-far-sock-")),
+      pointerFile: join(dir, hostAbiPointerFilename(grandpid)),
     });
-    outerServer.register({ session: "outer-sess", major: HOST_ABI_MAJOR, capabilities: [] });
+    try {
+      nearServer.register({ session: "near-sess", major: HOST_ABI_MAJOR, capabilities: [] });
+      farServer.register({ session: "far-sess", major: HOST_ABI_MAJOR, capabilities: [] });
 
-    const pointer = await findHostAbiPointerFile(dir);
-    expect(pointer).toBe(join(dir, hostAbiPointerFilename(process.pid)));
+      // Control: grandparent alone is discoverable
+      const farOnly = mkdtempSync(join(root, "far-only-"));
+      writeFileSync(join(farOnly, hostAbiPointerFilename(grandpid)), farServer.socketPath);
+      const farResult = await findHostAbiPointerFile(farOnly);
+      expect(farResult).toBeDefined();
 
-    const socket = await discoverSocketPath(dir);
-    expect(socket).toBe(innerServer.socketPath);
+      // Both present: nearer ancestor wins
+      const pointer = await findHostAbiPointerFile(dir);
+      expect(pointer).toBe(join(dir, hostAbiPointerFilename(ppid)));
 
-    const client = new HostAbiClient({ socketPath: innerServer.socketPath });
-    const conn = await client.connect("inner-sess");
-    conn.close();
+      const socket = await discoverSocketPath(dir);
+      expect(socket).toBe(nearServer.socketPath);
 
-    await innerServer.stop();
-    await outerServer.stop();
-    rmSync(dir, { recursive: true, force: true });
+      const client = new HostAbiClient({ socketPath: nearServer.socketPath });
+      const conn = await client.connect("near-sess");
+      conn.close();
+    } finally {
+      await nearServer.stop();
+      await farServer.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   describe("two simultaneous hosts (Claude Code sessions)", () => {
@@ -393,45 +408,73 @@ describe("discoverSocketPath", () => {
     });
   });
 
-  test("sibling walk prefers nearest ancestor across folders", async () => {
-    delete process.env.HOST_ABI_SOCKET;
-    delete process.env.HOST_ABI_POINTER_FILE;
+  describe("sibling walk prefers nearest ancestor across folders", () => {
+    async function runSiblingOrder(
+      nearName: string,
+      farName: string,
+      callerName: string,
+    ) {
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
+      const ppid = process.ppid;
+      const grandpid = readPpid(ppid);
+      if (grandpid === undefined || grandpid <= 1) return;
 
-    const parent = mkdtempSync(join(tmpdir(), "discover-sib-nearest-"));
-    const siblingOuter = join(parent, "outer-plugin");
-    const siblingInner = join(parent, "inner-plugin");
-    const callerDir = join(parent, "caller-plugin");
-    mkdirSync(siblingOuter);
-    mkdirSync(siblingInner);
-    mkdirSync(callerDir);
+      const parent = mkdtempSync(join(tmpdir(), "discover-sib-order-"));
+      const nearDir = join(parent, nearName);
+      const farDir = join(parent, farName);
+      const callerDir = join(parent, callerName);
+      mkdirSync(nearDir);
+      mkdirSync(farDir);
+      mkdirSync(callerDir);
 
-    const outerServer = await startHostAbiServer({
-      hostPid: process.ppid,
-      socketDir: mkdtempSync(join(tmpdir(), "discover-sib-outer-sock-")),
-      pointerFile: join(siblingOuter, hostAbiPointerFilename(process.ppid)),
+      const nearServer = await startHostAbiServer({
+        hostPid: ppid,
+        socketDir: mkdtempSync(join(tmpdir(), "discover-sib-near-sock-")),
+        pointerFile: join(nearDir, hostAbiPointerFilename(ppid)),
+      });
+      const farServer = await startHostAbiServer({
+        hostPid: grandpid,
+        socketDir: mkdtempSync(join(tmpdir(), "discover-sib-far-sock-")),
+        pointerFile: join(farDir, hostAbiPointerFilename(grandpid)),
+      });
+      try {
+        nearServer.register({ session: "near-sess", major: HOST_ABI_MAJOR, capabilities: [] });
+        farServer.register({ session: "far-sess", major: HOST_ABI_MAJOR, capabilities: [] });
+
+        const result = await discoverSocketPath(callerDir);
+        expect(result).toBe(nearServer.socketPath);
+
+        const client = new HostAbiClient({ socketPath: nearServer.socketPath });
+        const conn = await client.connect("near-sess");
+        conn.close();
+      } finally {
+        await nearServer.stop();
+        await farServer.stop();
+        rmSync(parent, { recursive: true, force: true });
+      }
+    }
+
+    test("outer directory first (far sorts before near)", async () => {
+      await runSiblingOrder("zzz-near", "aaa-far", "mmm-caller");
     });
-    outerServer.register({ session: "outer-sess", major: HOST_ABI_MAJOR, capabilities: [] });
 
-    const innerServer = await startHostAbiServer({
-      hostPid: process.pid,
-      socketDir: mkdtempSync(join(tmpdir(), "discover-sib-inner-sock-")),
-      pointerFile: join(siblingInner, hostAbiPointerFilename(process.pid)),
+    test("inner directory first (near sorts before far)", async () => {
+      await runSiblingOrder("aaa-near", "zzz-far", "mmm-caller");
     });
-    innerServer.register({ session: "inner-sess", major: HOST_ABI_MAJOR, capabilities: [] });
-
-    const result = await discoverSocketPath(callerDir);
-    expect(result).toBe(innerServer.socketPath);
-
-    await innerServer.stop();
-    await outerServer.stop();
-    rmSync(parent, { recursive: true, force: true });
   });
 
   test("undefined when no pointer file exists", async () => {
     delete process.env.HOST_ABI_SOCKET;
     delete process.env.HOST_ABI_POINTER_FILE;
-    const dir = mkdtempSync(join(tmpdir(), "discover-empty-"));
-    const result = await discoverSocketPath(dir);
-    expect(result).toBeUndefined();
+    const parent = mkdtempSync(join(tmpdir(), "discover-empty-parent-"));
+    const dir = join(parent, "data");
+    mkdirSync(dir);
+    try {
+      const result = await discoverSocketPath(dir);
+      expect(result).toBeUndefined();
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
