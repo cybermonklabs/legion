@@ -6,6 +6,7 @@ _DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/test-fixtures:srcs",
+    "//scripts/owner-proxy-audit:all_files",
 ]
 
 bun_test(
@@ -50,6 +51,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + [
         "//packages/test-fixtures:srcs",
+        "//scripts/owner-proxy-audit:all_files",
     ],
     directory = "",
     tools = ["node"],

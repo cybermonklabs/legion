@@ -61,7 +61,7 @@ export function knownIssueKeys(
   return candidates.filter((key) => projects.has(ISSUE_KEY.exec(key)?.[1] ?? "")).slice(0, max);
 }
 
-function issueText(text: string): string {
+export function issueText(text: string): string {
   const kept: string[] = [];
   let skipping = false;
   for (const line of text.split("\n")) {

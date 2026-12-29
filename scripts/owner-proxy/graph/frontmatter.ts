@@ -15,7 +15,7 @@ export interface RecordFacts {
   asks: string[];
 }
 
-const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+export const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const GITHUB_POINTER = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/;
 const GITHUB_URL =
   /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/;

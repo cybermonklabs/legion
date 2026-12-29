@@ -11,8 +11,8 @@ import {
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { answerOf } from "./judge.ts";
 
-const MAX_SEARCHES = 3;
-const MAX_NEEDED_ISSUES = 5;
+export const MAX_SEARCHES = 3;
+export const MAX_NEEDED_ISSUES = 5;
 const MAX_ENTRY_BYTES = 16_384;
 const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence" | "reason"> = {
   kind: "graph_items",
