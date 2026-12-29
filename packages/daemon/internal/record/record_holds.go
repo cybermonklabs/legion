@@ -146,6 +146,11 @@ func (d ParkedDecision) Mark() DecisionMark {
 		Artifact: d.Artifact, Version: d.Version}
 }
 
+func (m DecisionMark) Parked() ParkedDecision {
+	return ParkedDecision{Issue: m.Issue, Ref: m.Ref, Decision: m.Decision, Actor: m.Actor, At: m.At, Seq: m.Seq,
+		Artifact: m.Artifact, Version: m.Version}
+}
+
 type DeliveryHold struct {
 	Claim    string
 	Delivery string

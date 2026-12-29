@@ -152,7 +152,7 @@ func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string
 	ctx := context.Background()
 	waitFor(t, roomWait(t), "the room's update to land or wait for the document lock", func() bool {
 		return !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%") > 0)
+			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%") > 0)
 	})
 }
 
@@ -1018,13 +1018,14 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		if persistence.released.CompareAndSwap(false, true) {
-			close(release)
+		drainToGiveUp(t, service)
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
+		if persistence.released.CompareAndSwap(false, true) {
+			close(release)
 		}
 	})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")

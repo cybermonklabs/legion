@@ -28,6 +28,96 @@ test("a field with no error is valid and has no description", () => {
   expect(input.hasAttribute("aria-describedby")).toBe(false);
 });
 
+test("a field's hidden label names its input and is kept for screen readers alone", () => {
+  render(
+    <Field label="Search the reports" labelHidden>
+      <Input type="search" />
+    </Field>
+  );
+  const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Search the reports" });
+  expect([...(input.labels ?? [])].map((label) => label.className)).toEqual(["sr-only"]);
+});
+
+test("fields that share a hint outside them are each described by it, after their own texts", () => {
+  render(
+    <>
+      <Field describedBy="shared-hint" label="Title">
+        <Input />
+      </Field>
+      <Field
+        describedBy="shared-hint"
+        description="Three to six letters"
+        error="A key is capital letters"
+        label="Key"
+      >
+        <Textarea />
+      </Field>
+      <p id="shared-hint">Shown in every list</p>
+    </>
+  );
+  const describedBy = (name: string) =>
+    (screen.getByRole("textbox", { name }).getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+  expect(describedBy("Title")).toEqual(["Shown in every list"]);
+  expect(describedBy("Key")).toEqual([
+    "Three to six letters",
+    "A key is capital letters",
+    "Shown in every list",
+  ]);
+});
+
+test("mono draws the value of an input and a textarea in the monospace font, and only then", () => {
+  render(
+    <>
+      <Field label="Path">
+        <Input mono />
+      </Field>
+      <Field label="Jobs">
+        <Textarea mono />
+      </Field>
+      <Field label="Title">
+        <Input />
+      </Field>
+      <Field label="Summary">
+        <Textarea />
+      </Field>
+    </>
+  );
+  const mono = ["Path", "Jobs", "Title", "Summary"].filter((name) =>
+    screen.getByRole("textbox", { name }).classList.contains("font-mono")
+  );
+  expect(mono).toEqual(["Path", "Jobs"]);
+});
+
+test("an input ends a value longer than its box with an ellipsis", () => {
+  render(
+    <Field label="Path">
+      <Input />
+    </Field>
+  );
+  const input = screen.getByRole("textbox", { name: "Path" });
+  expect(input.classList.contains("text-ellipsis")).toBe(true);
+});
+
+test("a placeholder takes the empty state's colour, not the value's", () => {
+  render(
+    <>
+      <Field label="Job">
+        <Input placeholder="The deploy job (optional)" />
+      </Field>
+      <Field label="Jobs">
+        <Textarea placeholder="One job a line" />
+      </Field>
+    </>
+  );
+  for (const name of ["Job", "Jobs"]) {
+    const { classList } = screen.getByRole("textbox", { name });
+    expect(classList.contains("text-text")).toBe(true);
+    expect(classList.contains("placeholder:text-empty-state")).toBe(true);
+  }
+});
+
 test("a textarea takes its field's name and three lines", () => {
   render(
     <Field label="Summary">

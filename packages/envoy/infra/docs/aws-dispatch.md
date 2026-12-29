@@ -280,7 +280,7 @@ The database must hold version 0.7.0 or later, and the pgvector installed on the
 
 ### Loading `pg_textsearch`
 
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not.
 Dispatch starts and searches without it.
 AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
 If AWS offers it later, load it by hand:
@@ -294,7 +294,7 @@ If AWS offers it later, load it by hand:
 
 3. Apply the next Dispatch `image`.
    A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
-   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch WITH SCHEMA public` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
    A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
 
 If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
@@ -322,7 +322,7 @@ The move replaces `<N>-bootstrap-task` and `<N>-database-bootstrap`. The task re
 against their region's roots. The Command takes the credentials' version as a trigger. Its
 replacement reruns the bootstrap; the statements can run again without changing the database.
 The move also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
-password change. [Check the preview](pulumi-adoption.md) on the live stack before applying.
+version of `<N>-database-credentials`. [Check the preview](pulumi-adoption.md) on the live stack before applying.
 
 The component runs no pre-deploy census. If the stack still declares one, the preview for the move
 shows the removal of `<N>-census`, `<N>-census-task` and `<N>-census-log-group`, including the logs.

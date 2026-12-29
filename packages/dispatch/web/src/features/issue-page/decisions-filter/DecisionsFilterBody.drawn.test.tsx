@@ -1443,7 +1443,7 @@ test("a decision's row waits on the page's read for a reference the page asks fo
   const rowWords = () =>
     rowOf(view, D("first")).querySelector("[data-node-words]")?.textContent ?? "";
   try {
-    await waitFor(() => expect(rowWords()).toContain(written));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.again({ published: publishedNames(new Map([[address, name]])) });
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
