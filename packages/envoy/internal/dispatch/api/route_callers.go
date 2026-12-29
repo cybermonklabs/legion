@@ -27,6 +27,7 @@ const (
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
+	CallerFenceRaiser
 	CallerRoleHolderDaemon
 	CallerNoticeDaemon
 	CallerResultsToken
@@ -71,6 +72,7 @@ type callerKindFacts struct {
 	refuse             func(s *server, w http.ResponseWriter, r *http.Request, rule callerRule)
 	scopeRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	refuses            func(s *server, r *http.Request, actor model.Actor, human bool) bool
+	fenceRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateRefuses        func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	lateGate           func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	socketGate         func(s *server, next http.HandlerFunc) http.HandlerFunc
@@ -105,6 +107,9 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerLegionDaemon:
 		return callerKindFacts{name: "callerLegionDaemon", auth: "any", code: apicode.StepWriter, path: "key", record: true,
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
+	case callerFenceRaiser:
+		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
+			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
@@ -241,14 +246,14 @@ func (kind callerKind) facts() callerKindFacts {
 }
 
 func (facts callerKindFacts) lacks() string {
-	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
+	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.fenceRefuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, lateRefuses, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, fenceRefuses, lateRefuses, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	case facts.browserLate && facts.lateRefuses == nil && facts.lateGate == nil:
@@ -297,6 +302,10 @@ func (rule callerRule) alternative() scopeRule {
 	return rule.Kind.facts().alternative
 }
 
+func (rule callerRule) raisesFence() bool {
+	return rule.Kind.facts().fenceRefuses != nil
+}
+
 func (rule callerRule) refusalCode() apicode.Code {
 	if rule.Kind == callerBearer {
 		return rule.Refusal
@@ -341,6 +350,8 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 		switch {
 		case facts.socketGate != nil:
 			refused = append(refused, name+": its caller rule is "+facts.name+", a socket's rule, whose gate no row of the table mounts")
+		case facts.fenceRefuses != nil && route.Method == http.MethodGet:
+			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate stands where a write's fence check does, and it is a read")
 		case facts.path != "" && !PatternNames(route.Pattern, facts.path):
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate reads {"+facts.path+"}, and its path names none")
 		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && resolves(*route.IDs)):
