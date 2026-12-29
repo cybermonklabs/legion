@@ -51,6 +51,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
 			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
+			state.cancel()
 			natsClient.Close()
 			state.exitBoot()
 		}
@@ -70,10 +71,8 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var agentStream agentstream.Source
 	if boot.Roles.Has(dispatchroles.API) {
 		if natsClient == nil {
-			if boot.TestHooksEnabled {
-				agentStream = agentstream.NewMemory()
-				slog.Info("dispatch: agent conversation relay served from the test hook")
-			} else {
+			agentStream = testHookAgentStream()
+			if agentStream == nil {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
@@ -93,13 +92,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}
 
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient

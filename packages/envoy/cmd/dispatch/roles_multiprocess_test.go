@@ -100,8 +100,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	for i, setting := range settings {
 		tags[i] = fmt.Sprintf("role-boot-%d", i)
 		processes[i] = startTaggedRole(t, database, tags[i], setting.value, dispatchOptions{
-			SigningKey: multiprocessSigningKey,
-			Without:    []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"},
+			SigningKey: multiprocessSigningKey, Binary: cmdtest.Build(t, "envoy-dispatch"), ListedSettingsOnly: true,
 		})
 	}
 	allowed := make(map[string]bool)
@@ -183,6 +182,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }

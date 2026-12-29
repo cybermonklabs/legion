@@ -87,11 +87,11 @@ func (startup *startupState) openDatabase() {
 		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
@@ -122,10 +122,7 @@ func (startup *startupState) openDatabase() {
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	applyStagedSetting(boot)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -166,7 +163,7 @@ func (startup *startupState) openDatabase() {
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -177,7 +174,7 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 
@@ -289,8 +286,6 @@ func explainMigrateError(err error) error {
 
 const dashboardPublishTimeout = 60 * time.Second
 
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
-
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
@@ -302,8 +297,6 @@ const (
 	searchFillTableStatementMargin = time.Second
 	searchFillTableClientMargin    = 4 * time.Second
 )
-
-const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {

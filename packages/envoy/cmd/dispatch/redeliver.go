@@ -73,12 +73,12 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, with the service token NATS_SERVICE_TOKEN_FILE")
 		fmt.Fprintln(out, "names (or one minted for NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey user NATS_NKEY_SEED_FILE")
 		fmt.Fprintln(out, "(or NATS_NKEY_SEED) names; a service variable set beside any other of these is an error. It never")
-		fmt.Fprintln(out, "uses envoy.natsSeed, so a run against a NATS that requires a credential needs one of these variables.")
+		fmt.Fprintln(out, "uses envoy.natsSeed, so a run against a NATS that requires a credential needs one of these variables or a credential in its URL.")
 		fmt.Fprintln(out, "Decides only the deliveries of the hook DISPATCH_REDELIVERY_HOOK names; unset, the App hook's.")
 		flags.PrintDefaults()
 	}
 	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
-	dryRun := flags.Bool("dry-run", false, "decide every delivery without requesting a redelivery or writing state")
+	dryRun := flags.Bool("dry-run", false, "decide deliveries without requesting a redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
