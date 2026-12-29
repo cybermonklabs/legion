@@ -129,7 +129,6 @@ export class Fanout {
     const row = this.ledger.state.fanout.rows.get(session);
     const isWanted =
       row !== undefined &&
-      row.since < message.since &&
       message.first_at - row.writtenAt < RETAIN_MS;
     return isWanted ? this.#copyBy(row, session, message) : undefined;
   }

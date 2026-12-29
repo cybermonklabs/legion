@@ -1,0 +1,123 @@
+import type { Verb } from "../session-mail/types";
+import { judgesTopics } from "./events";
+import { stores } from "./stored";
+import { KEPT, SEEN, SESSION, sees } from "./wire";
+import type { World } from "./world";
+
+const BEAT_MS = 90_000;
+const WITHIN_MS = 10 * 60_000;
+const LONGEST_WAIT_MS = 5_000;
+const MOST_BEATS_AT_ONCE = 8;
+
+const FIRST: readonly Verb[] = ["heartbeat", "list", "mail", "refuse", "receipt"];
+
+type Missing = () => readonly string[];
+
+function* drains(world: World, phase: string): Generator<string, void> {
+  for (;;) {
+    yield phase;
+    while (world.host.open.length > 0) world.says(0, "handled");
+    const at = FIRST.map((verb) =>
+      world.ways.findIndex(
+        (way) => way.kind === "request" && way.verb === verb && way.link.name === world.link?.name
+      )
+    ).find((at) => at !== -1);
+    if (at === undefined) return;
+    world.serves(at);
+  }
+}
+
+function* rests(world: World, phase: string, missing: Missing): Generator<string, void> {
+  const until = world.now + WITHIN_MS;
+  let beatAt = world.now;
+  let beats = 0;
+  for (;;) {
+    yield* drains(world, `${phase} ${beatAt - world.now} ${beats}`);
+    const left = missing();
+    if (left.length === 0 || world.now >= beatAt) {
+      const { calls } = world;
+      world.beat();
+      yield* drains(world, `${phase} beaten ${world.calls === calls} ${beats}`);
+      const isQuiet = world.calls === calls;
+      if (isQuiet && missing().length === 0) return;
+      beats += 1;
+      if (isQuiet || beats > MOST_BEATS_AT_ONCE) beatAt = world.now + BEAT_MS;
+      if (beats > MOST_BEATS_AT_ONCE && left.length === 0) {
+        world.judge.fail("6: calls go out at each heartbeat for nothing new");
+        return;
+      }
+    } else if (world.now < until) {
+      beats = 0;
+      world.passes(Math.min(world.next() ?? beatAt, beatAt, until));
+    } else {
+      for (const fault of left) world.judge.fail(fault);
+      return;
+    }
+  }
+}
+
+function listMissing(world: World): readonly string[] {
+  const { wish, changes, at } = world.host;
+  const list = world.service.list(SESSION);
+  const missing: string[] = [];
+  const topics = new Set(list?.topics ?? []);
+  if (topics.size !== wish.size || [...wish].some((topic) => !topics.has(topic))) {
+    missing.push("5: the list is not what the host asked for last");
+  }
+  if (changes.length > 0) missing.push("5: a change of a topic never has an answer");
+  if (list === undefined || at?.logId !== list.log_id || at.listSeq !== list.list_seq) {
+    missing.push("5: the host has saved another list than the one in force");
+  }
+  return missing;
+}
+
+/** @internal Heals every fault but one, and then that one too. The one that stays is a service that cannot judge a topic.
+ * Late answers and late live copies never come here. */
+function* heals(world: World): Generator<string, void> {
+  world.own.forgetsTexts();
+  if (world.link === undefined) world.connects();
+  judgesTopics(world, false);
+  const mail = () => [
+    ...world.judge.mailMissing(world, world.service.gaps(SESSION).length),
+    ...[...world.unanswered]
+      .filter(([, { until }]) => until === undefined || world.now < until)
+      .map(([name]) => `6: a ${name.split(" ")[0]} without an answer never goes again`),
+  ];
+  yield* rests(world, "one fault left", mail);
+  judgesTopics(world, true);
+  if (listMissing(world).length > 0) {
+    yield* rests(world, "healed", () => [...mail(), ...listMissing(world)]);
+  }
+  for (const end = world.now + LONGEST_WAIT_MS; world.now < end; ) {
+    world.passes(Math.min(world.next() ?? end, end));
+    yield* drains(world, `waits ${end - world.now}`);
+  }
+  const { reads } = world;
+  stores(world, sees(world.level, SEEN) ? SEEN : KEPT, "comes");
+  yield* rests(world, `a copy comes live ${world.reads === reads}`, mail);
+  if (world.reads !== reads) world.judge.fail("way out: at rest a live copy needs a read");
+}
+
+/** @internal The whole way out of one state, with nothing taken from another one. */
+export function wayOutAlone(world: World): void {
+  for (const _ of heals(world)) if (world.judge.faults.length > 0) return;
+}
+
+/** @internal Leads a state to its end, or to one from which another state has come to its end already. */
+export class WayOut {
+  readonly #known = new Set<bigint>();
+  moves = 0;
+
+  faultsOf(world: World): readonly string[] {
+    const passed: bigint[] = [];
+    for (const phase of heals(world)) {
+      if (world.judge.faults.length > 0) return world.judge.faults;
+      const key = Bun.hash.wyhash(`${phase}\n${world.key(true)}`);
+      if (this.#known.has(key)) break;
+      passed.push(key);
+      this.moves += 1;
+    }
+    if (world.judge.faults.length === 0) for (const key of passed) this.#known.add(key);
+    return world.judge.faults;
+  }
+}

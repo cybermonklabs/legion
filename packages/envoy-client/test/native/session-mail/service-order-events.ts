@@ -19,15 +19,18 @@ export interface ServiceOrderOptions {
   count: number;
   steps: number;
   mode: Mode;
+  check?: ServiceOrderFinding["check"];
 }
 export interface ServiceOrderFinding {
   check:
     | "write-floor"
+    | "pending-floor"
     | "confirmed-loss"
     | "message-loss"
     | "later-list"
     | "repeated-gap"
     | "pending-absent"
+    | "write-before"
     | "execution";
   detail: string;
 }
