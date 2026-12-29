@@ -28,6 +28,7 @@ export const ICONS = {
     "M8 7a.75.75 0 0 1 .75.75v3a.75.75 0 0 1-1.5 0v-3A.75.75 0 0 1 8 7z",
     "M8.9 5A.9.9 0 0 1 8 5.9.9.9 0 0 1 7.1 5 .9.9 0 0 1 8 4.1.9.9 0 0 1 8.9 5z",
   ],
+  pin: ["M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"],
   sliders: [
     "M1.5 3.25h13v1.5h-13zm0 4h13v1.5h-13zm0 4h13v1.5h-13z",
     "M7 4A2 2 0 0 1 5 6 2 2 0 0 1 3 4 2 2 0 0 1 5 2 2 2 0 0 1 7 4z",
@@ -40,6 +41,6 @@ export type IconName = keyof typeof ICONS;
 
 export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
-export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };
+export const OWN_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25, pin: 1.25 };
 
 export const SOLID_ICONS: ReadonlySet<IconName> = new Set(["dots", "funnel", "info", "sliders"]);
