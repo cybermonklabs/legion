@@ -170,7 +170,7 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	if !pastUntil.Equal(earliest) {
 		t.Fatalf("the event past the window waits until %v, want the window's earliest back-off %v", pastUntil, earliest)
 	}
-	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
+	if wait, ok := outbox.nextRetry(ctx, false, false); !ok || wait < 50*time.Minute {
 		t.Fatalf("the next retry is due in %v (%v), want the window's back-off, about an hour away", wait, ok)
 	}
 }

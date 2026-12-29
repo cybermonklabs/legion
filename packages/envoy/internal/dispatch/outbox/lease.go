@@ -740,7 +740,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries); ok {
+				wait, retrying := o.nextRetry(ctx, end.failed || failedExpiries, end.contended)
+				if retrying {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -801,7 +802,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 }
 
 type scanEnd struct {
-	fenced, natsLost, failed bool
+	fenced, natsLost, failed, contended bool
 }
 
 // scan reads and publishes batches under hold until there is nothing more to send. The batches
@@ -900,7 +901,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true
 			}
-			end.failed = end.failed || batch.retry
+			end.contended = end.contended || batch.contended
 			switch {
 			case batch.natsLost:
 				end.natsLost, stop = true, true
@@ -913,7 +914,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				endBatches()
 			case batch.blocked:
 				stop = true
-			case batch.retry:
+			case batch.contended:
 				due = true
 			case batch.published == 0 && batch.sendable < batchSize:
 				// Nothing more to read now, which the batches still running may change: the scan
@@ -938,7 +939,7 @@ type ranBatch struct {
 // the database's clock, and false when none waits on one. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
 // part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
-func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
+func (o *Outbox) nextRetry(ctx context.Context, failed, contended bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true
 	}
@@ -958,6 +959,9 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}
 		return retry.BaseDelay, true
+	}
+	if contended && (micros == nil || time.Duration(*micros)*time.Microsecond > taskWakeRetryDelay) {
+		return taskWakeRetryDelay, true
 	}
 	if micros == nil {
 		return 0, false

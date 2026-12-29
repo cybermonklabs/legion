@@ -475,12 +475,12 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	deferredOwners := map[string]bool{}
 	for _, event := range events {
-		if errors.Is(event.resolveErr, errTaskWakeSourceBusy) {
+		if errors.Is(event.resolveErr, errTaskWakeSourceBusy) || errors.Is(event.resolveErr, errTaskWakePairBusy) {
 			deferredOwners[event.owner] = true
 		}
 	}
 	if len(deferredOwners) != 0 {
-		result.retry = true
+		result.contended = true
 		for owner := range deferredOwners {
 			deps.lanes.deferOwner(owner)
 		}
@@ -767,7 +767,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
-	retry                     bool
+	contended                 bool
 	unansweredProbe           *lateProbe
 }
 

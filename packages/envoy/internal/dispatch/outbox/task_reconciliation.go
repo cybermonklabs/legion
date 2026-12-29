@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
+
+const taskWakeRetryDelay = 50 * time.Millisecond
 
 var (
 	errLegacyTaskReconciliationUnknown = errors.New("legacy dependency wake completion is unknown; its privacy transition is not selected")
@@ -44,6 +47,7 @@ type taskWakePlan struct {
 	mode      taskWakeMode
 	targetID  int64
 	completed string
+	recorded  bool
 }
 
 func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) (taskWakePlan, error) {
@@ -55,7 +59,7 @@ func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) (ta
 	}
 	subject := contracts.DispatchIssueSubject(target.project, target.issue, report.TaskDependencyChangedEvent)
 	if reached, ok := reachedTaskWake(pair.published, subject); ok {
-		return taskWakePlan{mode: taskWakeComplete, completed: reached}, nil
+		return taskWakePlan{mode: taskWakeComplete, completed: reached, recorded: pair.legacy != nil}, nil
 	}
 	if pair.legacy != nil || !pair.eligible {
 		return taskWakePlan{}, errLegacyTaskReconciliationUnknown
@@ -117,24 +121,46 @@ func reachedTaskWake(published []string, subject string) (string, bool) {
 }
 
 func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Broker, sourceID int64, target taskDependentIssue) (model.Event, error) {
-	locked, err := store.TryLockOwners(ctx, tx, store.IssueOwner(target.issue))
+	plan, err := readTaskWakePlan(ctx, tx, sourceID, target, true)
 	if err != nil {
 		return model.Event{}, err
 	}
-	if len(locked) != 1 {
-		return model.Event{}, errTaskWakePairBusy
+	if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete && plan.recorded {
+		return model.Event{}, nil
 	}
-	if _, err := tx.Exec(ctx, `select key from issues where key = $1 for no key update nowait`, target.issue); err != nil {
-		return model.Event{}, err
-	}
-	if _, err := tx.Exec(ctx, `select key from issue_last_event where key = $1 for no key update nowait`, target.issue); err != nil {
-		return model.Event{}, err
-	}
-	pair, err := readTaskWakePair(ctx, tx, sourceID, target.issue)
+	var pair taskWakePair
+	err = pgx.BeginFunc(ctx, tx, func(probe pgx.Tx) error {
+		var lockTimeout string
+		if err := probe.QueryRow(ctx, `show lock_timeout`).Scan(&lockTimeout); err != nil {
+			return err
+		}
+		if _, err := probe.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+			return err
+		}
+		locked, err := store.TryLockOwners(ctx, probe, store.IssueOwner(target.issue))
+		if err != nil {
+			return err
+		}
+		if len(locked) != 1 {
+			return errTaskWakePairBusy
+		}
+		if _, err := probe.Exec(ctx, `select key from issues where key = $1 for no key update nowait`, target.issue); err != nil {
+			return err
+		}
+		if _, err := probe.Exec(ctx, `select key from issue_last_event where key = $1 for no key update nowait`, target.issue); err != nil {
+			return err
+		}
+		pair, err = readTaskWakePair(ctx, probe, sourceID, target.issue)
+		if err != nil {
+			return err
+		}
+		_, err = probe.Exec(ctx, `select set_config('lock_timeout', $1, true)`, lockTimeout)
+		return err
+	})
 	if err != nil {
 		return model.Event{}, err
 	}
-	plan, err := planTaskWake(pair, target, true)
+	plan, err = planTaskWake(pair, target, true)
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -221,19 +247,7 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 		var inline *destination
 		err := deps.lanes.statement(func() error {
 			return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error {
-				owners := []store.Owner{
-					store.ProjectOwner(sourceProject), store.ProjectOwner(target.project),
-				}
-				locked, err := store.TryLockOwners(ctx, tx, owners...)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
-					return err
-				}
-				if len(locked) != len(owners) {
-					return errTaskWakePairBusy
-				}
+				var err error
 				if err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, sourceProject).Scan(&target.sourceVisibility); err != nil {
 					return err
 				}
