@@ -9,6 +9,7 @@ import { control, controlRow } from "./filters";
 import { paneScroller, selectRow } from "./inbox-pane";
 import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
 import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -114,6 +115,7 @@ test("ArrowDown on the view chooser of an issue before the panels' script has co
   const issue = await createIssue({ project: "CORE", title: "View chooser row" });
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1000 } });
   try {
+    await withIssuePage(context, "alice");
     const page = await context.newPage();
     const panels = await holdPanels(page);
     await gotoIssue(page, `/issues/${issue.key}/spec`);
