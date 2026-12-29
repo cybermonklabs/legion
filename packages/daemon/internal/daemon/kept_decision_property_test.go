@@ -263,15 +263,15 @@ type keptForgetStore struct {
 	failsToldMark  atomic.Bool
 }
 
-func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) error {
+func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) (record.KeptDecisions, error) {
 	if s.fails.Load() {
 		telling := row
 		if err := tx.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id) from outbox where id = $1`, row).Scan(&telling); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
-			return err
+			return record.KeptDecisions{}, err
 		}
 		s.failedTellings.Store(telling, true)
-		return errors.New("tester: the forget's transaction did not commit")
+		return record.KeptDecisions{}, errors.New("tester: the forget's transaction did not commit")
 	}
 	return s.Store.ForgetKeptDecisions(ctx, tx, root, kept, row)
 }

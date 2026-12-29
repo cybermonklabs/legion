@@ -115,7 +115,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 		spent.KeptApproval = owed.KeptApproval
 	}
 	if len(spent.Decisions) > 0 || spent.Approved > 0 {
-		if err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
+		if _, err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -217,15 +217,13 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
-// ReturnUnreadKept settles a catch-up of issue, sent at generation, that nobody read. With owe it
-// owes again what the catch-up named, and with catchUp it queues a new one for what is owed and no
-// queued catch-up names. An earlier end of the same catch-up has owed it already, and a later
-// catch-up can have told it since, so a second end passes no owe. Nor does the end of a catch-up that
-// was never told: it forgot nothing that it could give back. The approval comes back only in the
-// run of the tree that sent the catch-up. An issue that moved under another root has left that tree,
-// and the other root has no part in its approval. A new admission keeps the approval that stands by
-// itself, and clears the gates that could say whether a newer one replaced this one.
-func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, generation uint64, named record.KeptDecisions, owe, catchUp bool, now time.Time) error {
+// ReturnUnreadKept settles a catch-up of issue that nobody read. It owes again
+// forgotten, the part of named that the daemon forgot for that catch-up, and with catchUp it queues a new
+// one for what is owed and no queued catch-up names. An earlier end of the same catch-up has owed it
+// already, and a later catch-up can have told it since, so a second end passes nothing as forgotten.
+// What was not forgotten still stands, or another message told it. An issue that moved under another root
+// has left the tree that the approval was kept for, and the other root has no part in it.
+func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, named, forgotten record.KeptDecisions, catchUp bool, now time.Time) error {
 	root, err := e.store.Issue(ctx, tx, issue)
 	if err != nil || root == nil {
 		return err
@@ -239,8 +237,8 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		if owner == nil {
 			continue
 		}
-		if owe {
-			if err := e.store.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
+		if slices.ContainsFunc(forgotten.Decisions, func(gone record.DecisionMark) bool { return gone.Issue == mark.Issue && gone.Ref == mark.Ref }) {
+			if err := e.store.OweDecisionAgain(ctx, tx, mark.Parked()); err != nil {
 				return err
 			}
 		}
@@ -248,12 +246,12 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 			trees = append(trees, owner.Tree)
 		}
 	}
-	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, record.KeptDecisions{KeptApproval: named.KeptApproval})
+	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, record.KeptDecisions{KeptApproval: forgotten.KeptApproval})
 	if err != nil {
 		return err
 	}
-	if owe && claim.IsTreeRoot(root.Key, root.Tree) && generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
-		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
+	if claim.IsTreeRoot(root.Key, root.Tree) && keptApprovalStands(gates, e.cfg.Steps, root.Tree, forgotten.KeptApproval) {
+		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, forgotten.KeptApproval); err != nil {
 			return err
 		}
 	}

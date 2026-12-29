@@ -1,0 +1,21 @@
+-- 20261229143831_kept_forgotten.up.sql — this release records which decisions it forgets once a catch-up told them.
+--
+-- A catch-up tells its architect decisions and an approval, and the daemon then forgets them. Where nobody
+-- read the catch-up, the daemon owes them again: those that it forgot for this catch-up, and none that a
+-- message of another tree told. Each of them is a row of processed_events, written in the transaction that
+-- forgets it (source kept-forgotten, record.MarkKeptForgotten). The row with the source
+-- kept-forgotten-recorded, written with a new told mark, says that these rows are complete for a catch-up
+-- (record.MarkKeptTold). Without it, all that the catch-up told is owed again.
+--
+-- A release before this one forgets and records nothing, also for a catch-up that this release told. So the
+-- way back deletes the rows that say complete, and leaves those that say what was forgotten. The migration
+-- deletes them too, so none is left from before it. After a roll forward each earlier catch-up counts as
+-- told by the older release: a decision can be told twice, and none is lost.
+--
+-- Run it with every daemon of the database stopped.
+--
+-- begin;
+-- delete from processed_events where source = 'kept-forgotten-recorded';
+-- delete from schema_version where version = 20261229143831;
+-- commit;
+delete from processed_events where source = 'kept-forgotten-recorded';

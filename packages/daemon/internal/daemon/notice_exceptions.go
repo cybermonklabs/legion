@@ -187,11 +187,11 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil {
 				return err
 			}
-			told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-			if err != nil || !first || !told {
+			forgotten, err := r.forgottenFor(ctx, tx, row.Issue, key, *payload.CatchUp)
+			if err != nil || !first || len(forgotten.Decisions) == 0 && forgotten.Approved == 0 {
 				return err
 			}
-			return r.returnUnread(ctx, tx, row.Issue, key, payload, true, false)
+			return r.returnUnread(ctx, tx, row.Issue, payload, forgotten, false)
 		})
 	}
 	return nil
@@ -307,7 +307,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
 	}
 	row.CreatedAt, row.Refusals = createdAt, refusals
-	superseded := false
+	superseded, unread := false, false
 	markPublish := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
@@ -316,6 +316,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			}
 			if superseded = catchUpSuperseded(*notice.CatchUp, held.Claim, recorded); superseded {
 				return false, nil
+			}
+			if notice.CatchUp.Kept != nil {
+				if unread, err = r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
+					return false, err
+				}
 			}
 		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
@@ -363,6 +368,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	})
 	if err != nil {
 		return err
+	}
+	if unread {
+		r.log.Info("outbox catch-up not re-held: it ended unread, and the decisions it named are owed again by themselves",
+			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
 	}
 	if superseded {
 		if notice.CatchUp.Kept != nil && reported.claims != 0 {

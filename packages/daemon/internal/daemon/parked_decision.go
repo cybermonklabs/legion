@@ -162,8 +162,7 @@ func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Contex
 
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
-		return err
+		return record.MarkKeptTold(ctx, tx, r.records, key)
 	}); err != nil {
 		return fmt.Errorf("record that the catch-up of %s told the decisions it named: %w", root, err)
 	}
@@ -184,19 +183,37 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
 			return err
 		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
+		stored, err := r.records.Issue(ctx, tx, root)
 		if err != nil {
 			return err
 		}
-		named := *payload.CatchUp.Kept
 		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
 		if err != nil {
 			return err
 		}
-		if withheld {
+		tree, named, earlierRun := root, *payload.CatchUp.Kept, false
+		if stored != nil {
+			tree, earlierRun = stored.Tree, payload.CatchUp.Generation < stored.TreeRun()
+			withheld = withheld || !claim.IsTreeRoot(stored.Key, stored.Tree)
+		}
+		approval := named.KeptApproval
+		if withheld || earlierRun {
 			named.KeptApproval = record.KeptApproval{}
 		}
-		if err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID); err != nil || !withheld {
+		forgotten, err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID)
+		if err != nil {
+			return err
+		}
+		if earlierRun && !withheld && approval.Approved > 0 {
+			claimed, err := r.records.ForgetClaimedApproval(ctx, tx, root, approval, row.ID)
+			if err != nil {
+				return err
+			}
+			if claimed {
+				forgotten.KeptApproval = approval
+			}
+		}
+		if err := record.MarkKeptForgotten(ctx, tx, r.records, key, forgotten); err != nil || !withheld {
 			return err
 		}
 		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
@@ -279,26 +296,31 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
 			return err
 		}
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil {
-			return err
+		var forgotten record.KeptDecisions
+		if first {
+			if forgotten, err = r.forgottenFor(ctx, tx, reported.issue, key, *reported.notice.CatchUp); err != nil {
+				return err
+			}
 		}
-		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first && told, reason != listenerwire.ReasonRecipientRefused)
+		return r.returnUnread(ctx, tx, reported.issue, reported.notice, forgotten, reason != listenerwire.ReasonRecipientRefused)
 	})
 }
 
-func (r *outbox) returnUnread(ctx context.Context, tx pgx.Tx, issue, key string, notice record.Notice, owe, catchUp bool) error {
-	named := *notice.CatchUp.Kept
-	withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
-	if err != nil {
-		return err
+func (r *outbox) forgottenFor(ctx context.Context, tx pgx.Tx, issue, key string, catchUp record.CatchUp) (record.KeptDecisions, error) {
+	forgotten, unrecorded, err := record.KeptForgotten(ctx, tx, r.records, issue, key, catchUp)
+	if err == nil && unrecorded {
+		pg.OnCommit(ctx, func() {
+			r.log.Warn("a catch-up ended unread, and no record says what the daemon forgot for it: all that it told is owed again",
+				"issue", issue, "key", key, "decisions", len(forgotten.Decisions), "approval", forgotten.Approved)
+		})
 	}
-	if withheld {
-		named.KeptApproval = record.KeptApproval{}
-	}
+	return forgotten, err
+}
+
+func (r *outbox) returnUnread(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice, forgotten record.KeptDecisions, catchUp bool) error {
 	engine, err := r.workflowEngine()
 	if err != nil {
 		return err
 	}
-	return engine.ReturnUnreadKept(ctx, tx, issue, notice.CatchUp.Generation, named, owe, catchUp, r.now().UTC())
+	return engine.ReturnUnreadKept(ctx, tx, issue, *notice.CatchUp.Kept, forgotten, catchUp, r.now().UTC())
 }
