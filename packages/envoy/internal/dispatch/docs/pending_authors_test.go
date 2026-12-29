@@ -858,11 +858,13 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 
 // A settlement writes the block ids it gives into its room before its commit. Where a step refuses
 // that commit, nothing stored holds them, and a write that waits for the document's lock behind the
-// settlement reads the room next. The room must have failed by then, so that write is refused, not
-// stored with the ids. It answers while the refused settlement is held right after its commit
-// (holdFailedSettlement) and the failed room before its eviction (holdFailedEviction). The
-// document's next version reads as its stored updates replay. Where the commit lands, the queued
-// version is stored and reads as they replay.
+// settlement reads the room next. A write that reads the failed room is refused, not stored with the
+// ids. The lock goes to its waiters in the order they asked, and it is free before the room has
+// failed. So a transaction of the test's asks for it between the two, and lets it go once the refused
+// settlement is held right after its commit (holdFailedSettlement), with its room failed. The write
+// then answers while that settlement is held there, and the failed room before its eviction
+// (holdFailedEviction). The document's next version reads as its stored updates replay. Where the
+// commit lands, the queued version is stored and reads as they replay.
 func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -910,6 +912,11 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 				settled <- service.settleRoomWithin(store.WithFenceStep(ctx, step), artifactID, generation, false)
 			}()
 			testwait.Receive(t, "the settlement to reach its step", atStep)
+			letVersionOn := func() {}
+			if row.refused {
+				letVersionOn = queueForDocument(t, database, artifactID)
+			}
+			waiting, _ := storetest.OwnerLockWaiters(t, database)
 			named := make(chan error, 1)
 			go func() {
 				named <- joinedWrite(service, func(ctx context.Context) error {
@@ -917,11 +924,20 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 					return err
 				})
 			}()
-			waitForLockWait(t, ctx, database, "%owner_lock%", named)
+			testwait.Until(t, "the version to wait on the document's lock", func() (int, bool) {
+				select {
+				case err := <-named:
+					t.Fatalf("the version returned (%v) before it waited on the document's lock", err)
+				default:
+				}
+				now, _ := storetest.OwnerLockWaiters(t, database)
+				return now, now > waiting
+			})
 			release()
 
 			if row.refused {
 				testwait.Receive(t, "the refused settlement to drop the versions its commit had in flight", failing)
+				letVersionOn()
 				if err := testwait.Receive(t, "the version queued behind the refused settlement", named); !errors.Is(err, ErrServiceUnavailable) {
 					t.Fatalf("the version queued behind the refused settlement answered %v, want the failed room's refusal", err)
 				}
@@ -962,6 +978,36 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 				t.Fatalf("the version of update %d reads\n%s\nwant what the document's updates replay to\n%s", through, markdown, replay)
 			}
 		})
+	}
+}
+
+// queueForDocument asks for the document's lock in a transaction of its own and returns once that
+// transaction waits for it. The returned function waits until the transaction has the lock and ends it.
+func queueForDocument(t *testing.T, database *store.Store, artifactID string) (letGo func()) {
+	t.Helper()
+	ctx := context.Background()
+	var issueKey *string
+	if err := database.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, artifactID).Scan(&issueKey); err != nil {
+		t.Fatalf("read the document's owner: %v", err)
+	}
+	queued, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that queues for the document: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = queued.Rollback(context.Background()) })
+	held := make(chan error, 1)
+	go func() { held <- store.LockOwner(ctx, queued, *store.OwnerOf(issueKey, &artifactID)) }()
+	if answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the transaction that queues for the document", held); early {
+		t.Fatalf("the transaction that queues for the document had its answer (%v) at once, want it behind the settlement", answer)
+	}
+	return func() {
+		t.Helper()
+		if err := testwait.Receive(t, "the document's lock to reach the transaction that queued for it", held); err != nil {
+			t.Fatalf("queue for the document: %v", err)
+		}
+		if err := queued.Rollback(ctx); err != nil {
+			t.Fatalf("let the document's lock go: %v", err)
+		}
 	}
 }
 
