@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar says when it leaves out a comment or a message that the request may ask for. It no longer says that it left out a status that the request only puts in the words of a comment."
+time: 2026-12-29T03:11:03Z
+custom:
+  Issue: INFRA-1588

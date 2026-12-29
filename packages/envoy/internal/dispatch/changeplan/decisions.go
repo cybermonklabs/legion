@@ -135,6 +135,7 @@ func (p *planner) intent() (intent, error) {
 			return intent{}, err
 		}
 	}
+	p.describedOnly = asked.actions["comment"] && len(asked.fields) != 0 && found.yes("comment_described")
 	if asked.actions["comment"] && len(asked.fields) == 0 {
 		p.act = "comment on"
 		asked.described = found.yes("comment_described")
@@ -173,11 +174,20 @@ func (p *planner) contrast(asked intent) error {
 	for _, operation := range operations[1:] {
 		if _, asks := questions["only:"+operation.id]; asks && !found.yes("only:"+operation.id) {
 			delete(asked.fields, operation.id)
+			delete(asked.strongly, operation.id)
 		}
 	}
 	_, weighed := questions["only:comment"]
 	if weighed && !found.yes("only:comment") && (asked.actions["send"] || asked.create || len(asked.fields) != 0) {
 		delete(asked.actions, "comment")
+		took := "the change"
+		switch {
+		case asked.actions["send"]:
+			took = "the message"
+		case asked.create:
+			took = "the new issue"
+		}
+		return p.source.Note(p.ctx, "Left out: a comment on the issue, since I took your words for "+took)
 	}
 	return nil
 }
@@ -245,6 +255,7 @@ func (p *planner) target(asked intent) error {
 	if !asked.described {
 		return nil
 	}
+	p.searched = true
 	filter, assignee, err := p.filter()
 	if err != nil {
 		return err
