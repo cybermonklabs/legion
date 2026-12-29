@@ -168,7 +168,7 @@ func TestVerdictTimeCollectorKeepsHistoricalPullRequests(t *testing.T) {
 			var byEnded atomic.Int64
 			server := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
 			client := apiClient{http: server.Client(), github: server.URL, dispatch: server.URL}
-			r := verdictTimeRecord{Repo: repo, Day: day.Format(time.DateOnly)}
+			r := verdictTimeRecord{Repo: repo, Day: day.Format(time.DateOnly), verdictTimeTarget: verdictFixtureTarget(fixture)}
 			client.collectVerdictDispatch(t.Context(), &r, day)
 			client.collectVerdictGitHub(t.Context(), &r, day)
 			sourceRecord := withoutVerdictLabelWriter(r)
@@ -209,12 +209,27 @@ func TestVerdictTimeRecordingDistinguishesEmptyEvidenceFromUnread(t *testing.T) 
 
 func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
+	target := verdictWidgets.target()
 	for _, args := range [][]string{{"verdict-time"}, {"verdict-time", "--day", "2026-13-07"}} {
+		args = append(append(args, "--repo", verdictWidgets.repo), target...)
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--day must be YYYY-MM-DD") {
 			t.Errorf("%v: exit=%d stdout=%s stderr=%s", args, code, &stdout, &stderr)
 		}
 	}
+}
+
+// verdictFixtureTarget is the branch and App a recorded fixture was read under.
+func verdictFixtureTarget(fixture map[string]any) verdictTimeTarget {
+	branch, _ := fixture["branch"].(string)
+	app, _ := fixture["merge_bot_app_id"].(float64)
+	return verdictTimeTarget{Branch: branch, MergeBotAppID: int64(app)}
+}
+
+// verdictFixtureFlags gives a live run of a recorded fixture the branch and App it was read under.
+func verdictFixtureFlags(fixture map[string]any) []string {
+	target := verdictFixtureTarget(fixture)
+	return []string{"--branch", target.Branch, "--merge-bot-app-id", strconv.FormatInt(target.MergeBotAppID, 10)}
 }
 
 type standInShape struct {
@@ -225,7 +240,10 @@ type standInShape struct {
 	noUpdatedAt       bool
 }
 
-func (shape standInShape) beforeLabelWriter() standInShape {
+// beforeLabelWriter serves a day before the label writer: Dispatch has no labels route, and a
+// person, not the App, sets the held label.
+func (shape standInShape) beforeLabelWriter(fixture map[string]any) standInShape {
+	heldLabelByPerson(fixture)
 	if shape.refuse == nil {
 		shape.refuse = make(map[string]int)
 	}
@@ -268,12 +286,6 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			return
 		}
 		switch {
-		case path == fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull):
-			writer, _ := fixture["label_writer"].(map[string]any)
-			if writer == nil {
-				writer = map[string]any{"state": "open", "merged_at": nil}
-			}
-			write(map[string]any{"number": labelWriterPull, "state": writer["state"], "merged_at": writer["merged_at"]})
 		case path == "/api/v2/merge-window/decisions":
 			rows := []any{}
 			for _, row := range fixture["decisions"].([]any) {
@@ -509,7 +521,7 @@ func TestVerdictTimeLiveWithoutIndependentCaptureIsUnknown(t *testing.T) {
 	server := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
 	t.Setenv("DISPATCH_URL", server.URL)
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 	if code != 3 || !strings.Contains(stderr.String(), "independent source manifest") {
 		t.Fatalf("live verdict without independent source manifest: exit=%d, want UNKNOWN (3): %s%s", code, &stdout, &stderr)
 	}
@@ -598,12 +610,12 @@ func TestVerdictTimeLiveComparesIndependentCapture(t *testing.T) {
 				manifest.Events = []verdictManifestEvent{}
 			}
 			var byEnded atomic.Int64
-			server := verdictTimeStandIn(t, fixture, (standInShape{}).beforeLabelWriter(), &byEnded)
+			server := verdictTimeStandIn(t, fixture, (standInShape{}).beforeLabelWriter(fixture), &byEnded)
 			t.Setenv("DISPATCH_URL", server.URL)
 			var stdout, stderr bytes.Buffer
 			record := filepath.Join(t.TempDir(), "record.json")
-			code := run(t.Context(), []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07",
-				"--github-api", server.URL, "--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, &stdout, &stderr)
+			code := run(t.Context(), append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07",
+				"--github-api", server.URL, "--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("live exit=%d, want %d naming %q: %s", code, tc.code, tc.message, output)
 			}
@@ -654,7 +666,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				tc.edit(fixture)
 			}
 			var byEnded atomic.Int64
-			server := verdictTimeStandIn(t, fixture, tc.shape.beforeLabelWriter(), &byEnded)
+			server := verdictTimeStandIn(t, fixture, tc.shape.beforeLabelWriter(fixture), &byEnded)
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "verdict-time.json")
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -671,8 +683,8 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				manifest.Events = append(manifest.Events,
 					verdictManifestEvent{Source: "github", Kind: "check_run", SourceID: "902", Number: 12, Head: "h12b", At: at(10, 41, 0)})
 			}
-			code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL,
-				"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, &stdout, &stderr)
+			code := run(ctx, append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL,
+				"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 			output := stdout.String() + stderr.String()
 			for _, message := range strings.Split(tc.message, "|") {
 				if code != tc.code || !strings.Contains(output, message) {
@@ -717,44 +729,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 }
 
 func TestVerdictTimeLiveWithLabelWriterAndCompleteManifest(t *testing.T) {
-	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
-	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
-	pull := fixture["pull_requests"].([]any)[0].(map[string]any)
-	for _, raw := range pull["issue_events"].([]any) {
-		event := raw.(map[string]any)
-		switch event["event"] {
-		case "labeled":
-			event["created_at"] = "2026-12-07T09:59:50Z"
-		case "unlabeled":
-			event["created_at"] = "2026-12-07T17:19:50Z"
-		}
-	}
-	for i := range manifest.Events {
-		event := &manifest.Events[i]
-		switch event.Kind {
-		case "labeled":
-			event.At, event.Head = verdictDayAt("09:59").Add(50*time.Second), "h12a"
-		case "unlabeled":
-			event.At = verdictDayAt("17:19").Add(50 * time.Second)
-		}
-	}
-	for _, raw := range fixture["decisions"].([]any) {
-		row := raw.(map[string]any)
-		switch row["kind"] {
-		case "labeled":
-			row["event_at"], row["decided_at"], row["head"] = "2026-12-07T09:59:50Z", "2026-12-07T10:00:02Z", "h12a"
-		case "unlabeled":
-			row["event_at"], row["decided_at"] = "2026-12-07T17:19:50Z", "2026-12-07T17:20:01Z"
-		}
-		number := row["number"].(float64)
-		if (number == 13 || number == 14) && row["verdict"] == "free" {
-			at, err := time.Parse(time.RFC3339, row["decided_at"].(string))
-			if err != nil {
-				t.Fatal(err)
-			}
-			row["verdict"], row["peer_read_until"] = "unread", at.Add(10*time.Second)
-		}
-	}
+	fixture, manifest := verdictLabelWriterDay(t)
 	var byEnded atomic.Int64
 	server := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
 	t.Setenv("DISPATCH_URL", server.URL)
@@ -766,8 +741,8 @@ func TestVerdictTimeLiveWithLabelWriterAndCompleteManifest(t *testing.T) {
 	identity := fmt.Sprintf("independent source manifest %q SHA-256 %x", manifestPath, sha256.Sum256(saved))
 	record := filepath.Join(t.TempDir(), "record.json")
 	for _, args := range [][]string{
-		{"verdict-time", "--repo", "acme/widgets", "--day", manifest.Day, "--github-api", server.URL,
-			"--source-manifest", manifestPath, "--record", record},
+		append([]string{"verdict-time", "--repo", "acme/widgets", "--day", manifest.Day, "--github-api", server.URL,
+			"--source-manifest", manifestPath, "--record", record}, verdictFixtureFlags(fixture)...),
 		{"verdict-time", "--from-file", record},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -779,65 +754,41 @@ func TestVerdictTimeLiveWithLabelWriterAndCompleteManifest(t *testing.T) {
 	}
 }
 
-// TestVerdictTimeLabelDecisionTable exercises the labels route and the writer's deployment state.
+// TestVerdictTimeLabelDecisionTable exercises the labels route and whether the App wrote the held
+// label on the day's pull requests.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
-	writers := map[string]map[string]any{
-		"merged before": {"state": "closed", "merged_at": "2026-12-01T00:00:00Z"},
-		"merged after":  {"state": "closed", "merged_at": "2026-12-09T00:00:00Z"},
-		"open":          {"state": "open", "merged_at": nil},
-		"closed":        {"state": "closed", "merged_at": nil},
-	}
 	const (
 		judgedUnknown = "label decisions|a decision missing from the journal"
 		judgedFail    = "#12 changed to free"
-		notJudged     = "had not merged when the day ended, so no label write is judged|PASS"
-		mergedUnknown = "the labels route answered 404, though the label writer, #11123, merged at 2026-12-01T00:00:00Z, before the day ended"
-		closedUnknown = "the labels route answered 404, and the label writer's pull request, #11123, is closed unmerged"
+		notJudged     = "on none of the day's 3 pull requests before the day ended, so no label write is judged|PASS"
 		errorUnknown  = "Dispatch merge-window/labels: HTTP 502"
 	)
 	for _, tc := range []struct {
 		route   int
-		writer  string
+		person  bool
 		fixture string
 		code    int
 		message string
 	}{
-		{http.StatusOK, "merged before", "pass", 3, judgedUnknown},
-		{http.StatusOK, "merged before", "label-missing", 1, judgedFail},
-		{http.StatusOK, "merged after", "pass", 3, judgedUnknown},
-		{http.StatusOK, "merged after", "label-missing", 1, judgedFail},
-		{http.StatusOK, "open", "pass", 3, judgedUnknown},
-		{http.StatusOK, "open", "label-missing", 1, judgedFail},
-		{http.StatusOK, "closed", "pass", 3, judgedUnknown},
-		{http.StatusOK, "closed", "label-missing", 1, judgedFail},
-		{http.StatusNotFound, "merged before", "pass", 3, mergedUnknown},
-		{http.StatusNotFound, "merged before", "label-missing", 3, mergedUnknown},
-		{http.StatusNotFound, "merged after", "pass", 0, notJudged},
-		{http.StatusNotFound, "merged after", "label-missing", 0, notJudged},
-		{http.StatusNotFound, "open", "pass", 0, notJudged},
-		{http.StatusNotFound, "open", "label-missing", 0, notJudged},
-		{http.StatusNotFound, "closed", "pass", 3, closedUnknown},
-		{http.StatusNotFound, "closed", "label-missing", 3, closedUnknown},
-		{http.StatusBadGateway, "merged before", "pass", 3, errorUnknown},
-		{http.StatusBadGateway, "merged before", "label-missing", 3, errorUnknown},
-		{http.StatusBadGateway, "merged after", "pass", 3, errorUnknown},
-		{http.StatusBadGateway, "merged after", "label-missing", 3, errorUnknown},
-		{http.StatusBadGateway, "open", "pass", 3, errorUnknown},
-		{http.StatusBadGateway, "open", "label-missing", 3, errorUnknown},
-		{http.StatusBadGateway, "closed", "pass", 3, errorUnknown},
-		{http.StatusBadGateway, "closed", "label-missing", 3, errorUnknown},
-		{http.StatusNotFound, "unreadable", "pass", 3, "repos/cybermonklabs/legion/pulls/11123: HTTP 502|the labels route answered 404, and the label writer's pull request is unread"},
-		{http.StatusOK, "unreadable", "label-missing", 1, judgedFail},
+		{http.StatusOK, false, "pass", 3, judgedUnknown},
+		{http.StatusOK, false, "label-missing", 1, judgedFail},
+		{http.StatusNotFound, false, "pass", 3, "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		{http.StatusNotFound, false, "label-missing", 3, "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		{http.StatusNotFound, true, "pass", 0, "the labels route answered 404, and App %d wrote merge-window:held|" + notJudged},
+		{http.StatusNotFound, true, "label-missing", 0, "the labels route answered 404, and App %d wrote merge-window:held|" + notJudged},
+		{http.StatusBadGateway, false, "pass", 3, errorUnknown},
+		{http.StatusBadGateway, false, "label-missing", 3, errorUnknown},
+		{http.StatusBadGateway, true, "pass", 3, errorUnknown},
+		{http.StatusBadGateway, true, "label-missing", 3, errorUnknown},
 	} {
-		t.Run(fmt.Sprintf("route %d, writer %s, %s", tc.route, tc.writer, tc.fixture), func(t *testing.T) {
+		t.Run(fmt.Sprintf("route %d, held label by a person %t, %s", tc.route, tc.person, tc.fixture), func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
-			fixture["label_writer"] = writers[tc.writer]
+			if tc.person {
+				heldLabelByPerson(fixture)
+			}
 			shape := standInShape{refuse: map[string]int{}}
 			if tc.route != http.StatusOK {
 				shape.refuse["/api/v2/merge-window/labels"] = tc.route
-			}
-			if tc.writer == "unreadable" {
-				shape.refuse[fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull)] = http.StatusBadGateway
 			}
 			var byEnded atomic.Int64
 			server := verdictTimeStandIn(t, fixture, shape, &byEnded)
@@ -860,10 +811,14 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 					Source: "github", Kind: "ready_for_review", Number: 12, Head: "h12b", At: verdictDayAt("18:00"),
 				})
 			}
-			code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL,
-				"--source-manifest", writeTestVerdictManifest(t, manifest)}, &stdout, &stderr)
+			code := run(ctx, append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL,
+				"--source-manifest", writeTestVerdictManifest(t, manifest)}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 			output := stdout.String() + stderr.String()
-			for _, message := range strings.Split(tc.message, "|") {
+			message := tc.message
+			if strings.Contains(message, "%d") {
+				message = fmt.Sprintf(message, verdictFixtureTarget(fixture).MergeBotAppID)
+			}
+			for _, message := range strings.Split(message, "|") {
 				if code != tc.code || !strings.Contains(output, message) {
 					t.Fatalf("exit=%d, want %d naming %q: %s", code, tc.code, message, output)
 				}
@@ -921,7 +876,7 @@ func BenchmarkVerdictTimeLabelPlacement(b *testing.B) {
 	end := day.AddDate(0, 0, 1)
 	for _, n := range []int{256, 1024, 4096} {
 		pull := &dayPull{Number: 12, CreatedAt: day}
-		r := &verdictTimeRecord{}
+		r := &verdictTimeRecord{verdictTimeTarget: verdictTimeTarget{Branch: verdictWidgets.branch, MergeBotAppID: verdictWidgets.app}}
 		for i := range n {
 			at := day.Add(time.Duration(i) * 5 * time.Second)
 			kind, verdict := "labeled", "held"
@@ -929,7 +884,7 @@ func BenchmarkVerdictTimeLabelPlacement(b *testing.B) {
 				kind, verdict = "unlabeled", "free"
 			}
 			decided := at.Add(time.Second)
-			change := labelEvent(kind, at, labelWriterAppID)
+			change := labelEvent(kind, at, r.MergeBotAppID)
 			change.ID = int64(i + 1)
 			pull.IssueEvents = append(pull.IssueEvents, change)
 			r.SourceManifest = append(r.SourceManifest, verdictManifestEvent{Number: 12, Source: "github", Kind: kind, At: at})
@@ -937,7 +892,7 @@ func BenchmarkVerdictTimeLabelPlacement(b *testing.B) {
 		}
 		b.Run(fmt.Sprintf("placement/%d", n), func(b *testing.B) {
 			for b.Loop() {
-				labelTimeline(pull, day, end, manifestLabelPopulation(r.SourceManifest)[12])
+				labelTimeline(pull, day, end, manifestLabelPopulation(r.SourceManifest)[12], r.MergeBotAppID)
 			}
 		})
 		b.Run(fmt.Sprintf("check/%d", n), func(b *testing.B) {
@@ -1134,8 +1089,8 @@ func TestVerdictTimeReadsGitHubBeforeDispatch(t *testing.T) {
 			defer gateway.Close()
 			t.Setenv("DISPATCH_URL", gateway.URL)
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", gateway.URL,
-				"--source-manifest", writeTestVerdictManifest(t, manifest)}, &stdout, &stderr)
+			code := run(t.Context(), append([]string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", gateway.URL,
+				"--source-manifest", writeTestVerdictManifest(t, manifest)}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 			want := 3
 			if code != want || done == 0 {
 				t.Fatalf("exit %d after %d GitHub event reads, want %d: %s%s", code, done, want, &stdout, &stderr)
@@ -1160,8 +1115,8 @@ func TestVerdictTimeReadsTheNextDaysLabelWrites(t *testing.T) {
 	t.Setenv("DISPATCH_URL", standIn.URL)
 	var stdout, stderr bytes.Buffer
 	recordPath := filepath.Join(t.TempDir(), "record.json")
-	code := run(t.Context(), []string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", standIn.URL,
-		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", recordPath}, &stdout, &stderr)
+	code := run(t.Context(), append([]string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", standIn.URL,
+		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", recordPath}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 	if code != 3 {
 		t.Fatalf("exit %d, want UNKNOWN: %s%s", code, &stdout, &stderr)
 	}

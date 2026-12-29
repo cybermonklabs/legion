@@ -32,7 +32,7 @@ func (r *verdictTimeRecord) labelDecisions(day, end time.Time, pulls map[int]*da
 	population := manifestLabelPopulation(r.SourceManifest)
 	covered := labelMoment{day.Add(labelGitHubProcessSkew), end.Add(-labelGitHubProcessSkew)}
 	for number, rows := range labelDecisionGroups(r.Decisions, day, end) {
-		timeline, matches := labelTimeline(pulls[number], day, end, population[number])
+		timeline, matches := labelTimeline(pulls[number], day, end, population[number], r.MergeBotAppID)
 		for _, row := range rows {
 			if !within(row.EventAt, day, end) {
 				continue
@@ -221,13 +221,13 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				change = "changed to"
 			}
 			out.fail("#%d %s %s at %s while %s did not match it, and no repair by App %d follows%s",
-				key.number, change, answer.row.Verdict, at, heldLabel, labelWriterAppID, close)
+				key.number, change, answer.row.Verdict, at, heldLabel, r.MergeBotAppID, close)
 		case labelUnresolved:
 			unknown++
 			out.unread("#%d's %s decision at %s: %s", key.number, answer.row.Verdict, at, answer.reason)
 		}
 	}
-	attempts, unmatched, unread := labelUnmatchedWrites(r.LabelWrites, pulls, day, end)
+	attempts, unmatched, unread := labelUnmatchedWrites(r.LabelWrites, pulls, day, end, r.MergeBotAppID)
 	out.summary = append(out.summary,
 		fmt.Sprintf("label decisions on %s: %d met, %d missed, %d unknown, %d unknown due to a possible hidden closer; %d attempts, %d successful rows with no plausible observed App event, %d with unread issue events",
 			day.Format(time.DateOnly), met, missed, unknown, hidden, attempts, len(unmatched), len(unread)),

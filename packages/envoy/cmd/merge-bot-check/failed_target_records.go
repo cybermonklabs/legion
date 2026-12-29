@@ -66,8 +66,13 @@ func indexFailedTargetOutputs(dir string) map[string]string {
 
 const runnerPathChar = `[^/:=,;|&(){}\[\]<>[:space:]"']`
 
+// bazelWorkspaceName is one path segment of the characters Bazel allows in a repository name
+// (A-Z, a-z, 0-9, '-', '_', '.' and '+'), which is what names the execution root's own
+// directory: `_main` under Bzlmod, and the WORKSPACE name otherwise.
+const bazelWorkspaceName = `[A-Za-z0-9_.+-]+`
+
 var (
-	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/(?:_main|legion)/`)
+	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/` + bazelWorkspaceName + `/`)
 	runnerRoot    = regexp.MustCompile(`/home/runner` + runnerPathChar + `*/work/(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`)
 )
 

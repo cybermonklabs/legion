@@ -151,7 +151,7 @@ func TestRunArgumentErrorOrder(t *testing.T) {
 		},
 		{
 			name: "cutover time before main ref",
-			args: []string{"goal", "--main-ref=-bad"},
+			args: []string{"goal", "--repo", "acme/widgets", "--main-ref=-bad"},
 			want: "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)\n",
 		},
 	}

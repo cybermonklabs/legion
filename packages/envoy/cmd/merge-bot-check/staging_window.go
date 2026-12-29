@@ -23,6 +23,7 @@ type stagingWindowRecord struct {
 	Actions        *mergebot.StagingConfig `json:"actions,omitempty"`
 	BuildStep      string                  `json:"build_step,omitempty"`
 	Repo           string                  `json:"repo"`
+	Bot            *runActor               `json:"bot,omitempty"`
 	RefPrefix      string                  `json:"ref_prefix"`
 	Since          time.Time               `json:"since"`
 	Until          time.Time               `json:"until"`
@@ -78,7 +79,8 @@ func (r stagingRecord) MarshalJSON() ([]byte, error) {
 var windowPushTypes = []string{"push", "force_push", "branch_creation"}
 
 func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagingWindowRecord) error {
-	w.Repo, w.RefPrefix, w.Actions = o.repo, o.refPrefix, o.actions
+	bot := suppliedBot(o)
+	w.Repo, w.RefPrefix, w.Actions, w.Bot = o.repo, o.refPrefix, o.actions, &bot
 	var err error
 	w.BuildStep, err = stagingWindowStep(o.actions, "", o.buildStep)
 	if err != nil {
@@ -298,6 +300,11 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
+	bot, err := replayBot(w.Bot, o)
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
 	workflow := workflowPath(actions.Workflow)
 	if w.Since.IsZero() || !w.Since.Before(w.Until) {
 		out.unread("the record's window from %s to %s is unreadable", stamp(w.Since), stamp(w.Until))
@@ -374,7 +381,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		if at.staging != nil {
 			add(at.staging)
 		}
-		ciRuns += checkWindowPush(&out, p, at, workflow, actions.SingleJob, buildStep)
+		ciRuns += checkWindowPush(&out, p, at, bot, workflow, actions.SingleJob, buildStep)
 	}
 	verdicts := map[string]int{}
 	for _, s := range stagings {
@@ -390,7 +397,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, singleJob, buildStep string) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow, singleJob, buildStep string) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -414,7 +421,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, 
 			continue
 		}
 		n++
-		checkWindowRun(out, p, r, at, workflow, singleJob, buildStep)
+		checkWindowRun(out, p, r, at, bot, workflow, singleJob, buildStep)
 	}
 	switch {
 	case n == 0:
@@ -425,7 +432,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, 
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, workflow, singleJob, buildStep string) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow, singleJob, buildStep string) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
@@ -443,7 +450,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	if r.Run.Event != stagingEvent {
 		out.fail("run %d event is %q, not %s", id, r.Run.Event, stagingEvent)
 	}
-	checkBotActor(out, fmt.Sprintf("run %d actor", id), r.Run.Actor)
+	checkBotActor(out, fmt.Sprintf("run %d actor", id), r.Run.Actor, bot)
 	if r.Run.Attempt != 1 {
 		out.unread("run %d's latest attempt is %d, and this check reads attempt 1's jobs, so its status and actor may be a later attempt's", id, r.Run.Attempt)
 	}

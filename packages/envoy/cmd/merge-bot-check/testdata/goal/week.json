@@ -1,4 +1,6 @@
 {
+  "branch": "main",
+  "bot_login": "legion-implementer[bot]",
   "repo": "acme/widgets",
   "from": "2026-12-09T05:00:00Z",
   "days": 7,

@@ -202,13 +202,20 @@ func goalGitRepo(t *testing.T, commits []struct {
 	subject string
 	at      time.Time
 }) string {
+	return goalGitRepoOn(t, "main", commits)
+}
+
+func goalGitRepoOn(t *testing.T, branch string, commits []struct {
+	subject string
+	at      time.Time
+}) string {
 	t.Helper()
 	dir := t.TempDir()
-	goalGit(t, dir, nil, "init", "-q", "-b", "main")
+	goalGit(t, dir, nil, "init", "-q", "-b", branch)
 	for _, c := range commits {
 		goalGit(t, dir, goalGitDate(c.at), "commit", "-q", "--allow-empty", "-m", c.subject)
 	}
-	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/main", "HEAD")
+	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/"+branch, "HEAD")
 	return dir
 }
 

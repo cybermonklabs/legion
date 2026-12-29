@@ -24,7 +24,7 @@ import (
 )
 
 func goalCommand() subcommand {
-	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole work job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: the configured branch's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole work job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -35,7 +35,9 @@ func goalCommand() subcommand {
 		fs.IntVar(&o.days, "days", 7, "number of days")
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
 		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
-		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "the ref of main, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into main; fetch it first; a ref that starts with '-' is refused")
+		fs.StringVar(&o.branch, "branch", "", "GitHub branch the merge bot merges into")
+		fs.StringVar(&o.botLogin, "bot-login", "", "GitHub login the merge bot merges with")
+		fs.StringVar(&o.mainRef, "main-ref", "", "the ref of the branch, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into it; defaults to origin/<branch>; fetch it first; a ref that starts with '-' is refused")
 	}
 	command.args = func(o *options) error {
 		if o.days < 1 {
@@ -49,9 +51,18 @@ func goalCommand() subcommand {
 		}
 		return nil
 	}
-	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
 			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
+		}
+		if err := validBranch(o.branch); err != nil {
+			return err
+		}
+		if err := validBotLogin(o.botLogin); err != nil {
+			return err
+		}
+		if !suppliedFlag(fs, "main-ref") {
+			o.mainRef = "origin/" + o.branch
 		}
 		return nil
 	}
@@ -59,6 +70,27 @@ func goalCommand() subcommand {
 		return prepareGoal(data.(*goalRecord), o)
 	}
 	return command
+}
+
+func suppliedFlag(fs *flag.FlagSet, name string) bool {
+	supplied := false
+	fs.Visit(func(f *flag.Flag) { supplied = supplied || f.Name == name })
+	return supplied
+}
+
+func validBranch(branch string) error {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "refs/") ||
+		strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
+		return errors.New("--branch must name the GitHub branch the merge bot merges into, without refs/heads/")
+	}
+	return nil
+}
+
+func validBotLogin(login string) error {
+	if login == "" || strings.ContainsAny(login, " \t\r\n/\\") {
+		return errors.New("--bot-login must name the GitHub login the merge bot merges with")
+	}
+	return nil
 }
 
 const (
@@ -203,7 +235,7 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
-	r.Repo = o.repo
+	r.Repo, r.Branch, r.BotLogin = o.repo, o.branch, o.botLogin
 	r.Actions, r.MainRecordWorkflow = o.actions, o.mainRecordWorkflow
 	r.MainCacheWorkflow, r.MainCacheJob = o.mainCacheWorkflow, o.mainCacheJob
 	if err := actionsEvidence(r.Actions); err != nil {
@@ -321,7 +353,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
-		if pr.Base == "" || pr.Base == goalMainBranch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
+		if pr.Base == "" || pr.Base == r.Branch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
 			continue
 		}
 		stack, err := c.pullStack(ctx, o.repo, pr.Number)
@@ -357,7 +389,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.MainCacheWorkflow, r.MainCacheJob)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.Branch, r.MainCacheWorkflow, r.MainCacheJob)
 			if err != nil {
 				if ctx.Err() != nil || !knownFailedCI(land.Evidence, *r.Actions) {
 					return err
@@ -589,14 +621,14 @@ func failedMainCacheArtifacts(jobs []job, name string) []string {
 	return artifacts
 }
 
-func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+func (c *apiClient) mainBazelContext(ctx context.Context, repo, branch, workflow, name string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
 	if !isWorkflowFilename(workflow) || strings.TrimSpace(name) == "" {
 		return nil, errors.New("supply --main-cache-workflow and --main-cache-job for historical main CI context")
 	}
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?branch=main&event=push&per_page=10&created=%s", repo, url.PathEscape(workflow),
+	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?branch=%s&event=push&per_page=10&created=%s", repo, url.PathEscape(workflow), url.QueryEscape(branch),
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -606,7 +638,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name s
 	})
 	for _, run := range listing.Runs {
 		if run.ID <= 0 || run.HeadSHA == "" || run.Path != workflowPath(workflow) || run.HeadRepository.FullName != repo ||
-			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
+			run.Event != "push" || run.HeadBranch != branch || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
 		}
@@ -715,7 +747,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	return file, nil
 }
 
-func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, mainCacheWorkflow, mainCacheJob string) (runEvidence, error) {
+func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions mergebot.StagingConfig, branch, mainCacheWorkflow, mainCacheJob string) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
@@ -755,7 +787,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 			}
 			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
-				e.MainCI, err = c.mainBazelContext(ctx, repo, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
+				e.MainCI, err = c.mainBazelContext(ctx, repo, branch, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {
 					e.MainCIError = err.Error()
 				}
@@ -874,24 +906,24 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 			out.unread("#%d merged at %s in the window with no merge_commit_sha in its GitHub facts", pr.Number, merged)
 		case onMain == nil:
 		case onHistory && number == 0:
-		case onHistory && number != pr.Number && (pr.Base == goalMainBranch || pr.Base == ""):
-			out.unread("#%d merged at %s in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, pr.MergeCommitSHA, number)
+		case onHistory && number != pr.Number && (pr.Base == r.Branch || pr.Base == ""):
+			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, r.Branch, pr.MergeCommitSHA, number)
 		case onHistory && number != pr.Number:
 			fastForwards = append(fastForwards, fmt.Sprintf("#%d into %s (commit %.12s, #%d's merge)", pr.Number, pr.Base, pr.MergeCommitSHA, number))
 		case onHistory:
-		case pr.Base == goalMainBranch:
-			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, goalMainBranch, pr.MergeCommitSHA, r.MainHistory.Ref)
+		case pr.Base == r.Branch:
+			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on %s's first-parent history at %s", pr.Number, merged, r.Branch, pr.MergeCommitSHA, r.Branch, r.MainHistory.Ref)
 		case pr.Base == "":
-			out.unread("#%d merged at %s in the window, its base was not read, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, pr.MergeCommitSHA, r.MainHistory.Ref)
+			out.unread("#%d merged at %s in the window, its base was not read, and its merge commit %s is not on %s's first-parent history at %s", pr.Number, merged, pr.MergeCommitSHA, r.Branch, r.MainHistory.Ref)
 		default:
 			elsewhere = append(elsewhere, fmt.Sprintf("#%d into %s", pr.Number, pr.Base))
 		}
 	}
 	if len(elsewhere) > 0 {
-		out.summary = append(out.summary, "merged in the window with no merge commit on main's first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
+		out.summary = append(out.summary, "merged in the window with no merge commit on "+r.Branch+"'s first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
 	}
 	if len(fastForwards) > 0 {
-		out.summary = append(out.summary, "merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
+		out.summary = append(out.summary, "merged in the window with a merge commit that "+r.Branch+"'s first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
 	}
 	return mergeTimesKnown
 }
@@ -913,11 +945,19 @@ func prepareGoal(replay *goalRecord, o options) error {
 		{&replay.MainCacheWorkflow, o.mainCacheWorkflow, "--main-cache-workflow"},
 		{&replay.MainCacheJob, o.mainCacheJob, "--main-cache-job"},
 		{&replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config"},
+		{&replay.Branch, o.branch, "--branch"},
+		{&replay.BotLogin, o.botLogin, "--bot-login"},
 	} {
 		*selector.target, err = replaySelector(*selector.target, selector.value, selector.flag)
 		if err != nil {
 			return err
 		}
+	}
+	if err := validBranch(replay.Branch); err != nil {
+		return fmt.Errorf("the record names no branch, so its replay needs --branch: %w", err)
+	}
+	if err := validBotLogin(replay.BotLogin); err != nil {
+		return fmt.Errorf("the record names no merge bot, so its replay needs --bot-login: %w", err)
 	}
 	return nil
 }

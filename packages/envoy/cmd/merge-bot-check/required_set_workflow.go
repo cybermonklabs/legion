@@ -2,19 +2,16 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const stagingBranches = "automation/merge-bot/**"
+var workflowJobKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
-const (
-	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
-	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
-)
+const ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
@@ -51,6 +48,7 @@ func workflowTriggers(top evidence.Value) (events []string, config evidence.Valu
 }
 
 func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top evidence.Value, triggers []string, config evidence.Value, profile string, wantStagingPush bool) {
+	stagingBranches := target.RefPrefix + "**"
 	var hasPullRequest, hasPush, hasStagingPush bool
 	pushRead := true
 	for _, event := range triggers {
@@ -62,7 +60,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		case "push":
 			hasPush = true
 			pushRead = judgeEvidence(out, func() {
-				staging, alone := stagingPushFilter(config.Field("push"))
+				staging, alone := stagingPushFilter(config.Field("push"), stagingBranches)
 				hasStagingPush = staging
 				if !alone {
 					out.fail("%s has a push trigger other than branches: ['%s'] alone", target.Workflow, stagingBranches)
@@ -84,8 +82,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	jobs := top.Field("jobs")
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != contracts.CIJob {
-			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", target.Workflow, job)
+		if job != target.CIJob {
+			out.fail("%s has unexpected job %q; a staging push's run must list %s alone, since GitHub lists a skipped job too", target.Workflow, job, target.CIJob)
 			continue
 		}
 		judgeEvidence(out, func() {
@@ -109,8 +107,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
 	}
-	if jobs.Field(contracts.CIJob).Missing() {
-		out.fail("%s has no job %s", target.Workflow, contracts.CIJob)
+	if jobs.Field(target.CIJob).Missing() {
+		out.fail("%s has no job %s", target.Workflow, target.CIJob)
 	}
 }
 
@@ -146,23 +144,29 @@ func checkCIExecution(job evidence.Value) {
 
 func (target requiredSetTarget) checkCIJob(out *result, job string, fields evidence.Value) bool {
 	name, condition := fields.Field("name"), fields.Field("if")
+	quotedCheck := strings.ReplaceAll(target.CICheck, "'", "''")
+	ciReadyName := "${{ (" + ciReadyCondition + ") && '" + quotedCheck + "' || '" + quotedCheck + " (not run)' }}"
 	text := name.OptionalText()
+	effectiveName := text
+	if effectiveName == "" {
+		effectiveName = job
+	}
 	draftName := text == ciReadyName
 	if hasCondition := !condition.Missing(); hasCondition {
-		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && (text == "" || text == contracts.CIJob) {
-			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, contracts.CIJob, ciReadyName)
+		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && effectiveName == target.CICheck {
+			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, target.CICheck, ciReadyName)
 			return draftName
 		}
 	}
 	switch {
 	case draftName:
 		if condition.Missing() || !condition.MatchesText(ciReadyCondition, "is not a readable condition") {
-			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, contracts.CIJob, ciReadyCondition)
+			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, target.CICheck, ciReadyCondition)
 		}
-	case text != "" && text != contracts.CIJob:
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, contracts.CIJob, ciReadyName)
+	case effectiveName != target.CICheck:
+		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, target.CICheck, ciReadyName)
 	case !condition.Missing():
-		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", target.Workflow, job, stagingBranches, ciReadyCondition)
+		out.fail("%s job %q must run on every pull request and every push to %s**, with no if, or skip only a draft with if: %s", target.Workflow, job, target.RefPrefix, ciReadyCondition)
 	}
 	return draftName
 }
@@ -231,7 +235,7 @@ func workflowTypes(value evidence.Value) ([]string, bool) {
 	}
 }
 
-func stagingPushFilter(push evidence.Value) (staging, alone bool) {
+func stagingPushFilter(push evidence.Value, stagingBranches string) (staging, alone bool) {
 	if push.Missing() || push.Null() {
 		return true, false
 	}

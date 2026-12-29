@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func causeCommand() subcommand {
@@ -106,7 +107,7 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 	if run.Event != mergebot.StagingRunEvent || !stagingRef.MatchString(run.HeadBranch) {
 		return fmt.Errorf("run %d does not identify a staging push", o.run)
 	}
-	id, ordinal, _ := strings.Cut(strings.TrimPrefix(run.HeadBranch, "automation/merge-bot/"), "/")
+	id, ordinal, _ := strings.Cut(strings.TrimPrefix(run.HeadBranch, conflicts.GitHubStagingRefs), "/")
 	pushNumber, _ := strconv.Atoi(ordinal)
 	stagingID, err := uuid.Parse(id)
 	if err != nil {

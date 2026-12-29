@@ -14,7 +14,7 @@ import (
 const (
 	verdictSimDay       = 24 * time.Hour
 	verdictSimHeldLabel = "merge-window:held"
-	verdictSimAppID     = 5341240
+	verdictSimAppID     = 903
 	verdictSimGap       = 15 * time.Minute
 	verdictSimBudget    = 20 * time.Second
 	verdictSimLateRead  = 2*verdictSimDay + 2*time.Hour
@@ -528,7 +528,8 @@ func (h *verdictSimHistory) collect(githubRead, dispatchRead time.Duration) verd
 	h.advance(time.Duration(1<<63 - 1))
 	output := verdictSimulation{
 		Record: verdictTimeRecord{Repo: "example/widget", Day: h.day.Format(time.DateOnly),
-			Decisions: []journalRow{}, LabelWrites: []labelWrite{}, PullRequests: make([]dayPull, len(h.pulls))},
+			verdictTimeTarget: verdictTimeTarget{Branch: "trunk", MergeBotAppID: verdictSimAppID},
+			Decisions:         []journalRow{}, LabelWrites: []labelWrite{}, PullRequests: make([]dayPull, len(h.pulls))},
 		Truth:          make(map[verdictSimKey]verdictSimOutcome),
 		GitHubReadAt:   h.day.Add(githubRead),
 		DispatchReadAt: h.day.Add(dispatchRead),

@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func stagingCommand() subcommand {
 	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA.
-The run and its configured verdict job must pass. The actor and triggering actor must be the bot user of App 5341240.
+The run and its configured verdict job must pass. The actor and triggering actor must be the configured bot user (--bot-login and --bot-user-id).
 Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
 Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
@@ -27,11 +28,15 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.buildStep, "build-step", "", "exact work step for a historical staging window without a recorded work step")
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as "+conflicts.GitHubStagingRefs+"; refuses --run and --sha")
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
+		botFlags(fs, o)
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if err := validBotActor(suppliedBot(*o)); err != nil {
+			return err
+		}
 		if o.refPrefix == "" {
 			if o.run <= 0 {
 				return errors.New("--run is required")
@@ -70,18 +75,56 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 	return command
 }
 
-var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
+// stagingRef matches the refs the merge bot pushes a staging to: the bot's own prefix, then the
+// staging's UUIDv7 and the push number.
+var stagingRef = regexp.MustCompile(`^` + regexp.QuoteMeta(conflicts.GitHubStagingRefs) +
+	`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
 const stagingEvent = "push"
 
-var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
+func botFlags(fs *flag.FlagSet, o *options) {
+	fs.StringVar(&o.botLogin, "bot-login", "", "GitHub login the merge bot acts with")
+	fs.Int64Var(&o.botUserID, "bot-user-id", 0, "GitHub user ID of that login")
+}
 
-func checkBotActor(out *result, subject string, actor *runActor) bool {
+func suppliedBot(o options) runActor { return runActor{Login: o.botLogin, ID: o.botUserID} }
+
+func validBotActor(bot runActor) error {
+	switch {
+	case bot.Login == "" || strings.ContainsAny(bot.Login, " \t\r\n/\\"):
+		return errors.New("--bot-login must name the GitHub login the merge bot acts with")
+	case bot.ID <= 0:
+		return errors.New("--bot-user-id must be the positive GitHub user ID of that login")
+	}
+	return nil
+}
+
+// replayBot gives the bot identity a replay judges by: the recorded one wins, a flag that names
+// another value makes the replay unreadable, and a record taken before the checker recorded the
+// identity takes it from the flags.
+func replayBot(recorded *runActor, o options) (runActor, error) {
+	supplied := suppliedBot(o)
+	if recorded == nil || *recorded == (runActor{}) {
+		if err := validBotActor(supplied); err != nil {
+			return supplied, fmt.Errorf("the record holds no bot identity, so its replay needs --bot-login and --bot-user-id: %w", err)
+		}
+		return supplied, nil
+	}
+	if supplied.Login != "" && supplied.Login != recorded.Login {
+		return *recorded, fmt.Errorf("--bot-login %q differs from the recorded bot login %q", supplied.Login, recorded.Login)
+	}
+	if supplied.ID != 0 && supplied.ID != recorded.ID {
+		return *recorded, fmt.Errorf("--bot-user-id %d differs from the recorded bot user ID %d", supplied.ID, recorded.ID)
+	}
+	return *recorded, validBotActor(*recorded)
+}
+
+func checkBotActor(out *result, subject string, actor *runActor, want runActor) bool {
 	switch {
 	case actor == nil || actor.Login == "" || actor.ID <= 0:
 		out.unread("%s is missing or unreadable", subject)
-	case *actor != stagingBot:
-		out.fail("%s is %s (%d), not %s (%d)", subject, actor.Login, actor.ID, stagingBot.Login, stagingBot.ID)
+	case *actor != want:
+		out.fail("%s is %s (%d), not %s (%d)", subject, actor.Login, actor.ID, want.Login, want.ID)
 	default:
 		return true
 	}
@@ -122,7 +165,8 @@ func stagingCacheMatches(name string, singleJob bool) bool {
 }
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
-	r.Actions, r.ForbidJob = o.actions, o.forbidJob
+	bot := suppliedBot(o)
+	r.Actions, r.ForbidJob, r.Bot = o.actions, o.forbidJob, &bot
 	if err := actionsEvidence(o.actions); err != nil {
 		return err
 	}
@@ -218,6 +262,11 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
+	bot, err := replayBot(r.Bot, o)
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
 	if len(r.Jobs) == 0 {
 		out.unread("run %d enumerated no attempt-1 jobs", r.Run.ID)
 		return out
@@ -245,8 +294,8 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if expected := workflowPath(actions.Workflow); r.Run.Path != expected {
 		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, expected)
 	}
-	checkBotActor(&out, fmt.Sprintf("run %d actor", r.Run.ID), r.Run.Actor)
-	checkBotActor(&out, fmt.Sprintf("run %d triggering_actor", r.Run.ID), r.Run.TriggeringActor)
+	checkBotActor(&out, fmt.Sprintf("run %d actor", r.Run.ID), r.Run.Actor, bot)
+	checkBotActor(&out, fmt.Sprintf("run %d triggering_actor", r.Run.ID), r.Run.TriggeringActor, bot)
 	if !stagingRef.MatchString(r.Run.HeadBranch) {
 		out.fail("head_branch %q is not a two-level staging ref", r.Run.HeadBranch)
 	}

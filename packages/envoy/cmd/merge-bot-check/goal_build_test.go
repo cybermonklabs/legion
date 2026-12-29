@@ -12,6 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
+// The branch and the merge bot the recorded week fixtures were taken with.
+const goalMainBranch = "main"
+
+const goalBotMerger = "legion-implementer[bot]"
+
 var goalWeekStart = time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
 
 func goalAt(d time.Duration) time.Time { return goalWeekStart.Add(d) }
@@ -44,7 +49,7 @@ type goalBuild struct {
 func newGoalBuild() *goalBuild {
 	return &goalBuild{
 		r: goalRecord{
-			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
+			Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7, MergedBefore: []int{},
 			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
 			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Path: ".github/workflows/ci.yaml", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
 		},
@@ -217,7 +222,7 @@ func goalTopStarvedRecord() *goalRecord {
 	const batches, size = 70, 10
 	starved := goalLeftOut{Number: 1, Head: goalHead(1), Reason: "beyond_size", Rank: goalRankOf(1, 1, "a0")}
 	r := &goalRecord{
-		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
+		Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
 		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), Base: "main", CreatedAt: goalAt(-time.Hour)}},
 		Groups: []groupRecord{
 			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
@@ -280,6 +285,7 @@ func goalWeekRecord(t *testing.T) *goalRecord {
 	t.Helper()
 	r := readFixture[goalRecord](t, "goal", "week")
 	r.Actions = fixtureActions(t)
+	r.Branch, r.BotLogin = goalMainBranch, goalBotMerger
 	r.MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
 	return &r
 }

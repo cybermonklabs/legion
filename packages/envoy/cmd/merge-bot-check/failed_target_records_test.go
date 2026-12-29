@@ -288,6 +288,24 @@ func TestFailureRecordsKeepEachExecrootPathSuffix(t *testing.T) {
 	}
 }
 
+// TestFailureRecordsNormalizeEveryWorkspaceName reads the execution root of a workspace by any
+// name Bazel allows, as it reads _main: a record must not hold the job's own output base.
+func TestFailureRecordsNormalizeEveryWorkspaceName(t *testing.T) {
+	t.Parallel()
+	records := func(root, workspace string) []string {
+		log := "=== RUN   TestFail\n    test.go:7: /home/runner/.cache/bazel/_bazel_runner/" + root + "/execroot/" + workspace + "/pkg/source.go:7\n--- FAIL: TestFail (0.01s)\nFAIL\n"
+		return writeRecordedLeg(t, recordedLegInput{label: textcheckLabel, class: "go_test", log: log}).Targets[textcheckLabel].Records
+	}
+	want := []string{"TestFail\n    test.go:7: <execroot>/pkg/source.go:7"}
+	for _, workspace := range []string{"_main", "widgets", "release-tools.v2", "Widgets_2", "rules_widgets+"} {
+		for _, root := range []string{"abc", "xyz"} {
+			if got := records(root, workspace); !slices.Equal(got, want) {
+				t.Errorf("workspace %q under output base %q: records %q, want %q", workspace, root, got, want)
+			}
+		}
+	}
+}
+
 func TestFailureRecordsPreserveFallbackText(t *testing.T) {
 	t.Parallel()
 	const label = "//a:ordinary_test"

@@ -205,8 +205,6 @@ func goalMerged(pr pullRequest, from, end time.Time) bool {
 	return pr.MergedAt != nil && !pr.MergedAt.Before(from) && pr.MergedAt.Before(end)
 }
 
-const goalMainBranch = "main"
-
 func goalMergeIsOnMain(commit string, number int, onMain map[string]int) bool {
 	return commit != "" && onMain[commit] == number
 }
@@ -215,14 +213,14 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) {
+func goalTarget(pr pullRequest, onMain map[string]int, branch string) (target, unknown string) {
 	switch {
 	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
-		return goalMainBranch, ""
+		return branch, ""
 	case pr.Base == "":
 		return "", "its base was not read"
-	case pr.Base == goalMainBranch:
-		return goalMainBranch, ""
+	case pr.Base == branch:
+		return branch, ""
 	case !pr.StackRead:
 		return "", fmt.Sprintf("its base is %s and its stack was not read", pr.Base)
 	case pr.Stack != nil:
@@ -256,9 +254,9 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 		if !in && unknownAt.IsZero() {
 			continue
 		}
-		target, unknown := goalTarget(pr, onMain)
+		target, unknown := goalTarget(pr, onMain, r.Branch)
 		switch {
-		case unknown == "" && target != goalMainBranch:
+		case unknown == "" && target != r.Branch:
 			if in {
 				elsewhere = append(elsewhere, fmt.Sprintf("#%d into %s", number, target))
 			}
@@ -321,7 +319,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 		population = append(population, goalReady{pr: pr, first: seen[first].at, rank: rank.delivery(), wait: stop.Sub(seen[first].at)})
 	}
 	if len(elsewhere) > 0 {
-		out.summary = append(out.summary, fmt.Sprintf("ready with a merge target other than %s, not counted: %s", goalMainBranch, strings.Join(elsewhere, ", ")))
+		out.summary = append(out.summary, fmt.Sprintf("ready with a merge target other than %s, not counted: %s", r.Branch, strings.Join(elsewhere, ", ")))
 	}
 	return population, borrowed, ready
 }
@@ -351,7 +349,7 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	top := population[:(len(population)+9)/10]
 	goalJudgeMedian(top, len(population), out)
 	goalJudgeHourlyWait(from, r.Days*24+1, readiness, top, out)
-	goalJudgeMergeFloor(from, end, r.Days, population, merged, before, countKnown, out)
+	goalJudgeMergeFloor(from, end, r.Days, r.Branch, population, merged, before, countKnown, out)
 	goalJudgeBacklog(from, end, readiness, population, out)
 
 	var mergedWaits []time.Duration
@@ -437,7 +435,7 @@ func goalJudgeHourlyWait(from time.Time, readings int, readiness goalReadiness, 
 	}
 }
 
-func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, merged, before int, countKnown bool, out *result) {
+func goalJudgeMergeFloor(from, end time.Time, days int, branch string, population []goalReady, merged, before int, countKnown bool, out *result) {
 	newly := 0
 	for _, p := range population {
 		if !p.first.Before(from) && p.first.Before(end) {
@@ -452,7 +450,7 @@ func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, 
 	}
 	switch {
 	case !countKnown:
-		out.summary = append(out.summary, fmt.Sprintf("the floor is not judged: the count of merges into main is UNKNOWN; newly ready a day: %.2f", newlyADay))
+		out.summary = append(out.summary, fmt.Sprintf("the floor is not judged: the count of merges into %s is UNKNOWN; newly ready a day: %.2f", branch, newlyADay))
 	default:
 		out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
 		if merged < newly && merged*7 < before*days {

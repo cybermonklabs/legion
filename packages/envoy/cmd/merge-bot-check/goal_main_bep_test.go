@@ -11,7 +11,7 @@ import (
 
 func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 	const run = `{"id":50944622511,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/ci.yaml","head_sha":"7cce7e776e7c22138159ad387142005e4ea56dd0","head_branch":"automation/merge-bot/00000000-0000-7000-8000-000000000001/1","created_at":"2026-12-22T02:46:00Z"}`
-	const mainCacheRun = `{"id":88,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/trunk-tests.yml","head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8","head_branch":"main","head_repository":{"full_name":"cybermonklabs/legion"},"created_at":"2026-12-22T02:00:00Z","updated_at":"2026-12-22T02:10:00Z"}`
+	const mainCacheRun = `{"id":88,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/trunk-tests.yml","head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8","head_branch":"trunk","head_repository":{"full_name":"cybermonklabs/legion"},"created_at":"2026-12-22T02:00:00Z","updated_at":"2026-12-22T02:10:00Z"}`
 	const singleJob = `{"total_count":1,"jobs":[{"id":883,"name":"Verify trunk","status":"completed","conclusion":"failure"}]}`
 	const singleArtifact = `{"total_count":1,"artifacts":[{"id":89,"name":"bazel-bep","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}}]}`
 	const matrixJobs = `{"total_count":3,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"success"},{"id":882,"name":"Verify trunk (daemon)","status":"completed","conclusion":"success"},{"id":883,"name":"Verify trunk (rest)","status":"completed","conclusion":"failure"}]}`
@@ -40,8 +40,8 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 				case repoPath + "/actions/runs/50944622511", repoPath + "/actions/runs/50944622511/attempts/1":
 					_, _ = fmt.Fprint(w, run)
 				case repoPath + "/actions/workflows/trunk-tests.yml/runs":
-					if r.URL.Query().Get("event") != "push" || r.URL.Query().Get("branch") != "main" {
-						t.Errorf("listed something other than main's main-cache pushes: %s", r.URL)
+					if r.URL.Query().Get("event") != "push" || r.URL.Query().Get("branch") != "trunk" {
+						t.Errorf("listed something other than trunk's main-cache pushes: %s", r.URL)
 					}
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, tc.mainRun)
 				case repoPath + "/actions/runs/88/attempts/1/jobs":
@@ -71,12 +71,12 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 			c := &apiClient{http: server.Client(), github: server.URL}
 			actions := fixtureActions(t)
 			actions.VerdictJob = actions.SingleJob
-			e, err := c.evidence(t.Context(), repo, 50944622511, *actions, "trunk-tests.yml", "Verify trunk")
+			e, err := c.evidence(t.Context(), repo, 50944622511, *actions, "trunk", "trunk-tests.yml", "Verify trunk")
 			if err != nil {
 				t.Fatal(err)
 			}
 			var out result
-			goalCheckEvidence(&goalRecord{Repo: repo, Actions: actions, MainCacheWorkflow: "trunk-tests.yml", MainCacheJob: "Verify trunk"}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
+			goalCheckEvidence(&goalRecord{Repo: repo, Branch: "trunk", BotLogin: stagingBot.Login, Actions: actions, MainCacheWorkflow: "trunk-tests.yml", MainCacheJob: "Verify trunk"}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
 			if len(out.failures) == 0 {
 				t.Fatalf("a red staging must fail whatever main's runs say: %+v", out)
 			}

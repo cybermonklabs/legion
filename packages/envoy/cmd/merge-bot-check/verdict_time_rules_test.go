@@ -45,7 +45,7 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	required := requiredChecks(requiring(names...).Rules)
 	var held, left int
 	for _, name := range names {
-		got := required.holds(verdictCheckRun{Name: name})
+		got := required.holds(verdictCheckRun{Name: name}, 903)
 		if want := !mergewindow.IsMergeOutputCheck(name); got != want {
 			t.Errorf("holds(%q) = %v, want %v: the journal leaves out exactly the merge-output checks", name, got, want)
 		}
@@ -61,11 +61,11 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 }
 
 // The journal takes merge-bot only from an App other than the bot's own that the rules take it
-// from (mergewindow.IsMergeOutputRun), and holds asks the same: under rules that take merge-bot
-// from App 15368 and from the bot's App, a run of App 15368 is a fact of a verdict, and a run of
-// the bot's App or of an App the rules do not name is not.
+// from (mergewindow.IsMergeOutputRun), and holds asks the same of the operator's own bot App:
+// under rules that take merge-bot from App 15368 and from the bot's App 903, a run of App 15368
+// is a fact of a verdict, and a run of App 903 or of an App the rules do not name is not.
 func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
-	actions, bot := int64(15368), mergewindow.MergeBotApp
+	actions, bot := int64(15368), int64(903)
 	required := requiredSet{{Context: checknames.MergeBotCheck, IntegrationID: &actions}, {Context: checknames.MergeBotCheck, IntegrationID: &bot}}
 	for _, tc := range []struct {
 		app  int64
@@ -73,7 +73,7 @@ func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
 	}{{actions, true}, {bot, false}, {3, false}} {
 		run := verdictCheckRun{Name: checknames.MergeBotCheck}
 		run.App.ID = tc.app
-		if got := required.holds(run); got != tc.want {
+		if got := required.holds(run, bot); got != tc.want {
 			t.Errorf("holds(merge-bot of App %d) = %v, want %v", tc.app, got, tc.want)
 		}
 	}
@@ -84,15 +84,16 @@ func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
 func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
-	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
-		{ID: 1, SourceType: "Repository", CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{
-			{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci-ok")},
-			{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci-ok", "lint")},
-		}},
-		{ID: 2, SourceType: "Repository", CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{
-			{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: requiring("e2e")},
-		}},
-	}}
+	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07",
+		verdictTimeTarget: verdictTimeTarget{Branch: "main", MergeBotAppID: 903}, Rulesets: []dayRuleset{
+			{ID: 1, SourceType: "Repository", CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{
+				{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci-ok")},
+				{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci-ok", "lint")},
+			}},
+			{ID: 2, SourceType: "Repository", CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{
+				{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: requiring("e2e")},
+			}},
+		}}
 	for _, tc := range []struct {
 		clock string
 		want  []string
@@ -143,41 +144,47 @@ func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	}
 }
 
-// TestOnMainAppliesTheConditions holds each condition the check applies to whether a ruleset's
-// rules hold on main of acme/widgets, and refuses the ones it cannot apply.
-func TestOnMainAppliesTheConditions(t *testing.T) {
+// TestOnBranchAppliesTheConditions holds each condition the check applies to whether a ruleset's
+// rules hold on the operator's branch of acme/widgets, and refuses the ones it cannot apply.
+func TestOnBranchAppliesTheConditions(t *testing.T) {
 	t.Parallel()
 	refs := func(include, exclude []string) *nameCondition {
 		return &nameCondition{Include: include, Exclude: exclude}
 	}
-	for _, tc := range []struct {
-		name  string
-		state rulesetState
-		on    bool
-		err   string
-	}{
-		{"the default branch", rulesetState{Enforcement: "active", Target: "branch", Conditions: rulesetConditions{RefName: refs([]string{"~DEFAULT_BRANCH"}, nil)}}, true, ""},
-		{"main by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/main"}, nil)}}, true, ""},
-		{"every branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, true, ""},
-		{"a pattern", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/ma*"}, nil)}}, true, ""},
-		{"another branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, nil)}}, false, ""},
-		{"main excluded", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, []string{"refs/heads/main"})}}, false, ""},
-		{"no ref name condition", rulesetState{Enforcement: "active"}, false, ""},
-		{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
-		{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
-		{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
-		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid*"}, nil)}}, true, ""},
-		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"gadgets"}, nil)}}, false, ""},
-		{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
-			"its conditions name repository ids or properties, which the check cannot apply"},
-		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
-			`its pattern "refs/heads/[" is one the check cannot read`},
-		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
-			`its pattern "refs/heads/**/*" is one the check cannot read`},
+	for _, branch := range []struct{ name, pattern, other string }{
+		{"main", "refs/heads/ma*", "release/stable"},
+		{"release/stable", "refs/heads/release/st*", "main"},
 	} {
-		on, err := tc.state.onMain("acme/widgets")
-		if on != tc.on || errorText(err) != tc.err {
-			t.Errorf("%s: on main %t, error %q; want %t, %q", tc.name, on, errorText(err), tc.on, tc.err)
+		for _, tc := range []struct {
+			name  string
+			state rulesetState
+			on    bool
+			err   string
+		}{
+			{"the default branch", rulesetState{Enforcement: "active", Target: "branch", Conditions: rulesetConditions{RefName: refs([]string{"~DEFAULT_BRANCH"}, nil)}}, true, ""},
+			{"the branch by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/" + branch.name}, nil)}}, true, ""},
+			{"another operator's branch by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/" + branch.other}, nil)}}, false, ""},
+			{"every branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, true, ""},
+			{"a pattern", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{branch.pattern}, nil)}}, true, ""},
+			{"another branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, nil)}}, false, ""},
+			{"the branch excluded", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, []string{"refs/heads/" + branch.name})}}, false, ""},
+			{"no ref name condition", rulesetState{Enforcement: "active"}, false, ""},
+			{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+			{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+			{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+			{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid*"}, nil)}}, true, ""},
+			{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"gadgets"}, nil)}}, false, ""},
+			{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
+				"its conditions name repository ids or properties, which the check cannot apply"},
+			{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
+				`its pattern "refs/heads/[" is one the check cannot read`},
+			{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
+				`its pattern "refs/heads/**/*" is one the check cannot read`},
+		} {
+			on, err := tc.state.onBranch("acme/widgets", branch.name)
+			if on != tc.on || errorText(err) != tc.err {
+				t.Errorf("%s, %s: on the branch %t, error %q; want %t, %q", branch.name, tc.name, on, errorText(err), tc.on, tc.err)
+			}
 		}
 	}
 }
@@ -190,7 +197,7 @@ func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	day := verdictDayAt("00:00")
 	cannot := requiring("ci-ok")
 	cannot.Conditions.RepositoryID = json.RawMessage(`{"repository_ids":[1]}`)
-	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
+	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", verdictTimeTarget: verdictTimeTarget{Branch: "main", MergeBotAppID: 903}, Rulesets: []dayRuleset{
 		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: verdictDayAt("05:00"), State: requiring("ci-ok")}}},
 		{ID: 2, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 2, UpdatedAt: day.AddDate(0, 0, -1)}}},
 		{ID: 3, CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: cannot}}},
