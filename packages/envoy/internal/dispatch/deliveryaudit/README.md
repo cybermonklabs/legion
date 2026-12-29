@@ -64,54 +64,6 @@ form `2026-10-27T04:59:37.551758Z`.
 and the first column of each, `section`, names the result: `transaction_events`,
 `comment_mentions`, `comment_deliveries`, `issue_state` and `thread`.
 
-## What a comment is owed
-
-A target is `session:<id>` for an agent session or `role:<token>` for a role. A comment's targets
-are the union of two sets:
-
-- **Owed.** These are the targets the comment should have reached:
-  - The issue's route, when the issue has one at the time (`role:<token>` or `session:<id>`, as
-    Dispatch stores it). A comment on an issue's document counts the document's issue.
-  - Otherwise, the issue's claimant, when the claim belongs to a session. A person's claim, or no
-    claim, adds nothing. Since #2225 the outbox also sends a person's comment on a routed issue to
-    its session claimant; the audit lists that claimant as `addressed-only`.
-  - For a reply on an ask's thread: the ask's asker, and every session that followed the ask at
-    the time. Followers are rebuilt from the records that change them, because `ask_followers`
-    holds only the list as it is now. The asker follows from the ask's creation. A session
-    follows from each reply it posts on the ask. `ask.follower_added` adds a follower and
-    `ask.follower_removed` removes one.
-  - Every target a mention named (`comment_mentions.target`), whether or not it resolved to a
-    live session. A mention of a session gives that session's target. A mention of a role gives
-    the role's target, and `mention_session_id` names the session the role resolved to.
-- **Addressed.** These are the targets the comment did reach: every `notifications.agent.<id>`
-  subject and every `notifications.dispatch.agent.<project>.<id>` subject, Dispatch's form of a
-  session's copy with `_` for no project (target `session:<id>` for both), and every
-  `notifications.role.<token>` subject (target `role:<token>`) in the `published_destinations` of
-  the comment's `comment.created` event.
-  `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
-  `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
-  Where a fallback copy that an older build held back has an invalid address, that build settled its row without sending, and logged the refusal without changing the event's `refused_destinations`.
-
-"At the time" means when the outbox published the event: its `published_at`, or its `created_at`
-while it is unpublished. The outbox reads the route and the followers at that moment. The route and
-the claim are each read from the latest `issue.*` event at or before that moment whose payload
-carries them. `issue.created` and `issue.updated` carry both. `issue.claimed` and `issue.released`
-carry only the claim. The `issues` row is used only when no such event exists.
-
-A target is one row however many reasons it has. For example, when a comment mentions the session
-that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
-mention and a session target are different rows, also when the role resolved to that session.
-
-A target's subject is the subject the outbox's `addRoute` uses for it: `session:<id>` is
-`notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
-release records on Dispatch's form, `notifications.dispatch.agent.<project>.<id>`, addresses the
-same `session:<id>` target.
-Which subjects are Dispatch's form, and the session each names, is the Go grammar of
-`native.ParseDispatchAgentSubject` (`packages/envoy/listenerwire/native/subjects.go`), which
-`comments.sql` reads through the text of `model.DispatchFormSessionSQL`
-(`packages/envoy/internal/dispatch/model/model.go`).
-A subject outside that grammar addresses no session.
-
 ## `comments.csv` columns
 
 The columns, in this order, are a contract that other scripts consume. `tq receipts` (example-org/deployment `transcript-store/`)
