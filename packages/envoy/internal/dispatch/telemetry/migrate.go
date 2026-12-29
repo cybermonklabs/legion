@@ -42,6 +42,9 @@ type Lock func(ctx context.Context, fn func(context.Context) error) error
 // ProbeLogf is a timing probe (INFRA-9347 r4 profile only).
 var ProbeLogf = func(string, ...any) {}
 
+// ProbeAfterStatement is a timing probe (INFRA-9347 r4 option F only).
+var ProbeAfterStatement func(context.Context, string) error
+
 func probeHead(statement string) string {
 	var kept []string
 	for line := range strings.Lines(statement) {
@@ -207,6 +210,11 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 		statementStart := time.Now()
 		if err := client.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
+		}
+		if ProbeAfterStatement != nil {
+			if err := ProbeAfterStatement(ctx, statement); err != nil {
+				return fmt.Errorf("probe: after clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
+			}
 		}
 		ProbeLogf("probe: stmt\t%s\t%d/%d\t%d\t%s", migration.Name, index+1, len(statements), time.Since(statementStart).Milliseconds(), probeHead(statement))
 	}

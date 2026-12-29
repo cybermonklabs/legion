@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,10 +78,37 @@ func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 	began := time.Now()
 	store := telemetrytest.Start(t, options)
 	t.Logf("probe: setup: Start %d ms", time.Since(began).Milliseconds())
+	servers := store.Servers()
+	onCluster := func(statement string) bool { return strings.Contains(strings.ToUpper(statement), " ON CLUSTER ") }
+	second := store.ServerClient(t, servers[1], telemetrytest.Admin)
+	var syncs int
+	var synced time.Duration
+	telemetry.ProbeQueryParams = func(statement string) url.Values {
+		if onCluster(statement) {
+			return nil
+		}
+		return url.Values{"distributed_ddl_task_timeout": {"0"}}
+	}
+	telemetry.ProbeAfterStatement = func(ctx context.Context, statement string) error {
+		if onCluster(statement) {
+			return nil
+		}
+		began := time.Now()
+		err := second.Exec(ctx, "SYSTEM SYNC DATABASE REPLICA events")
+		syncs++
+		synced += time.Since(began)
+		return err
+	}
 	step := time.Now()
 	store.MigrateSchema(t)
 	migrated := time.Now()
-	t.Logf("probe: setup: MigrateSchema %d ms", migrated.Sub(step).Milliseconds())
+	telemetry.ProbeQueryParams, telemetry.ProbeAfterStatement = nil, nil
+	t.Logf("probe: setup: MigrateSchema %d ms (option F: %d SYSTEM SYNC DATABASE REPLICA on %s took %d ms)", migrated.Sub(step).Milliseconds(), syncs, servers[1], synced.Milliseconds())
+	tables := "SELECT count(), cityHash64(groupArray((name, create_table_query))) FROM (SELECT name, create_table_query FROM system.tables WHERE database = 'events' ORDER BY name)"
+	for _, server := range servers {
+		t.Logf("probe F: %s: tables (count, hash) %s; database replica (log_ptr, max_log_ptr, total_replicas, is_readonly) %s", server, store.QueryOn(t, server, telemetrytest.Admin, tables), store.QueryOn(t, server, telemetrytest.Admin, "SELECT log_ptr, max_log_ptr, total_replicas, is_readonly FROM system.database_replicas WHERE database = 'events'"))
+	}
+	t.Logf("probe F: ON CLUSTER queue (rows, finished, failed): %s", store.QueryOn(t, servers[0], telemetrytest.Admin, "SELECT count(), countIf(status = 'Finished'), countIf(exception_code != 0) FROM system.distributed_ddl_queue"))
 	probeQueryLog(t, store, step, migrated)
 	t.Logf("probe: setup: query_log read %d ms", time.Since(migrated).Milliseconds())
 	step = time.Now()

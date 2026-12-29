@@ -15,6 +15,9 @@ import (
 
 const requestTimeout = 6 * time.Minute
 
+// ProbeQueryParams is a timing probe (INFRA-9347 r4 option F only).
+var ProbeQueryParams func(statement string) url.Values
+
 const errorBodyLimit = 2 << 10
 
 type Login struct {
@@ -63,6 +66,11 @@ func (c *Client) Exec(ctx context.Context, statement string) error {
 
 func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 	params := url.Values{"wait_end_of_query": {"1"}, "output_format_json_quote_64bit_integers": {"0"}}
+	if ProbeQueryParams != nil {
+		for key, values := range ProbeQueryParams(statement) {
+			params[key] = values
+		}
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+params.Encode(), strings.NewReader(statement))
 	if err != nil {
 		return "", err
