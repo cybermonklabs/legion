@@ -83,8 +83,17 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
 		t.Fatal(err)
 	}
+	if restored != "force_custom_plan" {
+		t.Fatalf("keyword plan policy = %q, want force_custom_plan, so the BM25 read is planned for its values", restored)
+	}
+	if err := keyword.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
 	if restored != "force_generic_plan" {
-		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+		t.Fatalf("pooled plan policy after the keyword read = %q, want its original force_generic_plan", restored)
 	}
 }
 
