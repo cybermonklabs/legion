@@ -132,8 +132,9 @@ The bound stands on the calibration of `44d6183d` ([run 52492620068](https://git
 The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
 A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due by 2027-01-22, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 23,360 blocks a day.
-That rate is 19.29 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26, times 1,210.86 blocks a file, B_t / 300.
+The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
+At that rate the count reaches the bound, where the test fails, on 2027-02-04.
+That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
 The newest baseline alone takes 682,718 of those blocks, so a cut gains little until many files stand after the baseline.
 Its blocks take less time than those of the files that it replaces: about 200,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
 
