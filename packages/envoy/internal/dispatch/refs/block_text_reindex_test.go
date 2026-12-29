@@ -49,6 +49,38 @@ func indexCompactionVersion(t *testing.T, database *store.Store, artifact string
 	}
 }
 
+// A server of the release before this one writes versions and texts without BlockIndexing.Queue's
+// time of the write.
+func TestAShortPassFindsATextWhoseVersionTurnedOldAfterTheLastOneBegan(t *testing.T) {
+	t.Parallel()
+	value := strings.Repeat("A paragraph of yesterday. ", 200)
+	database, artifact := compactionFixture(t, value)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 3, 'later', '[]')`, artifact)
+	exec(`insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, 'block', 3, 'later')`, artifact)
+	exec(`update artifact_versions set created_at = now() - case number when 3 then interval '16 hours' else interval '17 hours' end where artifact_id = $1`, artifact)
+	exec(`update document_block_versions set texts_written_at = texts_written_at - interval '16 hours' where artifact_id = $1`, artifact)
+
+	exec(`update document_block_text_compaction set changed_since = now() - interval '2 hours'`)
+	if after := changedCompactionDocuments(t, database); len(after.documents) != 0 {
+		t.Errorf("a short pass that follows one of a version of fifteen hours reads %v, want no document", after.documents)
+	}
+	exec(`update document_block_text_compaction set changed_since = now() - interval '6 hours'`)
+	cursor := changedCompactionDocuments(t, database)
+	if want := []string{artifact}; !slices.Equal(cursor.documents, want) {
+		t.Fatalf("the first short pass after the version turned twelve hours old reads %v, want %v", cursor.documents, want)
+	}
+	if batch, err := CompactBlockTextsBatch(t.Context(), database.Pool, cursor); err != nil || !batch.Done || batch.Shortened != 1 {
+		t.Errorf("the short pass: %+v, %v, want one text shortened", batch, err)
+	}
+	requireCompactionText(t, database, artifact, value, true)
+}
+
 func changedCompactionDocuments(t *testing.T, database *store.Store) BlockTextCompactionCursor {
 	t.Helper()
 	cursor, err := ChangedBlockTexts(t.Context(), database.Pool, time.Now())

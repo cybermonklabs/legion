@@ -19,6 +19,8 @@ const BlockTextCompactionLease = "block-text-compaction"
 // the first between two of its batches. The database holds the operator's pause, when each kind is
 // due and the place of an unfinished pass, so another process goes on where this one stops. The
 // lease records no served period, since a period would hold the next process off work that is due.
+// While the list of changed documents fails, it is asked for again after retry, and the pass over the
+// whole table goes on in between.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
 	s.runBlockTextCompaction(ctx, clock.Real(), leases, pacing, retry)
 }
@@ -43,6 +45,7 @@ type blockTextCompactionRun struct {
 	pacing         duty.Pacing
 	retry          time.Duration
 	changed, whole *blockTextCompactionProgress
+	listAgain      time.Time
 	saidPaused     bool
 }
 
@@ -62,7 +65,11 @@ func (r *blockTextCompactionRun) untilIdle(ctx context.Context) time.Duration {
 func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, idle bool) {
 	state, err := refs.ReadBlockTextCompactionState(ctx, r.service.store.Pool)
 	now := r.clock.Now()
-	changedDue, wholeDue := !now.Before(state.ChangedDue), !now.Before(state.WholeDue)
+	nextChanged := state.ChangedDue
+	if nextChanged.Before(r.listAgain) {
+		nextChanged = r.listAgain
+	}
+	changedDue, wholeDue := !now.Before(nextChanged), !now.Before(state.WholeDue)
 	switch {
 	case err != nil:
 		return r.failed(ctx, err), false
@@ -76,14 +83,15 @@ func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, 
 	case changedDue && r.changed == nil:
 		cursor, err := refs.ChangedBlockTexts(ctx, r.service.store.Pool, now)
 		if err != nil {
-			return r.failed(ctx, err), false
+			r.listAgain = now.Add(r.failed(ctx, err))
+		} else {
+			r.changed = &blockTextCompactionProgress{pass: "changed documents", logged: now, cursor: cursor}
 		}
-		r.changed = &blockTextCompactionProgress{pass: "changed documents", logged: now, cursor: cursor}
 		return r.pacing.Pause(r.clock.Now().Sub(now), 0), false
 	case changedDue:
 		return r.batch(ctx, &r.changed), false
 	}
-	return min(state.ChangedDue.Sub(now), state.WholeDue.Sub(now)), true
+	return min(nextChanged.Sub(now), state.WholeDue.Sub(now)), true
 }
 
 func (r *blockTextCompactionRun) batch(ctx context.Context, at **blockTextCompactionProgress) time.Duration {
@@ -102,9 +110,7 @@ func (r *blockTextCompactionRun) batch(ctx context.Context, at **blockTextCompac
 	r.saidPaused = false
 	progress.add(batch)
 	if batch.Skipped != nil {
-		r.service.log().Warn("dispatch: block text compaction skipped a version that ran out of time",
-			slog.String("skipped_document", batch.Skipped.Artifact), slog.Int("version", batch.Skipped.Number),
-			slog.Int("rows_skipped", batch.SkippedRows))
+		r.skipped(*batch.Skipped, batch.SkippedRows)
 	}
 	switch {
 	case batch.Done:
@@ -116,6 +122,19 @@ func (r *blockTextCompactionRun) batch(ctx context.Context, at **blockTextCompac
 		progress.logged = now
 	}
 	return r.pacing.Pause(now.Sub(began), batch.WALBytes)
+}
+
+func (r *blockTextCompactionRun) skipped(texts refs.SkippedBlockTexts, rows int) {
+	fields := []any{slog.String("skipped_document", texts.Artifact), slog.Int("version", texts.Number), slog.Int("rows_skipped", rows)}
+	switch {
+	case texts.Damage != nil:
+		r.service.log().Error("dispatch: block text compaction skipped a version that cannot be rebuilt", append(fields, "error", texts.Damage)...)
+	case texts.Block != "":
+		r.service.log().Warn("dispatch: block text compaction skipped a text whose update ran out of time",
+			append(fields, slog.String("skipped_block", texts.Block))...)
+	default:
+		r.service.log().Warn("dispatch: block text compaction skipped a version whose rebuild ran out of time", fields...)
+	}
 }
 
 func (r *blockTextCompactionRun) failed(ctx context.Context, err error, fields ...any) time.Duration {
@@ -134,11 +153,11 @@ func (r *blockTextCompactionRun) paused() time.Duration {
 }
 
 type blockTextCompactionProgress struct {
-	pass                           string
-	cursor                         refs.BlockTextCompactionCursor
-	logged                         time.Time
-	scanned, rowsSkipped, versions int
-	shortened, batches             int64
+	pass                                    string
+	cursor                                  refs.BlockTextCompactionCursor
+	logged                                  time.Time
+	scanned, rowsSkipped, versions, damaged int
+	shortened, batches                      int64
 }
 
 func (p *blockTextCompactionProgress) add(batch refs.BlockTextCompactionBatch) {
@@ -147,13 +166,18 @@ func (p *blockTextCompactionProgress) add(batch refs.BlockTextCompactionBatch) {
 	p.shortened += batch.Shortened
 	p.rowsSkipped += batch.SkippedRows
 	p.batches++
-	if batch.Skipped != nil {
+	switch {
+	case batch.Skipped == nil || batch.Skipped.Block != "":
+	case batch.Skipped.Damage != nil:
+		p.damaged++
+	default:
 		p.versions++
 	}
 }
 
 func (p *blockTextCompactionProgress) fields() []any {
 	return []any{"pass", p.pass, "shortened", p.shortened, "rows_skipped", p.rowsSkipped, "versions_skipped", p.versions,
+		"versions_damaged", p.damaged,
 		"scanned", p.scanned, "batches", p.batches,
 		"artifact", p.cursor.Artifact, "block", p.cursor.Block, "version", p.cursor.Version}
 }

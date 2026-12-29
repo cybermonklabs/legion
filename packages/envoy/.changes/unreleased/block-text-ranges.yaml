@@ -10,8 +10,9 @@ body: |-
   Start the pass with `UPDATE public.document_block_text_compaction SET paused = false WHERE
   singleton`, and pause it by setting `paused = true`. It uses
   `DISPATCH_MEANING_FILL_DUTY` and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`. Worker logs name
-  each skipped document version and report `versions_skipped` for the pass. A short pass reads the
-  documents with a recent version or a recently indexed text every six hours. A pass over the whole
+  each version or text that the pass leaves whole, and count the versions that ran out of time
+  (`versions_skipped`) and those whose stored form is damaged (`versions_damaged`). A short pass
+  reads the documents with a recently written version or text every six hours. A pass over the whole
   table runs every seven days. Each pass goes on at its place after a restart.
 time: 2026-12-29T09:01:00Z
 custom:

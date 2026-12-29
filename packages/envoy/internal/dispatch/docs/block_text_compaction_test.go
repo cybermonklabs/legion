@@ -159,37 +159,43 @@ func TestBlockTextCompactionLoopPacesAndChecksPauseBetweenBatches(t *testing.T) 
 	}
 }
 
-func TestBlockTextCompactionLoopNamesEachSkippedVersion(t *testing.T) {
+func TestBlockTextCompactionLoopNamesWhatItSkips(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	document, _ := blockTextCompactionDocument(t, database, 1)
-	if _, err := database.Pool.Exec(t.Context(), `update document_block_text_compaction set paused = false;
-		create function slow_block_text_compaction() returns trigger language plpgsql as $$ begin perform pg_sleep(30); return new; end $$;
-		create trigger slow_block_text_compaction after update on document_block_texts for each row execute function slow_block_text_compaction()`); err != nil {
-		t.Fatal(err)
-	}
-	logs, logger := testLogger(slog.LevelInfo)
-	service := &Service{store: database, logger: logger}
-	c := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	ctx, cancel := context.WithCancel(t.Context())
-	leases := excerptLeases(t, database)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.runBlockTextCompaction(ctx, c, leases, duty.Pacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, time.Minute)
-	}()
-	defer func() { cancel(); testwait.Receive(t, "the block-text loop after skipping a version", done) }()
-	c.AwaitArmed(t, "the pass after a slow version to finish", 1)
-	if got := compactionMarks(t, database); got != 0 {
-		t.Errorf("the slow update committed %d marks, want none", got)
-	}
-	for _, want := range []string{"artifact=" + document, "version=1", "rows_skipped=1", "versions_skipped=1"} {
-		if !strings.Contains(logs.String(), want) {
-			t.Errorf("the skipped-version log lacks %q:\n%s", want, logs.String())
-		}
-	}
-	if got := strings.Count(logs.String(), fmt.Sprintf("skipped_document=%s", document)); got != 1 {
-		t.Errorf("the log names the skipped document %d times, want once:\n%s", got, logs.String())
+	const rebuild = `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
+		returns text language plpgsql stable strict parallel safe as $$ begin %s end $$`
+	for name, tc := range map[string]struct {
+		sql  string
+		want []string
+	}{
+		"a version that is slow to rebuild": {fmt.Sprintf(rebuild, `perform pg_sleep(30); return '';`),
+			[]string{"level=WARN", "skipped a version whose rebuild ran out of time", "versions_skipped=1", "versions_damaged=0"}},
+		"a damaged version": {fmt.Sprintf(rebuild, `raise exception 'corrupt version text' using errcode = 'XX001';`),
+			[]string{"level=ERROR", "skipped a version that cannot be rebuilt", "corrupt version text", "versions_skipped=0", "versions_damaged=1"}},
+		"a text that is slow to update": {`create function slow_block_text() returns trigger language plpgsql as $$ begin perform pg_sleep(30); return new; end $$;
+			create trigger slow_block_text after update on document_block_texts for each row execute function slow_block_text()`,
+			[]string{"level=WARN", "skipped a text whose update ran out of time", "skipped_block=block-0001", "versions_skipped=0", "versions_damaged=0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			document, _ := blockTextCompactionDocument(t, database, 1)
+			compactionExec(t, database, tc.sql)
+			unpauseCompaction(t, database)
+			loop := startCompactionLoop(t, database)
+			loop.untilFinished(1)
+			if got := compactionMarks(t, database); got != 0 {
+				t.Errorf("the pass shortened %d texts, want none", got)
+			}
+			logs := loop.logs.String()
+			for _, want := range append(tc.want, "version=1", "rows_skipped=1") {
+				if !strings.Contains(logs, want) {
+					t.Errorf("the log lacks %q:\n%s", want, logs)
+				}
+			}
+			if got := strings.Count(logs, "skipped_document="+document); got != 1 {
+				t.Errorf("the log names the skipped document %d times, want once:\n%s", got, logs)
+			}
+		})
 	}
 }
 
@@ -335,7 +341,7 @@ func TestBlockTextCompactionGoesOnAtItsPlace(t *testing.T) {
 	}
 }
 
-func TestBlockTextCompactionGoesOnPastASkippedVersionAfterARestart(t *testing.T) {
+func TestBlockTextCompactionGoesOnPastASkippedTextAfterARestart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	document, value := blockTextCompactionDocument(t, database, 1)
@@ -345,9 +351,9 @@ func TestBlockTextCompactionGoesOnPastASkippedVersionAfterARestart(t *testing.T)
 			when (new.block_id = 'block-0001') execute function slow_first_block()`)
 	unpauseCompaction(t, database)
 	loop := startCompactionLoop(t, database)
-	loop.until("the skipped version", func() bool { return strings.Contains(loop.logs.String(), "skipped_document="+document) })
+	loop.until("the skipped text", func() bool { return strings.Contains(loop.logs.String(), "skipped_document="+document) })
 	if isShortened(t, database, document, "block-0300") {
-		t.Fatal("the batch that skipped the version reached the last block, so nothing is left for the next one")
+		t.Fatal("the batch that skipped the text reached the last block, so nothing is left for the next one")
 	}
 	loop.stop()
 	compactionExec(t, database, `drop trigger slow_first_block on document_block_texts`)
@@ -355,7 +361,7 @@ func TestBlockTextCompactionGoesOnPastASkippedVersionAfterARestart(t *testing.T)
 	next := startCompactionLoop(t, storetest.SecondProcess(t, database))
 	next.until("the rest of the pass", func() bool { return isShortened(t, database, document, "block-0300") })
 	if isShortened(t, database, document, "block-0001") {
-		t.Error("the pass started again at the version it had skipped")
+		t.Error("the pass started again at the text it had skipped")
 	}
 }
 
@@ -439,7 +445,31 @@ func TestAShortPassGoesOnAfterItsLastFinishedDocumentAndTheNextOneFindsWhatChang
 	}
 }
 
-func TestAWholeTablePassTriesASkippedVersionAgain(t *testing.T) {
+func TestAFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document, value := blockTextCompactionDocument(t, database, 1)
+	unpauseCompaction(t, database)
+	loop := startCompactionLoop(t, database)
+	loop.untilFinished(1)
+	makeWholeAgain(t, database, document, value)
+	compactionExec(t, database, `alter table document_block_versions rename column texts_written_at to gone`)
+	loop.c.Advance(8 * 24 * time.Hour)
+	whole := loop.until("the whole-table pass", func() bool { return isShortened(t, database, document, "block-0001") })
+	if !strings.Contains(loop.logs.String(), "list the documents changed since the last block text compaction") {
+		t.Fatalf("control: no short pass failed:\n%s", loop.logs.String())
+	}
+
+	compactionExec(t, database, `alter table document_block_versions rename column gone to texts_written_at`)
+	compactionExec(t, database, `update document_block_versions set texts_written_at = now() where artifact_id = $1`, document)
+	makeWholeAgain(t, database, document, value)
+	short := loop.until("the short pass", func() bool { return isShortened(t, database, document, "block-0001") })
+	if waited := short - whole; waited > 2*time.Minute {
+		t.Errorf("the short pass ran %s after its list could be read again, want about a minute", waited)
+	}
+}
+
+func TestAWholeTablePassTriesASkippedTextAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	document, _ := blockTextCompactionDocument(t, database, 1)
@@ -449,13 +479,13 @@ func TestAWholeTablePassTriesASkippedVersionAgain(t *testing.T) {
 	loop := startCompactionLoop(t, database)
 	loop.untilFinished(1)
 	if isShortened(t, database, document, "block-0001") {
-		t.Fatal("the slow version was not skipped")
+		t.Fatal("the slow text was not skipped")
 	}
 	compactionExec(t, database, `drop trigger slow_block_text on document_block_texts`)
 
-	took := loop.until("the version to be tried again", func() bool { return isShortened(t, database, document, "block-0001") })
+	took := loop.until("the text to be tried again", func() bool { return isShortened(t, database, document, "block-0001") })
 	if took < 7*24*time.Hour || took > 8*24*time.Hour {
-		t.Errorf("the skipped version was tried again %s after the first pass, want the whole-table pass seven days later", took)
+		t.Errorf("the skipped text was tried again %s after the first pass, want the whole-table pass seven days later", took)
 	}
 }
 
@@ -469,7 +499,11 @@ func TestTheNextShortPassFindsATextThatBecamePastWhileAPassRan(t *testing.T) {
 			replaced, young, rewritten, last := documents[0], documents[1], documents[2], documents[3]
 			fillCompactionBatches(t, database, last, value)
 			compactionExec(t, database, `delete from document_block_text_store where artifact_id = $1 and version = 2`, replaced)
-			compactionExec(t, database, `update artifact_versions set created_at = now() - interval '11 hours' where artifact_id = $1`, young)
+			versionTurns := func(document, age string) {
+				compactionExec(t, database, `update artifact_versions set created_at = now() - $2::interval where artifact_id = $1`, document, age)
+				compactionExec(t, database, `update document_block_versions set texts_written_at = now() - $2::interval where artifact_id = $1`, document, age)
+			}
+			versionTurns(young, "11 hours")
 			unpauseCompaction(t, database)
 			loop := startCompactionLoop(t, database)
 			passes := 1
@@ -489,7 +523,7 @@ func TestTheNextShortPassFindsATextThatBecamePastWhileAPassRan(t *testing.T) {
 
 			compactionExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 4, 'A new text.', '[]')`, replaced)
 			compactionExec(t, database, `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, 'block-0001', 4, 'A new text.')`, replaced)
-			compactionExec(t, database, `update artifact_versions set created_at = now() - interval '12 hours' where artifact_id = $1`, young)
+			versionTurns(young, "12 hours")
 			makeWholeAgain(t, database, rewritten, value)
 			compactionExec(t, database, `update document_block_versions set texts_written_at = now() where artifact_id = $1`, rewritten)
 
