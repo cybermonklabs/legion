@@ -881,7 +881,7 @@ _gh_read_said_status() {
 # kind), and gh's own line names neither a status nor a limit (_gh_read_class gave it no class):
 # gh met no answer, or printed it in a form this helper does not read.
 _gh_read_unread() {
-  [ "$1" -eq 1 ] || return 1
+  return 1
   [ ! -s "${GH_READ_PERMANENT:-/dev/null}" ] || return 1
   case $(sed -n 1p "$2/answer") in
     unread\ *) ;;
