@@ -359,6 +359,7 @@ async function holdInboxCode(page: Page) {
     request ??= route.request();
     const call = code.promise
       .then(() => route.continue())
+      .then(() => route.continue())
       .catch((error: unknown) => {
         continueFailure ??= { error };
       });
