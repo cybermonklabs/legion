@@ -324,3 +324,62 @@ describe("the independent codex-envoy package", () => {
     }
   })
 })
+
+describe("the independent codex-dispatch package", () => {
+  const dispatchRoot = resolve(packageRoot, "..", "..", "plugins", "codex-dispatch")
+  const dispatchPluginJson = JSON.parse(readFileSync(join(dispatchRoot, ".codex-plugin", "plugin.json"), "utf8"))
+  const dispatchHooksJson = JSON.parse(readFileSync(join(dispatchRoot, "hooks", "hooks.json"), "utf8"))
+  const dispatchPkg = JSON.parse(readFileSync(join(dispatchRoot, "package.json"), "utf8"))
+
+  test("the build script produces every dist/ file the manifests reference", () => {
+    const distFiles = new Set<string>()
+
+    // MCP server entry
+    for (const server of Object.values(dispatchPluginJson.mcpServers) as { args: string[] }[]) {
+      for (const arg of server.args) {
+        if (arg.startsWith("./dist/")) distFiles.add(arg.replace("./", ""))
+      }
+    }
+
+    // hook commands
+    for (const phase of Object.values(dispatchHooksJson.hooks) as { hooks: { command: string }[] }[][]) {
+      for (const group of phase) {
+        for (const hook of group.hooks) {
+          const match = hook.command.match(/\$\{PLUGIN_ROOT\}\/(dist\/[^ "]+)/)
+          if (match) distFiles.add(match[1] as string)
+        }
+      }
+    }
+
+    // every referenced dist file has a bun build --outfile or build-dispatch-cli.sh in the build script
+    const buildScript: string = dispatchPkg.scripts.build
+    for (const dist of distFiles) {
+      expect(
+        buildScript.includes(`--outfile ${dist}`) || buildScript.includes("build-dispatch-cli.sh"),
+      ).toBe(true)
+    }
+  })
+
+  test("the build script names only sources that exist", () => {
+    const buildScript: string = dispatchPkg.scripts.build
+    const entries = [...buildScript.matchAll(/bun build (\S+)/g)].map(([, path]) => path as string)
+    expect(entries.length).toBeGreaterThanOrEqual(3)
+    for (const entry of entries) {
+      expect(existsSync(resolve(dispatchRoot, entry))).toBe(true)
+    }
+  })
+
+  test("hooks sit at hooks/hooks.json, where Codex reads them", () => {
+    expect(existsSync(join(dispatchRoot, "hooks", "hooks.json"))).toBe(true)
+    expect(existsSync(join(dispatchRoot, ".codex-plugin", "hooks.json"))).toBe(false)
+    expect(dispatchPkg.files).toContain("hooks/**")
+  })
+
+  test("the fronted skill list covers every linked skill name", () => {
+    const linked = readdirSync(join(dispatchRoot, "skills")).filter((n) => n !== ".gitkeep")
+    const fronted = pluginSkills(join(packageRoot, "..", "..", "skills"), "codex-dispatch")
+    for (const name of linked) {
+      expect(fronted).toContain(name)
+    }
+  })
+})

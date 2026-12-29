@@ -19,6 +19,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//plugins/codex-envoy:tree",
+    "//plugins/codex-dispatch:tree",
     "//plugins/host-abi:srcs",
     "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
