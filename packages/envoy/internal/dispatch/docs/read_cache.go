@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type DocumentStamp struct {

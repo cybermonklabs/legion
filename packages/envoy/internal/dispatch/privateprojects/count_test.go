@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/privacyentry"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -267,7 +267,7 @@ func TestAProjectIsPrivateHalfAnHourAfterItsEntryAndTheAnswerWereRead(t *testing
 			r.run(t, envoyWait-2*time.Second)
 			r.step(t, time.Second)
 			r.requireGoingPrivate(t)
-			require.Empty(t, r.count.Missing("ONE", envoyWait-time.Second), "the page names something while the time still runs")
+			require.Empty(t, r.count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait-time.Second), "the page names something while the time still runs")
 			r.step(t, time.Second)
 			require.Contains(t, r.newestRow(t, "ONE"), " committed")
 			require.Equal(t, "private", r.visibility(t, "ONE"))
@@ -316,7 +316,7 @@ func TestEachMissingConditionAloneHoldsBackPrivate(t *testing.T) {
 			r.begun(t)
 			row.hold(t, r)
 			require.Equal(t, never, r.privateAt(t, envoyWait+time.Minute))
-			require.Equal(t, []string{row.missing}, r.count.Missing("ONE", envoyWait))
+			require.Equal(t, []string{row.missing}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait))
 			r.clickedAgo(t, 91*time.Minute)
 			r.count.nameTheLate(t.Context())
 			require.Equal(t, []string{row.missing}, r.namedLate(t))
@@ -381,8 +381,8 @@ func TestWithNoWaitingTimeSetEnvoyIsNamedFromThirtyMinutesAfterTheClick(t *testi
 			r.config.Wait = 0
 			r.count = r.start()
 			row.reaches(t, r)
-			require.Empty(t, r.count.Missing("ONE", 30*time.Minute-time.Nanosecond))
-			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", 30*time.Minute))
+			require.Empty(t, r.count.Missing("ONE", r.newestRevision(t, "ONE"), 30*time.Minute-time.Nanosecond))
+			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), 30*time.Minute))
 		})
 	}
 }
@@ -412,6 +412,10 @@ func TestAProjectMadePublicWhileItsEndWaitsStaysPublic(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, held.tx.Commit(t.Context()))
 	testwait.Receive(t, "the end that waited for the project's lock", end)
+	r.count.mu.Lock()
+	_, kept := r.count.counts["ONE"]
+	r.count.mu.Unlock()
+	require.False(t, kept, "the superseded switch is still counted")
 	r.read(t)
 	for range 10 {
 		r.step(t, natsgrant.PrivateProjectsCopiesEvery)
@@ -438,6 +442,26 @@ func TestOnOffAndOnAgainCountsFromTheLastEntry(t *testing.T) {
 	r.pass(t)
 	require.Equal(t, 12*time.Minute+envoyWait, r.privateAt(t, 2*envoyWait))
 	require.Len(t, r.beginnings(t), 2)
+}
+
+func TestANewClickNamesNothingThatAnEarlierOneWaitedFor(t *testing.T) {
+	t.Parallel()
+	r := newCountRig(t)
+	r.begun(t)
+	r.own = missingOwnCheck
+	require.Equal(t, never, r.privateAt(t, envoyWait+time.Minute))
+	earlier := r.newestRevision(t, "ONE")
+	require.Equal(t, []string{missingOwnCheck}, r.count.Missing("ONE", earlier, envoyWait), "control: the earlier click's count is through")
+	r.setVisibility(t, "ONE", model.ProjectPublic)
+	r.setVisibility(t, "ONE", model.ProjectPrivate)
+	newest := r.newestRevision(t, "ONE")
+	require.NotEqual(t, earlier, newest)
+	require.Empty(t, r.count.Missing("ONE", newest, 0), "before the next pass the page names what the earlier click waited for")
+	require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", newest, envoyWait), "no pass has counted the new click for 30 minutes")
+	r.report(t)
+	r.clickedAgo(t, 91*time.Minute)
+	r.count.nameTheLate(t.Context())
+	require.Equal(t, []string{missingEnvoy}, r.namedLate(t), "the alert names what the earlier click waited for")
 }
 
 func TestARestartCountsAgain(t *testing.T) {
@@ -473,7 +497,7 @@ func TestAnEntryWrittenAgainAfterItsLastReadEndsNoSwitch(t *testing.T) {
 			r.run(t, envoyWait-natsgrant.PrivateProjectsCopiesEvery)
 			row.end(t, r)
 			r.requireGoingPrivate(t)
-			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", envoyWait))
+			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait))
 			r.readEntry()
 			r.pass(t)
 			require.Equal(t, 2*envoyWait, r.privateAt(t, 3*envoyWait))
@@ -508,6 +532,14 @@ func TestAnEndThatFindsItsProjectHeldHoldsUpNoOther(t *testing.T) {
 	held.release(t)
 	r.step(t, natsgrant.PrivateProjectsCopiesEvery)
 	require.Contains(t, r.newestRow(t, "ONE"), " committed")
+}
+
+func (r *rig) newestRevision(t *testing.T, key string) int64 {
+	t.Helper()
+	var revision int64
+	require.NoError(t, r.database.Pool.QueryRow(t.Context(),
+		`select max(revision) from project_privacy_preparations where project_key = $1`, key).Scan(&revision))
+	return revision
 }
 
 func (r *rig) loseEntry(t *testing.T, key string) {

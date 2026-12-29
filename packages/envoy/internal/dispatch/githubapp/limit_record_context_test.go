@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {

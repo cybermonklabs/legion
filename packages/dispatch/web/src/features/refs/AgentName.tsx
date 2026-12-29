@@ -265,6 +265,10 @@ export function AskResolutionLine({
 
 export type AgentPart = string | AgentRef;
 
+export function sessionPart(sessionId: string | null | undefined): AgentPart {
+  return sessionId ? { sessionId, storedTitle: undefined } : "an agent";
+}
+
 export function AgentParts({
   parts,
   text,

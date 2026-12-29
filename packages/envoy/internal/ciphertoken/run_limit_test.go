@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func TestAnIntrospectionOutlivesItsClientOnlyUntilTheOriginalRunLimit(t *testing.T) {

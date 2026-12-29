@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 

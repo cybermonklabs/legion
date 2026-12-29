@@ -123,7 +123,7 @@ func TestAHangWhileTheSwitchEndsKeepsItOpen(t *testing.T) {
 		{"the process stands still before its pass", func(t *testing.T, r *countRig) {
 			r.own = missingOwnCheck
 			r.step(t, natsgrant.PrivateProjectsCopiesEvery)
-			require.Equal(t, []string{missingOwnCheck}, r.count.Missing("ONE", envoyWait), "control: the count is through")
+			require.Equal(t, []string{missingOwnCheck}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait), "control: the count is through")
 			r.own = ""
 			r.clock.Advance(still)
 			r.pass(t)
@@ -175,11 +175,11 @@ func TestARefusedQuestionHoldsBackPrivateAndNamesEnvoy(t *testing.T) {
 			r.answer = silentIn(row.from, 24*time.Hour)
 			r.begun(t)
 			r.run(t, envoyWait-beforeEntry-natsgrant.PrivateProjectsCopiesEvery)
-			require.Empty(t, r.count.Missing("ONE", r.at()+beforeEntry), "the page names something before 30 minutes after the click")
+			require.Empty(t, r.count.Missing("ONE", r.newestRevision(t, "ONE"), r.at()+beforeEntry), "the page names something before 30 minutes after the click")
 			r.run(t, envoyWait-beforeEntry)
-			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.at()+beforeEntry))
+			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), r.at()+beforeEntry))
 			require.Equal(t, never, r.privateAt(t, 4*envoyWait))
-			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.at()+beforeEntry))
+			require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), r.at()+beforeEntry))
 		})
 	}
 }

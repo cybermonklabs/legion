@@ -8,14 +8,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -43,7 +45,10 @@ func (p *heldProvider) Refresh(_ context.Context, refreshToken string) (githuboa
 	return p.answer(n)
 }
 
-func (p *heldProvider) Revoke(_ context.Context, accessToken string) error {
+func (p *heldProvider) Revoke(ctx context.Context, accessToken string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.revoked = append(p.revoked, accessToken)
@@ -180,6 +185,90 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 	}
 }
 
+type answeredProvider struct {
+	*heldProvider
+	answered func(refreshing context.Context)
+}
+
+func (p answeredProvider) Refresh(ctx context.Context, refreshToken string) (githuboauth.Tokens, error) {
+	tokens, err := p.heldProvider.Refresh(ctx, refreshToken)
+	p.answered(ctx)
+	return tokens, err
+}
+
+func TestARefreshAnsweredAsItsRequestsLimitPassesIsSettled(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const rotated = "rotated_access_not_a_secret"
+	for _, row := range []struct {
+		name      string
+		refused   error
+		unlinked  bool
+		wantState string
+		wantToken string
+		revoked   []string
+	}{
+		{name: "a rotated pair", wantState: GitHubConnected, wantToken: rotated},
+		{name: "a rotated pair whose connection ended meanwhile", unlinked: true, wantState: GitHubUnlinked, revoked: []string{rotated}},
+		{name: "a refused refresh token", refused: githuboauth.ErrRefused, wantState: GitHubReconnectRequired},
+		{name: "an unsent request", refused: githuboauth.ErrUnsent, wantState: GitHubConnected},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			connections, c := expiredConnection(t, database)
+			principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
+			start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+			runs := clocktest.New(start)
+			request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(t.Context())
+			defer endRequest()
+			provider := &heldProvider{answer: func(n int) (githuboauth.Tokens, error) {
+				if row.refused != nil {
+					return githuboauth.Tokens{}, row.refused
+				}
+				return rotatedPair(n)
+			}}
+			next, err := connections.Refresh(request, c, answeredProvider{provider, func(refreshing context.Context) {
+				if row.unlinked {
+					if _, err := connections.Unlink(t.Context(), principal, nil); err != nil {
+						t.Errorf("the unlink during the refresh: %v", err)
+					}
+				}
+				if err := refreshing.Err(); err != nil {
+					t.Errorf("the exchange ended before its request's limit: %v", err)
+				}
+				runs.Advance(10 * time.Minute)
+				if err := refreshing.Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("the exchange at its request's limit: %v, want deadline exceeded", err)
+				}
+			}})
+			if !errors.Is(err, row.refused) || next.State != row.wantState {
+				t.Errorf("the refresh answered %+v, %v; want state %s and the error %v", next, err, row.wantState, row.refused)
+			}
+			stored, err := connections.Get(t.Context(), principal)
+			if err != nil || stored.State != row.wantState {
+				t.Fatalf("the database holds %+v, %v; want state %s", stored, err, row.wantState)
+			}
+			var claimed bool
+			if err := database.Pool.QueryRow(t.Context(), `select refresh_claimant is not null or refresh_claim_until is not null
+				from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&claimed); err != nil {
+				t.Fatal(err)
+			}
+			if claimed {
+				t.Error("the refresh's claim is still held")
+			}
+			if row.wantToken != "" {
+				token, err := connections.AccessToken(t.Context(), stored)
+				if err != nil || token != row.wantToken || stored.TokenGeneration != c.TokenGeneration+1 {
+					t.Errorf("the connection opens to %q at token generation %d, %v; want %q at %d",
+						token, stored.TokenGeneration, err, row.wantToken, c.TokenGeneration+1)
+				}
+			}
+			if _, revoked := provider.seen(); !slices.Equal(revoked, row.revoked) {
+				t.Errorf("revoked %q at GitHub, want %q", revoked, row.revoked)
+			}
+		})
+	}
+}
+
 func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
 	fault := commitfaulttest.New()
@@ -237,6 +326,30 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		}
 		if err != nil || next.State != GitHubConnected || next.TokenGeneration != c.TokenGeneration+1 {
 			t.Errorf("the refresh answered %+v, %v; want the connection its write left and no error", next, err)
+		}
+	})
+
+	t.Run("lost answer past the request's limit", func(t *testing.T) {
+		refreshing, c := expiredConnection(t, database)
+		start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+		runs := clocktest.New(start)
+		request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(poolguard.WithTransactionTracking(t.Context()))
+		defer endRequest()
+		provider := &heldProvider{answer: rotatedPair}
+		committed.Store(false)
+		fault.Arm(commitfaulttest.LostAnswer, write)
+		next, err := refreshing.Refresh(request, c, answeredProvider{provider, func(context.Context) { runs.Advance(10 * time.Minute) }})
+		if !committed.Load() {
+			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
+		}
+		if err != nil || next.State != GitHubConnected || next.TokenGeneration != c.TokenGeneration+1 {
+			t.Errorf("the refresh answered %+v, %v; want the connection its write left and no error", next, err)
+		}
+		if held, token, claimed := stored(t); held.TokenGeneration != c.TokenGeneration+1 || token != rotated || claimed {
+			t.Errorf("the database holds %+v opening to %q, claim held %t; want the rotated pair at token generation %d and no claim", held, token, claimed, c.TokenGeneration+1)
+		}
+		if _, revoked := provider.seen(); len(revoked) != 0 {
+			t.Errorf("revoked %q at GitHub, want nothing: the connection holds the rotated access token", revoked)
 		}
 	})
 
@@ -411,23 +524,27 @@ func (revokeWith) Refresh(context.Context, string) (githuboauth.Tokens, error) {
 
 func (revoke revokeWith) Revoke(ctx context.Context, _ string) error { return revoke(ctx) }
 
-func TestARevokeOutlivesItsClientAndEndsAtItsRequestsLimit(t *testing.T) {
+func TestARevokeBegunAfterItsRequestsLimitHasItsOwnBound(t *testing.T) {
 	t.Parallel()
-	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
-	runs := clocktest.New(start)
-	client, leave := context.WithCancel(t.Context())
-	defer leave()
-	request, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(client)
-	defer end()
-	var left, limited error
-	(&GitHubConnections{}).revokeToken(request, revokeWith(func(ctx context.Context) error {
+	synctest.Test(t, func(t *testing.T) {
+		client, leave := context.WithCancel(t.Context())
+		request, end := (runlimit.Limit{Clock: clock.Real(), Until: time.Now().Add(10 * time.Minute)}).End(client)
+		defer end()
 		leave()
-		left = ctx.Err()
-		runs.Advance(10 * time.Minute)
-		limited = ctx.Err()
-		return nil
-	}), 7, "token", "a test's token")
-	if left != nil || !errors.Is(limited, context.DeadlineExceeded) {
-		t.Fatalf("the revoke ended with %v as its client left and %v at the limit, want nil and its deadline passed", left, limited)
-	}
+		time.Sleep(10 * time.Minute)
+		var begun, bounded, ended error
+		(&GitHubConnections{}).revokeToken(request, revokeWith(func(ctx context.Context) error {
+			begun = ctx.Err()
+			time.Sleep(githubRefreshOutcomeTimeout - time.Nanosecond)
+			bounded = ctx.Err()
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			ended = ctx.Err()
+			return nil
+		}), 7, "token", "a test's token")
+		if begun != nil || bounded != nil || !errors.Is(ended, context.DeadlineExceeded) {
+			t.Fatalf("a revoke after its client and its request's limit: %v as it began, %v within its own bound and %v at it; want nil, nil and its deadline passed",
+				begun, bounded, ended)
+		}
+	})
 }

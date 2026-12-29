@@ -6,7 +6,6 @@ depends_on:
   contracts: build
   dispatch-lib: build
   dispatch-model: build
-  dispatch-platform: build
   dispatch-store: build
   envoy: build
   envoy-listener: build

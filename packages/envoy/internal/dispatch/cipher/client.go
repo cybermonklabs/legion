@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const CallTimeout = 5 * time.Second

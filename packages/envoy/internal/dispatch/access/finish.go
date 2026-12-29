@@ -27,10 +27,22 @@ type SwitchConditions struct {
 }
 
 // FinishedSwitch reports completion, its unmet conditions and its event to publish after commit.
+// Superseded means that revision is no longer the project's current private preparation, so no
+// later call can finish it.
 type FinishedSwitch struct {
-	Finished bool
-	Missing  []string
-	Event    model.Event
+	Finished   bool
+	Superseded bool
+	Missing    []string
+	Event      model.Event
+}
+
+// UnacknowledgedStoresSQL selects, in order, each of stores that has not acknowledged revision of
+// the project key. Each argument is an SQL expression, never a value.
+func UnacknowledgedStoresSQL(stores, key, revision string) string {
+	return `select expected.store from unnest(` + stores + `::text[]) as expected(store)
+		where not exists (select 1 from project_privacy_acks ack
+			where ack.project_key = ` + key + ` and ack.revision = ` + revision + ` and ack.store = expected.store)
+		order by expected.store`
 }
 
 // FinishSwitch commits only revision's current private preparation, preserving its historical row.
@@ -61,16 +73,12 @@ func FinishSwitch(ctx context.Context, tx pgx.Tx, key string, revision int64, co
 	}
 	now := projects[key]
 	if !now.Exists || !now.Private || now.Newest != revision || now.NewestState != switchPreparing {
-		result.Missing = []string{"current preparation"}
-		return result, nil
+		return FinishedSwitch{Superseded: true}, nil
 	}
 	if len(conditions.Stores) == 0 {
 		result.Missing = append(result.Missing, "privacy stores")
 	} else {
-		rows, err := tx.Query(ctx, `select expected.store from unnest($3::text[]) as expected(store)
-			where not exists (select 1 from project_privacy_acks ack
-				where ack.project_key = $1 and ack.revision = $2 and ack.store = expected.store)
-			order by expected.store`, key, revision, conditions.Stores)
+		rows, err := tx.Query(ctx, UnacknowledgedStoresSQL("$3", "$1", "$2"), key, revision, conditions.Stores)
 		if err != nil {
 			return result, fmt.Errorf("read project %s's privacy acknowledgements: %w", key, err)
 		}

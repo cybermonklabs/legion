@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
 const (
@@ -20,12 +22,9 @@ const (
 	lateUnreadLine = "dispatch: which projects have been going private for too long was not read; Dispatch reads it again in a minute"
 )
 
-const lateProjects = `
-	select p.key, newest.asked_at, array(
-		select expected from unnest($1::text[]) expected
-		where not exists (select 1 from project_privacy_acks ack
-			where ack.project_key = p.key and ack.revision = newest.revision and ack.store = expected)
-		order by expected)
+var lateProjects = `
+	select p.key, newest.revision, newest.asked_at, array(
+		` + access.UnacknowledgedStoresSQL("$1", "p.key", "newest.revision") + `)
 	from projects p
 	join lateral (
 		select revision, state, asked_at from project_privacy_preparations
@@ -35,9 +34,10 @@ const lateProjects = `
 	order by p.key`
 
 type lateProject struct {
-	key     string
-	askedAt time.Time
-	stores  []string
+	key      string
+	revision int64
+	askedAt  time.Time
+	stores   []string
 }
 
 func (c *Count) nameTheLate(ctx context.Context) time.Time {
@@ -66,7 +66,7 @@ func (c *Count) readLate(ctx context.Context) ([]lateProject, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (lateProject, error) {
 		var project lateProject
-		err := row.Scan(&project.key, &project.askedAt, &project.stores)
+		err := row.Scan(&project.key, &project.revision, &project.askedAt, &project.stores)
 		return project, err
 	})
 }
@@ -78,7 +78,7 @@ func (c *Count) missingLate(project lateProject) (missing []string, envoy, event
 	if len(c.config.Stores) == 0 {
 		missing = append(missing, missingStores)
 	}
-	count := c.counts[project.key]
+	count := c.countOf(project.key, project.revision)
 	if c.isThrough(count) {
 		for _, name := range count.missing {
 			if !slices.Contains(c.config.Stores, name) {
@@ -87,7 +87,7 @@ func (c *Count) missingLate(project lateProject) (missing []string, envoy, event
 		}
 	} else {
 		missing = append(missing, missingEnvoy)
-		envoy = c.envoyTrouble(project.key)
+		envoy = c.envoyTrouble(project.key, count)
 		if envoy == "" {
 			envoy = "its waiting time runs since " + laterOf(count.began, c.quiet.since).UTC().Format(time.RFC3339)
 		}

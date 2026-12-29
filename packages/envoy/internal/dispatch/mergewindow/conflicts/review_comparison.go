@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 // ReviewSubject is the exact authorized repository and graph inputs to a review.

@@ -129,10 +129,15 @@ func testSixtyLostEntries(t *testing.T, locked bool) {
 		})
 	}
 	testwait.Until(t, "the first entry write after every unlocked row restarted", func() (int, bool) {
+		waiting := 0
+		if locked {
+			waiting, _ = storetest.OwnerLockWaiters(t, database)
+		}
 		select {
 		case <-held.Held():
 			return 0, true
 		default:
+			require.Zero(t, waiting, "the pass waits for P00's held lock before it writes any unlocked project's key")
 			advance()
 			return hub.clock.Arms(), false
 		}

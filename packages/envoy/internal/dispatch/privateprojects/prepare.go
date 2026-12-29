@@ -37,7 +37,7 @@ func (w *Writer) prepare(ctx context.Context, projects []envoybus.MissingProject
 			w.pending = append(w.pending, project)
 			prepared[project.Project] = envoybus.ProjectPrivacy{Deferred: true}
 		case err != nil:
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("prepare project %s again: %w: %w", project.Project, errUnprepared, err))
 		default:
 			prepared[project.Project] = privacy
 		}

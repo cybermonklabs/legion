@@ -5,6 +5,8 @@ body: |-
   a request starts that outlives its client. A shorter limit that a route or a step has stands. The
   routes that answer `text/event-stream` and the WebSockets have no such limit. A client that takes
   longer than 10 minutes to receive a read's answer loses the connection.
+  Cleanup that releases a queue place, claim or lease, records failure, or settles a token already
+  exchanged with GitHub has its own short limit. It publishes nothing and starts no further work.
   The membership answer and the privacy state refuse a caller they do not serve before they read the project.
   The acknowledgement of a project that does not exist answers a listed store
   `404 PROJECT_NOT_FOUND`, in place of `409 PRIVACY_REVISION_STALE`.

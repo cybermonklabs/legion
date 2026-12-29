@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -295,7 +296,7 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 
 func (s *server) ensureSearchTermStats(request context.Context, project string) <-chan singleflight.Result {
 	return s.termStats.DoChan(project, func() (any, error) {
-		refreshing, endRefreshing := withinRunLimitOf(request, s.lifetime)
+		refreshing, endRefreshing := runlimit.Within(request, s.lifetime)
 		defer endRefreshing()
 		ctx, cancel := context.WithTimeout(refreshing, SearchTermStatsInterval)
 		defer cancel()

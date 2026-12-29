@@ -18,7 +18,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
-        "//packages/envoy/internal/dispatch/runlimit",
+        "//packages/envoy/internal/runlimit",
     ],
 )
 
@@ -49,7 +49,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
-        "//packages/envoy/internal/dispatch/runlimit",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

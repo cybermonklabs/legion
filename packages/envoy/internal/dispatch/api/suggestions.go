@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -833,7 +834,7 @@ func (s *server) retryRecord(request context.Context, err error, write func(cont
 	}
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		retrying, endRetrying := withinRunLimitOf(request, s.lifetime)
+		retrying, endRetrying := runlimit.Within(request, s.lifetime)
 		defer endRetrying()
 		ctx, cancel := s.clock().WithTimeout(retrying, relatedRecordRetryTimeout)
 		defer cancel()

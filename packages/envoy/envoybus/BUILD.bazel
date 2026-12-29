@@ -16,7 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/access/privacyentry",
+        "//packages/envoy/internal/privacyentry",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -25,7 +25,6 @@ go_test(
     name = "envoybus_test",
     size = "small",
     srcs = [
-        "api_test.go",
         "export_test.go",
         "private_projects_confirm_test.go",
         "private_projects_slow_test.go",
@@ -35,9 +34,6 @@ go_test(
         "recorder_test.go",
         "requests_test.go",
         "rooms_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        ":go_files",  # keep
     ],
     embed = [":envoybus"],
     services = ["postgres_dispatch"],

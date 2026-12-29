@@ -2,8 +2,10 @@
 title: Dispatch projects and access
 parent: dispatch-server
 depends_on:
+  clock: build
   dispatch-lib: build
   dispatch-platform: build
+  dispatch-telemetry: build
   envoy: build
 paths:
   - packages/envoy/internal/dispatch/access

@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -234,9 +234,9 @@ func TestWorkThatOutlivesItsClientEndsAtItsRequestsLimit(t *testing.T) {
 		testcleanup.Add(t, end)
 		works["outliving"], end = outlivingTheClient(r)
 		testcleanup.Add(t, end)
-		works["background"], end = withinRunLimitOf(r.Context(), context.Background())
+		works["background"], end = runlimit.Within(r.Context(), context.Background())
 		testcleanup.Add(t, end)
-		works["work of a detached run"], end = withinRunLimitOf(works["background"], context.Background())
+		works["work of a detached run"], end = runlimit.Within(works["background"], context.Background())
 		testcleanup.Add(t, end)
 		commandRun, _ = detachedFrom(runlimit.Without(r.Context()))
 	})(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil).WithContext(client))
@@ -298,9 +298,75 @@ func TestARewriteStillWithTheModelFailsAtItsRequestsLimit(t *testing.T) {
 		return calls, calls == 1
 	})
 	runs.Set(fakeClockEpoch.Add(contracts.IdempotencyRunLimit))
-	rig.waitRewrite(id, model.RewriteFailed)
+	if reason := rig.waitRewrite(id, model.RewriteFailed); reason != askRewriteStopped {
+		t.Errorf("the rewrite failed for %q, want %q", reason, askRewriteStopped)
+	}
+	if failed := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
+		t.Errorf("the rewrite appended %d ask.rewrite_failed events after its request's limit, want none", failed)
+	}
 	if got := rig.question(id); got != rewriteQuestion {
 		t.Fatalf("the ask whose rewrite ended at the limit asks %q, want its own words", got)
+	}
+}
+
+func TestADefinitionIsStoredOnlyWithinItsLimits(t *testing.T) {
+	t.Parallel()
+	const served = "reviewer-2026-11"
+	for _, row := range []struct {
+		name                 string
+		runPasses, ownPasses time.Duration
+		state, failure       string
+		model                string
+	}{
+		{name: "in time", state: definitionDefined, model: served},
+		{name: "its request's limit passes", runPasses: contracts.IdempotencyRunLimit, state: definitionFailed, failure: definitionStopped, model: "reviewer"},
+		{name: "its own bound passes", ownPasses: DefineBound, state: definitionFailed, failure: definitionStopped, model: "reviewer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			serverClock, runs := clocktest.New(time.Now()), clocktest.New(fakeClockEpoch)
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: serverClock, served: served})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			rig.served.deps.RunLimitClock = runs
+			ctx := context.Background()
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create function hold_finish() returns trigger language plpgsql as $$
+				begin perform pg_advisory_xact_lock_shared(hashtext('a finished definition')); return new; end $$;
+				create trigger hold_finish before update on definitions for each row
+					when (old.finished_at is null and new.finished_at is not null) execute function hold_finish()`); err != nil {
+				t.Fatalf("hold each definition's finish: %v", err)
+			}
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a finished definition'))`); err != nil {
+				t.Fatalf("take the lock each definition's finish waits for: %v", err)
+			}
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the Define: %d %s", response.Code, response.Body)
+			}
+			waitForDatabaseLocks(t, holder, 1)
+			runs.Advance(row.runPasses)
+			serverClock.Advance(row.ownPasses)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let the finish go: %v", err)
+			}
+			got := rig.completedDefinition("alice", decodeBody[definitionRead](t, response))
+			if got.State != row.state || got.Failure != row.failure || (len(got.Definitions) != 0) != (row.state == definitionDefined) {
+				t.Errorf("the definition ended %s (%q) with the definitions %+v, want %s (%q) and definitions only once defined",
+					got.State, got.Failure, got.Definitions, row.state, row.failure)
+			}
+			if len(got.Calls) != 1 {
+				t.Errorf("the definition records %d model calls, want its one", len(got.Calls))
+			}
+			if used := storedText(t, rig.database, "the Define use's model", `
+				select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, got.ID); used != row.model {
+				t.Errorf("the Define use names the model %q, want %q", used, row.model)
+			}
+		})
 	}
 }
 

@@ -110,8 +110,8 @@ func TestFinishSwitchDoesNotReplaceAPublicDecisionWhileWaitingForItsLock(t *test
 	if err := testwait.Receive(t, "completion after the public decision", done); err != nil {
 		t.Fatal(err)
 	}
-	if result.Finished || result.Event.ID != 0 || confirmed {
-		t.Fatalf("a superseded preparation finished: %+v, confirmed=%t", result, confirmed)
+	if result.Finished || !result.Superseded || result.Event.ID != 0 || confirmed {
+		t.Fatalf("completion after the public decision = %+v, confirmed=%t, want it superseded and unconfirmed", result, confirmed)
 	}
 	rows := switchesOf(t, database, "PUB")
 	if len(rows) != 2 || rows[0].State != "preparing" || rows[1].State != "cancelled" {

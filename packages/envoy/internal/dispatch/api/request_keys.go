@@ -36,8 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -1521,7 +1521,7 @@ func outlivingTheClient(r *http.Request) (context.Context, context.CancelFunc) {
 	if _, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); keyed {
 		return r.Context(), func() {}
 	}
-	return outliving(r.Context())
+	return runlimit.Outliving(r.Context())
 }
 
 type recoveryPoint interface {

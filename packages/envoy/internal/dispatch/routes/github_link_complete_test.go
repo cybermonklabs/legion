@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -32,6 +36,7 @@ type linkGitHub struct {
 	requests []linkGitHubRequest
 	arrived  chan struct{}
 	release  chan struct{}
+	readUser func()
 }
 
 type linkGitHubRequest struct {
@@ -64,6 +69,9 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
 			return
+		}
+		if g.readUser != nil {
+			g.readUser()
 		}
 		_, _ = io.WriteString(w, `{"login":"octo-alice","id":7100001}`)
 	case r.Method == http.MethodDelete && r.URL.Path == "/applications/"+linkClientID+"/token":
@@ -99,7 +107,7 @@ func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	return newLinkCompletionRigOn(t, github, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), prepare ...func(*AppContext)) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -124,6 +132,9 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
+	}
+	for _, change := range prepare {
+		change(ctx)
 	}
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
@@ -339,6 +350,88 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 	revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
 	if len(revocations) != 1 || !strings.Contains(revocations[0].body, linkGitHubAccess) {
 		t.Errorf("revocations: %+v, want the one exchanged token", revocations)
+	}
+}
+
+func TestACompletionThatPassesItsRequestsLimitRevokesTheExchangedToken(t *testing.T) {
+	t.Parallel()
+	arrived := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(arrived)
+	github := &linkGitHub{readUser: func() { runs.Set(arrived.Add(contracts.IdempotencyRunLimit)) }}
+	rig := newLinkCompletionRigOn(t, github, nil, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
+	flow := rig.startAt(t, linkOrigin, rig.cookies)
+	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
+	if completed.Code < http.StatusInternalServerError || errorCodeOf(t, completed) != codeGitHubLinkFailed {
+		t.Errorf("a completion past its request's limit: %d %s, want a server's error with %s", completed.Code, completed.Body.String(), codeGitHubLinkFailed)
+	}
+	if after, err := rig.connections.Get(t.Context(), linkPrincipal); err != nil || after.State != "unlinked" {
+		t.Errorf("the account after a completion past its request's limit: %+v, %v, want it unlinked", after, err)
+	}
+	revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
+	if len(revocations) != 1 || !strings.Contains(revocations[0].body, linkGitHubAccess) {
+		t.Errorf("revocations: %+v, want the one exchanged token", revocations)
+	}
+}
+
+func TestACompletionWhoseCommitMeetsItsRequestsLimitKeepsOrRevokesTheExchangedToken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		committed   bool
+		status      int
+		revocations int
+	}{
+		{name: "committed", committed: true, status: http.StatusOK},
+		{name: "not committed", status: http.StatusInternalServerError, revocations: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			arrived := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+			runs := clocktest.New(arrived)
+			passLimit := func() { runs.Set(arrived.Add(contracts.IdempotencyRunLimit)) }
+			fault := commitfaulttest.New()
+			fault.AfterCommit = passLimit
+			github := &linkGitHub{}
+			rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
+				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+			}, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
+			flow := rig.startAt(t, linkOrigin, rig.cookies)
+			if row.committed {
+				fault.Arm(commitfaulttest.LostAnswer, "insert into github_connections")
+			} else {
+				served := rig.handler
+				rig.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					served.ServeHTTP(w, r.WithContext(store.WithBeforeCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+						var linked bool
+						err := tx.QueryRow(ctx, `select exists (select 1 from github_connections where state = 'connected')`).Scan(&linked)
+						if linked {
+							passLimit()
+						}
+						return err
+					})))
+				})
+			}
+			completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
+			if now := runs.Now(); !now.Equal(arrived.Add(contracts.IdempotencyRunLimit)) {
+				t.Fatalf("the completion ended at %v and never met its request's limit: %d %s", now, completed.Code, completed.Body.String())
+			}
+			if completed.Code != row.status || !row.committed && errorCodeOf(t, completed) != codeGitHubLinkFailed {
+				t.Errorf("the completion answered %d %s, want %d", completed.Code, completed.Body.String(), row.status)
+			}
+			connection, err := rig.connections.Get(t.Context(), linkPrincipal)
+			if err != nil || (connection.State == "connected") != row.committed {
+				t.Fatalf("the account: %+v, %v; want it connected: %t", connection, err, row.committed)
+			}
+			if row.committed {
+				if token, err := rig.connections.AccessToken(t.Context(), connection); err != nil || token != linkGitHubAccess {
+					t.Errorf("the connection's token: %q, %v, want the exchanged one", token, err)
+				}
+			}
+			revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
+			if len(revocations) != row.revocations || len(revocations) != 0 && !strings.Contains(revocations[0].body, linkGitHubAccess) {
+				t.Errorf("revocations: %+v, want %d of the exchanged token", revocations, row.revocations)
+			}
+		})
 	}
 }
 

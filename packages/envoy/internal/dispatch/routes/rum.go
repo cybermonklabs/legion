@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (

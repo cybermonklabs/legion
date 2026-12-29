@@ -100,6 +100,9 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 			if result.Finished != want || (result.Event.ID != 0) != want {
 				t.Fatalf("FinishSwitch = %+v, want finished %t", result, want)
 			}
+			if superseded := name == "stale" || name == "public"; result.Superseded != superseded || superseded && len(result.Missing) != 0 {
+				t.Fatalf("FinishSwitch = %+v, want superseded %t, with nothing missing where it is", result, superseded)
+			}
 			rows := switchesOf(t, database, "PUB")
 			if want {
 				if len(rows) != 2 || rows[0].State != "preparing" || rows[1].State != "committed" || rows[1].Revision <= 5 {

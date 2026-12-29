@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -148,7 +149,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
 	s.detached.Go(func() {
-		rewriting, endRewriting := withinRunLimitOf(ctx, s.postContext())
+		rewriting, endRewriting := runlimit.Within(ctx, s.postContext())
 		defer endRewriting()
 		s.runAskRewrite(rewriting, run)
 	})
@@ -171,7 +172,7 @@ func (s *server) recordRewriteRequest(request context.Context, person model.Acto
 	if person.Act != nil {
 		event.ActSession, event.TokenID = person.Act.Session, person.Act.TokenID
 	}
-	recording, endRecording := withinRunLimitOf(request, s.postContext())
+	recording, endRecording := runlimit.Within(request, s.postContext())
 	defer endRecording()
 	s.recordWritingCheck(recording, event)
 }
@@ -278,7 +279,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
-	asking, endAsking := withinRunLimitOf(ctx, s.postContext())
+	asking, endAsking := runlimit.Within(ctx, s.postContext())
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
 	answers := s.askRewriteSideQuestion(asking, endAsking, waiting, run, subject, deadline)
@@ -745,13 +746,18 @@ func (s *server) askRewriteRefusal(err error) string {
 	return ""
 }
 
+const failAskRewriteRow = `
+	update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
+	where ask_id = $1 and run = $2 and state = 'rewriting'`
+
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(s.postContext(), limitedRunEnding)
+	err := s.writeAskRewriteFailure(ctx, run, reason)
+	if err != nil && ctx.Err() != nil {
+		settle, cancel := context.WithTimeout(s.postContext(), limitedRunEnding)
 		defer cancel()
+		_, err = s.deps.Store.Pool.Exec(settle, failAskRewriteRow, run.askID, run.run, askRewriteStopped)
 	}
-	if err := s.writeAskRewriteFailure(ctx, run, reason); err != nil {
+	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.askID, "reason", reason, "error", err)
 	}
 }
@@ -773,10 +779,7 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 		original   []byte
 		finishedAt time.Time
 	)
-	err = tx.QueryRow(ctx, `
-		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
-		where ask_id = $1 and run = $2 and state = 'rewriting'
-		returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
+	err = tx.QueryRow(ctx, failAskRewriteRow+` returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

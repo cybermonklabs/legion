@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 var (
@@ -110,7 +112,9 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return ErrGitHubLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
-		stands, readErr := s.completionStands(ctx, claim, access)
+		settle, cancelSettle := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
+		defer cancelSettle()
+		stands, readErr := s.completionStands(settle, claim, access)
 		if readErr != nil {
 			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, err, readErr)
 		}

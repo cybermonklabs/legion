@@ -18,7 +18,7 @@ import (
 // PrivateSwitches is what this process knows of the projects that go private.
 type PrivateSwitches interface {
 	Compared() bool
-	Missing(project string, sinceClick time.Duration) []string
+	Missing(project string, revision int64, sinceClick time.Duration) []string
 }
 
 // RowRules answers, inside the transaction that makes a project private and before it locks the
@@ -109,15 +109,16 @@ func (s *server) closingOf(ctx context.Context, q store.Queryer, record model.Pr
 		return nil, nil
 	}
 	closing := &model.ProjectClosing{Missing: []string{}}
+	var revision int64
 	var state string
 	var sinceClick float64
 	err := q.QueryRow(ctx, `
-		select newest.state, clicked.at, coalesce(extract(epoch from clock_timestamp() - clicked.at), 0)::float8
+		select newest.revision, newest.state, clicked.at, coalesce(extract(epoch from clock_timestamp() - clicked.at), 0)::float8
 		from (`+latestPrivacyPreparation+`) newest
 		cross join lateral (select case when newest.state <> 'cancelled' then coalesce(
 			(select asked_at from project_privacy_preparations
 				where project_key = $1 and state = 'preparing' order by revision desc limit 1),
-			newest.asked_at) end as at) clicked`, record.Project).Scan(&state, &closing.ClickedAt, &sinceClick)
+			newest.asked_at) end as at) clicked`, record.Project).Scan(&revision, &state, &closing.ClickedAt, &sinceClick)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the switch of project %s: %w", record.Project, err)
 	}
@@ -129,7 +130,7 @@ func (s *server) closingOf(ctx context.Context, q store.Queryer, record model.Pr
 		return closing, nil
 	}
 	if s.deps.PrivateSwitches != nil {
-		closing.Missing = append(closing.Missing, s.deps.PrivateSwitches.Missing(record.Project, time.Duration(sinceClick*float64(time.Second)))...)
+		closing.Missing = append(closing.Missing, s.deps.PrivateSwitches.Missing(record.Project, revision, time.Duration(sinceClick*float64(time.Second)))...)
 	}
 	return closing, nil
 }

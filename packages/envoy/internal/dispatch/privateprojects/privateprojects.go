@@ -43,7 +43,10 @@ const (
 	tryWait       = 10 * time.Millisecond
 )
 
-var errLocked = errors.New("another transaction holds a lock that the repair needs")
+var (
+	errLocked     = errors.New("another transaction holds a lock that the repair needs")
+	errUnprepared = errors.New("the database did not store the project's new preparation")
+)
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
@@ -150,7 +153,7 @@ func (w *Writer) pass(ctx context.Context) {
 		return
 	}
 	switch {
-	case synced.Compared && unrepaired == nil:
+	case synced.Compared && unrepaired == nil && !errors.Is(err, errUnprepared):
 		w.tellCompared(nil)
 		if w.Count != nil {
 			w.Count.NoteCompared()

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -236,6 +239,45 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 			t.Fatalf("the connection after an uncommitted completion: %q, want unlinked", held)
 		}
 	})
+
+	for _, committed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the request's limit passes at the commit, committed %t", committed), func(t *testing.T) {
+			subject := fmt.Sprintf("limited-%t", committed)
+			first, replaced := claimed(t, subject)
+			if err := connections.CompleteLink(t.Context(), first, user, replaced, nil); err != nil {
+				t.Fatalf("the link the completion replaces: %v", err)
+			}
+			claim, tokens := claimed(t, subject)
+			tokens.AccessToken = subject + "_again_access_not_a_secret"
+			start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+			runs := clocktest.New(start)
+			request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(t.Context())
+			defer endRequest()
+			if committed {
+				fault.AfterCommit = func() { runs.Advance(10 * time.Minute) }
+				defer func() { fault.AfterCommit = nil }()
+				fault.Arm(commitfaulttest.LostAnswer, "")
+			} else {
+				request = WithBeforeCommit(request, func(context.Context, pgx.Tx) error {
+					runs.Advance(10 * time.Minute)
+					return nil
+				})
+			}
+			provider := &heldProvider{}
+			err := connections.CompleteLink(request, claim, user, tokens, provider)
+			if ended := request.Err(); !errors.Is(ended, context.DeadlineExceeded) {
+				t.Fatalf("the request after its completion: %v, want its limit passed", ended)
+			}
+			_, revoked := provider.seen()
+			held := holding(t, claim.Principal)
+			if committed && (err != nil || held != tokens.AccessToken || !slices.Equal(revoked, []string{replaced.AccessToken})) {
+				t.Errorf("the committed completion answered %v, holds %q and revoked %q; want nil, its own token and the replaced one revoked", err, held, revoked)
+			}
+			if !committed && (err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) || held != replaced.AccessToken || len(revoked) != 0) {
+				t.Errorf("the uncommitted completion answered %v, holds %q and revoked %q; want its commit error, the earlier token and nothing revoked", err, held, revoked)
+			}
+		})
+	}
 
 	t.Run("held", func(t *testing.T) {
 		claim, tokens := claimed(t, "held")

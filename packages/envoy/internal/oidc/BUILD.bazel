@@ -20,10 +20,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/natsurl",
         "@com_github_coreos_go_oidc_v3//oidc",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -67,9 +67,9 @@ go_test(
     shard_count = 3,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",

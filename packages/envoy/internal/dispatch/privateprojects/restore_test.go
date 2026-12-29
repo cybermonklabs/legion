@@ -18,12 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/privacyentry"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -83,8 +83,12 @@ func (r *rig) setVisibility(t *testing.T, key, visibility string) {
 }
 
 func switchTo(ctx context.Context, database *store.Store, key, visibility string) error {
+	return switchBy(ctx, database, owner, key, visibility)
+}
+
+func switchBy(ctx context.Context, database *store.Store, person, key, visibility string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: owner})
+		_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: person})
 		return err
 	})
 }
@@ -624,9 +628,8 @@ func TestAKeyThatIsNoProjectsIsNeverTouched(t *testing.T) {
 	require.NoError(t, err)
 	revision, err := kv.Put("session.x", []byte("projects"))
 	require.NoError(t, err)
-	r.setVisibility(t, "ONE", "private")
 	writer := r.restarted(t)
-	writer.pass(t.Context())
+	r.finishedPrivate(t, writer, "ONE")
 	r.requireKeys(t, "ONE", "session.x")
 	r.setVisibility(t, "ONE", "public")
 	writer.pass(t.Context())
@@ -662,6 +665,18 @@ func TestSQLAloneMakesAProjectPrivateAndNeverPublic(t *testing.T) {
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 	require.Equal(t, []string{restoredLine + ": ONE"}, r.alerts(t))
 	require.Equal(t, []string{"project.access_changed private", "project.access_changed private", "project.access_changed private"}, r.dispatchEvents(t, "ONE"))
+	r.requireFivePassesChangeNothing(t, writer)
+}
+
+func TestSQLAloneOpensNoProjectWhoseSwitchHasFinished(t *testing.T) {
+	r := newPublicRig(t)
+	writer := r.restarted(t)
+	r.finishedPrivate(t, writer, "ONE")
+	earlier := r.dispatchEvents(t, "ONE")
+	r.exec(t, `update projects set visibility = 'public' where key = 'ONE'`)
+	writer.pass(t.Context())
+	r.requireRestoredOnce(t, earlier...)
+	r.requireCurrentEntry(t, "ONE")
 	r.requireFivePassesChangeNothing(t, writer)
 }
 
@@ -733,10 +748,14 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 	require.Contains(t, r.newestRow(t, "LOST"), " preparing")
 	r.requireFivePassesChangeNothing(t, writer)
 	r.requireMadeAgainOnce(t, firstAdmin)
-	r.setVisibility(t, "LOST", "public")
+	require.NoError(t, switchBy(t.Context(), r.database, firstAdmin, "LOST", "public"))
 	writer.pass(t.Context())
 	r.requireKeys(t)
 	require.Equal(t, "public", r.visibility(t, "LOST"))
+	var newest string
+	require.NoError(t, r.database.Pool.QueryRow(t.Context(), `select state || ' by ' || asked_by from project_privacy_preparations
+		where project_key = 'LOST' order by revision desc limit 1`).Scan(&newest))
+	require.Equal(t, "cancelled by "+firstAdmin, newest)
 }
 
 func TestTwoProcessesMakeALostProjectAgainOnce(t *testing.T) {
@@ -906,7 +925,9 @@ func TestAKeyWrittenByHandIsTakenUpOnceWhereTheListRefusesEveryWrite(t *testing.
 	} {
 		t.Run(row.visibility, func(t *testing.T) {
 			r := newPublicRig(t)
-			r.setVisibility(t, "ONE", row.visibility)
+			if row.visibility == "private" {
+				r.finishedPrivate(t, r.process(t, &logtest.Buffer{}), "ONE")
+			}
 			r.putByHand(t, "ONE")
 			r.boundMessages(t, 1)
 			writer := r.restarted(t)

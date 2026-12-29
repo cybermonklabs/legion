@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/privacyentry"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 )
 
 const (
@@ -27,7 +27,6 @@ const (
 	missingEventStore = "Dispatch's event store"
 	missingOwnCheck   = "Dispatch's own check"
 	missingStores     = "privacy stores"
-	missingSwitch     = "current preparation"
 )
 
 const (
@@ -168,18 +167,26 @@ func (c *Count) Compared() bool {
 }
 
 // Missing names what a project that goes private still waits for, sinceClick after its newest
-// switch by the database's time. Before its count is through that is nothing, or Envoy from 30
-// minutes after that switch on, where this process has no waiting time to count, does not find the
-// project on Envoy's list or does not see each of Envoy's message servers at work.
-func (c *Count) Missing(project string, sinceClick time.Duration) []string {
+// switch by the database's time. revision is that switch's newest row: a count of an earlier row
+// answers nothing for it. Before its count is through that is nothing, or Envoy from 30 minutes
+// after that switch on, where this process has no waiting time to count, does not find the project
+// on Envoy's list or does not see each of Envoy's message servers at work.
+func (c *Count) Missing(project string, revision int64, sinceClick time.Duration) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	count := c.counts[project]
+	count := c.countOf(project, revision)
 	switch {
 	case c.isThrough(count):
 		return slices.Clone(count.missing)
-	case sinceClick >= envoyNamedAfter && c.envoyTrouble(project) != "":
+	case sinceClick >= envoyNamedAfter && c.envoyTrouble(project, count) != "":
 		return []string{missingEnvoy}
+	}
+	return nil
+}
+
+func (c *Count) countOf(project string, revision int64) *counted {
+	if count := c.counts[project]; count != nil && count.entry.Entry.Revision == revision {
+		return count
 	}
 	return nil
 }
@@ -188,13 +195,13 @@ func (c *Count) isThrough(count *counted) bool {
 	return count != nil && c.unread == nil && c.quiet.through(count.began, c.config.Wait, c.config.Clock.Now())
 }
 
-func (c *Count) envoyTrouble(project string) string {
+func (c *Count) envoyTrouble(project string, count *counted) string {
 	switch {
 	case c.config.Wait <= 0:
 		return "no waiting time is set"
 	case c.unread != nil:
 		return c.unread.Error()
-	case c.counts[project] == nil:
+	case count == nil:
 		return cmp.Or(c.stopped[project], "this process has not found its entry on Envoy's list")
 	case !c.quiet.stands(c.config.Clock.Now()):
 		return c.quiet.trouble()
@@ -375,7 +382,7 @@ func (c *Count) finish(ctx context.Context, project string, count *counted, wait
 		return
 	}
 	count.failed, count.missing = false, ended.Missing
-	if (ended.Finished || slices.Contains(ended.Missing, missingSwitch)) && c.counts[project] == count {
+	if (ended.Finished || ended.Superseded) && c.counts[project] == count {
 		delete(c.counts, project)
 	}
 }

@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type GitHubLink struct {
@@ -367,7 +367,9 @@ func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error
 }
 
 func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, token string) {
-	if err := client.Revoke(ctx, token); err != nil {
+	revoking, endRevoking := runlimit.SettlingFor(ctx, clock.Real(), githuboauth.Timeout)
+	defer endRevoking()
+	if err := client.Revoke(revoking, token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", "error", err)
 	}
 }

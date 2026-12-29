@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type GitHubConnections struct {
@@ -117,7 +118,7 @@ func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider,
 }
 
 func (s *GitHubConnections) revokeToken(ctx context.Context, provider GitHubProvider, githubUserID int64, token, what string) {
-	revoking, endRevoking := runlimit.Outliving(ctx)
+	revoking, endRevoking := runlimit.SettlingFor(ctx, clock.Real(), githubRefreshOutcomeTimeout)
 	defer endRevoking()
 	if err := provider.Revoke(revoking, token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke "+what, "github_user_id", githubUserID, "error", err)

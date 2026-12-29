@@ -16,8 +16,8 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/runlimit",
     ],
 )
 
@@ -52,10 +52,10 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testwait",
     ],
 )

@@ -18,7 +18,6 @@ depends_on:
   dispatch-loadtest: runtime
   dispatch-platform: build
   dispatch-pmdoc: runtime
-  dispatch-projects: build
   dispatch-telemetry: build
   dispatch-web: build
   envoy-ci-evidence: build

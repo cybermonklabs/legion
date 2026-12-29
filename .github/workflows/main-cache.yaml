@@ -36,7 +36,7 @@ jobs:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
     defaults:
       run:
-        working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
+        working-directory: ${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,12 +49,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Reserve the merge checkout directory
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: mkdir .worktrees
+
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
         with:
-          path: source
+          path: .worktrees/source
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -169,19 +174,16 @@ jobs:
           root_commit=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
           if [[ "$root_commit" != "$LEGION_BASE_SHA" ]]; then
             git -C "$GITHUB_WORKSPACE" -c protocol.version=2 fetch --no-tags --depth=1 --filter=blob:none origin "$LEGION_BASE_SHA"
-            for commit in "$root_commit" "$LEGION_BASE_SHA"; do
-              source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$commit" -- source)
-              if [[ -n "$source_entry" ]]; then
-                printf '::error::Commit %s tracks a top-level source, so moving the trusted checkout from %s to %s would change the tested tree there.\n' \
-                  "$commit" "$root_commit" "$LEGION_BASE_SHA"
-                exit 1
-              fi
-            done
+            source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$LEGION_BASE_SHA" -- .worktrees)
+            if [[ -n "$source_entry" ]]; then
+              printf '::error::Commit %s tracks .worktrees, so checking it out would change the tested tree.\n' "$LEGION_BASE_SHA"
+              exit 1
+            fi
             git -C "$GITHUB_WORKSPACE" checkout --quiet --force --detach "$LEGION_BASE_SHA"
           fi
-          source_entry=$(git ls-tree HEAD -- source)
+          source_entry=$(git ls-tree HEAD -- .worktrees)
           if [[ -n "$source_entry" ]]; then
-            echo "::error::The pull request's merge tracks a top-level source, which the job uses for its checkout."
+            echo "::error::The pull request's merge tracks .worktrees, which the job uses for its checkout."
             exit 1
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
@@ -419,7 +421,12 @@ jobs:
                 exit 1
               fi
             fi
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            selected="$RUNNER_TEMP/affected-targets.txt"
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+            if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
+              printf '%s\n' '//packages/envoy:squawk_migrations' >> "$selected"
+              LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -587,7 +594,21 @@ jobs:
     timeout-minutes: 100
     env:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+      LEGION_REPORT_SUFFIX: -${{ matrix.part }}
     steps:
+      - name: Check package job results
+        id: package-check
+        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          expected=skipped
+          if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
+          if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
+            echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+            exit 1
+          fi
+
       - name: Free disk space
         id: free-disk
         background: true
@@ -595,6 +616,10 @@ jobs:
         run: |
           df -h /
           df -i / || true
+          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} &&
+                ${LEGION_PLAN_RESULT:-} == success && ${LEGION_PART_RESULT:-} == success ]]; then
+            exit 0
+          fi
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \
@@ -746,8 +771,15 @@ jobs:
           collect_parts=''
           if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
             router="$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py"
-            if [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
+            if [[ $GITHUB_JOB == package-part ]]; then
+              if [[ -z ${LEGION_PACKAGE_PART:-} ]]; then
+                echo '::error::The package worker has no assigned part.'
+                exit 1
+              fi
               python3 -I "$router" take
+            elif [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
+              echo '::error::Only a package worker can take one part of the required tests.'
+              exit 1
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
@@ -967,7 +999,7 @@ jobs:
           exit "$result"
 
       - name: Release report disk reserve
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -990,7 +1022,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1092,7 +1124,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -1111,7 +1143,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -1124,7 +1156,7 @@ jobs:
           fi
 
       - name: Record failed targets and how Bazel ended
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1137,7 +1169,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         with:
           name: bazel-bep-${{ matrix.part }}
           path: ${{ runner.temp }}/bazel-bep/

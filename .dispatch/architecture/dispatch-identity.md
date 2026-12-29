@@ -5,6 +5,7 @@ depends_on:
   dispatch-lib: build
   dispatch-platform: build
   dispatch-projects: build
+  envoy: build
   envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/identity

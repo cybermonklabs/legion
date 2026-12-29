@@ -23,6 +23,7 @@ type switchesStandIn struct {
 	mu       sync.Mutex
 	compared bool
 	missing  []string
+	revision int64
 	since    time.Duration
 }
 
@@ -32,10 +33,10 @@ func (s *switchesStandIn) Compared() bool {
 	return s.compared
 }
 
-func (s *switchesStandIn) Missing(_ string, since time.Duration) []string {
+func (s *switchesStandIn) Missing(_ string, revision int64, since time.Duration) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.since = since
+	s.revision, s.since = revision, since
 	return s.missing
 }
 
@@ -175,6 +176,18 @@ func TestTheNewestClickCountsAndARepeatedOneChangesNothing(t *testing.T) {
 	wantAccess(t, "a second click on public", f.click(t, "/api/v2", "CLICKED", model.ProjectPublic, accessOwner), http.StatusOK, apicode.Code{})
 	if now := f.switchRows(t, "CLICKED"); !now.same(after) {
 		t.Errorf("a second click on public left %+v, want %+v", now, after)
+	}
+	wantAccess(t, "a new click on private", f.click(t, "/api/v2", "CLICKED", model.ProjectPrivate, accessOwner), http.StatusOK, apicode.Code{})
+	var newest int64
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select max(revision) from project_privacy_preparations where project_key = 'CLICKED'`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	switches.mu.Lock()
+	asked := switches.revision
+	switches.mu.Unlock()
+	if asked != newest {
+		t.Errorf("what the new click waits for was asked of the switch %d, want its own, %d", asked, newest)
 	}
 }
 

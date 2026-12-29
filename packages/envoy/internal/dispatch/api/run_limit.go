@@ -10,25 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const limitedRunEnding = 5 * time.Second
-
-func withinRunLimitOf(request, work context.Context) (context.Context, context.CancelFunc) {
-	return runlimit.Within(request, work)
-}
-
-func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
-	return runlimit.Outliving(ctx)
-}
 
 func (s *server) outlivingFor(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	return runlimit.OutlivingFor(ctx, s.clock(), bound)
 }
 
 func detachedFrom(ctx context.Context) (context.Context, context.CancelFunc) {
-	return outliving(accesslog.Detached(ctx))
+	return runlimit.Outliving(accesslog.Detached(ctx))
 }
 
 func (route apiRoute) streamsEvents() bool {

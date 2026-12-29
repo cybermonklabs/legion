@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access/privacyentry"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -93,6 +93,7 @@ type ReadPrivacy = func(context.Context, map[string]int64) (map[string]ProjectPr
 
 // PreparePrivacy appends needed preparations before any entry is written. A held lock
 // returns that project's previous state with Deferred set, for the caller to retry last.
+// An error leaves out each project whose preparation failed and keeps the others' answers.
 type PreparePrivacy = func(context.Context, []MissingProject) (map[string]ProjectPrivacy, error)
 
 const PrivateProjectsNoGrantBackoff = time.Minute
@@ -118,6 +119,8 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // and writes only at the stored revisions it read. All key writes share two seconds:
 // 2 + 5 + 2 stays inside the ten-second repair bound, and two seconds plus the lock wait
 // stays inside the five-second startup wait. Unfinished key writes continue immediately.
+// A failed preparation holds back its own project's key and the list's marker alone: Sync
+// returns its error with Compared set and with every other project's result.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy, prepare ...PreparePrivacy) (PrivateProjectsSync, error) {
 	if err := p.mu.lock(ctx); err != nil {
 		return PrivateProjectsSync{}, err
@@ -195,30 +198,27 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 			}
 		}
 	}
+	var unprepared error
 	if len(missing) > 0 {
-		prepared := map[string]ProjectPrivacy{}
+		var prepared map[string]ProjectPrivacy
 		if prepare != nil {
-			prepared, err = prepare(ctx, missing)
-			if err != nil {
-				pass.readFailed = true
-				return pass, err
-			}
+			prepared, unprepared = prepare(ctx, missing)
 		}
 		for _, project := range missing {
-			if says, ok := prepared[project.Project]; ok {
-				standing.projects[project.Project] = says
-			} else {
-				says := standing.projects[project.Project]
+			says, answered := prepared[project.Project]
+			if !answered {
+				says = standing.projects[project.Project]
 				says.Deferred = true
-				standing.projects[project.Project] = says
 			}
+			standing.projects[project.Project] = says
+			pass.Again = pass.Again || says.Deferred && (answered || unprepared == nil)
 		}
 	}
-	complete := true
+	complete := unprepared == nil
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
 		if says.Deferred {
-			pass.Again, complete = true, false
+			complete = false
 			continue
 		}
 		if key.act(says) == leaveKey {
@@ -285,10 +285,11 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 		}
 	}
 	if len(failed) > 0 {
-		return pass, errors.Join(failed...)
+		return pass, errors.Join(append(failed, unprepared)...)
 	}
 	if !complete {
-		return pass, nil
+		pass.readFailed = unprepared != nil
+		return pass, unprepared
 	}
 	if recovering {
 		return pass, nil

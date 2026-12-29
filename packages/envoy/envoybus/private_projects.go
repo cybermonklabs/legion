@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/access/privacyentry"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 )
 
 var ErrRefused error = bus.ErrPublishDenied
@@ -56,6 +56,7 @@ type StoredPrivateProject struct {
 
 // PreparePrivacy appends needed preparations before any entry is written. A held lock
 // returns that project's previous state with Deferred set, for the caller to retry last.
+// An error leaves out each project whose preparation failed and keeps the others' answers.
 type PreparePrivacy = func(context.Context, []MissingProject) (map[string]ProjectPrivacy, error)
 
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
