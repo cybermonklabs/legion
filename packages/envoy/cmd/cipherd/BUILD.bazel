@@ -13,6 +13,7 @@ go_library(
         "approve.go",
         "boot.go",
         "connection_cut.go",
+        "connection_people.go",
         "edge_server.go",
         "issuer_keys.go",
         "judge_dispatch_check.go",
@@ -35,6 +36,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/accesswire",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/fileerr",
@@ -90,6 +92,8 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/login/people",
+        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
@@ -388,6 +392,7 @@ go_test(
         "connection_cut_live_test.go",
         "connection_cut_stand_test.go",
         "connection_cut_test.go",
+        "connection_people_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
         "detached_reread_test.go",
@@ -533,6 +538,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     tools = ["jq"],  # keep
     deps = [
+        "//packages/envoy/accesswire",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -596,6 +602,8 @@ go_test(
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/login/people",
+        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

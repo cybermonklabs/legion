@@ -1,0 +1,5 @@
+kind: Added
+body: |
+  Resolve Dispatch loss events against current held authority and retain event-scoped completion guards.
+  Allow the NATS closer to evaluate pure connection predicates without changing its authenticated
+  candidate, age or server-coverage rules.

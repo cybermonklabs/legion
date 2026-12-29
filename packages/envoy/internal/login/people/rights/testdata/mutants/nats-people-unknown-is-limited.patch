@@ -1,0 +1,8 @@
+# nats-people-unknown-is-limited: old facts without a member kind lose implicit public authority.
+# package: ./internal/login/people/rights/
+# must fail: TestVerifiedMemberIsTheOnlyColleagueEvidence
+--- a/packages/envoy/internal/login/people/rights/view.go
++++ b/packages/envoy/internal/login/people/rights/view.go
+@@ -137,1 +137,1 @@
+-func (s Subject) limited() bool { return s.Person != "" && s.Member == MemberLimited }
++func (s Subject) limited() bool { return s.Person != "" && s.Member != MemberFull }

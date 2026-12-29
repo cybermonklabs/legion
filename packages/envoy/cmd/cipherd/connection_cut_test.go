@@ -110,8 +110,8 @@ func (r *looksRig) requireSeries(t *testing.T, when string, want map[string]stri
 func cutSeries(more map[string]string) map[string]string {
 	series := map[string]string{
 		`overdue_total{reason="server_silent"}`: "0", `overdue_total{reason="server_unnamed"}`: "0", `overdue_total{reason="connection_stays"}`: "0",
-		`overdue_total{reason="kind_unknown"}`: "0",
-		`looks_late_total{part="hub"}`:         "0", "unlabelled_total": "0",
+		`overdue_total{reason="kind_unknown"}`: "0", `overdue_total{reason="list_unread"}`: "0",
+		`looks_late_total{part="hub"}`: "0", "unlabelled_total": "0",
 	}
 	maps.Copy(series, more)
 	return series
@@ -131,7 +131,7 @@ func TestALookAsksAboutTheOpenRowsAndFinishesThoseThatHoldNoConnection(t *testin
 		t.Fatalf("two looks asked about %v, want the three open rows first", r.asked)
 	}
 	first := r.asked[0][0]
-	if want := (closer.Row{Number: gone, Label: "label-of-path-gone", Cause: "a test", Age: first.Age}); !reflect.DeepEqual(first, want) || first.Age < 6*time.Second || first.Age > time.Minute {
+	if want := (closer.Row{Number: gone, Label: "label-of-path-gone", Cause: "a test", Age: first.Age, ReadAt: first.ReadAt}); !reflect.DeepEqual(first, want) || first.Age < 6*time.Second || first.Age > time.Minute {
 		t.Errorf("the first row is asked about as %+v, want %+v with an age from 6 seconds on", first, want)
 	}
 	var again []int64
