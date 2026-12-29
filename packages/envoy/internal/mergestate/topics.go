@@ -40,7 +40,7 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 			wait = UnresolvedWait
 		}
 		_, _, err := update(b, topic.PullRequest, false, func(current *Record) error {
-			if current.OwedSeq != topic.OwedSeq || current.Incarnation != topic.Incarnation || current.Resolved {
+			if current.OwedSeq != topic.OwedSeq || current.Resolved {
 				return ErrUnchanged
 			}
 			current.NextReadAt = ms(r.now().Add(wait))
