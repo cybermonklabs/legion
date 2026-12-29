@@ -599,6 +599,24 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
+filegroup(
+    name = "docs_screenshot_types",
+    srcs = [
+        "e2e/fake-embedder.ts",
+        "e2e/package.json",
+        "e2e/users.ts",
+        "package.json",
+        "tsconfig.json",
+    ] + glob(
+        ["web/src/**"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
+    ),
+    visibility = ["//docs/site:__pkg__"],
+)
+
 _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",

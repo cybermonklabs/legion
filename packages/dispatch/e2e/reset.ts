@@ -5,10 +5,10 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { dispatchProcesses, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
-import { controlPort, restoreProcesses } from "./process-control";
+import { controlPort, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
@@ -211,6 +211,10 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  "user_agent_unread",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -297,6 +301,7 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
+const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -385,6 +390,11 @@ const kept: Readonly<Record<string, string>> = {
     "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
   qualified_need_activation:
     "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+};
+
+const keptIfPresent: Readonly<Record<string, string>> = {
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
 };
 
 const slowStatementMs = 1000;
@@ -631,19 +641,34 @@ ${rewrites
   );
 }
 
+async function resetQuietDatabase(): Promise<void> {
+  if (serversHaveTestHooks) {
+    await quiesceDocuments();
+    await resetDatabaseOnce();
+    await quiesceDocuments();
+    return;
+  }
+  // Only a hook quiets the document rooms of a running server, and a room could write into the
+  // emptied tables.
+  const servers = dispatchProcesses.slice(0, harnessProcessCount);
+  for (const server of servers) await stopProcess(server);
+  try {
+    await resetDatabaseOnce();
+  } finally {
+    for (const server of servers) await startProcess(server);
+  }
+}
+
 export async function resetDatabase(): Promise<void> {
   if (
+    serversHaveTestHooks &&
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
   ) {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () =>
-      quiesceDocuments()
-        .then(resetDatabaseOnce)
-        .then(() => quiesceDocuments())
-    ),
+    measured("reset-sql", resetQuietDatabase),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
@@ -661,7 +686,11 @@ export async function resetDatabase(): Promise<void> {
 
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
-  const keptTables = recordedTables(Object.keys(kept));
+  const keptTables = `(${recordedTables(Object.keys(kept))} || array_remove(ARRAY[${Object.keys(
+    keptIfPresent
+  )
+    .map((name) => `to_regclass(${sqlLiteral(name)})`)
+    .join(", ")}]::regclass[], NULL))`;
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
