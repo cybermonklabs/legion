@@ -511,6 +511,9 @@ func (r *lateCompletionLive) implementerCompletes() {
 	t := r.t
 	implementer := r.token(claim.RoleImplementer)
 	call := r.implementerCall
+	if r.twoTreeInputs == nil {
+		r.retainedClaimIsGivenItsTask(implementer, 40*time.Second)
+	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
 	if r.twoTreeInputs == nil {
 		r.retained = r.retainedLaunchOf(held)
