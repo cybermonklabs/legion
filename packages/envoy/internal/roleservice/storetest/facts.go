@@ -135,10 +135,14 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]time.Time{}
 }
 
-// Mark sets the suspend mark of a session under its owner. A zero mark is one that cannot be read.
+// Mark sets the suspend mark of a session under its owner. A zero mark is one that cannot be read. The store takes an end
+// now, unless the mark says when it did.
 func (w *World) Mark(name rolelease.MarkName, mark rolelease.Mark) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if !mark.EndedAt.IsZero() && mark.StoredAt.IsZero() {
+		mark.StoredAt = w.time()
+	}
 	w.marks.Marks[name] = mark
 }
 

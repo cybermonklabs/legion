@@ -43,7 +43,7 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 		return func(in *rolelease.AnswerInput) { in.Given = a }
 	}
 	ended := func(in *rolelease.AnswerInput) {
-		in.Mark = rolelease.Mark{Stands: rolelease.No, ID: firstMark, EndedAt: now, By: over(firstMark)}
+		in.Mark = rolelease.Mark{Stands: rolelease.No, ID: firstMark, EndedAt: now, StoredAt: now, By: over(firstMark)}
 	}
 	unknown := func(in *rolelease.AnswerInput) { in.Mark = rolelease.Mark{} }
 	missing := func(in *rolelease.AnswerInput) { in.Mark = rolelease.Mark{Stands: rolelease.No} }

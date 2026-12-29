@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 func refuses(what string) storetest.Hook {
@@ -170,6 +171,26 @@ func TestAPassCountsNoKeyOfAnOlderMark(t *testing.T) {
 	}
 	if got := answerAt(t, s.world, answerOfA); got.ID == randomID("mark-2") && got.State == native.AnswerStateNone {
 		t.Errorf("the role has no key, and the owner reads %+v", got)
+	}
+}
+
+// An end that is dated before the one it replaces lands late. An agent has its whole live window after the newer end.
+func TestAnOlderEndThatLandsLateLeavesTheWindowWhole(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	end := rolelease.Mark{Stands: rolelease.No, ID: standing.ID, EndedAt: s.world.Now()}
+	s.world.Mark(markOfA, end)
+	end.EndedAt = end.EndedAt.Add(-time.Minute)
+	s.world.Mark(markOfA, end)
+	for _, row := range []struct {
+		pass time.Duration
+		want string
+	}{{sessiontiming.LiveWindow - time.Second, native.RoleClaimResultUnavailable}, {time.Second, native.RoleClaimResultHeld}} {
+		s.world.Pass(row.pass)
+		s.world.Seen("ses_b", "p")
+		if got := s.claimsOn(s.on(s.world.Stores()), agent("ses_b"), "reviewer", native.RoleClaimModeSoft); got.Result != row.want {
+			t.Errorf("%v after the newer end the soft claim of another session = %+v, want %s", s.world.Now().Sub(end.EndedAt)-time.Minute, got, row.want)
+		}
 	}
 }
 

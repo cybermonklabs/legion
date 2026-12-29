@@ -106,7 +106,7 @@ func (a AllMarks) on(session string) rolelease.Mark {
 		case name.Session != session:
 		case mark.Stands == rolelease.Yes:
 			return mark
-		case mark.Stands == rolelease.Unknown, found.Stands == rolelease.No && mark.EndedAt.After(found.EndedAt):
+		case mark.Stands == rolelease.Unknown, found.Stands == rolelease.No && mark.Over().After(found.Over()):
 			found = mark
 		}
 	}

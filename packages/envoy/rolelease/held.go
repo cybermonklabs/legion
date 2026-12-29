@@ -28,16 +28,18 @@ type Presence struct {
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
 // read, and also if it can be missing because its store was lost. No two marks have the same ID. SetAt is for
-// a mark that stands. EndedAt is for one that ended, and zero if there is none. Spoiled is for an Unknown one that is
-// there: its value cannot be read or decoded. By is the reading behind a mark that does not stand, and nil says of no
-// mark that it is over. OwnerGone is for one that stands though an operator has said that its owner never comes back.
+// a mark that stands. EndedAt and StoredAt are for one that ended, and zero if there is none: when it ended by its
+// owner's clock, and when the store took that end. Spoiled is for an Unknown one that is there: its value cannot be read
+// or decoded, or its end has no time in the store. By is the reading behind a mark that does not stand, and nil says of
+// no mark that it is over. OwnerGone is for one that stands though an operator has said that its owner never comes back.
 type Mark struct {
-	Stands  Answer
-	Spoiled bool
-	ID      string
-	SetAt   time.Time
-	EndedAt time.Time
-	By      Reading
+	Stands   Answer
+	Spoiled  bool
+	ID       string
+	SetAt    time.Time
+	EndedAt  time.Time
+	StoredAt time.Time
+	By       Reading
 
 	OwnerGone bool
 }
@@ -112,8 +114,17 @@ func (f Facts) seenAs() native.HolderState {
 
 func (m Mark) gone() bool { return m.Stands == No && m.EndedAt.IsZero() }
 
+// Over is the time from which an agent has one live window to come back after its mark: the later one of the end's own
+// time and the store's. An owner can write an older end late, over a newer one.
+func (m Mark) Over() time.Time {
+	if m.StoredAt.After(m.EndedAt) {
+		return m.StoredAt
+	}
+	return m.EndedAt
+}
+
 func (f Facts) returning() bool {
-	ended := f.Mark.EndedAt
+	ended := f.Mark.Over()
 	if f.Mark.gone() && f.Key != nil && f.Named() != nil && f.Named().Session == f.Key.Session {
 		ended = f.Key.EndedAt
 		if ended.IsZero() {
@@ -133,7 +144,7 @@ func (f Facts) keepsKey() Answer {
 func (f Facts) state() native.HolderState {
 	state, holder := f.seenAs(), f.Named()
 	starts := holder != nil && f.Presence.Seen.Before(holder.ClaimedAt) && f.Now.Sub(holder.ClaimedAt) < firstBeat
-	if back := f.returning(); back && f.Presence.Seen.Before(f.Mark.EndedAt) || state != native.HolderLive && (starts || back) {
+	if back := f.returning(); back && !f.Presence.Seen.After(f.Mark.Over()) || state != native.HolderLive && (starts || back) {
 		return ""
 	}
 	return state

@@ -48,7 +48,8 @@ func (s *passScene) hears(what, want string) {
 }
 
 func endOfA(s *passScene) rolelease.Mark {
-	return rolelease.Mark{Stands: rolelease.No, ID: standing.ID, EndedAt: s.world.Now().Add(-time.Hour)}
+	ended := s.world.Now().Add(-time.Hour)
+	return rolelease.Mark{Stands: rolelease.No, ID: standing.ID, EndedAt: ended, StoredAt: ended}
 }
 
 func (s *passScene) quiet() {
@@ -190,7 +191,7 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 // The mark is lost while its agent sleeps, and its owner is down with every mark complete. So nobody writes it again,
 // and mail has to start the owner's clock all the same.
 func TestALostMarkKeepsItsAnswer(t *testing.T) {
-	older := rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: start.Add(-3 * time.Hour)}
+	older := rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: start.Add(-3 * time.Hour), StoredAt: start.Add(-3 * time.Hour)}
 	for what, lose := range map[string]func(s *passScene){
 		"no mark is there":             func(s *passScene) { s.world.LoseMarks() },
 		"the end of an earlier one is": func(s *passScene) { s.world.LoseMarks(); s.world.Mark(markOfA, older) },
@@ -292,7 +293,7 @@ func TestANewMarkGetsNoAnswerBesideAnOldOne(t *testing.T) {
 func TestAnAnswerThatNobodyCanDecodeGoesByItsIdOrByTheMark(t *testing.T) {
 	const gone, stays, wakes = "it is gone", "it stays", "mail waits under the mark's id"
 	other := func(stands rolelease.Answer) rolelease.Mark {
-		return rolelease.Mark{Stands: stands, ID: strings.Repeat("b", 32), SetAt: start, EndedAt: start}
+		return rolelease.Mark{Stands: stands, ID: strings.Repeat("b", 32), SetAt: start, EndedAt: start, StoredAt: start}
 	}
 	later := `{"id":"` + standing.ID + `","state":{"kind":"later"}}`
 	for _, row := range []struct {

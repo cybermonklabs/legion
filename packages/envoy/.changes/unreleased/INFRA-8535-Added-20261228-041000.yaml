@@ -2,13 +2,14 @@ kind: Added
 body: |-
   `envoy-role-service` reads the suspend marks of the owners that the new setting `ENVOY_MARK_OWNERS`
   names. While the mark of an agent stands, and for 5 minutes after it has ended, no soft claim of another
-  session takes a role from it. An agent that comes back as a new process has its roles at once. The
+  session takes a role from it. The 5 minutes count from the end's own time or from when the store took
+  the end, whichever is later. An agent that comes back as a new process has its roles at once. The
   service tells the owner under `roles.<owner>.<session>`, in the bucket `envoy_role_succession`, whether
   mail waits at a role that names this owner: `none` or `waits`. A mark that cannot be read or decoded any
   more turns `none` into `waits`. An answer goes only with the end of the mark whose id it names, so an
-  agent whose mark was lost still gets its mail. `owner_gone` in `complete.<owner>` says that an owner never
-  comes back: its answers go without that end, and none of its agents hears `none`. An answer that this
-  release cannot decode keeps its place as long as it names its mark. The new series are
+  agent whose mark was lost still gets its mail. `owner_gone` in `complete.<owner>` says that an owner
+  never comes back: its answers go without that end, and none of its agents hears `none`. An answer that
+  this release cannot decode keeps its place as long as it names its mark. The new series are
   `envoy_role_service_marks_read`, `envoy_role_service_roles_held_back` and
   `envoy_role_service_answers_without_mark`.
 

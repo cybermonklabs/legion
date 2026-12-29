@@ -176,7 +176,8 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 		}
 	}
 	if named := f.Named(); named != nil {
-		f.Mark.EndedAt = since(!w.Suspended[named.Session].Ended)
+		ended := since(!w.Suspended[named.Session].Ended)
+		f.Mark.EndedAt, f.Mark.StoredAt = ended, ended
 		if mark := w.Suspended[named.Session].Mark; mark != 0 {
 			f.Mark = standing(mark)
 		}

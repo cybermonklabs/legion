@@ -763,6 +763,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a claim that comes between the two reads of a pass makes the pass's write fail, and an act does not miss a key that took a lost lease's place.
 
 - For one live window after a suspend mark has ended, a presence from before that end says nothing: the agent did not run then.
+  The window counts from the end's own time or the store's, whichever is later, since an owner can write an older end late.
   The same holds for two minutes after a claim where the holder would look silent, since a session claims before its first heartbeat has landed.
 
 - An act that finds a suspended role's key with a higher epoch than the lease that it read reads the lease again: another session claimed in between, and its key may not be deleted.

@@ -300,7 +300,10 @@ The owner of a session is the one that its token names, and a session without on
 
 While its mark stands, an agent keeps its roles without a heartbeat, and only a hard claim takes one from it.
 This holds after a loss of the leases too, and for 5 minutes after the mark has ended, so that the agent has time to come back.
-A new process of the same session gets the role at once, with a higher epoch, while the mark stands, and after it if nobody has seen the last process since the mark ended.
+These 5 minutes count from the end's own time or from the time at which the store took the end, whichever is later: an owner can write an older end late, over a newer one.
+So an end that is written again starts them once more, and until they are over a claim that rests on an old presence hears `unavailable`.
+A new process of the same session gets the role at once, with a higher epoch, while the mark stands, and after it if the last process was last seen before both of these times.
+Where it was last seen between them, or exactly at one of them, the claim hears `unavailable` until the 5 minutes are over.
 So an owner starts a process only once the last one has ended.
 While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
 While nobody can read it and its owner has the answer `none`, a claim of one more role hears `unavailable` too, since the role could get lost while the agent sleeps.

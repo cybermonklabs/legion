@@ -76,7 +76,7 @@ func TestAChainThatNobodyKnowsWholeIsUnavailable(t *testing.T) {
 
 func TestTheChainFollowsTheSuspendMarkOfAReplacedSession(t *testing.T) {
 	ended := func(ago time.Duration) rolelease.Mark {
-		return rolelease.Mark{Stands: rolelease.No, EndedAt: start.Add(-ago)}
+		return rolelease.Mark{Stands: rolelease.No, EndedAt: start.Add(-ago), StoredAt: start.Add(-ago)}
 	}
 	for _, row := range []struct {
 		what   string
@@ -116,7 +116,8 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 	const noMarkAnswer = `{"id":"` + rolelease.NoMark + `","state":"waits","since":"2026-12-27T12:00:00Z"}`
 	other := rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}
 	ended := func(s *passScene) rolelease.Mark {
-		return rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: s.world.Now().Add(-time.Hour)}
+		at := s.world.Now().Add(-time.Hour)
+		return rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: at, StoredAt: at}
 	}
 	for _, row := range []struct {
 		what  string

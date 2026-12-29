@@ -15,6 +15,7 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 		"suspended, presence unread":             {"write"},
 		"suspended, handed back 1 h ago":         {"write"},
 		"key, mark ended 300 s ago":              {"delete"},
+		"key, late end, stored 300 s ago":        {"delete"},
 		"key, no mark":                           {"note"},
 		"key, no mark, noted 300 s ago":          {"delete"},
 		"key and lease of one, no mark":          {"note"},

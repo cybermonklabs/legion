@@ -37,8 +37,12 @@ func suspended(f *rolelease.Facts) {
 
 func markUnknown(f *rolelease.Facts) { f.Mark = rolelease.Mark{} }
 
-func markEnded(age time.Duration) func(*rolelease.Facts) {
-	return func(f *rolelease.Facts) { f.Mark = rolelease.Mark{Stands: rolelease.No, EndedAt: ago(age)} }
+func markEnded(age time.Duration) func(*rolelease.Facts) { return endStored(age, age) }
+
+func endStored(age, stored time.Duration) func(*rolelease.Facts) {
+	return func(f *rolelease.Facts) {
+		f.Mark = rolelease.Mark{Stands: rolelease.No, EndedAt: ago(age), StoredAt: ago(stored)}
+	}
 }
 
 func noted(age time.Duration) func(*rolelease.Facts) {
@@ -97,6 +101,18 @@ var states = map[string]rolelease.Facts{
 	"mark unknown, seen 301 s ago":             facts(heldBy(), markUnknown, seen(301*time.Second)),
 	"mark ended 100 s ago, seen 99 s ago":      facts(heldBy(), markEnded(100*time.Second), seen(99*time.Second)),
 	"mark ended 100 s ago, seen 101 s ago":     facts(heldBy(), markEnded(100*time.Second), seen(101*time.Second)),
+	"late end, stored 299 s ago":               facts(heldBy(), endStored(time.Hour, 299*time.Second)),
+	"late end, stored 300 s ago":               facts(heldBy(), endStored(time.Hour, live)),
+	"late end, seen before both times":         facts(heldBy(), endStored(3*minute, minute), seen(4*minute)),
+	"late end, seen between the times":         facts(heldBy(), endStored(3*minute, minute), seen(2*minute)),
+	"late end, seen when it ended":             facts(heldBy(), endStored(3*minute, minute), seen(3*minute)),
+	"late end, seen when it was stored":        facts(heldBy(), endStored(3*minute, minute), seen(minute)),
+	"mark ended 100 s ago, seen then":          facts(heldBy(), markEnded(100*time.Second), seen(100*time.Second)),
+	"late end, seen after both times":          facts(heldBy(), endStored(3*minute, minute), seen(30*time.Second)),
+	"late end, seen 30 min ago, between":       facts(heldBy(), endStored(time.Hour, minute), seen(30*minute)),
+	"early end, seen between the times":        facts(heldBy(), endStored(minute, 3*minute), seen(2*minute)),
+	"key, late end, stored 299 s ago":          facts(leaseless(), keyOfS1, endStored(time.Hour, 299*time.Second)),
+	"key, late end, stored 300 s ago":          facts(leaseless(), keyOfS1, endStored(time.Hour, live)),
 	"mark unknown, handed back 1 h, live":      facts(heldBy(handedBack(time.Hour)), markUnknown, seen(0)),
 	"key, suspended":                           facts(leaseless(), keyOfS1, suspended),
 	"key over a gap, suspended":                facts(onlyGap(), keyOfS1, suspended),

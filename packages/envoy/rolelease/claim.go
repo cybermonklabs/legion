@@ -82,12 +82,15 @@ func Claim(in ClaimInput) ClaimDecision {
 	return in.grant()
 }
 
+// lastProcess is how the holder's process counts for the next one of its session. One that was last seen before both
+// times of its mark's end is the one that the mark stopped, and of one seen between them nobody can say that.
 func (f Facts) lastProcess() native.HolderState {
 	state, seen := f.seenAs(), f.Presence.Seen
+	known := f.Presence.Read && !seen.IsZero()
 	switch {
-	case f.Mark.Stands == Yes, f.Presence.Read && !seen.IsZero() && seen.Before(f.Mark.EndedAt):
+	case f.Mark.Stands == Yes, known && seen.Before(f.Mark.EndedAt) && seen.Before(f.Mark.StoredAt):
 		return native.HolderGone
-	case f.Mark.Stands == Unknown && state == native.HolderLive:
+	case known && f.returning() && !seen.After(f.Mark.Over()), f.Mark.Stands == Unknown && state == native.HolderLive:
 		return ""
 	}
 	return state
