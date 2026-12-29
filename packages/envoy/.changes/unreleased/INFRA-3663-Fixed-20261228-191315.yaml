@@ -10,17 +10,20 @@ body: |-
   by a retried start. The first scan sends each topic to discovery once more, also one whose
   discovery was pending at the start, so a repository added behind a topic while the listener was
   down is found and read once. Discovery sets sessions and lease only on a record it creates, so it
-  cannot hide a new session or a session that returns after its topic record was removed. A failed
-  write of one record of a topic no longer holds back the topic record or its discovery, and the
-  topic record keeps that record's return read owed, as it does for a record whose lookup of
-  sessions found none; a topic record the bucket refuses to make repeats no return read. A retained record the start missed, because the
-  listener did not yet see its subscriber, gets one read at the first scan that sees it, also when
-  it holds a confirmed conflict. A read that found the pull request closed no longer makes the next
-  scan read it again, and a NATS reconnect adds no debt of its own. Races that add one read or
-  lookup: a read owed at the start whose query was in flight across it, a join while an older
-  discovery is in flight, a topic whose discovery was pending at the start, a start with no topic
-  record whose first scan runs after the 90-second lease, and a conflict confirmation in flight at
-  the start. The listener now groups a topic's records and finds a record's
+  cannot hide a new session or a session that returns after its topic record was removed. A scan
+  writes the topic record first, as before, and a scan that makes a missing topic record owes each
+  record of the topic one return read, also while the record's lease is live, as discovery did
+  before; the start's first scan owes it only to a record whose lease lapsed or that the start has
+  not yet read. The topic record keeps that read owed until a scan writes the record, also after a
+  failed write or a lookup of sessions that found none, and a refused topic record owes no return
+  read until a scan makes it. A retained record the start missed, because the listener did not yet
+  see its subscriber, gets one read at the first scan that sees it, also when it holds a confirmed
+  conflict. A read that found the pull request closed no longer makes the next scan read it again,
+  and a NATS reconnect adds no debt of its own. Races that add one read or lookup: a read owed at
+  the start whose query was in flight across it, a join while an older discovery is in flight, a
+  topic whose discovery was pending at the start, a start with no topic record whose first scan
+  runs after the 90-second lease or could not make the topic record, and a conflict confirmation in
+  flight at the start. The listener now groups a topic's records and finds a record's
   sessions without regard to letter case, as discovery matches them, so a session whose topic
   spells the owner or name in another case gets its reads. A discovery that outlived its topic
   record no longer settles or delays the record a new session made again. A new session, a

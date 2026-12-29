@@ -244,19 +244,25 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session refreshes an existing clean record, and so does a session that returns after
-  a scan removed its topic record, when the record's own lease is set and lapsed and it owes no
-  read; the return counts from that removal, not from the lease, and a record whose last read
-  found the pull request closed has no lease, so no lapse. A scan writes each record of a topic,
-  then the topic record that owes discovery, also when one of those writes failed, so discovery
-  still finds a repository of the topic that has no record yet
-  (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record keeps each
-  record of a scan that found its sessions returned that the scan did not write, because its write
-  failed or its lookup of sessions found none, so the next scans owe it its return read and repeat
-  no read of another record (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`,
-  `TestDiscoveryCannotHideASessionThatJoinedOrReturned`). While the bucket refuses to make a
-  missing topic record, the listener remembers the records it already wrote as returned, so a scan
-  delayed past their lease does not read them again
-  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`). A scan removes no topic record
+  a scan removed its topic record: the scan that makes the topic record again owes each record of
+  the topic that is clean, owes no read and is not merged one return read, also while the
+  record's own lease is live (`TestAReturnIsReadWhenItsTopicRecordWasRemovedBeforeTheRecordLeaseLapsed`).
+  The return counts from that removal, not from a lease. The start's first scan owes it only to a
+  record the start has not yet covered and to a record whose own lease is set and lapsed; a
+  record whose last read found the pull request closed has no lease, so no lapse. A scan writes
+  the topic record that owes discovery, then each record of the topic, also when one of those
+  writes failed, so discovery still finds a repository of the topic that has no record yet
+  (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record holds each
+  record still owed its return read until a scan writes it, also when its write failed or its
+  lookup of sessions found none, and the record keeps the incarnation of the topic record whose
+  return it was owed, so the next scans owe it its return read once, also after a scan could not
+  drop it from the topic record, and repeat no read of another record
+  (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`,
+  `TestDiscoveryCannotHideASessionThatJoinedOrReturned`,
+  `TestAReturnTheTopicRecordCouldNotDropIsReadOnce`). While the bucket refuses to make a
+  missing topic record, no scan owes a return read; the scan that makes it does
+  (`TestASecondReturnIsReadAfterTheTopicRecordCouldNotBeMade`,
+  `TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade`). A scan removes no topic record
   while the interest cache reports a session for it. Discovery sets sessions and lease only on a
   record it creates, so it cannot hide a join or a return. A listener start aims at one read of each
   record: no subscriber goes without a read, and a race adds at most one more read or lookup of a
@@ -271,8 +277,10 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   its catalog can predate the start. The races that add one read or lookup: a read owed at the
   listing whose query was in flight across the start; a join while an older discovery is in
   flight; a topic whose discovery was pending at the start; a start with no topic record whose
-  first scan runs after the lease of the record it read; a conflict confirmation in flight at the
-  start. A NATS reconnect adds no debt of its own. Confirmation of a returning conflict restores
+  first scan runs after the lease of the record it read
+  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`), or could not make the topic
+  record (`TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead`); a conflict confirmation in
+  flight at the start. A NATS reconnect adds no debt of its own. Confirmation of a returning conflict restores
   `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
