@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -44,11 +46,11 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route := input.Method + " " + input.Path
-	s.slowWritesArming.Lock()
-	held, armed := s.slowWrites.Load(route)
+	s.hooks.slowWritesArming.Lock()
+	held, armed := s.hooks.slowWrites.Load(route)
 	if input.DelayMS == 0 && !input.RefuseNotice {
 		if armed {
-			s.slowWrites.Delete(route)
+			s.hooks.slowWrites.Delete(route)
 			close(held.(*slowWriteArm).released)
 		}
 	} else {
@@ -56,16 +58,23 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		if armed {
 			released = held.(*slowWriteArm).released
 		}
-		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
+		s.hooks.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
 	}
-	s.slowWritesArming.Unlock()
+	s.hooks.slowWritesArming.Unlock()
 	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
+}
+
+func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.deps.TestHooks.Enabled {
+		return handler
+	}
+	return s.slowedByTestHook(handler)
 }
 
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
-		if held, armed := s.slowWrites.Load(route); armed {
+		if held, armed := s.hooks.slowWrites.Load(route); armed {
 			arm := held.(*slowWriteArm)
 			if !s.waitSlowWrite(r.Context(), arm) {
 				writeError(w, r, apicode.SlowWriteCutOff,

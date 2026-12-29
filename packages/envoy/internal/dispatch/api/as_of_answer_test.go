@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+<<<<<<< tmp-b11
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
@@ -153,10 +153,10 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 }
 
 //nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
+=======
+>>>>>>> tmp-c6
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	saved := misnamedAbsentPanics
-	misnamedAbsentPanics = false
-	defer func() { misnamedAbsentPanics = saved }()
+	t.Parallel()
 
 	const (
 		route    = "GET /api/v1/issues/{key}"
@@ -172,7 +172,10 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 				t.Fatalf("server mode panicked: %v", panicked)
 			}
 		}()
-		serveAtCut(response, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+		(&pastAnswer{
+			ResponseWriter: response, route: route, absent: declaredAbsent(route), cut: cut,
+			misnamed: func(route, problem string) { reportMisnamedAbsent(false, route, problem) },
+		}).serve(request, func(w http.ResponseWriter, r *http.Request) {
 			leaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
