@@ -223,6 +223,7 @@ type present struct {
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
+	notAllowedAt  time.Time
 	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 

@@ -33,7 +33,8 @@ the test, and go refuses to embed a link ("cannot embed irregular file"), so wit
 the directory the link of the tree's legion-module-cache file points into, whose files are
 Bazel's own.
 
-go_module_cache_repository supplies :modcache and the platforms read from the release manifest.
+go_module_cache_repository installs the BUILD file and writes the release platforms.
+The BUILD file declares the module and skeleton targets as inputs of :modcache.
 The tree sits in a repository of its own so source_tree copies the main runfiles without it.
 """
 
@@ -162,34 +163,14 @@ def _go_module_cache_repository_impl(rctx):
     if type(platforms) != "list" or not platforms:
         fail("%s lists no platforms for %s" % (manifest, rctx.attr.platform_key))
     rctx.file("platforms.bzl", "PLATFORMS = %s\n" % json.encode(platforms))
-    rctx.file("BUILD.bazel", """load("@@//bazel/go:module_cache.bzl", "go_module_cache")
-load(":platforms.bzl", "PLATFORMS")
-
-go_module_cache(
-    name = "modcache",
-    module = {module},
-    module_files = {module_files},
-    packages = {packages},
-    platforms = PLATFORMS,
-    skeleton = {skeleton},
-    visibility = ["//visibility:public"],
-)
-""".format(
-        module = json.encode(rctx.attr.module),
-        module_files = json.encode(rctx.attr.module_files),
-        packages = json.encode(rctx.attr.packages),
-        skeleton = json.encode(rctx.attr.skeleton),
-    ))
+    rctx.file("BUILD.bazel", rctx.read(rctx.attr.build_file))
 
 go_module_cache_repository = repository_rule(
     implementation = _go_module_cache_repository_impl,
     attrs = {
-        "module": attr.string(mandatory = True, doc = "The module path within the workspace, as in go_module_cache."),
-        "module_files": attr.string_list(mandatory = True, doc = "Canonical labels of workspace and module files, for example @@//:go_work."),
-        "packages": attr.string_list(mandatory = True, doc = "The package patterns listed, relative to module."),
+        "build_file": attr.label(allow_single_file = True, mandatory = True, doc = "The BUILD file that declares the module cache action and its inputs."),
         "platform_key": attr.string(mandatory = True, doc = "The key of the GOOS/GOARCH list in the release manifest."),
         "platform_manifest": attr.label(allow_single_file = True, mandatory = True, doc = "The release target JSON file."),
-        "skeleton": attr.string(mandatory = True, doc = "The canonical label of the import skeleton."),
     },
-    doc = "A repository with :modcache and the manifest's release platforms for the tests that read it.",
+    doc = "Installs the BUILD file and writes the manifest's release platforms.",
 )

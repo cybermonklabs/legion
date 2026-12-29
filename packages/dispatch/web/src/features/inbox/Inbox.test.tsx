@@ -45,7 +45,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -586,6 +585,7 @@ test("Inbox preserves server priority order within Waiting on you", async () => 
   try {
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByText(/Blocked on you:/)).not.toBeInTheDocument();
   } finally {
     emptyView.unmount();
@@ -2743,7 +2743,7 @@ test("?assignee=unassigned lists nothing, and the two rows without explicit reci
   const getAsk = mockAskReads(rows);
   const unheld = renderInbox("/?assignee=unassigned");
   try {
-    expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
+    expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect((await filterTrigger(user)).textContent).toBe("Assignee · Unassigned");
   } finally {
@@ -2769,7 +2769,7 @@ test("an address naming somebody who has never signed in lists nothing and refus
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?assignee=zoe@example.com");
   try {
-    expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
+    expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect((await filterTrigger(user)).textContent).toBe("Assignee · zoe@example.com");
@@ -2809,25 +2809,40 @@ test("the assignee control's trigger counts a selection of several rather than n
   }
 });
 
-test("the people are read on the assignee control's first open and then kept, never on a render", async () => {
+test("the assignee control reads people on opening and refreshes on reopening, never on ordinary renders", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
   try {
     await screen.findByText("Which approach?");
+    expect(listUsers).not.toHaveBeenCalled();
+    await act(async () => {
+      queryClient.setQueryData(
+        ["inbox"],
+        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+      );
+    });
+    await screen.findAllByText("Which approach now?");
     expect(listUsers).not.toHaveBeenCalled();
 
     const trigger = await openAssignee(user);
     await screen.findByRole("option", { name: /bob/ });
     expect(listUsers).toHaveBeenCalledTimes(1);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bo");
+    await user.clear(search);
+    expect(listUsers).toHaveBeenCalledTimes(1);
 
     await user.click(trigger);
+    listUsers.mockResolvedValue([{ login: "alice" }, { login: "bob" }, { login: "bea" }]);
     await user.click(trigger);
-    await screen.findByRole("option", { name: /bob/ });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    await screen.findByRole("option", { name: /bea/ });
+    expect(listUsers).toHaveBeenCalledTimes(2);
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "be");
+    expect(listUsers).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3065,7 +3080,7 @@ test("a failed people read says so and leaves the assignee filter working from t
   const listUsers = spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
   const { unmount } = renderInbox("/?assignee=carol@example.com");
   try {
-    await screen.findByText("Nothing matches this filter");
+    await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
     expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
@@ -3091,7 +3106,7 @@ test("a selected person the people list does not hold is still a row of the assi
   const listUsers = mockPeople();
   const { unmount } = renderInbox("/?assignee=carol@example.com");
   try {
-    await screen.findByText("Nothing matches this filter");
+    await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     expect(await assigneeOptionTexts()).toEqual([
       "Unassigned0",
@@ -3434,6 +3449,62 @@ test("Assign to me hands the focus on once its write lands", async () => {
   }
 });
 
+test("Assign to me pressed again after a stopped save, from another row, hands the focus on once its write lands", async () => {
+  const narrow = widenToReadingPane();
+  const orphan = (id: string, key: string) =>
+    issueAsk(
+      { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
+      null
+    );
+  const first = orphan("ask-a", "CORE-1");
+  const second = orphan("ask-b", "CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockRejectedValue(
+    new RequestTimeoutError("/api/v1/issues/CORE-1", KEYED_SEND_ATTEMPT_MS)
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a&assignee=unassigned");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: "Assign CORE-1 to me" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("checkbox", { name: /CORE-2/ }).focus());
+    await stopTheLateWrite(queryClient);
+    const attempts = patch.mock.calls.length;
+    expect(selectedIds()).toEqual(["ask-a"]);
+
+    const save = Promise.withResolvers<Issue>();
+    patch.mockReturnValue(save.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000);
+    expect(patch).toHaveBeenCalledTimes(attempts + 1);
+    expect(button).toHaveFocus();
+
+    const assigned = narrowIssueOf(first, "alice");
+    getInbox.mockResolvedValue([{ ...first, issue: assigned, waiting_on_person: "alice" }, second]);
+    await act(async () => save.resolve(assigned));
+    await tick(2_000);
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(button).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+  } finally {
+    realClock();
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a refused Assign to me keeps its row under the Unassigned filter, with the reason and a working Retry", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
@@ -3710,7 +3781,7 @@ test("Hand to hands the focus on once its write lands", async () => {
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     expect(handAskTo).toHaveBeenCalledTimes(1);
     expect(more).toHaveFocus();
     await afterFrameAndTasks();
@@ -6700,7 +6771,7 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   }
 });
 
-test("a view of thread rows whose thread read answers none says nothing needs the reader", async () => {
+test("a view of thread rows whose thread read answers none says nothing matches its filters", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6714,7 +6785,7 @@ test("a view of thread rows whose thread read answers none says nothing needs th
 
     await threads.land([]);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
@@ -6763,7 +6834,7 @@ test("a view whose assignee filter names somebody else says nothing matches it w
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing matches this filter")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
@@ -6774,7 +6845,7 @@ test("a view whose assignee filter names somebody else says nothing matches it w
   }
 });
 
-test("a view whose Urgency filter leaves out none says nothing needs the reader without waiting for the thread read", async () => {
+test("a view whose Urgency filter leaves out every row says nothing matches its filters without waiting for the thread read", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" })];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6785,12 +6856,64 @@ test("a view whose Urgency filter leaves out none says nothing needs the reader 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
     threads.restore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a remembered field filter that leaves out every row says so at the plain address, and its Clear filters from the keyboard brings the rows back with the focus on the list", async () => {
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  localStorage.setItem("dispatch.inbox.view:alice", "?urgency=high");
+  const { unmount } = renderInbox("/");
+  try {
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    expect(filterAddress()).toBe("/?urgency=high");
+    const clear = within(emptyState).getByRole("button", { name: "Clear filters" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    expect(filterAddress()).toBe("/");
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
+  } finally {
+    unmount();
+    localStorage.removeItem("dispatch.inbox.view:alice");
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a matching row that arrives while the focus rests on the empty state's Clear filters moves the focus nowhere", async () => {
+  const quiet = inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" });
+  const urgent = inboxIssue("ask-b", "CORE-2", "Ship the fix tonight?", { urgency: "high" });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([quiet]);
+  const getAsk = mockAskReads([quiet, urgent]);
+  const { queryClient, unmount } = renderInbox("/?urgency=high");
+  try {
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    const clear = within(emptyState).getByRole("button", { name: "Clear filters" });
+    act(() => clear.focus());
+    getInbox.mockResolvedValue([quiet, urgent]);
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    expect(filterAddress()).toBe("/?urgency=high");
+    expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Inbox list" }));
+  } finally {
+    unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -6840,7 +6963,7 @@ test("a view of Threads with no priority waits for its thread read before showin
 
     await threads.land([]);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
   } finally {
     unmount();
