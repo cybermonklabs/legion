@@ -218,21 +218,25 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+func (s *server) seenWriteEvents(ctx context.Context, ids []int64) (seen []int64, err error) {
 	viewer := viewerFrom(ctx)
 	if access.SeesEveryRow(viewer) {
 		return ids, nil
 	}
 	defer authTimeOf(ctx).span()()
-	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
-		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
-		where e.issue_key is null and e.artifact_id is null and (e.project_key is null or `+access.ProjectClause("e.project_key", "$2")+`)
-			or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
-		order by written.position`, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	err = s.readIssueWritePreflight(ctx, func(q queryer) error {
+		rows, err := q.Query(ctx, `select e.id
+			from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
+			where e.issue_key is null and e.artifact_id is null and (e.project_key is null or `+access.ProjectClause("e.project_key", "$2")+`)
+				or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+			order by written.position`, ids, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		seen, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
+	return seen, err
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {

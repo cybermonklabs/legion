@@ -785,6 +785,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					streamSettings := []string{"select " + streamReader, "select " + issueStreamPlanSettings}
 
 					var streamBuffers float64
+					read := map[string]float64{}
 					var listing *speedStatement
 					runs, runKeys, blocks, blockKeys, inStreamTransaction := 0, 0, 0, 0, false
 					for _, st := range tracedStmts {
@@ -807,6 +808,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						}
 						plan := explain(st.sql, st.arguments, settings)
 						streamBuffers += buffers(plan)
+						read[text] += buffers(plan)
 						if st.sql == declared {
 							listing = &st
 						}
@@ -844,6 +846,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					t.Logf("Scale(%d) %s: stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, filter, streamBuffers, baseBuffers, ratio)
 					if ratio > 1.2 {
 						t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
+						for text, count := range read {
+							t.Logf("%.0f buffers of the stream are read by %.300s", count, text)
+						}
 					}
 
 					if n == 7558 && listing.sql != priorityListings.keys {
@@ -3491,7 +3496,7 @@ func mainPriorityAnswer(t *testing.T, served *server, priority string, request *
 		issues[index] = listed.issue
 		summaries[index] = &issues[index]
 	}
-	if err := fillHistoricalSummaryFields(t.Context(), served.deps.Store, summaries); err != nil {
+	if err := fillHistoricalSummaryFields(asRequestOf(served, login), served.deps.Store, summaries); err != nil {
 		t.Fatalf("read the added fields of main's list of %s: %v", priority, err)
 	}
 	return finishMainsAnswer(t, served, issues, request, login, "")

@@ -806,7 +806,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 	if err != nil {
 		return err
 	}
-	project, err := readReportProject(ctx, pool, target.issue)
+	project, err := s.readAdmittedReportProject(ctx, target.issue)
 	if err != nil {
 		return err
 	}
@@ -844,12 +844,18 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 	return nil
 }
 
+func (s *server) readAdmittedReportProject(ctx context.Context, issue string) (project string, err error) {
+	err = s.readIssueWritePreflight(ctx, func(q queryer) (err error) {
+		project, err = readReportProject(ctx, q, issue)
+		return err
+	})
+	return project, err
+}
+
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
 	defer authTimeOf(ctx).span()()
 	var project string
-	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
-	})
+	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -1334,18 +1340,18 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	replay := point.Receipt != ""
 	var project string
-	stop := authTimeOf(ctx).span()
-	err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.issue).Scan(&project)
-	stop()
+	if replay {
+		project, err = s.readAdmittedReportProject(ctx, target.issue)
+	} else {
+		project, err = readReportProject(ctx, pool, target.issue)
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.IssueNotFound, "issue not found")
-		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stop = authTimeOf(ctx).span()
+	stop := authTimeOf(ctx).span()
 	teamProject, teamIssue, err := taskRunAuthority(ctx, pool, target.issue, target.run)
 	stop()
 	if err == nil {
@@ -1362,7 +1368,6 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 	if teamProject != "" {
 		project = teamProject
 	}
-	replay := point.Receipt != ""
 	if replay {
 		target.receipt = point.Receipt
 	}

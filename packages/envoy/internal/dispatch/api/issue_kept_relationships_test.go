@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -410,6 +411,81 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 			requireKeptRelationshipIssue(t, original, projected, []string{}, false)
 			if after := rig.written(t, issue); after != before {
 				t.Errorf("the failed visibility lookup repeated a committed write: before %s, after %s", before, after)
+			}
+		})
+	}
+}
+
+func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			target, hidden := rig.issue.Key, rig.routeTour.issue(t).Key
+			inProject := func(beside, title string) string {
+				return decodeBody[model.Issue](t, wantStatus(t, "create "+title, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": legionProjectOf(beside), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
+			}
+			visible, hiddenOpen, visibleOpen := inProject(target, "A closed blocker"), inProject(hidden, "An open blocker beside the hidden one"), inProject(target, "An open blocker")
+			seedExec(t, rig.database, "close the blockers of the eligible issue", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
+			writeRule7Issue(t, rig, target, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{hidden, visible}})
+			sequence, key := readIssueSequence(t, rig.database, target), uuid.NewString()
+			admit := func(what string) (string, map[string]any) {
+				t.Helper()
+				request := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}},
+					tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress",
+						"blocked_by": []string{hidden, visible, hiddenOpen, visibleOpen}}}, key)
+				answer := wantStatus(t, what, rig.serve(request), http.StatusOK)
+				text := answer.Body.String()
+				return text, decodeBody[map[string]any](t, answer)
+			}
+			recover := func(what string) (string, map[string]any) {
+				t.Helper()
+				seedExec(t, rig.database, "lose the answer of the committed admission", `update request_keys set status = null, headers = null, response = null, leased_at = null
+					where idempotency_key = $1 and committed_at is not null`, key)
+				before := lastEventID(t, rig.database)
+				text, answer := admit(what)
+				if after := lastEventID(t, rig.database); after != before {
+					t.Errorf("%s stored the events %d to %d, want none", what, before+1, after)
+				}
+				return text, answer
+			}
+			names := func(answer map[string]any, field string) []string {
+				var keys []string
+				for _, name := range answer[field].([]any) {
+					keys = append(keys, name.(string))
+				}
+				return slices.Sorted(slices.Values(keys))
+			}
+			requireNames := func(what string, answer map[string]any, field string, want ...string) {
+				t.Helper()
+				if got := names(answer, field); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+					t.Errorf("%s names %v in %s, want %v", what, got, field, want)
+				}
+			}
+			original, granted := admit("grant the admission of an eligible issue")
+			requireNames("the grant", granted, "blocked_by", hidden, visible, hiddenOpen, visibleOpen)
+			requireNames("the grant", granted, "unmet_blockers", hiddenOpen, visibleOpen)
+			if text, _ := recover("recover the grant with unchanged access"); text != original {
+				t.Errorf("the recovered grant is %s, want it byte for byte: %s", text, original)
+			}
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(hidden), "bob")
+			text, narrowed := recover("recover the grant once two blockers are hidden")
+			requireNames("the recovered grant", narrowed, "blocked_by", visible, visibleOpen)
+			requireNames("the recovered grant", narrowed, "needs", visible, visibleOpen)
+			requireNames("the recovered grant", narrowed, "unmet_blockers", visibleOpen)
+			if strings.Contains(text, legionProjectOf(hidden)+"-") {
+				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", legionProjectOf(hidden), text)
+			}
+			for field, want := range granted {
+				if !slices.Contains([]string{"blocked_by", "needs", "unmet_blockers", "write_recipients"}, field) && !reflect.DeepEqual(narrowed[field], want) {
+					t.Errorf("the recovered grant gives %s as %v, want the decision's %v", field, narrowed[field], want)
+				}
+			}
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(target), "bob")
+			if listed, _ := recover("recover the grant of a private project as the daemon that lists it"); listed != text {
+				t.Errorf("the daemon that lists the private project recovers %s, want %s", listed, text)
 			}
 		})
 	}

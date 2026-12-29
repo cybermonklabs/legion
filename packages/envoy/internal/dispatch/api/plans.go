@@ -250,11 +250,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	graphWrite := false
 	if taskForm || textEdit {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+			return q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		var err error
 		writer, err = s.requestWriter(r, input.Actor)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)

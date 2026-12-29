@@ -182,12 +182,17 @@ func (world *compatibilityWorld) restrictedCaller(t *testing.T, projects []strin
 	if !sessions {
 		return world.callers["restricted-member"]
 	}
+	return tourBearer(world.mintListedToken(t, compatibilityRestricted, projects))
+}
+
+func (world *compatibilityWorld) mintListedToken(t *testing.T, owner string, projects []string) string {
+	t.Helper()
 	plaintext, hash := newAgentToken()
-	seedExec(t, world.tour.database, "mint the restricted session's project-listed credential", `
+	seedExec(t, world.tour.database, "mint "+owner+"'s project-listed credential", `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects, last_used_at)
-		values ($1, 'compatibility restricted session', $2, $3, '{}'::text[], $4, now() + interval '1 hour')`,
-		compatibilityRestricted, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects)
-	return tourBearer(plaintext)
+		values ($1, 'compatibility session', $2, $3, '{}'::text[], $4, now() + interval '1 hour')`,
+		owner, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects)
+	return plaintext
 }
 
 func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route apiRoute, sent tourRequest, projects []string, private, sessions bool) {
@@ -285,8 +290,16 @@ func requireCompatibleAnswer(t *testing.T, route apiRoute, baseline, request *ht
 			request.Code, cutBody(request.Body.String()), baseline.Code, cutBody(baseline.Body.String()))
 	}
 	if got, want := compatibilityAnswer(t, route, request), compatibilityAnswer(t, route, baseline); got != want {
-		t.Fatalf("the request pool answers %d\n%s\nand the owner pool\n%s", request.Code, cutBody(got), cutBody(want))
+		t.Fatalf("the request pool answers %d\n%s\nand the owner pool\n%s", request.Code, fromTheDifference(got, want), fromTheDifference(want, got))
 	}
+}
+
+func fromTheDifference(body, other string) string {
+	at := 0
+	for at < min(len(body), len(other)) && body[at] == other[at] {
+		at++
+	}
+	return cutBody(body[max(0, at-200):])
 }
 
 func compatibilityFamily(pattern string) string {

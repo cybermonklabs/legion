@@ -304,7 +304,7 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
 		if blockers.holds[at] {
 			row.unmet = append(row.unmet, &blockers.first[at])
-		} else if blockers.also[at] {
+		} else if blockers.also[at] && len(row.unmet) == 0 {
 			row.unmet = append(row.unmet, nil)
 		}
 	}

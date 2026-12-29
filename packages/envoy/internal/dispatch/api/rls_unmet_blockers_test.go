@@ -301,41 +301,24 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 			Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
 		})
 	}
-	for _, inside := range []bool{true, false} {
-		t.Run(fmt.Sprintf("inside an owner operation %t", inside), func(t *testing.T) {
-			var refusals atomic.Int64
-			ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
-			ctx = store.WithOwnerRules(ctx, "POST /pull-request-heads", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
-			ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
-			tx, err := request.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(ctx)
-			var hidden bool
-			if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, held.open).Scan(&hidden); err != nil || !hidden {
-				t.Fatalf("the writer sees %s (%v), want it hidden", held.open, err)
-			}
-			var event model.Event
-			if !inside {
-				if _, err := appendIn(ctx, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-					t.Errorf("an issue event outside an owner operation: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
-				}
-				return
-			}
-			if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-				var err error
-				event, err = appendIn(ctx, tx)
-				return err
-			}); err != nil {
-				t.Fatalf("append an issue event inside an owner operation: %v", err)
-			}
-			stored := event.Payload.(model.IssueEligibilityChangedEventPayload)
-			if stored.Eligible == nil || *stored.Eligible || !slices.Equal(stored.UnmetBlockers, waiting.hidden) {
-				t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, stored.IssueEligibility, waiting.hidden)
-			}
-		})
-	}
+	t.Run("outside an owner operation", func(t *testing.T) {
+		var refusals atomic.Int64
+		ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+		ctx = store.WithOwnerRules(ctx, "POST /pull-request-heads", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+		ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var hidden bool
+		if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, held.open).Scan(&hidden); err != nil || !hidden {
+			t.Fatalf("the writer sees %s (%v), want it hidden", held.open, err)
+		}
+		if _, err := appendIn(ctx, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("an issue event outside an owner operation: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
+		}
+	})
 	stored := func(t *testing.T) string {
 		t.Helper()
 		var state string

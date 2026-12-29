@@ -21,8 +21,11 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+		canonical, err := s.allowedProjectLogin(ctx, login, func() (project string, err error) {
+			err = s.readIssueWritePreflight(ctx, func(q queryer) (err error) {
+				project, _, err = issueProject(ctx, q, issueKey)
+				return err
+			})
 			return project, err
 		})
 		if err != nil {

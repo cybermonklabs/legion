@@ -314,7 +314,10 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
+		pick.err = s.readIssueWritePreflight(keywordCtx, func(q queryer) (err error) {
+			pick.terms, err = s.pickRelatedTerms(keywordCtx, q, project, input.text, input.title, exclusion, probeUnknownTerms)
+			return err
+		})
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
 		switch {

@@ -149,34 +149,7 @@ func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reply, err = projectAdmissionLinks(ctx, s.deps.Store.Pool, reply)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(ctx, eventIDs)})
-}
-
-func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {
-	if !viewerHidesRows(ctx) || len(ids) == 0 {
-		return ids, nil
-	}
-	defer authTimeOf(ctx).span()()
-	viewer := viewerFrom(ctx)
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
-		join events e on e.id = r.id
-		where e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`
-		order by r.place`, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read visible admission receipt events: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(ctx, point.EventIDs)})
 }
 
 type issueWriteCall struct {
@@ -1545,10 +1518,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			reply, err := json.Marshal(withAdvice(issuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
-			}
-			reply, err = projectAdmissionLinks(ctx, tx, reply)
-			if err != nil {
-				return err
 			}
 			admissionReply = reply
 			point := issueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}

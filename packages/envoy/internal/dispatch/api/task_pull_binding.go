@@ -57,7 +57,15 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 	prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.deps.Store.Pool
-	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
+	var inherited string
+	var until int
+	var normalizeErr error
+	if err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+		inherited, until, normalizeErr = normalizeTaskPullRequests(ctx, q, issue, tasks)
+		return nil
+	}); err != nil {
+		return taskPullReads{}, err
+	}
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
 	prepareSlots(preview)
