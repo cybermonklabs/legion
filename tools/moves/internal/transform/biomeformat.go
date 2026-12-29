@@ -151,9 +151,6 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 	}
 	dir := filepath.Dir(configPath)
 	for _, p := range paths {
-		if p == "//" {
-			continue
-		}
 		native := filepath.FromSlash(p)
 		if filepath.IsAbs(native) {
 			rel, _ := filepath.Rel(root, configPath)
@@ -190,6 +187,9 @@ func parseBiomeExtends(data []byte) ([]string, error) {
 	var paths []string
 	var single string
 	if json.Unmarshal(config.Extends, &single) == nil {
+		if single == "//" {
+			return nil, nil
+		}
 		return []string{single}, nil
 	}
 	if json.Unmarshal(config.Extends, &paths) == nil {

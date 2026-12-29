@@ -221,10 +221,10 @@ def _bun_install_impl(rctx):
         if not source.exists:
             parent = rctx.attr.resolve_from.get(template, rctx.attr.resolve_from.get(source_path, ""))
             if not parent:
-                fail(
+                fail((
                     "bun_install: platform binary %s not found at %s (template %s, arch %s) " +
-                    "and no resolve_from entry for it" % (name, source, template, npm_arch),
-                )
+                    "and no resolve_from entry for it"
+                ) % (name, source, template, npm_arch))
             parts = source_path.split("/")
             if len(parts) < 3 or parts[0] != "node_modules":
                 fail("resolve_from entry must be a node_modules path: " + source_path)
@@ -243,10 +243,10 @@ def _bun_install_impl(rctx):
             )
             resolved = resolve.stdout.strip()
             if resolve.return_code != 0 or not resolved:
-                fail(
+                fail((
                     "bun_install: platform binary %s not found at %s " +
-                    "(resolved from %s):\n%s%s" % (name, source_path, parent, resolve.stdout, resolve.stderr),
-                )
+                    "(resolved from %s):\n%s%s"
+                ) % (name, source_path, parent, resolve.stdout, resolve.stderr))
             source = rctx.path(resolved)
         cp = rctx.execute(["cp", "-L", str(source), name])
         if cp.return_code != 0:

@@ -713,7 +713,7 @@ func TestBiomeFormat(t *testing.T) {
 		t.Parallel()
 		slashConfig := `{
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
-  "extends": ["//"],
+  "extends": "//",
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2 }
 }
 `
