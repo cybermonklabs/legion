@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -37,6 +38,7 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 	}
 	seedOwnerDeliveryProjects(t, database, deps)
 	seedMember(t, database, deps, sightRestricted, "restricted", "PUB")
+	storetest.TurnRowSecurityOn(t, database)
 	seedExec(t, database, "complete safe delivery settings", `
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,

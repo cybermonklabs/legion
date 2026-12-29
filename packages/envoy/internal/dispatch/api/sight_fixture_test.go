@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,7 +39,9 @@ const sightHiddenSession = "session-of-HIDDEN-0001"
 
 func newSightFixture(t *testing.T) *sightFixture {
 	t.Helper()
-	return sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true}), nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	storetest.TurnRowSecurityOn(t, rig.database)
+	return sightFixtureOn(t, rig, nil)
 }
 
 func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {

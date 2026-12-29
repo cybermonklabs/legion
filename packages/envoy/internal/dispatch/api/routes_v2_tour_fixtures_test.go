@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"io"
 	"maps"
 	"net/http"
@@ -79,7 +80,9 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
-	return newRouteTourOn(t, testServerOptions{})
+	tour := newRouteTourOn(t, testServerOptions{})
+	storetest.TurnRowSecurityOn(t, tour.database)
+	return tour
 }
 
 func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
