@@ -74,8 +74,18 @@ impl Plugin for Noted<'_> {
         0
     }
 
-    fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
-        let answer = |question| self.answers.get(question).map(|given| (*given).clone()).ok_or_else(not_noted);
+    fn answer(
+        &mut self,
+        _: Option<&str>,
+        questions: Vec<Question>,
+        _: Vec<Handed>,
+    ) -> Result<Vec<Given>> {
+        let answer = |question| {
+            self.answers
+                .get(question)
+                .map(|given| (*given).clone())
+                .ok_or_else(not_noted)
+        };
         questions.iter().map(answer).collect()
     }
 
@@ -101,7 +111,13 @@ fn open(asked: &Asked) -> Result<(World, Store)> {
 }
 
 /// Notes this run. False where something that its host read since `then` can have changed.
-pub fn note(path: &Path, asked: Asked, mut read: Vec<Question>, then: Instant, at: SystemTime) -> Result<bool> {
+pub fn note(
+    path: &Path,
+    asked: Asked,
+    mut read: Vec<Question>,
+    then: Instant,
+    at: SystemTime,
+) -> Result<bool> {
     for (_, given) in &asked.answers {
         if let Given::Full(full) = given {
             read.extend(full.rests_on.iter().cloned());
@@ -114,12 +130,15 @@ pub fn note(path: &Path, asked: Asked, mut read: Vec<Question>, then: Instant, a
     let engine = Engine::new(world, store, None, Maker::default())?;
     engine.share_looks();
     let read = engine.as_read(then, at, read)?;
-    let known: Vec<(Question, Answer)> =
-        read.iter().filter_map(|(question, answer)| Some((question.clone(), answer.clone()?))).collect();
+    let known: Vec<(Question, Answer)> = read
+        .iter()
+        .filter_map(|(question, answer)| Some((question.clone(), answer.clone()?)))
+        .collect();
     if known.len() < read.len() {
         return Ok(false);
     }
-    let text = serde_json::to_vec(&Note { asked, read: known }).map_err(|error| Error::new(error.to_string()))?;
+    let text = serde_json::to_vec(&Note { asked, read: known })
+        .map_err(|error| Error::new(error.to_string()))?;
     let draft = path.with_extension(format!("{}", std::process::id()));
     std::fs::write(&draft, text)
         .and_then(|()| std::fs::rename(&draft, path))
@@ -129,14 +148,25 @@ pub fn note(path: &Path, asked: Asked, mut read: Vec<Question>, then: Instant, a
 
 /// What the run that made this note said, where each unit would be kept now too.
 pub fn unchanged(path: &Path, key: &[String]) -> Result<Option<String>> {
-    let Ok(text) = std::fs::read(path) else { return Ok(None) };
-    let Ok(Note { asked: note, read }) = serde_json::from_slice(&text) else { return Ok(None) };
+    let Ok(text) = std::fs::read(path) else {
+        return Ok(None);
+    };
+    let Ok(Note { asked: note, read }) = serde_json::from_slice(&text) else {
+        return Ok(None);
+    };
     if note.key != key {
         return Ok(None);
     }
     let (world, store) = open(&note)?;
     let _lock = world.lock()?;
-    let mut plugin = Noted { note: &note, answers: note.answers.iter().map(|(question, given)| (question, given)).collect() };
+    let mut plugin = Noted {
+        note: &note,
+        answers: note
+            .answers
+            .iter()
+            .map(|(question, given)| (question, given))
+            .collect(),
+    };
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     engine.share_looks();
     if !engine.are_as(&read)? {
@@ -144,6 +174,11 @@ pub fn unchanged(path: &Path, key: &[String]) -> Result<Option<String>> {
     }
     // An error is a question that the note has no answer for, which only comes up where something is another thing now. Or it
     // is a fault that the host will meet as well, and tell.
-    let Ok(now) = status(&mut engine, &note.wanted) else { return Ok(None) };
-    Ok(now.values().all(|now| matches!(now, Now::Holds(_))).then(|| note.said.clone()))
+    let Ok(now) = status(&mut engine, &note.wanted) else {
+        return Ok(None);
+    };
+    Ok(now
+        .values()
+        .all(|now| matches!(now, Now::Holds(_)))
+        .then(|| note.said.clone()))
 }

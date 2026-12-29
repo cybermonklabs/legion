@@ -159,25 +159,24 @@ fn a_program_that_was_replaced_while_the_unit_ran() {
 #[test]
 fn where_a_program_is_counts_without_its_content() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
-    let can_run = |yes: bool| {
-        let mode = fs::Permissions::from_mode(if yes { 0o755 } else { 0o644 });
-        fs::set_permissions(scratch.path("bin/tool"), mode).unwrap();
-    };
-    scratch.write("bin/tool", "1");
-    can_run(true);
-    let name = scratch.path("bin/tool").display().to_string();
-    for (question, runs) in [(Question::OnPath(name.clone()), false), (Question::Program(name), true)] {
+    let kinds: [(fn(String) -> Question, bool); 2] = [(Question::OnPath, false), (Question::Program, true)];
+    for (kind, runs) in kinds {
+        let scratch = Scratch::new();
+        let can_run = |yes: bool| {
+            let mode = fs::Permissions::from_mode(if yes { 0o755 } else { 0o644 });
+            fs::set_permissions(scratch.path("bin/tool"), mode).unwrap();
+        };
+        scratch.write("bin/tool", "1");
+        can_run(true);
+        let question = kind(scratch.path("bin/tool").display().to_string());
         let run = |name: &str| done(name, vec![Asked::Alone(question.clone())]);
         let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
         let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
-        assert!(ran() && !ran(), "{question:?}");
+        assert_eq!([ran(), ran()], [true, false], "{question:?}: nothing changed");
         scratch.write("bin/tool", "another text");
         assert_eq!(ran(), runs, "{question:?}: another content");
         can_run(false);
         assert!(ran(), "{question:?}: it can no longer be run");
-        can_run(true);
-        ran();
     }
 }
 
