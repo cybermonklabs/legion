@@ -17,7 +17,7 @@ func TestAnEditPastTheCapClosesAKeptDocumentFirst(t *testing.T) {
 	const agent, next = "session-0123456789abcdef", "session-fedcba9876543210"
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, docsTestOptions: docsTestOptions{documentTestHooks: true}})
 	issue := createInteractionIssue(t, handler, "KEEP", "A document at the decode cap", "Spec paragraph.\n")
-	document := keptDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service),
+	document := agentDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service),
 		artifactID: uploadIssueDocument(t, handler, issue.Key, "notes.md", "Seed paragraph.\n").ID}
 	history := docstest.HistoryBelowDecodeCap(t, "Kept paragraph.\n\nEditable paragraph.", uint64(docs.MaxUpdateItems()))
 	if _, err := docs.NewPgVersioned(database).AppendUpdate(t.Context(), document.artifactID, history); err != nil {
@@ -34,7 +34,7 @@ func TestAnEditPastTheCapClosesAKeptDocumentFirst(t *testing.T) {
 	}
 
 	document.mustEdit(t, next, "Edited paragraph.", "Revised paragraph.\n\n"+strings.Repeat("z\n\n", 8192))
-	if rows := storedRows(t, database, []string{document.artifactID})[document.artifactID]; rows != 1 {
+	if rows := updateRowCounts(t, database, []string{document.artifactID})[document.artifactID]; rows != 1 {
 		t.Errorf("the edit past the cap left %d stored rows, want the one of a rebuilt history", rows)
 	}
 	document.requireOpen(t, "at the cap", false, "after the edit that rebuilt it")

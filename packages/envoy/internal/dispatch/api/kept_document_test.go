@@ -15,33 +15,32 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type keptDocument struct {
+type agentDocument struct {
 	handler    http.Handler
 	database   *store.Store
 	documents  *docs.Service
 	artifactID string
 }
 
-func newKeptDocument(t *testing.T) keptDocument {
+func newAgentDocument(t *testing.T) agentDocument {
 	t.Helper()
-	return newKeptDocumentTo(t, testServerOptions{
+	return newAgentDocumentTo(t, testServerOptions{
 		documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true},
 	})
 }
 
-func newKeptDocumentTo(t *testing.T, options testServerOptions) keptDocument {
+func newAgentDocumentTo(t *testing.T, options testServerOptions) agentDocument {
 	t.Helper()
 	handler, database, deps := newTestServer(t, options)
-	artifactID := createInteractionIssue(t, handler, "KEEP", "A document that agents edit", keptDocumentText()).PrimaryArtifactID
+	artifactID := createInteractionIssue(t, handler, "KEEP", "A document that agents edit", agentDocumentText()).PrimaryArtifactID
 	awaitSettledDocuments(t, database)
-	return keptDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service), artifactID: artifactID}
+	return agentDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service), artifactID: artifactID}
 }
 
-func keptDocumentText() string {
+func agentDocumentText() string {
 	var text strings.Builder
 	for paragraph := 1; text.Len() < 30<<10; paragraph++ {
 		fmt.Fprintf(&text, "Paragraph %d holds the place that nobody edits.\n\n", paragraph)
@@ -49,7 +48,7 @@ func keptDocumentText() string {
 	return text.String() + "One place is open.\n"
 }
 
-func (d keptDocument) edit(t *testing.T, session, find, with string, precondition map[string]string) *httptest.ResponseRecorder {
+func (d agentDocument) edit(t *testing.T, session, find, with string, precondition map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{
 		"actor": map[string]any{"kind": "session", "id": session},
@@ -61,14 +60,14 @@ func (d keptDocument) edit(t *testing.T, session, find, with string, preconditio
 	return sessionRequest(t, d.handler, http.MethodPost, "/api/v1/artifacts/"+d.artifactID+"/edits", body)
 }
 
-func (d keptDocument) mustEdit(t *testing.T, session, find, with string) {
+func (d agentDocument) mustEdit(t *testing.T, session, find, with string) {
 	t.Helper()
 	if response := d.edit(t, session, find, with, nil); response.Code != http.StatusOK {
 		t.Fatalf("the edit %q to %q: status=%d body=%s", find, with, response.Code, response.Body.String())
 	}
 }
 
-func (d keptDocument) storedHead(t *testing.T) (head int64) {
+func (d agentDocument) storedHead(t *testing.T) (head int64) {
 	t.Helper()
 	if err := d.database.Pool.QueryRow(context.Background(),
 		`select max(version) from doc_updates where artifact_id = $1`, d.artifactID).Scan(&head); err != nil {
@@ -77,7 +76,7 @@ func (d keptDocument) storedHead(t *testing.T) (head int64) {
 	return head
 }
 
-func (d keptDocument) storedBytesAfter(t *testing.T, version int64) (stored int64) {
+func (d agentDocument) storedBytesAfter(t *testing.T, version int64) (stored int64) {
 	t.Helper()
 	if err := d.database.Pool.QueryRow(context.Background(),
 		`select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1 and version > $2`,
@@ -87,7 +86,7 @@ func (d keptDocument) storedBytesAfter(t *testing.T, version int64) (stored int6
 	return stored
 }
 
-func (d keptDocument) closeUnusedAfter(t *testing.T, step time.Duration) {
+func (d agentDocument) closeUnusedAfter(t *testing.T, step time.Duration) {
 	t.Helper()
 	before := slices.Contains(d.documents.ResidentRooms(), d.artifactID)
 	if err := d.documents.CloseUnusedAfter(step); err != nil {
@@ -117,14 +116,7 @@ func requireReadsWhatIsStored(t *testing.T, handler http.Handler, database *stor
 	read := decodeBody[struct {
 		Markdown string `json:"markdown"`
 	}](t, response).Markdown
-	tree, err := docs.StoredTreeForTest(context.Background(), database, artifactID)
-	if err != nil {
-		t.Fatalf("read the stored document: %v", err)
-	}
-	stored, err := pmdoc.Render(tree)
-	if err != nil {
-		t.Fatalf("render the stored document: %v", err)
-	}
+	stored := storedDocumentText(t, database, artifactID)
 	if read != stored {
 		t.Errorf("a read answers %q, and the store holds %q", read, stored)
 	}
@@ -149,7 +141,7 @@ func TestTheNextAgentsEditFindsItsDocumentOpen(t *testing.T) {
 		{name: "after_31_minutes", after: 31 * time.Minute},
 	} {
 		t.Run(wait.name, func(t *testing.T) {
-			document := newKeptDocument(t)
+			document := newAgentDocument(t)
 			document.mustEdit(t, first, "One place is open.", "One place holds the first edit.")
 			head := document.storedHead(t)
 			awaitSettledDocuments(t, document.database)

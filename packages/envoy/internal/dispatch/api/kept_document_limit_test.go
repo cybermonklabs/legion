@@ -12,16 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (d keptDocument) isOpen() bool {
+func (d agentDocument) isOpen() bool {
 	return slices.Contains(d.documents.ResidentRooms(), d.artifactID)
 }
 
-func (d keptDocument) requireOpen(t *testing.T, name string, want bool, when string) {
+func (d agentDocument) requireOpen(t *testing.T, name string, want bool, when string) {
 	t.Helper()
 	if d.isOpen() != want {
 		t.Fatalf("document %s is open %s: %t, want %t", name, when, !want, want)
@@ -41,7 +40,7 @@ func TestAPageTakesThePlaceOfTheKeptDocumentUsedLongestAgo(t *testing.T) {
 	documents := deps.Docs.(*docs.Service)
 	charged := func() int64 { return documents.RoomFigures().ChargedBytes }
 	first := createInteractionIssue(t, handler, "KEEP", "Documents that agents edit", "One place is open.\n").PrimaryArtifactID
-	kept := map[string]keptDocument{"A": {handler: handler, database: database, documents: documents, artifactID: first}}
+	kept := map[string]agentDocument{"A": {handler: handler, database: database, documents: documents, artifactID: first}}
 	for _, name := range []string{"B", "C", "D", "E"} {
 		document := kept["A"]
 		document.artifactID = createProjectDocument(t, handler, "KEEP", name+".md", "One place is open.\n").ID
@@ -113,16 +112,16 @@ func TestAServerWith200KeptDocumentsStopsInTime(t *testing.T) {
 		docsTestOptions: docsTestOptions{documentTestHooks: true, roomIdleClock: clocktest.New(time.Now()), openDocumentsLimit: 1 << 40},
 	})
 	service := deps.Docs.(*docs.Service)
-	template := keptDocument{handler: handler, database: database, documents: service,
-		artifactID: createInteractionIssue(t, handler, "KEEP", "Documents that agents edit", keptDocumentText()).PrimaryArtifactID}
+	template := agentDocument{handler: handler, database: database, documents: service,
+		artifactID: createInteractionIssue(t, handler, "KEEP", "Documents that agents edit", agentDocumentText()).PrimaryArtifactID}
 	for paragraph := 1; paragraph < rowsEach; paragraph++ {
 		template.mustEdit(t, agent, fmt.Sprintf("Paragraph %d holds", paragraph), fmt.Sprintf("Paragraph %d was edited and holds", paragraph))
 	}
 	awaitSettledDocuments(t, database)
-	if rows := storedRows(t, database, []string{template.artifactID})[template.artifactID]; rows < rowsEach {
+	if rows := updateRowCounts(t, database, []string{template.artifactID})[template.artifactID]; rows < rowsEach {
 		t.Fatalf("the document has %d stored rows, want at least %d, or nothing here is tested", rows, rowsEach)
 	}
-	written := storedMarkdown(t, database, template.artifactID)
+	written := storedDocumentText(t, database, template.artifactID)
 	ids := append(copiesOf(t, database, template.artifactID, documents-1), template.artifactID)
 
 	started := time.Now()
@@ -143,14 +142,14 @@ func TestAServerWith200KeptDocumentsStopsInTime(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update doc_updates set created_at = created_at - interval '1 hour'`); err != nil {
 		t.Fatalf("make the stored rows old: %v", err)
 	}
-	before := storedRows(t, database, ids)
+	before := updateRowCounts(t, database, ids)
 
 	limit, cancel := context.WithTimeout(ctx, docs.ShutdownDrainBudget+docs.ShutdownReserve)
 	defer cancel()
 	started = time.Now()
 	err := service.Shutdown(limit)
 	took := time.Since(started)
-	after := storedRows(t, database, ids)
+	after := updateRowCounts(t, database, ids)
 	folded := 0
 	for _, id := range ids {
 		if after[id] != before[id] {
@@ -165,13 +164,13 @@ func TestAServerWith200KeptDocumentsStopsInTime(t *testing.T) {
 		t.Errorf("the stop folded the rows of %d kept documents, want 0", folded)
 	}
 	for index, id := range ids {
-		if stored, want := storedMarkdown(t, database, id), strings.Replace(written, "One place is open.", edited(index), 1); stored != want {
+		if stored, want := storedDocumentText(t, database, id), strings.Replace(written, "One place is open.", edited(index), 1); stored != want {
 			t.Fatalf("document %d is stored as %q, want %q", index, stored, want)
 		}
 	}
 }
 
-func storedRows(t *testing.T, database *store.Store, artifactIDs []string) map[string]int {
+func updateRowCounts(t *testing.T, database *store.Store, artifactIDs []string) map[string]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
 		`select artifact_id::text, count(*) from doc_updates where artifact_id::text = any($1) group by 1`, artifactIDs)
@@ -192,19 +191,6 @@ func storedRows(t *testing.T, database *store.Store, artifactIDs []string) map[s
 		t.Fatalf("read the counts of stored rows: %v", err)
 	}
 	return counts
-}
-
-func storedMarkdown(t *testing.T, database *store.Store, artifactID string) string {
-	t.Helper()
-	tree, err := docs.StoredTreeForTest(context.Background(), database, artifactID)
-	if err != nil {
-		t.Fatalf("read the stored document: %v", err)
-	}
-	markdown, err := pmdoc.Render(tree)
-	if err != nil {
-		t.Fatalf("render the stored document: %v", err)
-	}
-	return markdown
 }
 
 func copiesOf(t *testing.T, database *store.Store, artifactID string, copies int) []string {

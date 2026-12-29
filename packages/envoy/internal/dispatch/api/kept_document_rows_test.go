@@ -29,7 +29,7 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			asked := newKeptDocumentTo(t, testServerOptions{
+			asked := newAgentDocumentTo(t, testServerOptions{
 				documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true, browserPeers: true},
 			})
 			testwait.Eventually(t, "the document that its creation opened to close", func() bool {
@@ -65,7 +65,7 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 				t.Fatalf("the stored head is %d after the rebuild and an edit, want the edit stored after the rebuilt text at %d", after, head+1)
 			}
 			awaitSettledDocuments(t, asked.database)
-			for _, server := range []keptDocument{asked, edited} {
+			for _, server := range []agentDocument{asked, edited} {
 				requireReadsWhatIsStored(t, server.handler, server.database, server.artifactID, "One place holds the first edit and the second.")
 			}
 		})
@@ -74,13 +74,13 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 
 // onAnotherServer answers the same document on a second server that shares its database. Both hear
 // each other.
-func (d keptDocument) onAnotherServer(t *testing.T) keptDocument {
+func (d agentDocument) onAnotherServer(t *testing.T) agentDocument {
 	t.Helper()
 	second := storetest.SecondProcess(t, d.database)
 	handler, _, deps := newTestServer(t, testServerOptions{
 		store: second, documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true},
 	})
-	other := keptDocument{handler: handler, database: d.database, documents: deps.Docs.(*docs.Service), artifactID: d.artifactID}
+	other := agentDocument{handler: handler, database: d.database, documents: deps.Docs.(*docs.Service), artifactID: d.artifactID}
 	runDocumentRoomSync(t, d.database, d.documents)
 	runDocumentRoomSync(t, second, other.documents)
 	return other
