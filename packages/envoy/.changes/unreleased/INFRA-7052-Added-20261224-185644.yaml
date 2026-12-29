@@ -10,7 +10,8 @@ body: |-
   they count where they read the server's answer. `bus.ErrStoreFull` and `bus.FullStoreName` name a
   full stream or bucket; `bus.ErrStreamFull` is one kind of it. A route a full bucket refuses now
   answers 503 with `Retry-After: 1` and the full-store text, as a full stream's send and publish
-  already did: every route that answers the bus's error, the Legion agent routes, a broker token
+  already did: every route that answers the bus's error, the Legion agent routes, the GitHub and
+  Slack webhook routes, a broker token
   whose spent DPoP proof the full `envoy_dpop_proofs` refused (logged with reason `store_full`), and
   a registration whose selection record the full `envoy_session_consumers` refused. A send or
   publish a full bucket refused is recorded `stream_full`.

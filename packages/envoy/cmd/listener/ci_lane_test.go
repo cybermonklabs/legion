@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -112,16 +110,17 @@ func requireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies 
 
 func postSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) (int, string) {
 	t.Helper()
-	mac := hmac.New(sha256.New, []byte(ciLaneSecret))
-	mac.Write(body)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("build the %s delivery %s: %v", event, delivery, err)
-	}
-	request.Header.Set("X-GitHub-Delivery", delivery)
-	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	return do(t, request)
+	answer := answerSignedDelivery(t, listener, event, delivery, body)
+	return answer.status, answer.body
+}
+
+func answerSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) webhookAnswer {
+	t.Helper()
+	return postWebhook(t, testwait.Context(t), "127.0.0.1:"+strconv.Itoa(listener.port), "/webhook/github", map[string]string{
+		"X-GitHub-Delivery":   delivery,
+		"X-GitHub-Event":      event,
+		"X-Hub-Signature-256": "sha256=" + hmacHex(ciLaneSecret, string(body)),
+	}, body)
 }
 
 func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) {
@@ -592,17 +591,23 @@ func TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes(t *testing.T) {
 	}
 	refused := 0
 	for range 11 {
-		status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed)
-		switch {
-		case status >= 500:
-			refused++
-		case status >= 300:
-			t.Fatalf("a delivery to the full stream: status %d %q, want 2xx or 5xx", status, answer)
+		answer := answerSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed)
+		if answer.status < 300 {
+			continue
+		}
+		refused++
+		if answer.status != http.StatusServiceUnavailable || answer.retryAfter != "1" || !strings.HasPrefix(answer.body, streamFullPrefix+": ") {
+			t.Fatalf("a delivery to the full stream: status %d, Retry-After %q, %q; want 2xx, or 503 with Retry-After: 1 and an answer that opens with %q",
+				answer.status, answer.retryAfter, answer.body, streamFullPrefix)
 		}
 	}
 	held := streamMessages(t, hub.js, ciLaneStreamName)
 	if refused == 0 || len(held)+refused != 12 {
-		t.Fatalf("of 12 deliveries the full stream holds %d and the listener refused %d, want each one it does not hold refused 5xx and at least one refused", len(held), refused)
+		t.Fatalf("of 12 deliveries the full stream holds %d and the listener refused %d, want each one it does not hold refused and at least one refused", len(held), refused)
+	}
+	_, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics"))
+	if want := fmt.Sprintf("%s{store=%q,method=%q} %d", bus.StoreFullRefusalsMetric, ciLaneStreamName, "publish", refused); !strings.Contains(metrics, want+"\n") {
+		t.Fatalf("/metrics does not carry %s, one count for each refused delivery:\n%s", want, metrics)
 	}
 	if held[0].Header.Get(natsgo.MsgIdHdr) != first {
 		t.Errorf("the full stream no longer holds the first delivery")
