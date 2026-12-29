@@ -39,7 +39,7 @@ var runWithSandboxScratch func() error
 // pinned to one processor beside busy loops pinned to the same one, and reports each run.
 const scratchControlEnv = "LEGION_SCRATCH_DRAIN_CONTROL"
 
-var scratchControlBurners = []int{1, 3, 7, 15}
+var scratchControlBurners = []int{5, 9, 17, 33}
 
 func scratchDrainControl(index int) int {
 	self, err := os.Executable()
@@ -63,7 +63,14 @@ func scratchDrainControl(index int) int {
 	}
 	began := time.Now()
 	run := exec.Command("taskset", "-c", cpu, self, "-test.run=^TestTheControllerPodsDrainLeavesARunningHeldChildToFinish$", "-test.v", "-test.timeout=250s")
-	run.Env = append(os.Environ(), scratchControlEnv+"=1")
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "TEST_TOTAL_SHARDS" && name != "TEST_SHARD_INDEX" && name != "TEST_SHARD_STATUS_FILE" {
+			env = append(env, kv)
+		}
+	}
+	run.Env = append(env, scratchControlEnv+"=1")
 	out, err := run.CombinedOutput()
 	took := time.Since(began).Round(time.Millisecond)
 	for _, b := range busy {
@@ -78,6 +85,8 @@ func scratchDrainControl(index int) int {
 		verdict = "SKIP"
 	case strings.Contains(text, "--- PASS: TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"):
 		verdict = "PASS"
+	case strings.Contains(text, "panic: test timed out"):
+		verdict = "TIMEOUT"
 	}
 	fmt.Printf("CONTROL shard index %d, cpu %s, busy loops %d: %s in %s (exit %v)\n", index, cpu, burners, verdict, took, err)
 	for _, line := range strings.Split(string(out), "\n") {
