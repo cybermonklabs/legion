@@ -285,7 +285,7 @@ func TestAnEventIsTimedToTheBusesReadOfItsLastAcknowledgement(t *testing.T) {
 			settled()
 			testwait.Receive(t, "the chains to finish", done)
 			fake.Advance(30 * time.Second)
-			rig.deps.observePublished([]*batchEvent{event}, []int64{1}, sender)
+			rig.deps.observePublished([]*batchEvent{event}, closedEvents{ids: []int64{1}}, sender)
 			sum, count := metricValue(t, registry, events.LiveDeliveryMetric+`_sum{path="bus"}`), metricValue(t, registry, events.LiveDeliveryMetric+`_count{path="bus"}`)
 			if count != 1 || sum != row.want {
 				t.Errorf("%v deliveries of %v s in all are observed, want one of %v s", count, sum, row.want)
@@ -338,7 +338,7 @@ func TestAnIntentsSendIsTimedToItsListenersAnswer(t *testing.T) {
 				})
 				sender.acknowledge(t, event.item.Topic)
 			}
-			rig.deps.observePublished([]*batchEvent{event}, []int64{1}, sender)
+			rig.deps.observePublished([]*batchEvent{event}, closedEvents{ids: []int64{1}}, sender)
 			untimed := 0.0
 			if row.want == 0 {
 				untimed = 1

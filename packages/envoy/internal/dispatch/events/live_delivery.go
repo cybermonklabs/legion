@@ -64,8 +64,9 @@ const (
 	UntimedReplay UntimedReason = "replay"
 	// UntimedNoBusAnswer is an event that the outbox recorded as published and whose last
 	// acknowledgement has no known time: Envoy's bus refused its sends, an earlier batch made them, a
-	// delivery intent settled with nothing sent, another was still to be sent apart from the event, or a
-	// copy of the event went through Envoy's role service, which does not say when the bus acknowledged it.
+	// delivery intent settled with nothing sent, the batch that recorded the event did not account for
+	// another, which may have settled already, or a copy of the event went through Envoy's role service,
+	// which does not say when the bus acknowledged it.
 	UntimedNoBusAnswer UntimedReason = "no_bus_answer"
 	// UntimedBeforeCommit is a delivery earlier than its event's commit time by more than two clocks
 	// that agree can differ.
@@ -148,7 +149,7 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		unstamped: registry.NewCounter(LiveDeliveryUnstampedMetric,
 			"Live deliveries, by path, that "+LiveDeliveryMetric+" holds above every bucket because their event's commit time did not come within 60 s: they can have been fast."),
 		untimed: registry.NewCounter(LiveDeliveryUntimedMetric,
-			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, another was still to be sent apart from the event, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
+			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, the batch that recorded the event did not account for another, which may have settled already, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
 		abandoned: registry.NewCounter(abandonedStampsMetric,
 			"Commit times of events that this process did not send to the others, by reason: backlog_full, too many were unsent, or shutdown, the last send failed. Their deliveries are above every bucket of "+LiveDeliveryMetric+"."),
 		bound:  liveDeliveryBound,

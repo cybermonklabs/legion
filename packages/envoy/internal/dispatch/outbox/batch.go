@@ -121,7 +121,7 @@ type batchEvent struct {
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
 	held             []blocker
 	outcome          outcome
-	intentLeftToPass bool
+	accountedIntents []string
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event

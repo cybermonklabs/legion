@@ -15,11 +15,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -298,5 +301,177 @@ func TestAnOutageIssueAndItsCommentShareOneCommitTime(t *testing.T) {
 	}
 	if times[issue].IsZero() || !times[issue].Equal(times[comment]) {
 		t.Errorf("the issue's event %d and the comment's %d of one commit are timed %v, want one time", issue, comment, times)
+	}
+}
+
+type commitObservationKey struct{}
+type observedCommitKey struct{}
+
+type commitObservationContext struct {
+	context.Context
+	recorderKey any
+	clock       *clocktest.Fake
+	delay       time.Duration
+	committed   atomic.Bool
+	observed    atomic.Bool
+}
+
+func (c *commitObservationContext) Value(key any) any {
+	if key == (commitObservationKey{}) {
+		return c
+	}
+	if c.recorderKey == nil {
+		c.recorderKey = key
+	}
+	if key == c.recorderKey && c.committed.Load() && c.observed.CompareAndSwap(false, true) {
+		c.clock.Advance(c.delay)
+	}
+	return c.Context.Value(key)
+}
+
+type commitObservationTrace struct{}
+
+func (commitObservationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") {
+		if observed, _ := ctx.Value(commitObservationKey{}).(*commitObservationContext); observed != nil {
+			return context.WithValue(ctx, observedCommitKey{}, observed)
+		}
+	}
+	return ctx
+}
+
+func (commitObservationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if observed, _ := ctx.Value(observedCommitKey{}).(*commitObservationContext); observed != nil && data.Err == nil {
+		observed.committed.Store(true)
+	}
+}
+
+func observeCommittedRequest(t *testing.T, served *server, fake *clocktest.Fake, delay time.Duration, method, pattern string) (http.Handler, *commitObservationContext) {
+	t.Helper()
+	observed := &commitObservationContext{clock: fake, delay: delay}
+	for _, route := range served.routes() {
+		if route.Method != method || route.Pattern != pattern {
+			continue
+		}
+		handle := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			observed.Context = r.Context()
+			accesslog.Caller(observed)
+			handle(w, r.WithContext(observed))
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc(method+" "+pattern, served.routeHandler(route))
+		return mux, observed
+	}
+	t.Fatalf("the route table has no %s %s", method, pattern)
+	return nil, nil
+}
+
+func requireCommitBeforeObservation(t *testing.T, database *store.Store, delivery *events.LiveDelivery, observed *commitObservationContext, committed time.Time, eventTypes ...string) {
+	t.Helper()
+	if !observed.committed.Load() || !observed.observed.Load() {
+		t.Fatal("the request did not reach its observer after a successful commit")
+	}
+	times := storetest.CommitTimes{}
+	delivery.SendLast(t.Context(), times)
+	for _, eventType := range eventTypes {
+		var id int64
+		if err := database.Pool.QueryRow(t.Context(), `select id from events where type = $1 order by id desc limit 1`, eventType).Scan(&id); err != nil {
+			t.Fatalf("read the %s event: %v", eventType, err)
+		}
+		if got := times[id]; !got.Equal(committed) {
+			t.Errorf("the %s event is timed at %v, want its commit at %v before the observer ended at %v", eventType, got, committed, observed.clock.Now())
+		}
+	}
+}
+
+func TestAnAcceptanceIsTimedBeforeItsPostCommitObserver(t *testing.T) {
+	t.Parallel()
+	for _, delay := range []time.Duration{0, 7 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			live := true
+			var sent []map[string]any
+			listener := sessionListener(t, &live, &sent)
+			testcleanup.Add(t, listener.Close)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, relay: true, metrics: metrics.New(), tracer: commitObservationTrace{},
+			})
+			response := postAgentMessage(t, handler, "s1", map[string]any{"body": "Ready?", "delivery": "aside"}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("send the message: %d %s", response.Code, response.Body.String())
+			}
+			message := decodeBody[model.Message](t, response)
+			awaitIntentsSettled(t, database, message.ID)
+			committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			fake := clocktest.New(committed)
+			delivery := events.NewLiveDelivery(metrics.New(), fake)
+			served.deps.Events.TimeDeliveries(delivery)
+			accept, observed := observeCommittedRequest(t, served, fake, delay, http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept")
+			accepted := acceptDelivery(t, accept, message.ID, 1, "s1")
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("accept the message: %d %s", accepted.Code, accepted.Body.String())
+			}
+			requireCommitBeforeObservation(t, database, delivery, observed, committed, "message.accepted")
+			before := len(acceptedEvents(t, database, message.ID))
+			refused := acceptDelivery(t, handler, message.ID, 1, "s1")
+			if refused.Code != http.StatusConflict || len(acceptedEvents(t, database, message.ID)) != before {
+				t.Fatalf("repeat acceptance: %d %s; want a conflict with no new acceptance", refused.Code, refused.Body.String())
+			}
+		})
+	}
+}
+
+func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
+	t.Parallel()
+	for _, form := range []string{"dismiss", "items", "mixed items", "item", "filter dismiss", "filter restore"} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			for _, delay := range []time.Duration{0, 7 * time.Second} {
+				t.Run(delay.String(), func(t *testing.T) {
+					t.Parallel()
+					handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: commitObservationTrace{}})
+					key := createPlainIssue(t, handler, "MARK")
+					thread := seedUnreadThread(t, handler, "/api/v1/issues/"+key+"/comments", "Ready?")
+					method, pattern, path := http.MethodPatch, "/api/v2/me/marks", "/api/v2/me/marks"
+					version := threadRowWrites(t, database, "alice", thread).version
+					item := map[string]any{"kind": "thread", "id": thread, "dismissed": true, "version": version}
+					body := map[string]any{"items": []map[string]any{item}}
+					eventTypes := []string{"user_thread_state.updated"}
+					switch form {
+					case "dismiss":
+						method, pattern, path = http.MethodPost, "/api/v1/me/inbox/dismiss", "/api/v1/me/inbox/dismiss"
+						body = dismissBody(t, database, "alice", []string{inboxDismissReplyPrefix + thread})
+					case "mixed items":
+						body = map[string]any{"items": []map[string]any{item, {"kind": "issue", "id": key, "pinned": true}}}
+						eventTypes = append(eventTypes, "user_state.updated")
+					case "item":
+						pattern, path = "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/thread/"+thread
+						body = map[string]any{"dismissed": true, "version": version}
+					case "filter dismiss":
+						body = map[string]any{"filter": map[string]any{"project": []string{"MARK"}}, "set": map[string]any{
+							"dismissed_through": databaseNow(t, database.Pool).Format(time.RFC3339Nano),
+						}}
+					case "filter restore":
+						dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+thread)
+						body = map[string]any{"filter": map[string]any{"project": []string{"MARK"}}, "set": map[string]any{"dismissed": false}}
+					}
+					committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+					fake := clocktest.New(committed)
+					delivery := events.NewLiveDelivery(metrics.New(), fake)
+					served.deps.Events.TimeDeliveries(delivery)
+					marks, observed := observeCommittedRequest(t, served, fake, delay, method, pattern)
+					response := dispatchRequest(t, marks, method, path, body, "alice")
+					if response.Code != http.StatusOK {
+						t.Fatalf("write %s: %d %s", form, response.Code, response.Body.String())
+					}
+					dismissed := threadDismissal(t, database, "alice", thread) != nil
+					if dismissed != (form != "filter restore") {
+						t.Fatalf("the %s write left dismissed=%t", form, dismissed)
+					}
+					requireCommitBeforeObservation(t, database, delivery, observed, committed, eventTypes...)
+				})
+			}
+		})
 	}
 }

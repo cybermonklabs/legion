@@ -440,13 +440,14 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committed := s.deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
 	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.deliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.publish(ctx, appended)
+	s.publishAt(ctx, committed, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 

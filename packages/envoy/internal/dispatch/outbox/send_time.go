@@ -84,9 +84,6 @@ func (s *chainSend) acknowledgedAt(window bus.Sender) time.Time {
 }
 
 func (e *batchEvent) acknowledgedAt(window bus.Sender) (last time.Time, known bool) {
-	if e.intentLeftToPass {
-		return time.Time{}, false
-	}
 	for _, send := range e.sends {
 		if send.state != reached || !send.sent() {
 			continue
@@ -102,13 +99,13 @@ func (e *batchEvent) acknowledgedAt(window bus.Sender) (last time.Time, known bo
 	return last, !last.IsZero()
 }
 
-func (d Deps) observePublished(settled []*batchEvent, closed []int64, window bus.Sender) {
+func (d Deps) observePublished(settled []*batchEvent, closed closedEvents, window bus.Sender) {
 	for _, event := range settled {
-		if !slices.Contains(closed, event.event.ID) {
+		if !slices.Contains(closed.ids, event.event.ID) {
 			continue
 		}
 		at, known := event.acknowledgedAt(window)
-		if !known {
+		if !known || slices.Contains(closed.unaccountedIntent, event.event.ID) {
 			d.Broker.Delivery().Untimed(events.DeliveredBus, events.UntimedNoBusAnswer)
 			continue
 		}

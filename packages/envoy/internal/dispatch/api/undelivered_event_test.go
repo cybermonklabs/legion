@@ -182,7 +182,7 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 			if commit == nil {
 				err = tx.Commit(t.Context())
 			} else {
-				err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
+				_, err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
 			}
 			if err != nil {
 				t.Fatalf("commit the end of the copy: %v", err)

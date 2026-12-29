@@ -681,7 +681,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 			steps = append(steps, step)
 		}
 	}
-	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
+	updated, events, committed, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
 		code, status := refusalPair(r, apicode.StateStale)
@@ -692,7 +692,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.publishAt(r.Context(), committed, events...)
 	return updated, true
 }
 
@@ -715,18 +715,18 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	return s.markHiddenTargets(r, documents, asks)
 }
 
-func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
+func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
+		return 0, nil, time.Time{}, fmt.Errorf("bound the marks' statements: %w", err)
 	}
 	login := model.CanonicalLogin(actor.ID)
 	if err := lockPersonMarks(ctx, tx, login, marksAlone); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
 		slices.Sort(rows.threads)
@@ -744,7 +744,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
 		rows.threads = slices.DeleteFunc(rows.threads, func(thread string) bool {
@@ -766,19 +766,19 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}
 	if err := lockMarkProjects(ctx, tx, login, dismissals.issues, dismissals.asks, threads); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, held)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		updated += changed
 		events = append(events, announced...)
@@ -786,23 +786,24 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	appended := make([]model.Event, 0, len(events))
 	if len(events) > 0 {
 		if err := s.deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
+			return 0, nil, time.Time{}, fmt.Errorf("lock the changed marks' projects: %w", err)
 		}
 		for _, event := range events {
 			written, err := s.appendEvent(ctx, tx, event)
 			if err != nil {
-				return 0, nil, err
+				return 0, nil, time.Time{}, err
 			}
 			appended = append(appended, written)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
+	committed := s.deps.Events.CommitReturned()
 	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
-	return updated, appended, nil
+	return updated, appended, committed, nil
 }
 
 func lockMarkThreads(
@@ -1059,17 +1060,18 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	}
 	var changed int
 	var events []model.Event
+	var committed time.Time
 	switch {
 	case set.ReadThrough != nil && set.DismissedThrough == nil && set.Dismissed == nil:
 		if !checked("read_through", set.ReadThrough) {
 			return 0, false
 		}
-		changed, events, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
+		changed, events, committed, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
 			return 0, false
 		}
-		changed, events, err = s.dismissInboxThreads(r, actor,
+		changed, events, committed, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
@@ -1079,7 +1081,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, err = s.dismissInboxThreads(r, actor,
+		changed, events, committed, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
 		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
@@ -1090,6 +1092,6 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.publishAt(r.Context(), committed, events...)
 	return changed, true
 }

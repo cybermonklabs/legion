@@ -106,6 +106,9 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		return
 	}
 	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
+	for i := range replay.events {
+		replay.events[i].subscribed = subscribedAt
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}

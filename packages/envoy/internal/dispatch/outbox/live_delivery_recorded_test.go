@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type commitTimesTo struct{ *events.LiveDelivery }
@@ -240,6 +242,81 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 				t.Errorf("%v deliveries of %v s in all are observed, want %v of 3 s each", count, sum, want)
 			}
 		})
+	}
+}
+
+func TestAnEventIsNotTimedWhenItsRetryIsSentBeforeItsRecord(t *testing.T) {
+	t.Parallel()
+	const retried, slow = "s-retried", "s-slow"
+	ctx := testwait.Context(t)
+	listener := newStandInListener(t, map[string]string{retried: answersStored, slow: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+	registry, counter := publishedCounter()
+	delivery := events.NewLiveDelivery(registry, fake)
+	rig.broker.TimeDeliveries(delivery)
+
+	comment := rig.mention(t, "A mention whose first attempt failed.", nil, "session:"+retried)
+	first := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	execOne(t, rig, "leave attempt 1 failed", `update comment_deliveries set state = 'failed' where comment_id = $1 and attempt = 1`, comment)
+	execOne(t, rig, "leave its intent so", `update delivery_intents set state = 'failed', settled_at = now() where id = $1`, first.ID)
+	later := rig.mention(t, "A later mention whose send waits for its answer.", nil, "session:"+slow)
+	waiting := requireCommittedIntents(t, rig.database, later, 1)[0]
+	release := listener.hold(t, waiting.DedupeID)
+	delivery.SendLast(ctx, commitTimesTo{delivery})
+	fake.Advance(3 * time.Second)
+
+	deps := rig.deps(t)
+	deps.Publisher, deps.EventsPublished, deps.clock = newAcknowledgingPublisher(fake), counter, fake.Now
+	outbox := holding(t, deps)
+	deps = outbox.deps
+	deps.lanes = newLanes(func() {})
+	pending, stopped, _, err := readBatch(ctx, deps)
+	if err != nil || stopped || len(pending) != 2 {
+		t.Fatalf("the batch read %d events, stopped = %v, %v, want both comments' events", len(pending), stopped, err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := publishBatch(ctx, deps, unfenced{}, outbox.instance, pending, false)
+		ended <- err
+	}()
+	testwait.Eventually(t, "the later mention's send to wait for its answer", func() bool {
+		return len(listener.sendsUnder(waiting.DedupeID)) == 1
+	})
+
+	answer := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer", "target": "session:" + retried})
+	if attempt := createdAttempt(t, "the mention's Retry", answer); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2", attempt)
+	}
+	if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+		t.Fatalf("the intent pass failed (%t) or was fenced (%t)", failed, fenced)
+	}
+	created := eventOfPost(t, rig.database, "comment.created", comment)
+	retry := intentsOfPost(t, rig.database, comment)[1]
+	if sends := listener.sendsUnder(retry.DedupeID); retry.State != model.IntentSent || *retry.EventID != created || len(sends) != 1 {
+		t.Fatalf("the Retry's intent is %+v and the listener took %v, want it sent once, on event %d", retry, sends, created)
+	}
+	if at := publishedAt(t, rig.database, created); at != nil {
+		t.Fatalf("the comment's event was recorded as published at %v, want no record while the later mention waits", at)
+	}
+	fake.Advance(4 * time.Second)
+	release()
+	if err := testwait.Receive(t, "the batch to end", ended); err != nil {
+		t.Fatalf("publish the batch: %v", err)
+	}
+
+	for _, event := range []int64{created, eventOfPost(t, rig.database, "comment.created", later)} {
+		if publishedAt(t, rig.database, event) == nil {
+			t.Fatalf("event %d is not recorded as published", event)
+		}
+	}
+	if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != 1 {
+		t.Errorf("%v events are counted as untimed, want the retried comment's alone", got)
+	}
+	count, sum := metricValue(t, registry, events.LiveDeliveryMetric+`_count{path="bus"}`), metricValue(t, registry, events.LiveDeliveryMetric+`_sum{path="bus"}`)
+	if count != 1 || sum != 7 {
+		t.Errorf("%v deliveries of %v s in all are observed, want the later comment's alone, of 7 s", count, sum)
 	}
 }
 

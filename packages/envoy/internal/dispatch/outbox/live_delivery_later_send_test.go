@@ -74,7 +74,7 @@ func TestAKeptCopyHandedOverIsTimedToItsHandover(t *testing.T) {
 				sender.acknowledge(t, forwarded)
 			}
 			testwait.Receive(t, "the chain to end", done)
-			rig.deps.observePublished([]*batchEvent{event}, []int64{1}, sender)
+			rig.deps.observePublished([]*batchEvent{event}, closedEvents{ids: []int64{1}}, sender)
 			sum, count := metricValue(t, registry, events.LiveDeliveryMetric+`_sum{path="bus"}`), metricValue(t, registry, events.LiveDeliveryMetric+`_count{path="bus"}`)
 			if count != 1 || sum != row.want {
 				t.Errorf("%v deliveries of %v s in all are observed, want one of %v s: the bus acknowledged the event's last send then", count, sum, row.want)
@@ -128,7 +128,7 @@ func TestAnIntentSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 				sender.acknowledge(t, topic)
 			}
 			testwait.Receive(t, "the intent's relay to settle", done)
-			rig.deps.observePublished([]*batchEvent{event}, []int64{1}, sender)
+			rig.deps.observePublished([]*batchEvent{event}, closedEvents{ids: []int64{1}}, sender)
 			if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != row.untimed {
 				t.Errorf("%v events are counted as untimed, want %v", got, row.untimed)
 			}

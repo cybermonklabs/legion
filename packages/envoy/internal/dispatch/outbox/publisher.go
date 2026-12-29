@@ -491,6 +491,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
+			event.outcome.accountedIntents = event.accountedIntents
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
 			switch event.outcome.state {
@@ -778,9 +779,10 @@ type outcome struct {
 	// an event the batch chose and did not read (deferPastWindow), of which nothing is known: the
 	// record leaves that one's owed_keys and owed_seq as they are, null or what an earlier record
 	// wrote.
-	owed      []string
-	owedKnown bool
-	owedSeq   int
+	owed             []string
+	owedKnown        bool
+	owedSeq          int
+	accountedIntents []string
 }
 
 // owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
@@ -1100,6 +1102,11 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
+type closedEvents struct {
+	ids               []int64
+	unaccountedIntent []int64
+}
+
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
 // none, and reports whether holder still held the publisher hold when it did. What is true whoever
 // holds the hold is written regardless: the destinations an event reached are added to its
@@ -1132,9 +1139,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, closed []int64, err error) {
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, closed closedEvents, err error) {
 	if len(outcomes) == 0 {
-		return true, nil, nil
+		return true, closedEvents{}, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1150,6 +1157,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	accounted := []string{}
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1181,16 +1189,17 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			refusedSubjects = append(refusedSubjects, destination.subject)
 			refusedErrors = append(refusedErrors, destination.err)
 		}
+		accounted = append(accounted, result.accountedIntents...)
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
 	// them, so the first arm's number is read off the list rather than written out: a column
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, accounted}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
-		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, closedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
@@ -1268,13 +1277,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			returning e.id, o.state = 'published' as closed, d.id as warning_id
 		)`+arms+`
 		select mine, (select array_agg(id) from recorded where closed),
+			(select array_agg(recorded.id) from recorded where recorded.closed and exists (
+				select 1 from delivery_intents i where i.event_id = recorded.id and i.id <> all($19::text[]::uuid[])
+			)),
 			(select array_agg(warning_id) from recorded where warning_id is not null)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed, &recordedWarnings)
+	`, args...).Scan(&holds, &closed.ids, &closed.unaccountedIntent, &recordedWarnings)
 	}); err != nil {
-		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, closedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
-	deps.EventsPublished.Add(int64(len(closed)))
+	deps.EventsPublished.Add(int64(len(closed.ids)))
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
@@ -1390,7 +1402,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			}
 		}
 		event.destinationsOf, event.resolveErr = to.list, err
-		event.directRefusals, event.intentLeftToPass = to.directRefusals, to.intentLeftToPass
+		event.directRefusals, event.accountedIntents = to.directRefusals, to.accountedIntents
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
@@ -1606,7 +1618,7 @@ type destinations struct {
 	// copies say so (destination.followsThread).
 	followers map[string]bool
 
-	intentLeftToPass bool
+	accountedIntents []string
 }
 
 // markPostIntentCopy marks dest, a copy of a comment event that has delivery intents, as one D4
@@ -1705,13 +1717,13 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
 		if ei.intent.State != model.IntentPending {
-			continue
+			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
 		}
-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.leftToLater {
-			d.intentLeftToPass = true
+		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent
+		d.accountedIntents = append(d.accountedIntents, intentCopy.ID)
 		d.addDestination(destination{
 			subject: intentSubject(intentCopy.ID),
 			label:   "relay delivery intent",
