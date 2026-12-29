@@ -377,6 +377,74 @@ for (const [how, answer] of [
   });
 }
 
+// SLOW(>=2s): the project page is drawn, and a filter typed into before and after its script.
+test("the text box of the Title filter takes words before the panels' script has come, and the open panel keeps them at the same place @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await panels.asked;
+    const firstDraw = await watchFirstDraw(page, "[data-anchored-panel] input");
+    await page.getByRole("button", { name: /^Filter Title/u }).click();
+    await page.keyboard.type("first op");
+    const box = page.getByRole("textbox", { name: "Filter Title" });
+    await expect(box).toHaveValue("first op");
+    expect(await firstDraw.jsonValue(), "what stands there as the text box comes").toEqual([
+      { loading: false, seen: true },
+    ]);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const waiting = await place(box);
+
+    panels.release();
+    await expect(page.getByRole("dialog").getByRole("textbox")).toBeFocused();
+    await expect(box).toHaveValue("first op");
+    const { left, top } = await place(box);
+    expect(top).toBe(waiting.top);
+    expect(Math.abs(left - waiting.left)).toBeLessThan(1);
+    await page.keyboard.type("x");
+    await expect(box).toHaveValue("first opx");
+    await expect(page.getByText("First opening row")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the project page is drawn, and a press lasts while the script comes.
+test("a finger's press of the page that ends after the panels' script has come closes the panel", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await panels.asked;
+    const trigger = control(controlRow(page), CONTROL.panelTrigger);
+    await trigger.tap();
+    const words = await page.getByRole("heading", { level: 1 }).first().boundingBox();
+    if (words === null) throw new Error("the page has no heading");
+    const at = { x: words.x + 5, y: words.y + words.height / 2 };
+    const came = page.waitForResponse(PANELS);
+    const finger = await context.newCDPSession(page);
+    await finger.send("Input.dispatchTouchEvent", { touchPoints: [at], type: "touchStart" });
+    panels.release();
+    await page.evaluate(async (script) => {
+      await import(script);
+    }, (await came).url());
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await finger.send("Input.dispatchTouchEvent", { touchPoints: [], type: "touchEnd" });
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 async function refusePanels(page: Page): Promise<{ loads: () => number; trigger: Locator }> {
   let loads = 0;
   page.on("request", (request) => {
@@ -425,6 +493,32 @@ test("a refused panels' script leaves words at the button, and the next press as
     await expect(panel).toBeVisible();
     expect(await focusWithin(panel), "the panel came without the focus").toBe(true);
     expect(loads(), "the page loaded itself again").toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the project page and the Inbox drawer over it, refused the script.
+test("Tab from the words of a refused panels' script goes to the button and stays in the drawer around it @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await refusePanels(page);
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await page.keyboard.press("i");
+    const drawer = page.getByTestId("inbox-drawer");
+    const trigger = control(controlRow(drawer), CONTROL.panelTrigger);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await refusal(page).getByRole("button", { name: "Reload Dispatch" }).focus();
+      await page.keyboard.press(key);
+      await expect(trigger).toBeFocused();
+      await expect(refusal(page)).toHaveCount(0);
+      await expect(drawer).toBeVisible();
+    }
   } finally {
     await context.close();
   }
