@@ -22,8 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -33,11 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -695,11 +694,11 @@ func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher out
 
 type failingPublisher struct{ acceptingPublisher }
 
-func (p failingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p failingPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (failingPublisher) PublishAsync(contracts.Envelope) <-chan error { return failedPublish() }
 
-func (failingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (failingPublisher) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return failedPublish()
 }
 
@@ -718,13 +717,13 @@ type partialPublisher struct {
 	subject string
 }
 
-func (p partialPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p partialPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p partialPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return p.publish(item.Topic)
 }
 
-func (p partialPublisher) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p partialPublisher) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.publish(subject)
 }
 
@@ -1243,8 +1242,8 @@ func commandReaders(session string) []answersReader {
 	return []answersReader{{session: session}, {session: session, commandOutcomes: true}, {session: answersOther}}
 }
 
-func (rig *writersRig) outboxFor(client *bus.Client) outbox.Deps {
-	holders := roles.NewBuckets(client, roles.Windows{})
+func (rig *writersRig) outboxFor(client *envoybustest.Client) outbox.Deps {
+	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	return outbox.Deps{
 		Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: rig.served.background().RelayIntent,
@@ -2058,11 +2057,11 @@ func otherWriterRows() []answersWriterRow {
 		}},
 		{name: "a role copy the listener kept, and the end of its keep", run: func(t *testing.T) {
 			_, natsURL := testnats.Start(t)
-			client, err := bus.ConnectOwningStream([]string{natsURL})
+			client, err := envoybustest.ConnectOwningStream([]string{natsURL})
 			if err != nil {
 				t.Fatalf("connect the bus client: %v", err)
 			}
-			testcleanup.Add(t, func() { bustest.Close(t, client) })
+			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 			listener := newKeepingListener(t, client)
 			rig := newWritersRig(t, writersRigOptions{envoyURL: listener.URL})
 			ctx, cancel := context.WithCancel(context.Background())
@@ -2092,9 +2091,9 @@ func otherWriterRows() []answersWriterRow {
 			if err := json.Unmarshal(copies[0].Data, &item); err != nil {
 				t.Fatalf("decode the kept copy: %v", err)
 			}
-			if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
+			if err := client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
 				EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-				Attempt:   bus.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
+				Attempt:   envoybustest.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
 				DedupeKey: item.DedupeKey, Sequence: copies[0].Sequence,
 				KeptAt: copies[0].Time.UnixMilli(), DroppedAt: copies[0].Time.Add(time.Hour).UnixMilli(),
 			}); err != nil {
