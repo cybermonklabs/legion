@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -222,7 +223,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 	}
 }
 
-func listenerOK() outboxNotices { return &outboxPublisher{} }
+func listenerOK() notify.Roles { return &outboxPublisher{} }
 
 func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()

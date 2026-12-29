@@ -35,6 +35,8 @@ from the report path. The one row a change may add is a move: it names, in its n
 target it replaces, which the same change removes, and each removed row has one destination, with
 no more seconds than the row it replaces. A test that ci's test step runs is lifted only by a move
 from a test that ci ran at the change base.
+The static check also accepts the exact native Envoy refill declaration under its shared
+budget exception. That exception requires no row in this file.
 """
 
 import argparse
@@ -677,27 +679,9 @@ def judge(dirs, rows, bep=None):
 # The static check.
 
 def public_tests(graph):
-    """Each test Bazel selects itself: not an inner test a wrapper runs (tagged manual and ci-inner or
-    ci-service-inner, in a wrapper's data, service or test)."""
-    internal = {"ci-inner", "ci-service-inner"}
-    tags = {label: set(graph.values(label, "tags")) for label in graph.tests()}
-    stack = [label for label, held in tags.items() if not internal & held]
-    inners = set()
-    while stack:
-        label = stack.pop()
-        kind = graph.rules[label].kind
-        links = [] if internal & tags[label] else [("data", "ci-inner")]
-        if kind == "timed_service_test":
-            links.append(("service", "ci-service-inner"))
-        elif kind == "service_test":
-            links.append(("test", "ci-service-inner"))
-        for attr, marker in links:
-            for inner in graph.values(label, attr):
-                if inner not in inners and {"manual", marker} <= tags.get(inner, set()):
-                    inners.add(inner)
-                    if marker == "ci-service-inner":
-                        stack.append(inner)
-    return sorted(tags.keys() - inners)
+    from size_ratchet import public_tests as ratchet_public_tests
+
+    return ratchet_public_tests(graph)
 
 
 def budgets(graph, caps, problems):
@@ -842,17 +826,29 @@ def base_graph_at(base, scratch):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
+
     head = head or Tree()
     problems = []
+    check_native_refill(graph, problems)
     try:
         rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
     except ValueError as error:
-        return [str(error)]
+        return [*problems, str(error)]
+    sources, prohibited = {}, set()
+    for (label, case), (_, note) in sorted(rows.items()):
+        source = None
+        if match := MOVED.fullmatch(note):
+            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
+            sources[label, case] = source
+        if problem := native_refill_row_problem(label, source[0] if source else None):
+            problems.append(f"{EXCEPTIONS}: {label} {case}: {problem}")
+            prohibited.add((label, case))
     if base_graph is None or base is None:
-        print("slow tests: comparison UNKNOWN (no change base); read the exceptions file only")
+        print("slow tests: comparison UNKNOWN (no change base). Checked the native declaration and exceptions only.")
         return problems
     if not base_graph.tests():
-        return ["comparison UNKNOWN: the change base's rule graph holds no test"]
+        return [*problems, "comparison UNKNOWN: the change base's rule graph holds no test"]
     base_text = base.read(EXCEPTIONS)
     if base_text is None and base.read("bazel/slow_tests.py") is None:
         print(f"slow tests: the change base has no {EXCEPTIONS}; this change brings it, so its rows are its seed")
@@ -868,6 +864,7 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
+    now.pop(NATIVE_REFILL, None)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
@@ -894,9 +891,11 @@ def check(graph, base_graph, head=None, base=None):
     # whose report path rebuilds to its label.
     named_now, named_before = ({unshard(label) for label in tests.tests()} for tests in (graph, base_graph))
     rebuilt_now, rebuilt_before = (rebuilt(tests.tests()) for tests in (graph, base_graph))
-    sources = {}  # the change base's test that a moved row of a target's limit comes from, by the row's path
+    source_tests = {}  # the change base's test that a moved row of a target's limit comes from, by the row's path
     moved = set()
-    for (label, case), (seconds, note) in sorted(rows.items()):
+    for (label, case), (seconds, _) in sorted(rows.items()):
+        if (label, case) in prohibited:
+            continue
         if (path_of(label), case) in base_by_path:
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
@@ -920,8 +919,7 @@ def check(graph, base_graph, head=None, base=None):
                                     "which it did not give there at the change base and which only a row this change "
                                     f"moves may give: cut the case to {LIMIT} s, or keep the row's spelling")
             continue
-        match = MOVED.fullmatch(note)
-        source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
+        source = sources.get((label, case))
         origin = (path_of(source[0]), source[1]) if source else None
         if source is None or origin in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
@@ -936,7 +934,7 @@ def check(graph, base_graph, head=None, base=None):
             # The source is the base graph's test at the row's source path. It is kept only when that label
             # is still in the head graph: a test moved to another package at the same path is the destination.
             source_test, dest = test_before.get(origin[0]), test_now.get(path_of(label))
-            sources[path_of(label)] = source_test
+            source_tests[path_of(label)] = source_test
             old = before.get(source_test)
             if old is None or not above(old) or (source_test in now and above(now[source_test])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
@@ -954,17 +952,20 @@ def check(graph, base_graph, head=None, base=None):
     def lifted(label):
         """Whether a row this change moves gives the test at label's report path its limit. A test that ci's
         test step runs is lifted only by a move from a test that ci ran at the change base, which frees ci
-        time; a move from a test that ci did not run frees none."""
+        time; a move from a test that ci did not run frees none. A row refused above for the native refill
+        budget is named there alone, as on main."""
         if (path_of(label), TARGET) not in rows_by_path or (path_of(label), TARGET) in base_by_path:
             return False
-        source = sources.get(path_of(label))
+        if any(case == TARGET and path_of(row) == path_of(label) for row, case in prohibited):
+            return True
+        source = source_tests.get(path_of(label))
         return not ci_runs(graph, label, now[label]) or (source in before and ci_runs(base_graph, source, before[source]))
 
     def unfunded(label):
         """Why a row this change moves to label's report path does not lift it, or ''."""
         if (path_of(label), TARGET) not in rows_by_path or (path_of(label), TARGET) in base_by_path:
             return ""
-        return (f" (the row moved to it comes from {sources.get(path_of(label)) or 'no test'}, which ci's test step "
+        return (f" (the row moved to it comes from {source_tests.get(path_of(label)) or 'no test'}, which ci's test step "
                 "did not run at the change base, so the move frees no ci time)")
 
     def entering(label, old_graph, old_label):

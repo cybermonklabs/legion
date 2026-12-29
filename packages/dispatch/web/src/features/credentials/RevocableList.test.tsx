@@ -237,6 +237,7 @@ for (const section of sections) {
     try {
       const button = await renderSection(section);
       await pressHeld(user, button, { name: "Revoke", sent: () => stubs.revokeCalls().length });
+      expect(button).toHaveAttribute("aria-busy", "true");
       expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
 
       await act(async () => out.resolve());

@@ -62,6 +62,7 @@ type held struct {
 	release    uint64
 	releaseBy  time.Time
 	handBack   bool
+	lastBack   bool
 	who        string
 	why        string
 
@@ -501,7 +502,7 @@ func (h *held) gotHold(epoch uint64, wanted bool) {
 	h.pendings = 0
 	h.previous, h.noLease = "", false
 	if !wanted && !h.c.breaks("keeps a role that nobody wants") {
-		handBack := h.handBack && h.leaving && !h.c.breaks("frees at a late hold what the host handed back")
+		handBack := h.lastBack && !h.c.breaks("frees at a late hold what the host handed back")
 		if !h.leaving || h.epoch != epoch {
 			if h.c.breaks("releases a new epoch without its receipts") {
 				h.drop()
@@ -623,10 +624,7 @@ func (h *held) releaseEpoch(epoch uint64, handBack bool) {
 }
 
 func (h *held) sendRelease() {
-	epoch, mode := h.release, native.RoleReleaseModeRelease
-	if h.handBack {
-		mode = native.RoleReleaseModeHandBack
-	}
+	epoch, first, tries := h.release, h.handBack, 0
 	if h.leaving {
 		reading := h.reading
 		h.leaving, h.reading = false, nil
@@ -637,11 +635,18 @@ func (h *held) sendRelease() {
 		body: func() ([]byte, error) {
 			n := h.named()
 			n.HolderEpoch = epoch
-			this := mode
-			if h.c.breaks("repeats a hand-back as a plain release") {
-				mode = native.RoleReleaseModeRelease
+			handBack := h.handBack
+			if h.c.breaks("repeats the first word on a release") {
+				handBack = first
 			}
-			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: n, Mode: this})
+			if tries++; tries > 1 && h.c.breaks("repeats a hand-back as a plain release") {
+				handBack = false
+			}
+			mode := native.RoleReleaseModeRelease
+			if handBack {
+				mode = native.RoleReleaseModeHandBack
+			}
+			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: n, Mode: mode})
 		},
 		answer: func(raw []byte) bool {
 			if _, err := native.DecodeRoleEndAnswer(raw); err != nil {
@@ -735,7 +740,7 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 	case mine && h.want && !h.barred:
 		h.claimIn(0)
 	case mine:
-		h.releaseEpoch(a.HolderEpoch, false)
+		h.releaseEpoch(a.HolderEpoch, h.lastBack && !c.breaks("frees a late epoch that the host has handed back"))
 	case !h.held && (why == "heartbeat" || why == "barred") && !(c.breaks("takes a role that is not allowed for pending") && own):
 	case own:
 		h.drop()
@@ -1165,7 +1170,7 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 	if h.told == rolemailruns.ToldLost {
 		h.told = ""
 	}
-	h.want, h.asked, h.claim, h.claimAfter = true, true, true, time.Time{}
+	h.want, h.asked, h.claim, h.claimAfter, h.lastBack = true, true, true, time.Time{}, false
 	h.step()
 	if c.breaks("sends a claim beside another call on the holder") && h.asking != nil && h.asking.verb != native.RoleCallVerbClaim {
 		h.sendClaim()
@@ -1178,7 +1183,7 @@ func (c *sample) HandBack(r rolemailruns.Role) { c.giveUp(r, true) }
 func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 	defer c.lock()()
 	h := c.role(r)
-	h.want, h.asked, h.claim = false, false, false
+	h.want, h.asked, h.claim, h.lastBack = false, false, false, handBack
 	h.told = ""
 	h.dropWaitingClaim()
 	if h.held {
@@ -1191,6 +1196,8 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 			h.reading = reading
 		}
 		h.releaseEpoch(h.epoch, handBack)
+	} else if h.release != 0 {
+		h.handBack = handBack
 	}
 	h.step()
 }

@@ -140,13 +140,15 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 //
 // The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST, for
 // any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the
-// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the store's
-// (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list is BROKER_PANE_REGISTRARS
+// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the name's
+// holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read only for a session no check before
+// refuses. The list is BROKER_PANE_REGISTRARS
 // (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
 // since a pane's token acts for that person. The session must not be another caller's own: a
-// Legion daemon's, a person's pod's, or the one the machine's entry fixes.
+// Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another
+// machine's or the actor pilot's).
 //
 // A session name belongs, for good, to the person the machine that first registered it acted for,
 // and any machine whose exchange entry names that person registers it

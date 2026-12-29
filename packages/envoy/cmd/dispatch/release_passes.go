@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
@@ -32,6 +33,7 @@ type releasePassEnv struct {
 	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     api.Deps
 	ProjectOwnerFallback string
+	Events               *events.Broker
 	WebDistDir           string
 	DashboardTimeout     time.Duration
 	FailOnPruneError     bool
@@ -100,7 +102,7 @@ var releasePasses = [...]releasePass{
 	projectOwnersReleasePass: {
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
+			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject(env.Events))
 		},
 	},
 	dashboardReleasePass: {
