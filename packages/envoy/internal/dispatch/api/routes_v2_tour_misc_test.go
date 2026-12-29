@@ -408,8 +408,14 @@ func miscTourSteps() []tourStep {
 
 func (tour *routeTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/going-requests",
-		map[string]any{"words": "Where does the tour end?"}, "alice")
+	return tour.goingRequestOf(t, tourPerson("alice"))
+}
+
+func (tour *routeTour) goingRequestOf(t *testing.T, asker tourCaller) string {
+	t.Helper()
+	created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-requests"), tourRequest{
+		Body: map[string]any{"words": "Where does the tour end?"}, As: asker,
+	}, "")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())
 	}

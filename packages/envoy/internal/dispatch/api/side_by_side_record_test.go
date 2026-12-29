@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -594,22 +595,33 @@ func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tou
 	return answered
 }
 
-// withinRuns adds, for each write, its route's first step sent for an answer run of alice's
-// (contracts.GoingRunHeader) as alice, whose run it is: only such a write names the run on what it
-// changed. Its Status is 0, any answer, since a route can refuse a person.
+// sessionRoutes are the writes that only a proven session makes, so a person's run holds none of them.
+var sessionRoutes = []string{"POST /api/v2/issues/{key}/parent-approvals", "PUT /api/v2/issues/{key}/workflow/waits/{id}"}
+
+// withinRuns adds, for each write, its route's first step sent for an answer run
+// (contracts.GoingRunHeader), and its first accepted one where the first is refused: only such a write
+// names the run on what it changed. A run is its asker's alone, so the asker sends the write: alice,
+// whose Status is 0, any answer, since a route can refuse a person; and on sessionRoutes the step's own
+// session, which is answered as in the step.
 func withinRuns(steps []tourStep) []tourStep {
-	all, held := slices.Clone(steps), map[string]bool{}
+	all, held, accepted := slices.Clone(steps), map[string]bool{}, map[string]bool{}
 	for _, step := range steps {
-		if step.Method == http.MethodGet || step.hook() || step.SetupIsolated != nil || held[step.route()] {
+		if step.Method == http.MethodGet || step.hook() || step.SetupIsolated != nil ||
+			held[step.route()] && (accepted[step.route()] || step.Status/100 != 2) {
 			continue
 		}
-		held[step.route()] = true
-		setup := step.Setup
-		step.Name, step.Status = strings.TrimPrefix(step.Name+", within a run", ", "), 0
+		held[step.route()], accepted[step.route()] = true, step.Status/100 == 2
+		setup, own := step.Setup, slices.Contains(sessionRoutes, step.route())
+		step.Name = strings.TrimPrefix(step.Name+", within a run", ", ")
+		if !own {
+			step.Status = 0
+		}
 		step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
 			request := setup(t, tour)
-			request.As = tourPerson("alice")
-			run := tour.goingRequest(t)
+			if !own {
+				request.As = tourPerson("alice")
+			}
+			run := tour.goingRequestOf(t, request.As)
 			runWindowAhead(t, tour.database, run)
 			header := http.Header{contracts.GoingRunHeader: {run}}
 			maps.Copy(header, request.Header)
@@ -901,17 +913,35 @@ func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	steps := withinRuns(writtenSteps())
-	at := slices.IndexFunc(steps, func(step tourStep) bool { return step.name() == "POST /api/v2/issues/{key}/comments: within a run" })
-	if at < 0 {
-		t.Fatal("no step sends a comment within a run")
-	}
-	request := steps[at].Setup(t, tour)
-	response := tour.send(t, tour.stepRoute(t, steps[at]), request, "")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("the comment within a run: %d %s, want 201", response.Code, response.Body.String())
-	}
-	comment, run := decodeBody[writtenRecord](t, response).ID, request.Header.Get(contracts.GoingRunHeader)
-	if marks := changedByRunCount(t, tour.database, graphstore.KindComment, comment, run); marks != 1 {
-		t.Errorf("%d relations name the run %s on the comment %s, want 1", marks, run, comment)
+	for _, sent := range []struct {
+		step   string
+		status int
+		code   string
+	}{
+		{"POST /api/v2/issues/{key}/comments: within a run", http.StatusCreated, ""},
+		{"POST /api/v2/issues/{key}/parent-approvals: within a run", http.StatusCreated, ""},
+		{"PUT /api/v2/issues/{key}/workflow/waits/{id}: on an ask that no row holds, within a run", http.StatusNotFound, apicode.AskNotFound.Name()},
+		{"PUT /api/v2/issues/{key}/workflow/waits/{id}: on an open ask, within a run", http.StatusOK, ""},
+	} {
+		at := slices.IndexFunc(steps, func(step tourStep) bool { return step.name() == sent.step })
+		if at < 0 {
+			t.Errorf("no step is %q", sent.step)
+			continue
+		}
+		request := steps[at].Setup(t, tour)
+		response := tour.send(t, tour.stepRoute(t, steps[at]), request, "")
+		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.code) {
+			t.Errorf("%s: %d %s, want %d %s", sent.step, response.Code, response.Body.String(), sent.status, sent.code)
+			continue
+		}
+		var marks int
+		if err := tour.database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3`,
+			graphstore.TupleChangedByRun, graphstore.KindInteraction, request.Header.Get(contracts.GoingRunHeader)).Scan(&marks); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d relations name its run", sent.step, marks)
+		if strings.HasPrefix(sent.step, "POST /api/v2/issues/{key}/comments") && marks != 1 {
+			t.Errorf("%s: %d relations name its run, want 1", sent.step, marks)
+		}
 	}
 }
