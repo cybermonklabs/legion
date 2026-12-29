@@ -50,6 +50,8 @@ const (
 		"the router's refusal of a keyed write names no key and stores nothing under it"
 	decisionServiceAccountLists = "decided difference in R10 of dispatch://INFRA-4143/spec: " +
 		"the access answers and project repositories refuse an unlisted verified service account with their own code"
+	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
+		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
 )
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
@@ -89,6 +91,11 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 			if status, code := serviceTokenListRefusal(mount.name()); status == http.StatusForbidden {
 				return decisionServiceAccountLists, callerReply{status: status, code: code}, true
 			}
+		}
+	case "personal-noscope":
+		refused := got.status == http.StatusForbidden && got.code == mount.codeName(apicode.ActorSessionMismatch)
+		if refused && want.Status == http.StatusOK && slices.Contains(callerSessionAnswersMounts, mount.name()) {
+			return decisionSessionOfAnotherPerson, want.reply().refusedAs(got), true
 		}
 	}
 	if rule.Kind == CallerResultSupersession {

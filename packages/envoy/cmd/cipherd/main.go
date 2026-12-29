@@ -489,20 +489,11 @@ func main() {
 		fatal(err)
 	}
 
-	var waker func(context.Context, string, string, string)
-	if cfg.EnvoyURL != "" {
-		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
-		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID)
-			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
-			}
-			if sid != "" {
-				w.Notify(ctx, sid, requestID, state)
-			}
-		}
-	}
-	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
+	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
@@ -817,9 +808,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, issuer-keys, policy-head and
-// policy-addresses subcommands must not. All seven open the store here, so each subcommand reaches
-// the same database and signs in to it the same way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
+// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
+// subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -964,15 +955,29 @@ func brokerSweep(cfg config.Config) time.Duration {
 
 // newBrokerSweeper is the broker's sweeper, every BROKER_SWEEP_SECONDS in the broker's time unit
 // (config.Config.TimeUnit).
-func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store, waker func(context.Context, string, string, string)) *requests.Sweeper {
+func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store) *requests.Sweeper {
 	return &requests.Sweeper{
 		Enrollments:   enr,
 		Machine:       reqMachine,
 		MachineLogins: mach,
 		OAuth:         oauthStore,
 		Interval:      brokerSweep(cfg),
-		Wake:          waker,
 	}
+}
+
+func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
+	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
+	if cfg.EnvoyURL != "" {
+		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
+	}
+	if cfg.EnvoyWakeTokenFile != "" {
+		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		if err != nil {
+			return nil, err
+		}
+		wakes.Lane = lane
+	}
+	return wakes, nil
 }
 
 // newServingClock is the broker's serving clock, beating every BROKER_SWEEP_SECONDS in the broker's
@@ -2021,7 +2026,8 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 }
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
-// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `issuer-keys`
+// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
+// (oldSessionsCommand, old_sessions.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
@@ -2047,17 +2053,20 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	case issuerKeysCommand:
 		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return versions(ctx, stdout, stderr)
 	case revokeDispatchSignInsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", revokeDispatchSignInsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case oldSessionsCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return oldSessions(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2083,8 +2092,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 
