@@ -83,12 +83,13 @@ func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollKeepsItsK
 }
 
 // TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNowhereWhereTheCheckReadsTheForksRecord:
-// where na, a check with no ci_repo, reads the fork's CI record at the head (the CI serving's record
-// of the parent holds no fact of the commit: Dispatch's own record does not know it, or the listener
-// holds no record of the parent's pull request there), the tester's CI-absent pass main stored there
-// under the parent stands at no reader, though the fork's record proves the job absent: Dispatch
-// never verified the absence in the record na reads, and main counted a fallback only under the
-// repository whose record it read (results_ci.go:293 and check_states_ci.go:137 at ffe6ad47).
+// where na, a check with no ci_repo, reads the fork's CI record at the head (after the switch,
+// where Dispatch's own record of the parent does not know the commit), the tester's CI-absent pass
+// main stored there under the parent stands at no reader, though the fork's record proves the job
+// absent: Dispatch never verified the absence in the record na reads, and main counted a fallback
+// only under the repository whose record it read (results_ci.go:293 and check_states_ci.go:137 at
+// ffe6ad47). Before the switch an installed parent's pull request reads the parent's listener key,
+// held or not (parent_pull_request_missing_listener_test.go), so no listener mode reads the fork's.
 //
 // Control: nf, whose fallback names the fork, counts at every reader.
 //
@@ -96,7 +97,7 @@ func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollKeepsItsK
 // check reads (M-RouteCarriesByThePullRequest); the settler does so (M-SettlerCarriesByThePullRequest).
 func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNowhereWhereTheCheckReadsTheForksRecord(t *testing.T) {
 	t.Parallel()
-	for _, mode := range parentAbsenceModes {
+	for _, mode := range parentAbsenceModes[:1] {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, false, false)

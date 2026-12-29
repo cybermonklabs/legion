@@ -52,8 +52,8 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 // reads there (ciRecordSubject), in which Dispatch verifies the job's absence: tested itself, or a
 // parent's pull request's head in the parent's record, where the check's ci_repo names the parent,
 // or names none and the CI serving holds a fact of the commit in the parent: Dispatch's own record
-// knows it (event), or, before the switch, the listener holds a record of the parent's pull request
-// there (listenerCIFacts).
+// knows it (event), or, before the switch, the App is installed on the parent's pull request
+// (listenerCIFacts), whose record a missing one leaves without evidence, as main refused it.
 func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha string, event bool) (tested, record checkStateSubject, err error) {
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
@@ -89,7 +89,7 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 		}
 	} else {
 		candidates, _, _ := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
-		hasFact = listenerCIFacts(ctx, s.deps.CIRecords, candidates, sha)
+		hasFact = listenerCIFacts(ctx, s.deps.Store.Pool, candidates)
 	}
 	return *subject, ciRecordSubject(*subject, scope, hasFact), nil
 }
