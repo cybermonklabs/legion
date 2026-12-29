@@ -590,6 +590,8 @@ filegroup(
     srcs = [
         "docker-call.py",
         "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",
