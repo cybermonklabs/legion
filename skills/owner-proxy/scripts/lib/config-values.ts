@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { isMode, type Mode, parseDuration } from "./graph-config.ts";
 import { asObject, isStrings } from "./json.ts";
+
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export class ConfigError extends Error {
@@ -66,7 +67,10 @@ export function deploymentRepositories(value: unknown): DeploymentRepository[] {
       throw new ConfigError(`${item} must name an <owner>/<repo> repository`);
     }
     if (!options) return repository;
-    return { repository, preview_artifact: optionalString(options.preview_artifact, `${item}.preview_artifact`) };
+    return {
+      repository,
+      preview_artifact: optionalString(options.preview_artifact, `${item}.preview_artifact`),
+    };
   });
 }
 
@@ -78,7 +82,11 @@ export function readConfigFile(path: string): { raw: Record<string, unknown>; ch
     const before = fstatSync(file, { bigint: true });
     text = readFileSync(file, "utf8");
     const after = fstatSync(file, { bigint: true });
-    if (before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.size !== after.size) {
+    if (
+      before.mtimeNs !== after.mtimeNs ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.size !== after.size
+    ) {
       throw new ConfigError("config changed while being read");
     }
     changed_at = after.mtime.toISOString();
@@ -99,9 +107,12 @@ export function readConfigFile(path: string): { raw: Record<string, unknown>; ch
         break;
       } catch {}
     }
-    throw new ConfigError(`invalid YAML${location}: ${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
+    throw new ConfigError(
+      `invalid YAML${location}: ${error instanceof Error ? error.message : String(error)}`,
+      {
+        cause: error,
+      }
+    );
   }
   return { raw: mapping(parsed, "config"), changed_at };
 }

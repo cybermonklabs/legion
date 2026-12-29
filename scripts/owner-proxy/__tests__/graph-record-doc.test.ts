@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
-import { type RecordDeps, recordName, recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
+import {
+  type RecordDeps,
+  recordName,
+  recordSlug,
+} from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import { appendRecordEntry, readDayRecord, readRecordEntries } from "../graph/record.ts";

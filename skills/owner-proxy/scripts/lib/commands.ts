@@ -177,6 +177,11 @@ export function dispatchApiAnswer(code: number | null, stdout: string, stderr: s
     }
   }
   const text = (stderr || stdout).trim();
+  const native = /^dispatch: status: ([45]\d\d)(?:\r?\n|$)/.exec(text);
+  if (native && code === 1) {
+    const body = (stderr.trim() ? stdout.trim() : "") || text.slice(native[0].length);
+    return { status: Number(native[1]), body: { error: body || text } };
+  }
   return {
     status: STATUS_OF_CODE[/^([A-Z_]+):/.exec(text)?.[1] ?? ""] ?? 500,
     body: { error: text },

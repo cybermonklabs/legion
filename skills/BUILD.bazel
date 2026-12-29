@@ -26,6 +26,16 @@ filegroup(
 )
 
 filegroup(
+    name = "owner_proxy_reader_skills",
+    testonly = True,
+    srcs = [
+        "dispatch-decision-support/SKILL.md",
+        "using-dispatch/SKILL.md",
+    ],
+    visibility = ["//scripts/owner-proxy:__pkg__"],
+)
+
+filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = glob(["asd-ste100/**"]),

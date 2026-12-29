@@ -1,5 +1,10 @@
 import { answerOf } from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
-import { asObject, field, isStrings, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
+import {
+  asObject,
+  field,
+  isStrings,
+  stringField,
+} from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { shadowAskAct } from "./ask-marker.ts";
 import {
   type GraphAct,

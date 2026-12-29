@@ -6,15 +6,21 @@ import type { JudgeVerdict } from "./judge-stages.ts";
 export const ATTRIBUTION = "The owner's proxy wrote this.";
 
 const HOLD_CATEGORIES = new Set([
-  "destructive-act", "credential", "owner-only-setting", "outside-message", "outside-account",
-  "changes-these-skills", "waiting-legion-root",
+  "destructive-act",
+  "credential",
+  "owner-only-setting",
+  "outside-message",
+  "outside-account",
+  "changes-these-skills",
+  "waiting-legion-root",
 ]);
 
-export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
 
 export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): JudgeVerdict {
   const raw = asObject(value);
-  if (!raw || !Array.isArray(raw.evidence)) throw new Error("A verdict must carry its evidence list");
+  if (!raw || !Array.isArray(raw.evidence))
+    throw new Error("A verdict must carry its evidence list");
   const evidence = raw.evidence.map((point: unknown) => {
     const link = stringField(point, "link");
     const quote = stringField(point, "quote");
@@ -25,13 +31,19 @@ export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): Judg
     case "act": {
       const text = stringField(raw, "act_text").trim();
       const action = stringField(raw, "action");
-      if (!text || !action || evidence.length === 0) throw new Error("An act requires action, text and evidence");
+      if (!text || !action || evidence.length === 0)
+        throw new Error("An act requires action, text and evidence");
       const selected = raw.selected;
-      if (selected !== undefined && (!Array.isArray(selected) || selected.some((label) => typeof label !== "string"))) {
+      if (
+        selected !== undefined &&
+        (!Array.isArray(selected) || selected.some((label) => typeof label !== "string"))
+      ) {
         throw new Error("Selected options must be an array of labels");
       }
       return {
-        verdict: "act", action, evidence,
+        verdict: "act",
+        action,
+        evidence,
         act_text: text.endsWith(ATTRIBUTION) ? text : `${text}\n\n${ATTRIBUTION}`,
         ...(selected === undefined ? {} : { selected: selected as string[] }),
       };
@@ -45,7 +57,8 @@ export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): Judg
     }
     case "cannot_judge": {
       const cannot_judge_reason = stringField(raw, "cannot_judge_reason");
-      if (!cannot_judge_reason) throw new Error("Name the unreadable fact or the rule with no clause");
+      if (!cannot_judge_reason)
+        throw new Error("Name the unreadable fact or the rule with no clause");
       return { verdict: "cannot_judge", cannot_judge_reason, evidence };
     }
     default:
@@ -57,8 +70,11 @@ interface SessionOptions {
   directory: string;
   session: string;
   model: string;
-  resume: boolean;
   timeoutMs: number;
+  reader?: {
+    instructions: string;
+    env: NodeJS.ProcessEnv;
+  };
 }
 
 export interface JudgeModelSession {
@@ -89,19 +105,48 @@ async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string
 }
 
 export function judgeModel(options: SessionOptions): JudgeModelSession {
-  const { directory, session, model, timeoutMs } = options;
-  const env: NodeJS.ProcessEnv = { ...process.env, OWNER_PROXY_JUDGE_DIRECTORY: directory };
+  const { directory, session, model, timeoutMs, reader } = options;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...reader?.env,
+    OWNER_PROXY_JUDGE_DIRECTORY: directory,
+  };
   delete env.OMP_SESSION_STORAGE;
   delete env.OMP_SESSION_SQL_DSN_FILE;
   const stderr = openSync(join(directory, "omp.stderr"), "a", 0o600);
   let child: ReturnType<typeof spawn>;
   function spawn() {
-    return Bun.spawn([
-      process.env.OWNER_PROXY_OMP ?? "omp", "--model", model,
-      "--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp",
-      "--no-title", "--mode", "rpc", "--no-ui", "--session-dir", directory, "--session-id", session,
-      "--extension", join(import.meta.dir, "judge-tools.ts"),
-    ], { cwd: directory, env, stdin: "pipe", stdout: "pipe", stderr });
+    return Bun.spawn(
+      [
+        process.env.OWNER_PROXY_OMP ?? "omp",
+        "--model",
+        model,
+        "--no-extensions",
+        "--no-rules",
+        "--no-context-files",
+        "--no-lsp",
+        "--no-title",
+        "--mode",
+        "rpc",
+        "--no-ui",
+        "--session-dir",
+        directory,
+        "--session-id",
+        session,
+        "--tools",
+        "read",
+        ...(reader
+          ? [
+              "--skills=dispatch-decision-support,using-dispatch",
+              "--append-system-prompt",
+              reader.instructions,
+              "--extension",
+              join(import.meta.dir, "judge-reader-tools.ts"),
+            ]
+          : ["--no-skills", "--extension", join(import.meta.dir, "judge-tools.ts")]),
+      ],
+      { cwd: directory, env, stdin: "pipe", stdout: "pipe", stderr }
+    );
   }
   try {
     child = spawn();
@@ -125,7 +170,6 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
     while (true) {
       const line = await stream.next();
       if (line.done) throw new Error(`The judgement session ended before completing ${id}`);
-      appendFileSync(join(directory, "omp.jsonl"), `${line.value}\n`, { mode: 0o600 });
       let frame: unknown;
       try {
         frame = JSON.parse(line.value);
@@ -133,6 +177,12 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         continue;
       }
       const type = field(frame, "type");
+      if (
+        typeof type === "string" &&
+        /^(?:message_end|prompt_result|response|tool_execution_(?:start|end))$/.test(type)
+      ) {
+        appendFileSync(join(directory, "omp.jsonl"), `${line.value}\n`, { mode: 0o600 });
+      }
       if (type === "message_end") {
         const entry = field(frame, "message");
         if (field(entry, "role") !== "assistant") continue;
@@ -140,8 +190,10 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         const spent = field(field(field(entry, "usage"), "cost"), "total");
         if (typeof spent === "number") cost += spent;
         if (Array.isArray(content)) {
-          const text = content.filter((block) => field(block, "type") === "text")
-            .map((block) => stringField(block, "text")).join("");
+          const text = content
+            .filter((block) => field(block, "type") === "text")
+            .map((block) => stringField(block, "text"))
+            .join("");
           if (text) answer = text;
         }
       }
@@ -149,7 +201,8 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         throw new Error(stringField(frame, "error") || "Oh My Pi refused the prompt");
       }
       if (type !== "prompt_result" || field(frame, "id") !== id) continue;
-      if (field(frame, "status") !== "completed" || !answer) throw new Error("Judgement produced no completed response");
+      if (field(frame, "status") !== "completed" || !answer)
+        throw new Error("Judgement produced no completed response");
       const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(answer.trim());
       return JSON.parse(fence?.[1] ?? answer.trim());
     }

@@ -1,15 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Mode } from "./config.ts";
 import { type ProxyEntry, utcTime } from "./entry.ts";
-import type { Revision } from "./judge-packet.ts";
 import { asObject } from "./json.ts";
+import type { Revision } from "./judge-packet.ts";
 
 export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 
-export type DispatchKind = "approvals" | "questions";
+export type JudgeKind = "approvals" | "questions" | "code_owner_reviews" | "deployments";
 
 export interface JudgeWork {
-  kind: DispatchKind;
+  kind: JudgeKind;
   item: string;
   entry_id: string | null;
   revision: Revision;
@@ -33,20 +33,48 @@ export interface JudgeJob {
 
 export function readWork(value: unknown): JudgeWork {
   const raw = asObject(value);
-  if (!raw || (raw.kind !== "approvals" && raw.kind !== "questions")) {
-    throw new Error("This judge handles Dispatch approvals and questions");
+  if (
+    !raw ||
+    (raw.kind !== "approvals" &&
+      raw.kind !== "questions" &&
+      raw.kind !== "code_owner_reviews" &&
+      raw.kind !== "deployments")
+  ) {
+    throw new Error("The item has no supported judge kind");
   }
   const { kind, item, entry_id, revision, arrived, free_at, project, mode, slot, packetDir } = raw;
-  if (typeof item !== "string" || typeof project !== "string" || !project ||
-      (entry_id !== null && (typeof entry_id !== "string" || !entry_id)) ||
-      (revision !== null && typeof revision !== "string" && typeof revision !== "number" && !asObject(revision)) ||
-      (mode !== "shadow" && mode !== "decide") ||
-      (packetDir !== undefined && (typeof packetDir !== "string" || !packetDir)) ||
-      (slot !== undefined && (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0))) {
+  if (
+    typeof item !== "string" ||
+    typeof project !== "string" ||
+    !project ||
+    (entry_id !== null && (typeof entry_id !== "string" || !entry_id)) ||
+    (revision !== null &&
+      typeof revision !== "string" &&
+      typeof revision !== "number" &&
+      !asObject(revision)) ||
+    (mode !== "shadow" && mode !== "decide") ||
+    (packetDir !== undefined && (typeof packetDir !== "string" || !packetDir)) ||
+    (slot !== undefined && (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0))
+  ) {
     throw new Error("The judge work item has an invalid identity, revision, mode or slot");
   }
+  if (kind === "code_owner_reviews" || kind === "deployments") {
+    const url = URL.parse(item);
+    const expected =
+      kind === "deployments"
+        ? /^\/[^/]+\/[^/]+\/actions\/runs\/\d+$/
+        : /^\/[^/]+\/[^/]+\/pull\/\d+$/;
+    if (url?.origin !== "https://github.com" || !expected.test(url.pathname)) {
+      throw new Error("A GitHub judge needs a source URL");
+    }
+  }
   return {
-    kind, item, entry_id, revision: revision as Revision, project, mode,
+    kind,
+    item,
+    entry_id,
+    revision: revision as Revision,
+    project,
+    mode,
     arrived: utcTime(arrived, "arrived"),
     free_at: free_at === null ? null : utcTime(free_at, "free_at"),
     ...(slot === undefined ? {} : { slot }),
@@ -55,19 +83,35 @@ export function readWork(value: unknown): JudgeWork {
 }
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
-  return entry.kind === work.kind && entry.item === work.item && isDeepStrictEqual(entry.revision, work.revision);
+  return (
+    entry.kind === work.kind &&
+    entry.item === work.item &&
+    isDeepStrictEqual(entry.revision, work.revision)
+  );
 }
 
 export function judgeFields(job: JudgeJob): Record<string, unknown> {
   const { kind, item, revision, project, mode, arrived, free_at, slot } = job.work;
   return {
-    kind, item, revision, project, mode, arrived, free_at, slot,
-    session: job.session, actor: job.session, judge_session: job.session, started: job.started,
+    kind,
+    item,
+    revision,
+    project,
+    mode,
+    arrived,
+    free_at,
+    slot,
+    session: job.session,
+    actor: job.session,
+    judge_session: job.session,
+    started: job.started,
   };
 }
 
 export function stopIsCurrent(entries: ProxyEntry[]): boolean {
-  return entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop";
+  return (
+    entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
+  );
 }
 
 export function judgeDue(work: JudgeWork): string {
