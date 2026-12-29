@@ -89,7 +89,7 @@ func meaningVectorDocumentLive(seen string) string {
 }
 
 func meaningVectorCommentLive(seen string) string {
-	return `c.deleted_at is null and ` + meaningVectorTestNeutral("not "+searchStatusCommentAuthorSQL("c.author")) + `
+	return `c.deleted_at is null and ` + meaningVectorTestNeutral("not "+refs.StatusCommentAuthorSQL("c.author")) + `
      and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
      and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
@@ -100,7 +100,7 @@ func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p
 	notStatus := ""
 	if own.kind == searchCommentKind {
 		notStatus = `
-                              and not (v.author_kind = 'system' and ` + searchStatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
+                              and not (v.author_kind = 'system' and ` + refs.StatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
 	}
 	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
                             where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
