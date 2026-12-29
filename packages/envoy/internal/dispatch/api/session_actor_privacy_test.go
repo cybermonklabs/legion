@@ -432,7 +432,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		})
 	}
 	hiddenCtx := withHeldViewer(t.Context(), outsider)
-	if _, err := served.fetchHolderLiveness(hiddenCtx, served.deps.Store.Pool, outsider, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
+	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
 		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
 	}
 	refusal, err := served.namedClaimConflict(hiddenCtx, claimConflict{claim: holder, liveTitle: hiddenWriterTitle, state: envoy.StateLive})

@@ -725,10 +725,10 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"PUT /comments/{id}/followers/{session_id}", "TestFollowerMutationsRefuseUnseenSessionsWithoutWriting"},
 	{"DELETE /comments/{id}/followers/{session_id}", "TestFollowerMutationsRefuseUnseenSessionsWithoutWriting"},
 	{"GET /comments/{id}", "delivery_session is dropped unless the caller's credential proves that session (commentDeliveryPredecessor)"},
-	{"GET /issues/{key}/subscribers", "TestASubscriberListHoldsOnlyTheSessionsAndTitlesItsReaderMaySee, TestASubscriberListReadsAsIfTheHiddenSessionsFollowedNothing"},
-	{"GET /artifacts/{id}/subscribers", "TestASubscriberListHoldsOnlyTheSessionsAndTitlesItsReaderMaySee, TestASubscriberListReadsAsIfTheHiddenSessionsFollowedNothing"},
-	{"DELETE /issues/{key}/subscribers/{session_id}", "TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing"},
-	{"DELETE /artifacts/{id}/subscribers/{session_id}", "TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing"},
+	{"GET /issues/{key}/subscribers", "INFRA-10021 builds it"},
+	{"GET /artifacts/{id}/subscribers", "INFRA-10021 builds it"},
+	{"DELETE /issues/{key}/subscribers/{session_id}", "INFRA-10021 builds it"},
+	{"DELETE /artifacts/{id}/subscribers/{session_id}", "INFRA-10021 builds it"},
 }
 
 var pathPlaceholder = regexp.MustCompile(`\{([^{}.]+)`)

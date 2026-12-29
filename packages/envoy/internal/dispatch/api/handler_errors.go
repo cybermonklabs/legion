@@ -403,10 +403,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		if code, noun, lost := s.lostPathRow(r); lost {
-			writeError(w, r, code, noun+" not found")
-			return
-		}
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}

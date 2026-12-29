@@ -62,7 +62,7 @@ var (
 )
 
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
-	caller, ok := requestViewerIn(ctx)
+	caller, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {
 		return askRewriteStart{}, "", false, errNoRequestViewer
 	}

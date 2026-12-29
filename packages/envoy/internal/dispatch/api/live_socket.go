@@ -169,7 +169,7 @@ func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (co
 }
 
 func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
-	if lazy, ok := requestViewerIn(ctx); ok && lazy.read.Load() && lazy.err == nil {
+	if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() && lazy.err == nil {
 		reader.Viewer = &lazy.viewer
 	}
 	return model.WithSocketReader(ctx, reader)

@@ -53,12 +53,9 @@ var systemUses = map[string]systemUse{
 	"server.lookUpPersonalToken":          {1, "reads the caller's token and records its use, before any viewer exists"},
 	"server.documentSocketStillReadsRoom": {2, "asks whether the socket's credential still reads the document's project, and answers that alone"},
 	"server.documentRoomReads":            {2, "answers only whether the admission credential still reads the protected document row before outgoing socket bytes"},
-	"server.startGoingRun":                {1, "stores the frames and the ending of the card that its own request recorded, by the card's id, also once the asker no longer sees it; the card's searches and bodies are read under the asker's viewer"},
-	"server.shortCardStop":                {1, "whether the request's own card ended or a newer card of the same person replaced it, in a project that this credential may not see: it answers that reason alone"},
-	"server.holdShortCard":                {1, "the lease of a person's one running card, which every process shares and a timer renews beside the request, and which holds no content"},
 	"server.asOfGate":                     {1, "reads the database's clock before the caller is resolved"},
-	"server.getBlockSchema":               {2, "the deployment's types, lens catalogue and display trees are public metadata, also for a caller with no credential"},
-	"server.listLensKindsV2":              {2, "the deployment's lens catalogue and its display trees are public metadata, also for a caller with no credential"},
+	"server.getBlockSchema":               {1, "the types of the deployment, which each caller reads, a limited member and one with no credential among them"},
+	"server.listLensKindsV2":              {1, "the types of the deployment, which each caller reads, a limited member and one with no credential among them"},
 	"server.searchRead":                   {2, "reads which ranking the deployment's keyword search uses and which of its indexes are built, which is the same for every caller"},
 	"server.sessionFillEnded":             {1, "answers only whether the fill of agent_sessions has ended, from a table that requests may not read"},
 	"server.readPriorityShares":           {1, "reads the planner's statistics to choose a listing's statement, which pg_stats withholds from a role under row security; no answer shows them"},
@@ -70,7 +67,7 @@ var systemUses = map[string]systemUse{
 	"server.writeRecipients":              {1, "names everyone a write reached as the outbox recorded it, which a limited member's answer then narrows"},
 	"server.recordWritingCheck":           {2, "stores detached writing-check telemetry on the system store; it returns no stored row to the request"},
 	"server.recoverDefinitionRecord":      {1, "resolves the saved requesting person's current grants before rechecking the definition subject under the request pool"},
-	"server.backgroundModelRecord":        {2, "reads whether anything is restricted and the project of the subject's issue or document; the record itself is read under that project without a person or session exception"},
+	"server.backgroundModelRecord":        {3, "checks for private projects or restricted members and reads only the subject's recorded project key to construct a subject-project-only viewer for reviewer.BuildRecord"},
 }
 
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {

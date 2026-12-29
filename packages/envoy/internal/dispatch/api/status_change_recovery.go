@@ -23,6 +23,7 @@ const (
 	pointIssue     = "issue"
 )
 
+// above, so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
 type statusChangeRecovery struct {
 	Changed   []statusChangeEntry `json:"changed"`
 	Events    []int64             `json:"events"`
@@ -32,7 +33,7 @@ type statusChangeRecovery struct {
 	Issue     *model.Issue        `json:"issue,omitempty"`
 }
 
-// UnmarshalJSON normalizes issue dependencies in a status-change recovery point.
+// UnmarshalJSON reads a recovery point for resumedStatusChange, refuseStatusChangeKey and
 func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
 	type stored statusChangeRecovery
 	if err := json.Unmarshal(data, (*stored)(point)); err != nil {

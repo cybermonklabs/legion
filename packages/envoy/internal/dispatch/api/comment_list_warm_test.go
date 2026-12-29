@@ -41,7 +41,12 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 
 	target := commentListOf(large)
+	key := commentListKey{owner: large, trees: true}
+	warmed := served.commentLists.get(key)
 	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
+	if !sharesRows(warmed, served.commentLists.get(key)) {
+		t.Fatalf("the first read of %s after the warm-up was built whole, not from the list the warm-up kept", target)
+	}
 	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(large), "", true); !bytes.Equal(warm, whole) {
 		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
 	}

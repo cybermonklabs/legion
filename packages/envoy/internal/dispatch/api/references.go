@@ -286,10 +286,6 @@ func (s *server) readReferences(
 	}
 	if viewerHidesRows(r.Context()) {
 		sees := projectSeen(r.Context())
-		edges = slices.DeleteFunc(edges, func(edge refs.Edge) bool {
-			return !sees(edge.Node.Project) || edge.Block != nil && !sees(edge.Block.Project)
-		})
-		listed.edges = edges
 		projectStatusReference(&node, sees)
 		for i := range edges {
 			edge := &edges[i]

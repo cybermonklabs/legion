@@ -1346,8 +1346,7 @@ func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 }
 
 // refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
-// link reservations, and an issue may retain any exact spelling it already holds. The read runs as
-// the owner, so an issue the caller may not see still holds its link, unnamed.
+// link reservations, and an issue may retain any exact spelling it already holds.
 func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil

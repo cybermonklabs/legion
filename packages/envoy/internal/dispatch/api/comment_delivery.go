@@ -711,7 +711,6 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	s.hideCommittedRecipients(r.Context(), commentDeliveryIdentity(&attempt))
 	WriteJSON(w, http.StatusCreated, attempt)
 }
 

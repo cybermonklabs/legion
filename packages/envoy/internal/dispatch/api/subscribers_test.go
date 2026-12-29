@@ -81,8 +81,6 @@ type fakeListener struct {
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
-	// refuseInterest, when set, answers every read of one session's topics.
-	refuseInterest func(w http.ResponseWriter)
 }
 
 type unsubscribeCall struct {
@@ -160,10 +158,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				rows = append(rows, row)
 			}
 			WriteJSON(w, http.StatusOK, rows)
-			return
-		}
-		if state.refuseInterest != nil {
-			state.refuseInterest(w)
 			return
 		}
 		topics, ok := state.interests[sessionID]
@@ -383,9 +377,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-	request = request.WithContext(withHeldViewer(request.Context(), model.Viewer{Person: "alice", Open: true}))
-	s.writeSubscribers(response, request, issueSubscriberBase("TEST-1"))
+	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -825,14 +817,12 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedPeople(t, database, "alice")
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	seedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
-	seedExec(t, database, "the session that a person removes", `insert into agent_sessions (id, project_key, placed_by_broker) values ('reviewer', 'TEST', true)`)
 	topic := issueSubscriberBase(key) + ".>"
 	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
 	envoyURL, listener := newFakeListener(t, map[string][]string{

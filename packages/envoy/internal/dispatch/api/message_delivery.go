@@ -90,7 +90,6 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	s.hideCommittedRecipients(r.Context(), messageDeliveryIdentity(messageTarget(message.Target), &attempt))
 	WriteJSON(w, http.StatusCreated, attempt)
 }
 

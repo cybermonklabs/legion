@@ -325,8 +325,6 @@ The three share one module, which pins their dependency versions, and one image;
   Once a project is private or a member is limited, a Define and a Rewrite build the model's context from the subject's recorded project alone, the person's earlier words included, since everybody who sees that project may read the stored result.
   Until then the context is the whole record.
   A recovered Define run and a background Rewrite run first check the requesting person's access again.
-  That context grants no exception to a person or a session, leaves out the earlier words that no project holds, and fails before the model call for a subject with no project.
-  It is read through the request pool, even though the leases and completion writes of these runs are server work.
 
 - Every request's SQL runs through the request pool as `dispatch_app` or `dispatch_open` (each `NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
   The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
@@ -437,15 +435,12 @@ The three share one module, which pins their dependency versions, and one image;
   A visibility check of the live transports, the delivery recipients or the keyed answers that finds no viewer in its context answers an error.
   A check that let everything through instead would show what it is there to hide, and nobody would notice.
   The system-work mark is no viewer: live subscriptions run under it, so the server's own read names `model.ServerViewer`.
-  A count of references applies the tests of both ends that the list of edges applies, also to a block whose item stays visible.
-  No request can find what it may not see by taking away the rows of a table whose row security already hides them, so each read tests that a node is visible, not that no hidden node is there.
 
 - For a role under row security PostgreSQL leaves the key out of the detail of a unique violation and shows no statistics in `pg_stats`.
   So a write that has to name a taken key reads it in its own statement, and the server reads statistics as the tables' owner.
 
 - A keyed refusal is stored with each item that it quotes, and a repeat gets it only while its caller can read all of them.
   So a handler that quotes a row outside its path notes that row (`noteRefusalItem`, `internal/dispatch/api/refusal_items.go`).
-  The committed empty answer of a document's removal can be replayed after its row is gone, to the same caller, key, method and path alone, under the answer's stored protection and the caller's present access; the replay claims no key and runs no write.
   A keyed write of a person's own agent mark keeps the messages its unread count read, and its replay answers only while each of them stays readable under the protection captured with it.
 
 - Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
@@ -561,10 +556,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
-  To own a device, or to be chosen as a recipient, gives no access to an ask: the sender's `WaitingPairs` and `AskWaitsOn` callbacks apply the present Inbox and source rules.
-  The final send refreshes the recipient's whole waiting projection before building its badge and waiting IDs, so revoking one ask cannot disclose it through another ask's notification.
-  It also checks the device's present owner and browser-session generation.
-  Waiting records inherit their ask's protection; devices and delivery queues remain server-only transport records.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.

@@ -54,7 +54,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	reader := goingVisibilityActor(person)
 	var viewer model.Viewer
 	var err error
-	if carried, ok := requestViewerIn(ctx); ok && !access.ResolvesAlike(carried.caller, reader) {
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && !access.ResolvesAlike(carried.caller, reader) {
 		viewer, err = access.Resolve(ctx, q, reader)
 	} else {
 		_, viewer, err = snapshotViewerOf(withRequestViewer(ctx, reader), q)
@@ -204,7 +204,7 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := judgement{holder: issue.Claim}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, b.q, b.viewer, *issue.Claim)
+		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
 		if err == nil {
 			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 		}
@@ -401,18 +401,6 @@ func (b *planBackend) hidesSession(ctx context.Context, actors []model.Actor) (f
 }
 
 func (b *planBackend) admit(ctx context.Context, plan *goingplan.Plan) error {
-	if err := b.checkStoredSources(ctx, plan); err != nil {
-		return err
-	}
-	for i := range plan.Rows {
-		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (b *planBackend) checkStoredSources(ctx context.Context, plan *goingplan.Plan) error {
 	var seen bool
 	if err := b.q.QueryRow(ctx, `select exists (select from going_plans p where p.run_id=$1::uuid and p.plan=$2 and `+
 		access.StoredRowReadable("going_plans", "p", "$3")+`)`, plan.Run, plan.Number, b.visibility).Scan(&seen); err != nil {
@@ -420,6 +408,11 @@ func (b *planBackend) checkStoredSources(ctx context.Context, plan *goingplan.Pl
 	}
 	if !seen {
 		return planTargetRefusal()
+	}
+	for i := range plan.Rows {
+		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
+			return err
+		}
 	}
 	return nil
 }

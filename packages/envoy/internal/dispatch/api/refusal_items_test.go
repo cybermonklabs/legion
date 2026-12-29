@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -407,80 +405,6 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 			}
 			if lost.Participants[0].ID != quotedSession {
 				t.Error("the answer changed the error that other readers share")
-			}
-		})
-	}
-}
-
-func TestAClaimRefusalIsWithheldOnceItsHolderSessionIsHidden(t *testing.T) {
-	t.Parallel()
-	rig := newHiddenClaimRig(t)
-	lastSeen := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Millisecond)
-	rig.listener.set(plannerSessionID, envoy.StateUnresponsive, lastSeen)
-	rig.listener.set(interruptTestSession, envoy.StateLive, lastSeen)
-	target := "/api/v2/issues/" + rig.key + "/claim"
-	claim := func(login, key string) *httptest.ResponseRecorder {
-		return keyedRequest(t, rig.handler, http.MethodPut, target, map[string]any{}, login, key)
-	}
-	contend := func(login, key string) *httptest.ResponseRecorder {
-		rig.listener.atLookup(func(sessionID string) {
-			next := plannerSessionID
-			if sessionID == plannerSessionID {
-				next = interruptTestSession
-			}
-			if err := rig.storeClaim(t.Context(), next); err != nil {
-				t.Errorf("move the claim to %s: %v", next, err)
-			}
-		})
-		defer rig.listener.atLookup(nil)
-		return claim(login, key)
-	}
-
-	rows := []struct {
-		name, code, key string
-		send            func(string) *httptest.ResponseRecorder
-	}{
-		{"issue_claimed", "ISSUE_CLAIMED", "claim-refusal-held", func(key string) *httptest.ResponseRecorder { return claim("carol@example.com", key) }},
-		{"claim_contended", "CLAIM_CONTENDED", "claim-refusal-contended", func(key string) *httptest.ResponseRecorder { return contend("carol@example.com", key) }},
-	}
-	first := make([]*httptest.ResponseRecorder, len(rows))
-	for i, row := range rows {
-		first[i] = row.send(row.key)
-		if code, message := refusalOf(t, first[i]); first[i].Code != http.StatusConflict || code != row.code || replayed(first[i]) ||
-			(!strings.Contains(message, plannerSessionID) && !strings.Contains(message, interruptTestSession)) {
-			t.Fatalf("%s first refusal: %d %s, want 409 %s naming holder", row.name, first[i].Code, first[i].Body, row.code)
-		}
-	}
-	aliceClaim := claim("alice", "claim-refusal-alice")
-	if code, _ := refusalOf(t, aliceClaim); aliceClaim.Code != http.StatusConflict || code != "ISSUE_CLAIMED" || replayed(aliceClaim) {
-		t.Fatalf("alice first refusal: %d %s", aliceClaim.Code, aliceClaim.Body)
-	}
-
-	for i, row := range rows {
-		t.Run("nothing_private/"+row.name, func(t *testing.T) {
-			repeat := row.send(row.key)
-			if repeat.Code != http.StatusConflict || !replayed(repeat) || repeat.Body.String() != first[i].Body.String() {
-				t.Errorf("repeat answered %d replayed=%t %s; want %s", repeat.Code, replayed(repeat), repeat.Body, first[i].Body)
-			}
-		})
-	}
-
-	makeMessageProjectPrivate(t, rig.deps)
-	aliceRepeat := claim("alice", "claim-refusal-alice")
-	if aliceRepeat.Code != http.StatusConflict || !replayed(aliceRepeat) || aliceRepeat.Body.String() != aliceClaim.Body.String() {
-		t.Errorf("visible holder repeat answered %d replayed=%t %s; want %s", aliceRepeat.Code, replayed(aliceRepeat), aliceRepeat.Body, aliceClaim.Body)
-	}
-	for _, row := range rows {
-		t.Run("hidden/"+row.name, func(t *testing.T) {
-			repeat := row.send(row.key)
-			want := withheldAnswer(row.code)
-			if repeat.Code != http.StatusConflict || !replayed(repeat) || repeat.Body.String() != want {
-				t.Errorf("hidden holder repeat answered %d replayed=%t %s; want 409 %s", repeat.Code, replayed(repeat), repeat.Body, want)
-			}
-			for _, leaked := range []string{plannerSessionID, interruptTestSession, liveClaimTitle, storedClaimTitle, lastSeen.Format("2006-01-02T15:04:05")} {
-				if strings.Contains(repeat.Body.String(), leaked) {
-					t.Errorf("withheld claim refusal leaked %q: %s", leaked, repeat.Body)
-				}
 			}
 		})
 	}

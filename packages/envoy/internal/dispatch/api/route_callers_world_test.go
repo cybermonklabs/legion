@@ -500,8 +500,6 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", callerOtherProject, created.Code, cutBody(created.Body.String()))
 	}
-	seedExec(t, w.database, "the sessions whose conversation a caller asks for", `insert into agent_sessions (id, person)
-		select id, 'alice' from unnest($1::text[]) id`, []string{plannerSessionID, interruptTestSession})
 	seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
 	seedMember(t, w.database, w.deps, callerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.database.Pool)

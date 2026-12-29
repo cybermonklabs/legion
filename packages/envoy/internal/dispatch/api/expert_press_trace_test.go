@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -338,18 +337,15 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	answer := newPrivacyAnswer(t, clocktest.New(time.Now()))
-	requireHeldOpen(t, answer, database)
 	var deps Deps
 	var served *server
 	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
-		privacyAnswer: answer,
-		store:         database,
-		tracer:        tracer,
-		identity:      identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-		envoyURL:      listener.URL,
-		settle:        xidFixtureSettlesNothing,
-		relay:         true,
+		store:    database,
+		tracer:   tracer,
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		envoyURL: listener.URL,
+		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
 	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
 		if write.PostKind != model.IntentPostMessage {

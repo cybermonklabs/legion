@@ -43,10 +43,6 @@ func TestACheckRefusesAContextThatNamesNoViewer(t *testing.T) {
 			_, err := served.replayThrough(ctx, 0, 0, time.Time{}, true, 0)
 			return err
 		},
-		"a list of subscribers": func(ctx context.Context) error {
-			_, err := served.visibleSubscribers(ctx, []subscriber{{SessionID: named}})
-			return err
-		},
 		"a delivery population": func(ctx context.Context) error {
 			return served.projectDeliveryRowsOn(ctx, served.deps.Store.Pool, &deliveryPopulation{prs: []delivery.DeliveryPullRequest{{Sessions: []string{named}}}}, nil)
 		},

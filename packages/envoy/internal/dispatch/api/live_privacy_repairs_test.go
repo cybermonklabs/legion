@@ -907,7 +907,6 @@ func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ..
 			read[value] = fmt.Sprintf("%v of %d", slices.Sorted(slices.Values(crossRankRowKeys(rows))), total)
 		}
 		// The time of the record is null for everyone who misses a project, whatever the record holds.
-		read["Legion's blocked issues"] = observedAtMember.ReplaceAllString(readingOf(get("/api/v2/legion/admission-blocks")), "")
 
 		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+routed+"/comments", map[string]any{"body": "The build is green."}, login)
 		recipients := decodeBody[struct {
@@ -924,22 +923,5 @@ func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ..
 		read["the recipients of a write"] = string(shown)
 	}
 
-	f := newPushTransportFixtureOn(t, database)
-	owners := map[string]string{f.device.Endpoint: "bob", f.enroll("alice").Endpoint: "alice"}
-	pushSQL(t, database, `insert into asks (issue_key, author, question, asked_of)
-		select 'PUSH-1', '{"kind":"session","id":"session-asker"}', 'Can we publish?', login from unnest(array['alice', 'bob']) login`)
-	f.start(f.config())
-	f.clock.AwaitArmedAt(t, "both questions compared and sent", f.clock.Now().Add(time.Minute))
-	for _, request := range f.service.Requests() {
-		var message struct {
-			AppBadge *int `json:"app_badge"`
-		}
-		if err := json.Unmarshal(request.Plaintext, &message); err != nil || message.AppBadge == nil {
-			t.Fatalf("a push without a badge: %v: %s", err, request.Plaintext)
-		}
-		if read, held := readings[owners[request.Endpoint]]; held {
-			read["the badge of a push"] = strconv.Itoa(*message.AppBadge)
-		}
-	}
 	return readings
 }

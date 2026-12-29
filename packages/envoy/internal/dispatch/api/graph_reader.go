@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -115,7 +114,7 @@ func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
-	lazy, ok := requestViewerIn(ctx)
+	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {
 		return ctx, model.Viewer{}, errNoRequestViewer
 	}
@@ -128,7 +127,7 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 		boundary = store.TransactionContext(tx)
 	}
 	if boundary != nil {
-		if fresh, carried := requestViewerIn(boundary); carried && fresh.snapshot {
+		if fresh, carried := boundary.Value(requestViewerKey{}).(*lazyViewer); carried && fresh.snapshot {
 			if !access.ResolvesAlike(lazy.caller, fresh.caller) {
 				return ctx, model.Viewer{}, errViewerCallerMismatch
 			}
@@ -172,22 +171,8 @@ type lazyViewer struct {
 	hold     atomic.Pointer[model.Viewer]
 	listed   atomic.Pointer[string]
 	latest   *atomic.Pointer[model.Viewer]
-	epoch    <-chan struct{}
-	renews   bool
-	renewed  atomic.Pointer[lazyViewer]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
-}
-
-// requestViewerIn is the viewer that ctx carries, in the last form that the request read (renewViewer).
-func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if carried {
-		if renewed := lazy.renewed.Load(); renewed != nil {
-			lazy = renewed
-		}
-	}
-	return lazy, carried
 }
 
 func storeViewerOf(viewer model.Viewer) store.Viewer {
@@ -204,7 +189,7 @@ func (v *lazyViewer) recordLatest() {
 }
 
 func recordAnswerViewer(ctx context.Context, viewer model.Viewer) {
-	if gate, carried := requestViewerIn(ctx); carried && gate.latest != nil {
+	if gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && gate.latest != nil {
 		gate.latest.Store(&viewer)
 	}
 }
@@ -219,7 +204,7 @@ func (v *lazyViewer) hidesNothing() bool {
 }
 
 func withAnswerViewer(ctx context.Context) context.Context {
-	gate, carried := requestViewerIn(ctx)
+	gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || gate.latest == nil {
 		return ctx
 	}
@@ -268,7 +253,7 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 	if caller.Act != nil && goingMutation(ctx) != nil {
 		caller = goingVisibilityActor(caller)
 	}
-	if carried, ok := requestViewerIn(ctx); ok {
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
 		if access.ResolvesAlike(carried.caller, caller) {
 			return ctx
 		}
@@ -282,7 +267,7 @@ func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 }
 
 func withWriteViewer(ctx context.Context) context.Context {
-	if lazy, carried := requestViewerIn(ctx); carried {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		if hold := lazy.hold.Load(); hold != nil {
 			return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: *hold, held: true})
 		}
@@ -307,74 +292,15 @@ func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 }
 
 func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
 		return model.Viewer{}, errNoRequestViewer
 	}
-	return s.readViewer(ctx, lazy)
-}
-
-func (s *server) readViewer(ctx context.Context, lazy *lazyViewer) (model.Viewer, error) {
 	lazy.once.Do(func() {
-		lazy.epoch = s.socketAccess.Epoch()
 		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
 		lazy.read.Store(true)
 	})
 	return lazy.viewer, lazy.err
-}
-
-// renewWithBody has a write read its caller's access again where it changed after the gates in front of the body: at the
-// body's end, since a body can take minutes to arrive, and before each statement and transaction (storeViewer). A read
-// keeps one access for its whole answer.
-func (s *server) renewWithBody(r *http.Request) *http.Request {
-	lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return r
-	}
-	lazy.renews = true
-	if r.Body == nil || r.Body == http.NoBody {
-		return r
-	}
-	ctx := r.Context()
-	r = r.WithContext(ctx)
-	r.Body = &endingBody{ReadCloser: r.Body, ended: func() { s.renewViewer(ctx) }}
-	return r
-}
-
-type endingBody struct {
-	io.ReadCloser
-	ended func()
-}
-
-func (b *endingBody) Read(into []byte) (int, error) {
-	read, err := b.ReadCloser.Read(into)
-	if errors.Is(err, io.EOF) {
-		b.ended()
-	}
-	return read, err
-}
-
-// renewViewer replaces the viewer of a write, with all that is derived from it, where the access epoch that it was read
-// in has ended. While nothing is restricted, and while no access changes, it sends no statement. The caller holds no
-// connection.
-func (s *server) renewViewer(ctx context.Context) {
-	first, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || !first.renews {
-		return
-	}
-	lazy, _ := requestViewerIn(ctx)
-	if !lazy.read.Load() || lazy.err != nil || s.nothingRestricted() || !epochEnded(lazy.epoch) {
-		return
-	}
-	fresh := &lazyViewer{caller: lazy.caller, latest: lazy.latest}
-	viewer, err := s.readViewer(ctx, fresh)
-	if listed := lazy.listed.Load(); listed != nil && err == nil {
-		holdListed(fresh, viewer, *listed)
-	}
-	if fresh.latest != nil {
-		fresh.latest.Store(nil)
-	}
-	first.renewed.Store(fresh)
 }
 
 func (s *server) currentViewer(ctx context.Context) (model.Viewer, error) {
@@ -385,24 +311,18 @@ func (s *server) currentViewer(ctx context.Context) (model.Viewer, error) {
 }
 
 func (s *server) storeViewer(ctx context.Context) (*store.PreparedViewer, error) {
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
 		return noViewer, nil
 	}
 	if _, err := s.requestViewer(ctx); err != nil {
 		return nil, err
 	}
-	s.renewViewer(ctx)
-	if lazy, _ = requestViewerIn(ctx); lazy.err != nil {
-		return nil, lazy.err
-	}
-	// Only a write by a credential that lists a project holds one (holdToSight), and what it reads
-	// outside a transaction is judged by that list as its transaction is.
-	return lazy.prepareForStore(true)
+	return lazy.forStore()
 }
 
 func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if options.IsoLevel != pgx.RepeatableRead && options.IsoLevel != pgx.Serializable {
 		if !carried {
 			return ctx, noViewer, nil
@@ -468,7 +388,7 @@ func (s *server) requestContext(ctx context.Context) context.Context {
 func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if caller, _, admitted := admittedCallerOf(r); admitted && caller.Credential != nil {
-			r = s.renewWithBody(requestWithViewer(r, caller))
+			r = requestWithViewer(r, caller)
 		}
 		next(w, r)
 	}

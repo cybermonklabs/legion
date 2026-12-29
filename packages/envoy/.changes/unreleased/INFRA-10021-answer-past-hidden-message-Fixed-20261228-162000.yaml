@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  You can answer a message that you see in an agent's conversation, also where it answers a message that you may not see. Dispatch refused such an answer with 400 MESSAGE_INPUT. It now goes to the agent of the conversation, and its answer names no hidden message.
-time: 2026-12-28T16:20:00Z
-custom:
-  Issue: INFRA-10021

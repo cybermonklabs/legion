@@ -348,9 +348,6 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		if scopes, err = hydrateCommentSides(ctx, tx, &who, fresh); err != nil {
 			return nil, err
 		}
-		if err := s.hideCommentRecipients(ctx, tx, fresh); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

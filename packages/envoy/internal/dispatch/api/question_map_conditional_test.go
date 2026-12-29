@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -765,41 +764,6 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		res, _ = srv.poll(t, "alice", "artifact", unbCopyDoc)
 		requireNoETag(res, http.StatusOK, "copy with docless source ask (no tag)")
-
-		hidIssue := qmCreateIssue(t, handler, db, "QMHID", "Hidden source", "# Hidden")
-		hidAsk, openAsk := uuid.NewString(), uuid.NewString()
-		seedExec(t, db, "a docless ask of the project to hide", `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Hidden?')`, hidAsk, hidIssue.Key)
-		seedExec(t, db, "an open ask that names a document of the project to hide", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Open?', $3::uuid, 'hq1')`, openAsk, issue.Key, hidIssue.PrimaryArtifactID)
-		hidCopyDoc := qmNewDocument(t, handler, db, issue.Key, "hid-copy")
-		qmInsertVersion(t, db, hidCopyDoc, "# HidCopy\n\n"+questionBlockText("hc1", "Hidden?")+"\n"+questionBlockText("hc2", "Open?"))
-		hidCopyRef := qmArtifactRefKey(t, db, hidCopyDoc)
-		qmSeedBlockAndCopyTuple(t, db, hidCopyDoc, "hc1", "ask", hidCopyRef+"#hc1", hidAsk, true)
-		qmSeedBlockAndCopyTuple(t, db, hidCopyDoc, "hc2", "ask", hidCopyRef+"#hc2", openAsk, true)
-		requireCopies := func(login string, want map[string]string, what string) {
-			t.Helper()
-			res, _ := srv.poll(t, login, "artifact", hidCopyDoc)
-			if res.Code != http.StatusOK {
-				t.Fatalf("%s reads the copies %s: status=%d body=%s, want 200", login, what, res.Code, res.Body.String())
-			}
-			got := map[string]string{}
-			for _, question := range decodeBody[questionMapAnswer](t, res).Questions {
-				got[question.BlockID] = question.Ask
-			}
-			if !maps.Equal(got, want) {
-				t.Fatalf("%s reads the copies %s: %v, want %v", login, what, got, want)
-			}
-		}
-		both := map[string]string{"hc1": hidAsk, "hc2": openAsk}
-		requireCopies("bob", both, "while every project is public")
-		seedExec(t, db, "hide the source project from bob", `update projects set visibility = 'private', owner = 'alice' where key = 'QMHID'`)
-		requireCopies("alice", both, "of the project that she owns")
-		requireCopies("bob", map[string]string{}, "of a hidden ask, and of an ask that names a hidden document")
-		bob := store.WithViewer(context.Background(), store.Viewer{Person: "bob", Sees: []string{"QMC1"}})
-		var openSeen, hidSeen bool
-		if err := srv.served.deps.Store.Pool.QueryRow(bob, `select exists (select from asks where id = $1::uuid), exists (select from asks where id = $2::uuid)`, openAsk, hidAsk).Scan(&openSeen, &hidSeen); err != nil || !openSeen || hidSeen {
-			t.Fatalf("bob sees the open ask's row=%t and the hidden ask's row=%t (%v), want the open one alone", openSeen, hidSeen, err)
-		}
-		seedExec(t, db, "make the source project public again", `update projects set visibility = 'public' where key = 'QMHID'`)
 
 		missingAskID := uuid.NewString()
 		missDoc := qmNewDocument(t, handler, db, issue.Key, "miss")

@@ -271,10 +271,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
 		}
-		if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
-			s.answerRemovedArtifactReplay(w, r, removed)
-			return
-		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -509,7 +505,6 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
 	}
-	// A run change must not replay a write attributed to another run.
 	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
 		run, ok := goingRunNamed(runs)
 		if !ok {
@@ -1147,11 +1142,6 @@ func (s *server) answerHeldKey(
 			return true
 		}
 	}
-	if state != keyRecovered || !route.resumes {
-		// A credential that lists a project wrote there by its list, so its repeat reads that write by the
-		// list too. A replay that resumes its write runs as the write does, under the request's own viewer.
-		r = r.WithContext(withWriteViewer(r.Context()))
-	}
 	switch state {
 	case keyReused:
 		earlier := fmt.Sprintf("%s %s with different content", held.method, held.path)
@@ -1261,10 +1251,6 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
-	if route.refuse == nil && !viewerHidesRows(r.Context()) {
-		s.writeKeyInFlight(w, r, route, key, nil)
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -1574,10 +1560,8 @@ func (s *server) settleRequestKey(
 	}
 }
 
-// releaseRequestKey runs as the table's owner and names no viewer: a run that its bound cut off may have failed to read
-// its own, and the key must be free all the same.
 func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
-	bookkeeping, cancel := s.clock().WithTimeout(store.WithViewer(context.WithoutCancel(ctx), store.Viewer{}), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	if _, err := s.execRequestKey(bookkeeping, `
 		with released as (

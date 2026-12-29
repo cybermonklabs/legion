@@ -42,7 +42,7 @@ type attemptResolutions struct {
 
 func (h *afterTheViewerRead) inAttempt(ctx context.Context, count func(*attemptResolutions)) {
 	var viewer *atomic.Pointer[model.Viewer]
-	if lazy, carried := requestViewerIn(ctx); carried {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		viewer = lazy.latest
 	}
 	h.mu.Lock()
@@ -73,7 +73,7 @@ func (h *afterTheViewerRead) takeAttempts() []attemptResolutions {
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if _, carried := requestViewerIn(ctx); carried &&
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
 		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
 		h.snapshots.Add(1)
 		if !strings.Contains(data.SQL, "set transaction snapshot") {

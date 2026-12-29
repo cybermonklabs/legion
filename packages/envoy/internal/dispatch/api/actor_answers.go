@@ -36,36 +36,6 @@ func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ..
 	return redacted, changed, nil
 }
 
-// hideClaimHolders replaces the holder of each claim in encoded whose session ctx's viewer may not see. An actor names
-// its project only where its token was held to one, so redactHiddenActors leaves such a holder. A read that fails hides
-// every holder and refuses nothing: the answer can be of a write that has committed.
-func (s *server) hideClaimHolders(ctx context.Context, encoded []byte) ([]byte, bool) {
-	if !contracts.MayNameDispatchClaimant(encoded) {
-		return encoded, false
-	}
-	viewer := viewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
-		return encoded, false
-	}
-	holders := contracts.DispatchClaimHolders(encoded)
-	if len(holders) == 0 {
-		return encoded, false
-	}
-	sessions := make([]string, len(holders))
-	for index, holder := range holders {
-		sessions[index] = holder.Session
-	}
-	seen, err := s.projectVisibleSessions(ctx, sessions, viewer)
-	if err != nil && ctx.Err() == nil {
-		s.log().WarnContext(ctx, "dispatch: answered without the holders of its claims, whose sessions could not be read", "error", err)
-	}
-	return contracts.HideDispatchClaimHolders(encoded, holders, func(session string) bool { return !seen[session] })
-}
-
-// hideSessionActors holds each JSON answer until next returns and hides the session actors that
-// its reader may not see, and the holders of its claims. Handlers write JSON through WriteJSON,
-// through the keyed layer and as raw bytes, so the rule stands on the writer, where a new field
-// that carries an actor or a claim is covered without a call of its own.
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{})
@@ -78,14 +48,13 @@ func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 
 type actorAnswer struct {
 	http.ResponseWriter
-	server       *server
-	request      *http.Request
-	status       int
-	decided      bool
-	projected    bool
-	claimsJudged bool
-	tagsBody     bool
-	held         *bytes.Buffer
+	server    *server
+	request   *http.Request
+	status    int
+	decided   bool
+	projected bool
+	tagsBody  bool
+	held      *bytes.Buffer
 }
 
 func (w *actorAnswer) decide(status int) {
@@ -95,7 +64,7 @@ func (w *actorAnswer) decide(status int) {
 		header.Get("Content-Encoding") != "" || header.Get("Content-Disposition") != "" {
 		return
 	}
-	lazy, carried := requestViewerIn(w.request.Context())
+	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || lazy.hidesNothing() || !lazy.read.Load() && w.server.deps.System == nil {
 		return
 	}
@@ -168,11 +137,6 @@ func (w *actorAnswer) finish() {
 		return
 	}
 	redacted, changed, err := w.server.hideNamed(w.request, w.status, w.held.Bytes())
-	if err == nil && !w.claimsJudged {
-		var hidden bool
-		redacted, hidden = w.server.hideClaimHolders(withAnswerViewer(w.request.Context()), redacted)
-		changed = changed || hidden
-	}
 	header := w.Header()
 	switch {
 	case err != nil:
@@ -236,20 +200,6 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 	return false
 }
 
-func passProjectedAnswer(w http.ResponseWriter) {
-	if answer := actorAnswerBelow(w); answer != nil {
-		answer.projected = true
-	}
-}
-
-// passJudgedClaims tells the actorAnswer below w that the body to come has the holders of its claims
-// hidden already, so finish does not read their sessions again.
-func passJudgedClaims(w http.ResponseWriter) {
-	if answer := actorAnswerBelow(w); answer != nil {
-		answer.claimsJudged = true
-	}
-}
-
 func actorAnswerBelow(w http.ResponseWriter) *actorAnswer {
 	for {
 		if answer, ok := w.(*actorAnswer); ok {
@@ -260,6 +210,12 @@ func actorAnswerBelow(w http.ResponseWriter) *actorAnswer {
 			return nil
 		}
 		w = wrapped.Unwrap()
+	}
+}
+
+func passProjectedAnswer(w http.ResponseWriter) {
+	if answer := actorAnswerBelow(w); answer != nil {
+		answer.projected = true
 	}
 }
 
