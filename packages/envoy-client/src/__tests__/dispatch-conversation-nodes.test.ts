@@ -80,7 +80,7 @@ test("dispatch requirement proposes a node under an answer and prints its addres
   expect(run.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);
   expect(run.ops).toEqual([[{ op: "create", kind: "requirement", text, under: ask }]]);
   expect(run.output).toBe(
-    `${first}\nState: proposed. It waits for a person to accept it in the Tree tab of DSP-1.\nRevision: 41\n`
+    `${first}\nState: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.\nRevision: 41\n`
   );
 });
 
@@ -196,7 +196,7 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       403,
       "DELETE_NOT_PERMITTED",
       `this credential may not move the check ${check} from settled to gone`,
-      "ask a person to reject this one in the issue's Tree tab",
+      "ask a person to reject this one in the issue's Conversation tab",
     ],
     [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
   ] as const) {

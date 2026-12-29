@@ -1305,7 +1305,7 @@ const CONVERSATION_SOURCES =
 
 const CONVERSATION_NODE_ANSWER =
   "The answer gives the node's address, state and revision. " +
-  "A session's write starts proposed and waits for a person to accept it in the issue's Tree tab; a session's change of a settled node makes it proposed again. " +
+  "A session's write starts proposed and waits for a person to accept it in the issue's Conversation tab; a session's change of a settled node makes it proposed again. " +
   "A stale --revision is refused with 409 NODE_CHANGED, and so is a change of words or a field a person wrote when the write names no --revision. A done or canceled issue takes no write.";
 
 const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
@@ -3804,7 +3804,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       delete: z
         .boolean()
         .describe(
-          "With --node: delete the requirement. A session deletes only a proposal it wrote that a person never accepted; for any other requirement Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
+          "With --node: delete the requirement. A session deletes only a proposal it wrote that a person never accepted; for any other requirement Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
         )
         .optional(),
     }),
@@ -3914,7 +3914,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       delete: z
         .boolean()
         .describe(
-          "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab."
+          "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab."
         )
         .optional(),
     }),

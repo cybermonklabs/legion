@@ -61,7 +61,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const made = written(requirement.stdout);
       expect(made.address).toMatch(/^dispatch:\/\/requirement\/[0-9a-f-]{36}$/);
       expect(made.state).toBe(
-        `State: proposed. It waits for a person to accept it in the Tree tab of ${issue.key}.`
+        `State: proposed. It waits for a person to accept it in the Conversation tab of ${issue.key}.`
       );
 
       const check = await runAs(SESSION, "check", [
