@@ -588,10 +588,19 @@ func (c *publishedCatchUp) unread() {
 	if err := c.runner.notice(c.t.Context(), c.row, c.notice); err != nil {
 		c.t.Fatalf("send the catch-up, which the role service stores: %v", err)
 	}
-	if keys := c.service.Keys(); !slices.Contains(keys, record.OutboxKey(c.row.ID)) {
-		c.t.Fatalf("the role service got %v, want the catch-up %s", keys, record.OutboxKey(c.row.ID))
+	if _, sent := c.key(); !sent {
+		c.t.Fatalf("the role service got %v, want the catch-up of row %d", c.service.Keys(), c.row.ID)
 	}
 	c.finished()
+}
+
+func (c *publishedCatchUp) key() (key string, sent bool) {
+	for _, key := range c.service.Keys() {
+		if row, _, _, ok := record.ParseOutboxKey(key); ok && row == c.row.ID {
+			return key, true
+		}
+	}
+	return record.OutboxKey(c.row.ID), false
 }
 
 func (c *publishedCatchUp) finished() {
@@ -620,8 +629,9 @@ func (c *publishedCatchUp) ends(reason string) {
 	if err != nil {
 		c.t.Fatalf("encode the catch-up: %v", err)
 	}
+	key, _ := c.key()
 	ended := expiredNotice().with(c.t, "a catch-up that ended as "+reason, "a-stored-notice-of-a-catch-up", func(body *listenerwire.RoleLaneException) {
-		body.Reason, body.PayloadSummary, body.Payload, body.DedupeKey = reason, "catch-up on INFRA-12", string(payload), record.OutboxKey(c.row.ID)
+		body.Reason, body.PayloadSummary, body.Payload, body.DedupeKey = reason, "catch-up on INFRA-12", string(payload), key
 	})
 	c.acknowledged(c.publish(ended))
 	c.endedOnce(ended)
