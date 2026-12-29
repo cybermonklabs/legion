@@ -33,6 +33,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		create table public.repair_gate_plain (id integer);
 		insert into public.repair_gate_plain values (1);
 		create index repair_gate_plain_kept on public.repair_gate_plain (public.repair_gate_wait(id))`)
+	execFixture(t, ctx, db, "make the concurrent drop's index", `create index repair_gate_drop on public.repair_gate_build (id)`)
 	other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 	execFixture(t, ctx, db, "let the other login read, write and lock the commands' tables", `grant all on all tables in schema public to `+other.Config().User)
 	command, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
@@ -62,6 +63,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, hold, run, waits string
+		application            string
 		settled                string
 		holds                  bool
 	}{
@@ -95,6 +97,20 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				and exists (select from pg_stat_activity where leader_pid = $1 and ` + lockwaittest.Waiting + `)`,
 		},
 		{
+			name:        "a named concurrent index drop waiting for a reader",
+			application: MaintenanceIndexBuildApplication,
+			hold:        `select * from public.repair_gate_build`,
+			run:         `drop index concurrently public.repair_gate_drop`,
+			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
+		},
+		{
+			name:        "a named ANALYZE sampling an expression index",
+			application: MaintenanceIndexBuildApplication,
+			hold:        `lock table public.repair_gate_lock in access exclusive mode`,
+			run:         `begin; analyze public.repair_gate_plain`,
+			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
+		},
+		{
 			name: "control: a CREATE INDEX in a transaction that wrote a row",
 			hold: `lock table public.repair_gate_lock in access exclusive mode`,
 			run: `begin; insert into public.repair_gate_written values (1);
@@ -115,6 +131,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			execFixture(t, ctx, db, "start with no repair queued", `delete from meaning_vectors_owner_repairs`)
+			if _, err := command.Exec(ctx, `select set_config('application_name', $1, false)`, c.application); err != nil {
+				t.Fatal(err)
+			}
 			if c.settled != "" {
 				testwait.Until(t, "no transaction older than the command's rows to run", func() (string, bool) {
 					var settled bool
@@ -169,6 +188,11 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				return "its backend and workers: " + seen, false
 			})
 			pass(t, "queue a repair while the command waits")
+			var hasXID bool
+			if err := db.Pool.QueryRow(ctx, `select backend_xid is not null from pg_stat_activity where pid = $1`, pid).Scan(&hasXID); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("maintenance command has assigned xid: %t", hasXID)
 			if !waiting() {
 				t.Fatal("the command no longer waits after the pass, so the pass did not run beside it")
 			}
@@ -244,8 +268,26 @@ func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testin
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "make the named writer's table", `create table repair_named_writes (id integer)`)
 	for _, application := range []string{MaintenanceIndexBuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
 		t.Run(application, func(t *testing.T) {
+			t.Run("writing", func(t *testing.T) {
+				open, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = open.Rollback(context.Background()) }()
+				if _, err := open.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+					t.Fatal(err)
+				}
+				readerSQL(t, open, `insert into repair_named_writes values (1)`)
+				execFixture(t, ctx, db, "queue after a named transaction wrote", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('issue', 'missing')`)
+				repairRun(t, db, MeaningVectorOwnerRepairBatch, 0)
+				if err := open.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				finishRepairs(t, ctx, db)
+			})
 			open, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
