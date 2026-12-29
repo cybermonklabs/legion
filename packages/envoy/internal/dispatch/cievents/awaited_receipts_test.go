@@ -4,6 +4,8 @@ package cievents
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -30,8 +33,6 @@ type awaitedRig struct {
 	pool *store.Pool
 }
 
-// newAwaitedRig opens a database whose event-fed CI serves and whose copy intake has read to
-// awaitedRead.
 func newAwaitedRig(t *testing.T) awaitedRig {
 	t.Helper()
 	rig := awaitedRig{t, storetest.Open(t).Pool}
@@ -56,10 +57,22 @@ func (r awaitedRig) store(guid string, object, epoch, seq int64, stream string, 
 		readerSHA, object, guid, epoch, seq, stream, age)
 }
 
+func (r awaitedRig) storeStatus(guid, sha string, seq int64, age time.Duration) {
+	r.t.Helper()
+	r.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at)
+		values ('octo-org/octo-repo', 1, $1, 'status', 91, 'ci/test', 0, $2, $3, $4, $5, now() - $6::interval)`,
+		sha, guid, awaitedStream, seq, cievidence.CopiesStream, age)
+}
+
 func (r awaitedRig) lose(phase, reason string) {
 	r.t.Helper()
+	r.loseOf(awaitedStream, phase, reason)
+}
+
+func (r awaitedRig) loseOf(epoch int64, phase, reason string) {
+	r.t.Helper()
 	r.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-		values ($1, 40, 60, $2, now() - interval '1 day', now(), $3, $4)`, awaitedStream, awaitedRead, phase, reason)
+		values ($1, 40, 60, $2, now() - interval '1 day', now(), $3, $4)`, epoch, awaitedRead, phase, reason)
 }
 
 func (r awaitedRig) park(guid string, reason string) {
@@ -69,8 +82,9 @@ func (r awaitedRig) park(guid string, reason string) {
 }
 
 // Each uncovered receipt is either in the oldest unread head's age or in the count of those set
-// aside. Each one that the repair's own claim (claimExpiredReceipt) takes is in the age, and the
-// claim takes none of those in the count.
+// aside, and one set aside hides no newer one that waits. Each one that the repair lists
+// (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
+// count.
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
@@ -114,7 +128,24 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream-1, 150, 2*time.Hour)
 			rig.park(guid, ParkedLockConflict)
 		}, awaitedStream - 1, 150, true, false},
+		{"lost, a commit status whose object was claimed at another head", func() {
+			rig.storeStatus("earlier", strings.Repeat("a", 40), 45, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
+			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
 
+		{"lost, a commit status whose object was claimed at its head", func() {
+			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
+			rig.storeStatus(guid, readerSHA, 50, time.Hour)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, false, false},
+		{"lost, and passed over by the repair", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("ready", "")
+			rig.exec(`update ci_receipt_debts set recovery_checked = true`)
+		}, awaitedStream, 50, false, false},
 		{"parked with no handler", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")
@@ -131,7 +162,10 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
-		{"from an older stream", func() { copyAt(awaitedStream-1, 150, 2*time.Hour) }, awaitedStream - 1, 150, false, false},
+		{"lost, from an older stream", func() {
+			copyAt(awaitedStream-1, 50, 2*time.Hour)
+			rig.loseOf(awaitedStream-1, "ready", "")
+		}, awaitedStream - 1, 50, false, false},
 		{"lost in a range that nothing proves", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("unknown", CIReceiptWindowIncomplete)
@@ -141,6 +175,14 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.park(guid, ParkedPoison)
 		}, awaitedStream, 50, false, false},
+		{"read past, its message no valid JSON", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			raw := deliveryRaw(t, "check_run", awaitedStream, 50, guid, `{}`)
+			raw.Data = raw.Data[:len(raw.Data)-1]
+			if results := applyCommitted(t, rig.pool, NewRegistry(), raw); results[0].Parked != ParkedUndecodable {
+				t.Fatalf("the intake made %+v of a message that does not decode, want it parked", results[0])
+			}
+		}, awaitedStream, 50, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := rig
@@ -149,62 +191,89 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.exec(`delete from ci_loss_recovery`)
 			rig.exec(`delete from ci_event_parked`)
 			row.setUp()
+			rig.store("newer", 99, awaitedStream, 160, cievidence.CopiesStream, 10*time.Minute)
 			read, err := ReadCIReceipts(t.Context(), rig.pool)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !read.Serving || read.Oldest == nil {
+				t.Fatalf("the read is serving %t with the oldest receipt %v, want the newer one at least", read.Serving, read.Oldest)
 			}
 			setAside := int64(1)
 			if row.awaited {
 				setAside = 0
 			}
-			if !read.Serving || (read.Oldest != nil) != row.awaited || read.SetAside != setAside {
-				t.Errorf("the read is serving %t, oldest %v, %d set aside; want the receipt awaited %t and %d set aside",
-					read.Serving, read.Oldest, read.SetAside, row.awaited, setAside)
+			if age := read.ReadAt.Sub(*read.Oldest); age > 30*time.Minute != row.awaited || read.SetAside != setAside {
+				t.Errorf("the oldest awaited receipt is %v old and %d are set aside; want the receipt itself awaited %t, else the newer one of 10 minutes, and %d set aside",
+					age, read.SetAside, row.awaited, setAside)
 			}
-			claimed, err := step.claimExpiredReceipt(t.Context(), receiptDebt{
-				object: lanerepair.Object{Kind: "check_run", Repo: "octo-org/octo-repo", HeadSHA: readerSHA, ID: 91},
-				epoch:  row.epoch, rawSeq: row.seq, delivery: guid,
-			}, 1000, false)
-			if err != nil || claimed != row.claimed {
-				t.Errorf("the repair's claim took the receipt: %t (%v), want %t", claimed, err, row.claimed)
+			listed, err := step.receiptPage(t.Context(), row.epoch, row.seq, row.seq, lossPosition{}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed := false
+			if len(listed) == 1 && !listed[0].skippable {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if claimed != row.claimed {
+				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 		})
 	}
 }
 
+func TestAReceiptIsAwaitedForAsLongAsTheStreamKeepsItsMessage(t *testing.T) {
+	t.Parallel()
+	for _, declared := range topology.Declared() {
+		if declared.Stream != nil && declared.Stream.Name == cievidence.CopiesStream {
+			if declared.Stream.MaxAge != copyRetention {
+				t.Errorf("a receipt counts as awaited for %v, and the stream keeps its message for %v", copyRetention, declared.Stream.MaxAge)
+			}
+			return
+		}
+	}
+	t.Fatalf("the topology declares no stream %s", cievidence.CopiesStream)
+}
+
 // While event-fed CI serves, with no reconcile pass, the oldest unread head on /metrics is the age of
 // the oldest awaited receipt, and it falls as each is covered: by its message applied, by the
-// repair's answer or by the lane's activation.
+// repair's answer or by the lane's activation. An older receipt that nothing will cover is in the
+// count beside it throughout.
 func TestTheOldestUnreadHeadFollowsTheReceiptsWhileEventFedCIServes(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
 	registry := metrics.New()
-	sampler := store.NewDBSampler(rig.pool, registry, 20*time.Millisecond)
-	sampler.CIReceipts = ReadCIReceipts
+	sampler := store.NewDBSampler(rig.pool, registry, 20*time.Millisecond, ReadCIReceipts)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); sampler.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
-	serves := func(what string, from, to int64) (served int64) {
+	serves := func(what string, from, to, setAside int64) (served int64) {
 		t.Helper()
 		testwait.Until(t, what, func() (string, bool) {
-			text := string(registry.Text(store.CIOldestUnreadHeadMetric))
-			for line := range strings.Lines(text) {
-				if n, _ := fmt.Sscanf(line, store.CIOldestUnreadHeadMetric+" %d", &served); n == 1 {
-					return text, served >= from && served <= to
-				}
+			scrape := httptest.NewRecorder()
+			registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			aside, found := int64(0), 0
+			for line := range strings.Lines(scrape.Body.String()) {
+				aged, _ := fmt.Sscanf(line, store.CIOldestUnreadHeadMetric+" %d", &served)
+				counted, _ := fmt.Sscanf(line, store.CIReceiptsSetAsideMetric+" %d", &aside)
+				found += aged + counted
 			}
-			return text, false
+			return fmt.Sprintf("%d samples: age %d, %d set aside", found, served, aside),
+				found == 2 && served >= from && served <= to && aside == setAside
 		})
 		return served
 	}
 	const hour = 3600
 
+	rig.store("of-an-older-stream", 94, awaitedStream-1, 5, cievidence.CopiesStream, 20*time.Hour)
 	rig.store("oldest", 91, awaitedStream, 50, cievidence.CopiesStream, 5*time.Hour)
 	rig.lose("ready", "")
 	rig.store("applied", 92, awaitedStream, 150, cievidence.CopiesStream, 3*time.Hour)
-	first := serves("the age of the oldest of two receipts", 5*hour, 5*hour+600)
-	serves("that age to rise", first+1, 5*hour+600)
+	first := serves("the age of the oldest of two receipts", 5*hour, 5*hour+600, 1)
+	serves("that age to rise", first+1, 5*hour+600, 1)
 
 	rig.exec(`update ci_receipt_debts set claimed_through = 60 where delivery_guid = 'oldest'`)
 	if err := pgx.BeginFunc(t.Context(), rig.pool, func(tx pgx.Tx) error {
@@ -216,16 +285,16 @@ func TestTheOldestUnreadHeadFollowsTheReceiptsWhileEventFedCIServes(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	serves("the other receipt's age once the repair answers the oldest", 3*hour, 3*hour+600)
+	serves("the other receipt's age once the repair answers the oldest", 3*hour, 3*hour+600, 1)
 
 	handler := Handler{Kind: "check_run", Effect: "ci_check_run", Version: 1,
 		Apply: func(context.Context, pgx.Tx, Message) (Applied, error) { return Applied{}, nil }}
 	applyCommitted(t, rig.pool, NewRegistry(handler), deliveryRaw(t, "check_run", awaitedStream, 150, "applied", `{}`))
-	serves("0 once the other's message is applied", 0, 0)
+	serves("0 once the other's message is applied", 0, 0, 1)
 
 	rig.store("before-the-lane", 93, awaitedStream, 7, bus.Stream, time.Hour)
-	serves("the age of a receipt stored before the lane", hour, hour+600)
+	serves("the age of a receipt stored before the lane", hour, hour+600, 1)
 	rig.exec(`update ci_lane_controls set stream_seq = 8`)
 	rig.exec(`insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (1, 'octo-org/octo-repo', $1, now(), 'covers')`, readerSHA)
-	serves("0 once the lane's activation covers its head", 0, 0)
+	serves("0 once the lane's activation covers its head", 0, 0, 1)
 }

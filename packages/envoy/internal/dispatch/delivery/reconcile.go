@@ -205,9 +205,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
-		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
-	}
 	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default()); err != nil {
 		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
@@ -217,6 +214,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {

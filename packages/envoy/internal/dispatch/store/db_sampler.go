@@ -56,14 +56,14 @@ type dbSample struct {
 }
 
 // CIReceipts is one read of the receipts of CI messages that the event-fed record does not hold
-// yet (cievents.ReadCIReceipts).
+// yet (cievents.ReadCIReceipts). Serving is whether event-fed CI serves, and the other fields are
+// read only where it does: Oldest is when the stream stored the oldest receipt that Dispatch still
+// tries to cover, nil where none waits, and SetAside counts the receipts that nothing will cover, up
+// to 100,000.
 type CIReceipts struct {
-	// Serving is whether event-fed CI serves. The other fields are read only where it does.
-	Serving bool
-	ReadAt  time.Time
-	// Oldest is when the oldest receipt that Dispatch still tries to cover was stored, nil where none waits.
-	Oldest *time.Time
-	// SetAside counts the receipts that nothing will cover.
+	Serving  bool
+	ReadAt   time.Time
+	Oldest   *time.Time
 	SetAside int64
 }
 
@@ -78,15 +78,17 @@ type ciReceiptsSample struct {
 //
 // DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric and DBSampledAtMetric are one group, written
 // from one read (metrics.Registry.NewGaugeGroupFunc), so a scrape never pairs one read's id
-// with another's time. While event-fed CI serves, CIOldestUnreadHeadMetric is the age of the oldest
-// receipt that Dispatch still awaits, 0 where it awaits none, and CIReceiptsSetAsideMetric counts
-// those that nothing will cover, both from the last read of CIReceipts. Otherwise
-// CIReceiptsSetAsideMetric is not served, and CIOldestUnreadHeadMetric comes from the newest CI
-// reconcile pass that read its heads in the ciOwedFresh before the read: the read's time less the
-// oldest dated head it owed, 0 where it owed none, and nothing where it owed only undated heads,
-// whose age is not known. CIUnreadUndatedHeadsMetric counts that pass's undated heads. None of the
-// seven is served before the first read it comes from, nor once the last is older than
-// dbSampleStale.
+// with another's time. The three CI series are another. While event-fed CI serves,
+// CIOldestUnreadHeadMetric is the age of the oldest receipt that Dispatch still awaits, 0 where it
+// awaits none, and CIReceiptsSetAsideMetric counts those that nothing will cover, both from the last
+// read of the CI receipts. Where that read finds that event-fed CI does not serve, or the sampler has
+// no such read, CIReceiptsSetAsideMetric is not served, and CIOldestUnreadHeadMetric comes from the
+// newest CI reconcile pass that read its heads in the ciOwedFresh before the read: the read's time
+// less the oldest dated head it owed, 0 where it owed none, and nothing where it owed only undated
+// heads, whose age is not known. CIUnreadUndatedHeadsMetric counts that pass's undated heads. None of
+// the seven is served before the first read it comes from, nor once the last is older than
+// dbSampleStale: with no such read of the CI receipts, which series counts is not known, so
+// CIOldestUnreadHeadMetric never falls back to a pass from before a switch.
 type DBSampler struct {
 	pool     *Pool
 	interval time.Duration
@@ -95,31 +97,29 @@ type DBSampler struct {
 	receipts atomic.Pointer[ciReceiptsSample]
 	loaded   func()
 
-	// CIReceipts reads what CIOldestUnreadHeadMetric serves while event-fed CI does, when no CI
-	// reconcile pass runs. Set it before Run. It has a loop of its own, so a slow or failed read
-	// of it holds back no other series.
-	CIReceipts func(context.Context, *Pool) (CIReceipts, error)
+	ciReceipts func(context.Context, *Pool) (CIReceipts, error)
 }
 
 // NewDBSampler registers the sampler's seven series on registry and answers the sampler, which
-// reads nothing until Run.
-func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration) *DBSampler {
-	s := &DBSampler{pool: pool, interval: interval, clock: clock.Real()}
+// reads nothing until Run. ciReceipts reads what CIOldestUnreadHeadMetric serves while event-fed CI
+// does, when no CI reconcile pass runs; with none, that series is always the passes'. It has a loop
+// of its own, so a slow or failed read of it holds back no other series.
+func NewDBSampler(
+	pool *Pool, registry *metrics.Registry, interval time.Duration,
+	ciReceipts func(context.Context, *Pool) (CIReceipts, error),
+) *DBSampler {
+	s := &DBSampler{pool: pool, interval: interval, clock: clock.Real(), ciReceipts: ciReceipts}
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: DBXidNextMetric, Help: "The transaction id the sampler's own read was assigned: the cluster's next id when it read"},
 		{Name: DBXidAgeMetric, Help: "The age of the database's frozen transaction id (age(datfrozenxid)) at the sampler's read"},
 		{Name: DBWALBytesMetric, Help: "The WAL position at the sampler's read, in bytes from the start of the WAL"},
 		{Name: DBSampledAtMetric, Help: "The Unix time of the sampler's read on the database's clock, which the other database series were read at"},
 	}, s.database)
-	registry.NewOptionalGaugeFunc(CIOldestUnreadHeadMetric,
-		"While event-fed CI serves, seconds since Dispatch stored the oldest receipt of a CI message that it still awaits, 0 where it awaits none; otherwise, seconds since the event of the oldest pull request head the last CI reconcile pass that read its heads owed a CI read, 0 where it owed none",
-		s.oldestUnreadHead)
-	registry.NewOptionalGaugeFunc(CIUnreadUndatedHeadsMetric,
-		"Pull request heads with no event time the last CI reconcile pass that read its heads owed a CI read; no sample once that pass is more than 15 minutes old, as while event-fed CI serves, when no pass runs",
-		s.unreadUndatedHeads)
-	registry.NewOptionalGaugeFunc(CIReceiptsSetAsideMetric,
-		"Receipts of CI messages that the event-fed record lacks and that no delivery and no repair will bring: the oldest unread head leaves them out",
-		s.receiptsSetAside)
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{Name: CIOldestUnreadHeadMetric, Help: "While event-fed CI serves, seconds since the stream stored the oldest receipt of a CI message that Dispatch still awaits, 0 where it awaits none; otherwise, seconds since the event of the oldest pull request head the last CI reconcile pass that read its heads owed a CI read, 0 where it owed none"},
+		{Name: CIUnreadUndatedHeadsMetric, Help: "Pull request heads with no event time the last CI reconcile pass that read its heads owed a CI read; no sample once that pass is more than 15 minutes old, as while event-fed CI serves, when no pass runs"},
+		{Name: CIReceiptsSetAsideMetric, Help: "Receipts of CI messages that the event-fed record lacks and that no delivery and no repair will bring, up to 100000, which means that many or more: the oldest unread head leaves them out"},
+	}, s.ciHeads)
 	return s
 }
 
@@ -130,7 +130,7 @@ func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration
 func (s *DBSampler) Run(ctx context.Context) {
 	var receipts sync.WaitGroup
 	defer receipts.Wait()
-	if s.CIReceipts != nil {
+	if s.ciReceipts != nil {
 		receipts.Go(func() {
 			runReads(ctx, s.clock, s.interval, readRetry, "dispatch: the database sampler read no CI receipts", func(ctx context.Context) (bool, error) {
 				err := s.sampleCIReceipts(ctx)
@@ -168,33 +168,12 @@ func (s *DBSampler) sample(ctx context.Context) error {
 func (s *DBSampler) sampleCIReceipts(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, ciReceiptsTimeout)
 	defer cancel()
-	read, err := s.CIReceipts(ctx, s.pool)
+	read, err := s.ciReceipts(ctx, s.pool)
 	if err != nil {
 		return fmt.Errorf("read the CI receipts: %w", err)
 	}
 	s.receipts.Store(&ciReceiptsSample{CIReceipts: read, takenAt: s.clock.Now()})
 	return nil
-}
-
-// eventCI answers the last read of the CI receipts, and whether event-fed CI served at it. The read
-// is nil once it is older than dbSampleStale.
-func (s *DBSampler) eventCI() (read *ciReceiptsSample, serving bool) {
-	read = s.receipts.Load()
-	if read == nil || !read.Serving {
-		return nil, false
-	}
-	if s.clock.Now().Sub(read.takenAt) > dbSampleStale {
-		return nil, true
-	}
-	return read, true
-}
-
-func (s *DBSampler) receiptsSetAside() (int64, bool) {
-	read, _ := s.eventCI()
-	if read == nil {
-		return 0, false
-	}
-	return read.SetAside, true
 }
 
 func (s *DBSampler) current() *dbSample {
@@ -226,34 +205,27 @@ func (s *DBSampler) owed() *dbSample {
 	return read
 }
 
-func (s *DBSampler) oldestUnreadHead() (int64, bool) {
-	if receipts, serving := s.eventCI(); serving {
-		switch {
-		case receipts == nil:
-			return 0, false
-		case receipts.Oldest == nil:
-			return 0, true
-		default:
-			return int64(receipts.ReadAt.Sub(*receipts.Oldest) / time.Second), true
-		}
+func (s *DBSampler) ciHeads() [][]metrics.GaugeSample {
+	var age, undated, setAside []metrics.GaugeSample
+	owed := s.owed()
+	if owed != nil {
+		undated = []metrics.GaugeSample{{Value: *owed.owedUndated}}
 	}
-	read := s.owed()
+	receipts := s.receipts.Load()
 	switch {
-	case read == nil:
-		return 0, false
-	case read.oldestOwed != nil:
-		return int64(read.sampledAt.Sub(*read.oldestOwed) / time.Second), true
-	case *read.owedUndated == 0:
-		return 0, true
-	default:
-		return 0, false
+	case s.ciReceipts != nil && (receipts == nil || s.clock.Now().Sub(receipts.takenAt) > dbSampleStale):
+	case receipts != nil && receipts.Serving:
+		age = ageSample(receipts.ReadAt, receipts.Oldest)
+		setAside = []metrics.GaugeSample{{Value: receipts.SetAside}}
+	case owed != nil && (owed.oldestOwed != nil || *owed.owedUndated == 0):
+		age = ageSample(owed.sampledAt, owed.oldestOwed)
 	}
+	return [][]metrics.GaugeSample{age, undated, setAside}
 }
 
-func (s *DBSampler) unreadUndatedHeads() (int64, bool) {
-	read := s.owed()
-	if read == nil {
-		return 0, false
+func ageSample(at time.Time, oldest *time.Time) []metrics.GaugeSample {
+	if oldest == nil {
+		return []metrics.GaugeSample{{Value: 0}}
 	}
-	return *read.owedUndated, true
+	return []metrics.GaugeSample{{Value: int64(at.Sub(*oldest) / time.Second)}}
 }

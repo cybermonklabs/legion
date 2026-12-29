@@ -43,8 +43,7 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
-	sampler := store.NewDBSampler(database.Pool, startup.met, cmp.Or(boot.DBSampleInterval, store.DBSampleInterval))
-	sampler.CIReceipts = cievents.ReadCIReceipts
+	sampler := store.NewDBSampler(database.Pool, startup.met, cmp.Or(boot.DBSampleInterval, store.DBSampleInterval), cievents.ReadCIReceipts)
 	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
 	if runner.allows(jobTableSizes) {
 		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))

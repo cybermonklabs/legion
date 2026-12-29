@@ -10,21 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// copyRetention is the age at which the hub expires a message of ENVOY_CI_COPIES
-// (infra/topology). The intake can be given a message it has read past until then, and never after.
-const copyRetention = 12 * time.Hour
+const (
+	copyRetention = 12 * time.Hour
+	setAsideMost  = 100_000
+)
 
-// awaitedReceiptsQuery puts each receipt of ci_receipt_uncovered on one of two sides, by one
-// condition. A receipt is awaited while the intake can still apply its message, which includes one
-// parked for a lock conflict, since the intake replays that until it applies, or while the loss
-// repair can still claim it by the conditions of rangeReceipts and claimExpiredReceipt. Every other
-// one is set aside, since nothing will cover it: the condition names what is awaited, so a new way
-// to strand a receipt sets it aside with no change here.
-//
-// The condition comes first, since it reads small tables alone. Whether a receipt is uncovered needs
-// its row of applied_deliveries, which is far too large to read whole, so that is asked by key, and
-// only of the awaited receipts from the oldest up to the first uncovered one, and of those set aside.
-// Each `offset 0` keeps the planner from turning those reads by key into a join of the whole tables.
 const awaitedReceiptsQuery = `
 with judged as materialized (
 	select r.ctid as row, r.received_at,
@@ -41,6 +31,7 @@ with judged as materialized (
 					and prior.claimed_through > 0 and prior.claimed_through >= r.raw_seq)
 		else
 			not exists (select 1 from ci_event_parked k where k.delivery = r.delivery_guid and k.kind = r.kind)
+			and not exists (select 1 from ci_event_parked k where k.stream_epoch = r.stream_epoch and k.stream_seq = r.raw_seq)
 			and (r.received_at > now() - $4::interval or r.raw_stream = $1
 				and (p.stream_epoch is null or r.stream_epoch > p.stream_epoch or r.raw_seq > p.last_applied_seq))
 		end
@@ -57,15 +48,27 @@ with judged as materialized (
 select clock_timestamp(), (
 	select j.received_at from (select row, received_at from judged where awaited order by received_at offset 0) j
 	where ` + uncoveredRow + ` limit 1
-), (select count(*) from judged j where not j.awaited and ` + uncoveredRow + `)`
+), (select count(*) from (select 1 from judged j where not j.awaited and ` + uncoveredRow + ` limit $5) aside)`
 
 const uncoveredRow = `exists (
 		select 1 from ci_receipt_debts r
 		join ci_receipt_uncovered u using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
 		where r.ctid = j.row offset 0)`
 
-// ReadCIReceipts reads whether event-fed CI serves and, where it does, how old the oldest receipt is
-// that the record still awaits, and how many receipts nothing will cover.
+// ReadCIReceipts reads whether event-fed CI serves and, where it does, when the oldest receipt that
+// the record still awaits was stored, and how many receipts nothing will cover, up to setAsideMost.
+//
+// One condition puts each receipt of ci_receipt_uncovered on one of the two sides. A receipt is
+// awaited while the intake can still apply its message, which includes one parked for a lock
+// conflict, since the intake replays that until it applies, or while the loss repair can still claim
+// it by the conditions of rangeReceipts and claimExpiredReceipt. Every other one is set aside: the
+// condition names what is awaited, so a new way to strand a receipt sets it aside with no change here.
+//
+// The condition comes first, since it reads small tables alone. Whether a receipt is uncovered needs
+// its row of applied_deliveries, which is far too large to read whole, so that is asked by key, and
+// only of the awaited receipts from the oldest up to the first uncovered one, and of those set aside
+// up to the limit. Each `offset 0` keeps the planner from turning those reads by key into a join of
+// the whole tables.
 func ReadCIReceipts(ctx context.Context, pool *store.Pool) (store.CIReceipts, error) {
 	var read store.CIReceipts
 	var err error
@@ -73,6 +76,6 @@ func ReadCIReceipts(ctx context.Context, pool *store.Pool) (store.CIReceipts, er
 		return read, err
 	}
 	err = pool.QueryRow(ctx, awaitedReceiptsQuery, cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream),
-		copyPositionKey(bus.Stream), copyRetention).Scan(&read.ReadAt, &read.Oldest, &read.SetAside)
+		copyPositionKey(bus.Stream), copyRetention, setAsideMost).Scan(&read.ReadAt, &read.Oldest, &read.SetAside)
 	return read, err
 }

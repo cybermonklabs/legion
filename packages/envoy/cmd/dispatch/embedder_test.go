@@ -48,8 +48,6 @@ func withOverrides(base, overrides map[string]string) map[string]string {
 	return values
 }
 
-// capturedLog collects the process's log from here to the test's end, without the lines that a bus
-// client of an earlier test still writes from its own goroutines while it closes.
 func capturedLog(t *testing.T) *markedLog {
 	t.Helper()
 	var logged markedLog

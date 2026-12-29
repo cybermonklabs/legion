@@ -23,6 +23,9 @@ const (
 // It walks the table in transactions of settledReceiptPages pages each, so none holds back the
 // events horizon, and stops after settledReceiptsMost receipts. The next pass goes on from there,
 // since those are gone.
+//
+// The conditions on the claim stand in the delete itself, so a delete that waits for a claim of the
+// row sees it. Its `offset 0` keeps the read of applied_deliveries by key.
 func DiscardSettledReceipts(ctx context.Context, pool *store.Pool, appliedSince time.Time) (int64, error) {
 	return discardSettledReceipts(ctx, pool, appliedSince, settledReceiptPages, settledReceiptsMost)
 }
@@ -42,8 +45,6 @@ func discardSettledReceipts(ctx context.Context, pool *store.Pool, appliedSince 
 	return discarded, nil
 }
 
-// The conditions on the claim stand in the delete itself, so a delete that waits for a claim of the
-// row sees it. `offset 0` keeps the read of applied_deliveries by key.
 const settledReceiptsDelete = `
 	delete from ci_receipt_debts d
 	where d.ctid >= format('(%s,0)', $1::bigint)::tid and d.ctid < format('(%s,0)', $2::bigint)::tid

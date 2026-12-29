@@ -58,7 +58,7 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 	ctx := context.Background()
 	db := openTestStore(t)
 	registry := metrics.New()
-	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval)
+	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval, nil)
 	samplerClock := clocktest.New(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
 	sampler.clock = samplerClock
 	if got := sampledSeries(t, registry); len(got) != 0 {
@@ -201,7 +201,7 @@ func TestTheCIReconcileSeriesFollowTheNewestPassThatReadItsHeads(t *testing.T) {
 	ctx := context.Background()
 	db := openTestStore(t)
 	registry := metrics.New()
-	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval)
+	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval, nil)
 	const instance = "00000000-0000-4000-8000-000000000001"
 	type served struct {
 		ageFrom, ageTo int64
@@ -248,9 +248,10 @@ func TestTheCIReconcileSeriesFollowTheNewestPassThatReadItsHeads(t *testing.T) {
 }
 
 // Once event-fed CI serves, the oldest unread head comes from the read of the CI receipts, and the
-// passes' own reading, which the same series served before, no longer counts. That read has a loop
-// of its own: while it fails or hangs, the database series go on, and the oldest unread head keeps
-// its last value until it is older than three minutes and is then served no more, never as 0.
+// passes' own reading, which the same series served before, no longer counts. While that read fails,
+// the database series go on, and the oldest unread head keeps its last value until it is older than
+// three minutes and is then served no more, never as 0 and never from the passes, also where the last
+// good read, or none, says that event-fed CI does not serve: it can serve since.
 func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
@@ -260,14 +261,14 @@ func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := metrics.New()
-	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval)
+	var answer CIReceipts
+	var failure error
+	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval,
+		func(context.Context, *Pool) (CIReceipts, error) { return answer, failure })
 	samplerClock := clocktest.New(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
 	sampler.clock = samplerClock
 	readAt := samplerClock.Now()
 	receivedAgo := func(ago time.Duration) *time.Time { at := readAt.Add(-ago); return &at }
-	var answer CIReceipts
-	var failure error
-	sampler.CIReceipts = func(context.Context, *Pool) (CIReceipts, error) { return answer, failure }
 	serves := func(when string, want int64, served bool) {
 		t.Helper()
 		if err := sampler.sample(t.Context()); err != nil {
@@ -283,14 +284,30 @@ func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	}
 	read := func(receipts CIReceipts) {
 		t.Helper()
-		answer = receipts
+		answer, failure = receipts, nil
 		if err := sampler.sampleCIReceipts(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
 
+	readFails := func() {
+		t.Helper()
+		failure = errors.New("the read failed")
+		if err := sampler.sampleCIReceipts(t.Context()); err == nil {
+			t.Fatal("the sampler took a failed read of the receipts")
+		}
+	}
+
+	serves("before the first read of the receipts", 0, false)
+	readFails()
+	serves("while no read of the receipts was good", 0, false)
 	read(CIReceipts{})
 	serves("while the reconcile passes serve", 2400, true)
+	samplerClock.Advance(dbSampleStale)
+	readFails()
+	serves("three minutes after the last good read found that the passes serve", 2400, true)
+	samplerClock.Advance(time.Second)
+	serves("past three minutes after the last good read found that the passes serve", 0, false)
 	read(CIReceipts{Serving: true, ReadAt: readAt, Oldest: receivedAgo(time.Hour), SetAside: 5})
 	serves("once event-fed CI serves", 3600, true)
 	if aside := sampledSeries(t, registry, CIReceiptsSetAsideMetric)[CIReceiptsSetAsideMetric]; aside != 5 {
@@ -300,10 +317,7 @@ func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	serves("with no receipt awaited", 0, true)
 
 	read(CIReceipts{Serving: true, ReadAt: readAt, Oldest: receivedAgo(2 * time.Hour)})
-	failure = errors.New("the read failed")
-	if err := sampler.sampleCIReceipts(t.Context()); err == nil {
-		t.Fatal("the sampler took a failed read of the receipts")
-	}
+	readFails()
 	serves("after a failed read", 7200, true)
 	samplerClock.Advance(dbSampleStale)
 	serves("three minutes after the last good read", 7200, true)
@@ -318,14 +332,13 @@ func TestAHungReadOfTheCIReceiptsHoldsBackNoDatabaseSeries(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
 	registry := metrics.New()
-	sampler := NewDBSampler(db.Pool, registry, 10*time.Millisecond)
 	hung := make(chan struct{})
 	var once sync.Once
-	sampler.CIReceipts = func(ctx context.Context, _ *Pool) (CIReceipts, error) {
+	sampler := NewDBSampler(db.Pool, registry, 10*time.Millisecond, func(ctx context.Context, _ *Pool) (CIReceipts, error) {
 		once.Do(func() { close(hung) })
 		<-ctx.Done()
 		return CIReceipts{}, ctx.Err()
-	}
+	})
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); sampler.Run(ctx) }()
