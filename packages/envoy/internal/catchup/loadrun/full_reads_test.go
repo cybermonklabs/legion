@@ -4,7 +4,6 @@ package loadrun
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -19,23 +18,23 @@ import (
 const (
 	// fullReadsScale is a mailbox that holds several times the newest fullNear copies.
 	fullReadsScale = 0.01
-	// fullReadsOne is how many sessions come with one unread copy each, as after a lost live text, while the
-	// many have their ways gone back.
+	// fullReadsOne is how many sessions come with one unread copy each, as after a lost live text, while the many read
+	// theirs.
 	fullReadsOne   = 10
 	fullReadsWait  = 60 * time.Second
 	fullReadsLimit = 10 * time.Minute
 )
 
 // fullReadsCase is sessions that come back at once to copies which all lie among the newest fullNear, so that the
-// replicas read them and not the reader of old copies.
+// replicas read those that fan-out's row names, and the reader of old copies only the others.
 type fullReadsCase struct {
 	name                       string
 	sessions, copies, replicas int
 	// late is how much later each read of a copy is answered. The sessions then have no time to keep to, and
 	// new copies come meanwhile.
 	late time.Duration
-	// requests is the most that the return may cost the servers, where it says anything: with several replicas
-	// a session can have its way gone back on each.
+	// requests is the most that the return may cost the servers, where it says anything. A copy that the row does not name
+	// costs two.
 	requests int
 }
 
@@ -48,8 +47,7 @@ var fullReadsCases = []fullReadsCase{
 	{"200 sessions, a slow server", 200, 500, 2, 20 * time.Millisecond, 0},
 }
 
-// TestFullReads asks whether sessions with several hundred unread copies get all of them, however slow the
-// servers are, since what a replica has found on the way back outlives the request that asked for it.
+// TestFullReads asks whether sessions with several hundred unread copies get all of them, however slow the servers are.
 func TestFullReads(t *testing.T) {
 	c := fullConfigOf(fullReadsScale, 1, 1)
 	c.Near, c.Lose = fullNear+fullReadsOne, math.MaxInt
@@ -133,9 +131,9 @@ func (r *fullRun) comeForMail(each fullReadsCase) {
 	time.Sleep(time.Second)
 	oneAt := time.Now()
 	backOnes := r.letIn(ones)
-	longest, missing := r.awaited(phase, sessions, back, fullHad, began, fullReadsLimit, 0)
+	longest, _, missing := r.awaited(phase, sessions, back, fullHad, began, fullReadsLimit, 0)
 	requests := count()
-	one, oneMissing := r.awaited(phase+", one copy each", ones, backOnes, fullHad, oneAt, fullReadsLimit, 0)
+	one, _, oneMissing := r.awaited(phase+", one copy each", ones, backOnes, fullHad, oneAt, fullReadsLimit, 0)
 	close(through)
 	besides.Wait()
 	all := began.Add(time.Duration(longest * float64(time.Second)))
@@ -148,7 +146,7 @@ func (r *fullRun) comeForMail(each fullReadsCase) {
 	if !r.written(time.Minute) {
 		r.t.Errorf("%s: the writer does not come to the end of the log", phase)
 	}
-	settled, unsettled := r.awaited(phase, sessions, back, fullCaught, began, fullReadsLimit, 0)
+	settled, _, unsettled := r.awaited(phase, sessions, back, fullCaught, began, fullReadsLimit, 0)
 	time.Sleep(3 * time.Second)
 	letOut(back)
 	letOut(backOnes)
@@ -174,7 +172,8 @@ func (r *fullRun) comeForMail(each fullReadsCase) {
 		r.report(question, fmt.Sprintf("%s: longest time until one of %d sessions with one unread copy had it meanwhile", phase, len(ones)), one, "s")
 	}
 	r.report(question, phase+": requests of sessions that got no answer in time", float64(r.timeouts.Load()-timeouts), "requests")
-	r.reportWays(question, phase, began)
+	time.Sleep(1500 * time.Millisecond)
+	r.reportQuestions(question, phase, began)
 
 	r.judgeFaults(question, phase, r.ledgerOf(r.lead))
 	r.rebase()
@@ -237,45 +236,4 @@ func (r *fullRun) countRequests() (count func() int64) {
 		defer nc.Close()
 		return requests.Load()
 	}
-}
-
-// reportWays reports how the replicas went back since from, and what the sessions had to ask again for.
-func (r *fullRun) reportWays(question, phase string, from time.Time) {
-	r.t.Helper()
-	time.Sleep(1500 * time.Millisecond)
-	ways, steps, pages := 0, uint64(0), uint64(0)
-	queued, going := 0.0, 0.0
-	if err := fullEachRow(r.rowsDir, "ways", func(_ string, row fullCells) {
-		if row.time("queued").Before(from) {
-			return
-		}
-		ways++
-		steps += row.number("steps")
-		queued = max(queued, between(row.time("queued"), row.time("began")))
-		going += between(row.time("began"), row.time("ended"))
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-	notYet := map[string]int{}
-	if err := fullEachRow(r.rowsDir, "reads", func(_ string, row fullCells) {
-		if row.time("asked").Before(from) {
-			return
-		}
-		pages += row.number("page_reads")
-		if row.text("not_yet") == "true" {
-			notYet[row.text("session")]++
-		}
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-	most, total := 0, 0
-	for count := range maps.Values(notYet) {
-		most, total = max(most, count), total+count
-	}
-	r.report(question, phase+": times that a replica went back for a session", float64(ways), "ways")
-	r.report(question, phase+": longest that one of them waited for its place", queued, "s")
-	r.report(question, phase+": copies read on the ways", float64(steps), "copies")
-	r.report(question, phase+": mean time of each of these reads", going/float64(max(1, steps)), "s")
-	r.report(question, phase+": copies read for pages", float64(pages), "copies")
-	r.report(question, fmt.Sprintf("%s: answers that said not yet to %d sessions, to one up to %d", phase, len(notYet), most), float64(total), "answers")
 }

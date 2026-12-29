@@ -87,7 +87,7 @@ func (r *fullRun) askNames(phase string, planted bool) {
 		}
 		return found.number, err
 	}, func(server int, last uint64) ([]uint64, error) {
-		state, err := r.serverState(server, plainMail)
+		state, err := r.serverState(r.ctx, server, plainMail)
 		if err != nil {
 			return nil, err
 		}

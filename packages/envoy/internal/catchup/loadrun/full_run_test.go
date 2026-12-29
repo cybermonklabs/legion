@@ -138,6 +138,50 @@ func (r *fullRun) runParts(settings []string, away []int) {
 	}
 	// Once every present session has 40 fresh copies none has an old last one, so this comes last.
 	if runs("back") {
+		if *fullBacks != "" {
+			procs := r.c.ServerProcs
+			for i, form := range strings.Split(*fullBacks, ",") {
+				ways := strings.Split(form, "+")
+				r.c.Receipts, r.c.ServerProcs, r.quiet = ways[0], procs, 0
+				r.even = 0
+				if slices.Contains(ways, "even") {
+					r.even = 200 * time.Second
+				}
+				r.c.KillReader, r.c.StopEarly, r.c.CutOldest, r.c.FarAway = slices.Contains(ways, "kill"), slices.Contains(ways, "stops"), slices.Contains(ways, "cut"), slices.Contains(ways, "far")
+				r.c.ServerLate = slices.Contains(ways, "late")
+				if r.c.OldNear = *fullNearest; r.c.FarAway {
+					if r.c.StopEarly || r.c.CutOldest {
+						r.t.Fatalf("-full.backs %s: with +stops or +cut the border of +far does not lie between the two mails", form)
+					}
+					// The mailbox grows while they return, so the border lies near the older end of the far ones' mail.
+					r.c.OldNear = r.c.Present*r.c.Outage + fullFar*(fullFarCopies-100)
+				}
+				if slices.Contains(ways, "quiet") {
+					r.quiet = time.Minute
+				}
+				if slices.Contains(ways, "wide") {
+					r.c.ServerProcs = 4
+				}
+				r.changeServers()
+				r.lateJudge = fullLateState{}
+				for attempt := 1; ; attempt++ {
+					label := fmt.Sprintf("%s %d %s", settings[0], i+1, strings.Join(ways, " "))
+					if attempt > 1 {
+						label += fmt.Sprintf(" attempt %d", attempt)
+					}
+					r.begin(label, settings[0], "", nil)
+					if form == fullWriting {
+						r.partWriting()
+						break
+					}
+					r.partBack()
+					if !r.repeatLargeLate() {
+						break
+					}
+				}
+			}
+			return
+		}
 		for i := range settings {
 			setting := settings[len(settings)-1-i]
 			if i != 0 {

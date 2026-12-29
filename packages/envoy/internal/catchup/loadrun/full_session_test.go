@@ -26,10 +26,11 @@ type fullSession struct {
 	name  string
 	nc    *natsgo.Conn
 	live  chan fullText
-	pages chan fullPage
 	wake  chan string
 	stop  context.CancelFunc
 	done  chan struct{}
+	// returned is when the session began to ask.
+	returned time.Time
 	// had has the first moment at which the session had every copy that was there, and caught the one at which the
 	// receipts of all of these were answered as well.
 	had, caught chan time.Time
@@ -39,16 +40,20 @@ type fullSession struct {
 	handed   []fullHanded
 	owes     chan struct{}
 
-	// have is the copy up to which the session has all, known says that it knows its place, and waits that
-	// the reader is on its way to old copies for it. reach is the newest copy of which it had a live text:
-	// it names it when it reads, since fan-out's number is stored about a second after the copy.
+	// have is the copy up to which the session has all, and known says that it knows its place. reach is the newest
+	// copy of which it had a live text: it names it when it reads, since fan-out's number is stored about a second after
+	// the copy.
 	have, reach uint64
 	// confirmed is the stored place that the session came with, and then the last copy whose receipt was answered.
 	// It can lie behind have: a session is let go before an answer came, or was told of copies that it has lost.
 	confirmed uint64
 	known     bool
-	waits     bool
-	rights    string
+	questions uint64
+	// stopsIn is how many pages of the reader the program still gets before it stops and starts again. Until then its agent
+	// is idle and handles none of what came. handedMu guards idle.
+	stopsIn int
+	idle    bool
+	rights  string
 }
 
 // fullHanded is texts that came together, without their bodies, or with none of them the end of a read that found no
@@ -66,7 +71,7 @@ type fullOdd struct {
 
 func (r *fullRun) connect(index int) (*fullSession, error) {
 	name := r.c.name(index)
-	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), pages: make(chan fullPage, 1), wake: make(chan string, 1), done: make(chan struct{}), had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), wake: make(chan string, 1), done: make(chan struct{}), had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
 	var err error
 	for {
 		s.nc, err = natsgo.Connect(r.cluster.urls(), append(plainOptions(name), natsgo.ReconnectHandler(func(*natsgo.Conn) { s.signal("reconnect") }))...)
@@ -79,30 +84,27 @@ func (r *fullRun) connect(index int) (*fullSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.c.StopEarly && index < fullStopping {
+		s.stopsIn, s.idle = 2, true
+	}
 	ctx, stop := context.WithCancel(r.ctx)
 	s.stop = stop
 	if _, err := s.nc.Subscribe(fullLivePrefix+name+".*", s.arrived); err != nil {
 		return nil, err
 	}
-	if _, err := s.nc.Subscribe(fullPagePrefix+name, func(msg *natsgo.Msg) {
-		var page fullPage
-		if err := json.Unmarshal(msg.Data, &page); err != nil {
-			r.event("%s got a page that is none: %v", name, err)
-			return
-		}
-		select {
-		case s.pages <- page:
-			_ = msg.Respond(nil)
-		case <-ctx.Done():
-		}
-	}); err != nil {
-		return nil, err
-	}
 	if err := s.nc.FlushTimeout(30 * time.Second); err != nil {
 		return nil, err
 	}
-	go s.serve(ctx)
+	askAt := fullReturnAsk(r.askAt, r.even)
+	go s.serve(ctx, askAt)
 	return s, nil
+}
+
+func fullReturnAsk(at time.Time, over time.Duration) time.Time {
+	if at.IsZero() || over == 0 {
+		return at
+	}
+	return at.Add(time.Duration(rand.Int64N(int64(over))))
 }
 
 func (s *fullSession) signal(why string) {
@@ -157,11 +159,15 @@ func (s *fullSession) arrived(msg *natsgo.Msg) {
 	}
 }
 
-func (s *fullSession) serve(ctx context.Context) {
+func (s *fullSession) serve(ctx context.Context, askAt time.Time) {
 	defer close(s.done)
 	defer s.confirming(ctx)()
+	if !askAt.IsZero() {
+		fullSleep(ctx, time.Until(askAt))
+	}
 	timer := time.NewTimer(time.Duration(rand.Int64N(int64(s.run.c.Heartbeat))))
 	defer timer.Stop()
+	s.returned = time.Now()
 	s.signal("connect")
 	for {
 		select {
@@ -171,36 +177,25 @@ func (s *fullSession) serve(ctx context.Context) {
 			s.reach = max(s.reach, text.Number)
 			switch {
 			case text.Number <= s.have:
-			case s.known && !s.waits && text.Before == s.have:
+			case s.known && text.Before == s.have:
 				s.take([]fullText{text}, "live")
-			case !s.waits:
+			default:
 				s.read(ctx, "gap")
 			}
-		case page := <-s.pages:
-			s.lost(page.Gone)
-			s.take(page.Texts, "old")
-			if page.Last {
-				s.waits = false
-				s.read(ctx, "rest")
-			}
 		case why := <-s.wake:
-			if !s.waits {
-				s.read(ctx, why)
-			}
+			s.read(ctx, why)
 		case <-timer.C:
 			timer.Reset(s.run.c.Heartbeat)
-			if !s.waits {
-				s.read(ctx, "heartbeat")
-			}
+			s.read(ctx, "heartbeat")
 		}
 	}
 }
 
 // lost has the session told that copies behind its place have left the mailbox, up to the one with the
 // number gone.
-func (s *fullSession) lost(gone uint64) {
+func (s *fullSession) lost(gone, first uint64) {
 	if gone > s.have {
-		s.run.currentRows().row("gaps", s.name, time.Now(), s.have, gone)
+		s.run.currentRows().row("gaps", s.name, time.Now(), s.have, gone, first)
 		s.have = gone
 	}
 }
@@ -209,9 +204,14 @@ func (s *fullSession) lost(gone uint64) {
 func (s *fullSession) read(ctx context.Context, why string) {
 	for ctx.Err() == nil {
 		var answer fullReadAnswer
-		s.ask(ctx, fullReadSubject, fullReadRequest{SID: s.name, Have: s.have, Reach: s.reach, Stored: !s.known, Why: why}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
+		s.questions++
+		asked := time.Now()
+		tries := s.ask(ctx, fullReadSubject, fullReadRequest{SID: s.name, Question: s.questions, Have: s.have, Reach: s.reach, Stored: !s.known, Why: why}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
 		if ctx.Err() != nil {
 			return
+		}
+		if why != "heartbeat" || len(answer.Texts) != 0 || tries > 1 {
+			s.run.currentRows().row("questions", s.name, s.questions, why, asked, time.Now(), tries, answer.Place, len(answer.Texts), answer.RetryAfter, answer.Old)
 		}
 		if !s.known {
 			s.have, s.confirmed, s.known = answer.Place, answer.Place, true
@@ -220,16 +220,26 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			s.run.odd.unknown.Add(1)
 			return
 		}
-		if answer.Old {
-			s.waits = true
-			return
-		}
 		if answer.RetryAfter != 0 {
-			fullSleep(ctx, time.Duration(answer.RetryAfter)*time.Millisecond)
+			s.pause(ctx, time.Duration(answer.RetryAfter)*time.Millisecond)
 			continue
 		}
-		s.lost(answer.Gone)
-		s.take(answer.Texts, "read")
+		s.lost(answer.Gone, answer.First)
+		for _, number := range answer.Beside {
+			s.run.currentRows().row("beside", s.name, time.Now(), number)
+		}
+		how := "read"
+		if answer.Old {
+			how = "old"
+		}
+		s.take(answer.Texts, how)
+		if answer.Old && s.stopsIn != 0 {
+			if s.stopsIn--; s.stopsIn == 0 {
+				s.startsAgain()
+				why = "again"
+				continue
+			}
+		}
 		if !answer.More {
 			select {
 			case s.had <- time.Now():
@@ -239,6 +249,33 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			return
 		}
 		why = "more"
+	}
+}
+
+// startsAgain is a program that stops before its agent has handled what it got, and the next one, which knows only the
+// place in the store.
+func (s *fullSession) startsAgain() {
+	s.handedMu.Lock()
+	s.handed, s.idle = nil, false
+	s.handedMu.Unlock()
+	s.run.event("%s starts again after copy %d, and has confirmed copy %d", s.name, s.have, s.confirmed)
+	s.known, s.have, s.reach = false, 0, 0
+}
+
+// pause waits for as long as an answer asks for. A live text that comes meanwhile lies behind copies that the session
+// lacks, so the answers to come bring it.
+func (s *fullSession) pause(ctx context.Context, long time.Duration) {
+	over := time.NewTimer(long)
+	defer over.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-over.C:
+			return
+		case text := <-s.live:
+			s.reach = max(s.reach, text.Number)
+		}
 	}
 }
 
@@ -276,9 +313,8 @@ func (s *fullSession) hand(handed fullHanded) {
 	}
 }
 
-// confirming confirms what is handed on, in its order: each receipt is answered before the next one goes out, and
-// where a page is confirmed as a whole only its last copy has one. finish waits until nothing is left; what is left
-// when the time of ctx is over stays unconfirmed.
+// confirming confirms what is handed on, in its order: each receipt is answered before the next one goes out. finish
+// waits until nothing is left; what is left when the time of ctx is over stays unconfirmed.
 func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 	s.owes = make(chan struct{}, 1)
 	over := make(chan struct{})
@@ -287,8 +323,14 @@ func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 		for range s.owes {
 			s.handedMu.Lock()
 			all := s.handed
-			s.handed = nil
+			if s.handed = nil; s.idle {
+				all = nil
+			}
 			s.handedMu.Unlock()
+			if s.run.c.Receipts == "collect" {
+				s.confirmNewest(ctx, all)
+				continue
+			}
 			for _, handed := range all {
 				s.confirmEach(ctx, handed)
 			}
@@ -300,6 +342,33 @@ func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 	}
 }
 
+// confirmNewest confirms all that was handed on with one receipt, for the newest copy of it.
+func (s *fullSession) confirmNewest(ctx context.Context, all []fullHanded) {
+	last, through := uint64(0), false
+	for _, handed := range all {
+		through = through || len(handed.texts) == 0
+		for _, text := range handed.texts {
+			last = max(last, text.Number)
+		}
+	}
+	var at time.Time
+	if last != 0 {
+		at = s.confirm(ctx, last)
+	}
+	for _, handed := range all {
+		for _, text := range handed.texts {
+			var confirmed time.Time
+			if text.Number == last {
+				confirmed = at
+			}
+			s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, handed.got, handed.how, confirmed)
+		}
+	}
+	if through {
+		s.isThrough(ctx)
+	}
+}
+
 func (s *fullSession) confirmEach(ctx context.Context, handed fullHanded) {
 	for i, text := range handed.texts {
 		var confirmed time.Time
@@ -308,11 +377,18 @@ func (s *fullSession) confirmEach(ctx context.Context, handed fullHanded) {
 		}
 		s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, handed.got, handed.how, confirmed)
 	}
-	if len(handed.texts) == 0 && ctx.Err() == nil {
-		select {
-		case s.caught <- time.Now():
-		default:
-		}
+	if len(handed.texts) == 0 {
+		s.isThrough(ctx)
+	}
+}
+
+func (s *fullSession) isThrough(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	select {
+	case s.caught <- time.Now():
+	default:
 	}
 }
 
@@ -335,18 +411,22 @@ func (s *fullSession) confirm(ctx context.Context, number uint64) time.Time {
 	return time.Now()
 }
 
-// ask sends request until an answer comes that is neither busy nor an error.
-func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) {
-	body := encodePlain(request)
+// ask sends request until an answer comes that is neither busy nor an error, and answers how often.
+func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) (tries int) {
+	body, wait := encodePlain(request), s.run.askWait
+	if subject == fullReadSubject {
+		wait = max(wait, fullQuestionIn)
+	}
 	for ctx.Err() == nil {
-		msg, err := plainAsk(ctx, s.nc, subject, body, s.run.askWait)
+		tries++
+		msg, err := plainAsk(ctx, s.nc, subject, body, wait)
 		switch {
 		case err == nil:
 			fullReset(answer)
 			if err := json.Unmarshal(msg.Data, answer); err != nil {
 				s.run.countNotReady(false, err.Error())
 			} else if busy, reason := said(); !busy && reason == "" {
-				return
+				return tries
 			} else {
 				s.run.countNotReady(busy, reason)
 			}
@@ -358,6 +438,7 @@ func (s *fullSession) ask(ctx context.Context, subject string, request, answer a
 			sleepPlain(ctx, 250*time.Millisecond)
 		}
 	}
+	return tries
 }
 
 func fullReset(answer any) {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,6 +387,8 @@ type fullTarget struct {
 	name   string
 	slice  *fullSlice
 	newest fullNumber
+	// listed is the numbers of its newest copies as the row names them, the oldest first.
+	listed []uint64
 	// revision is that of the session's row, and dirty says that the row does not hold newest.
 	revision uint64
 	dirty    bool
@@ -397,6 +400,28 @@ type fullTarget struct {
 	owed []fullOwed
 	// queued is what the gate knows: whether more than one copy waits.
 	queued bool
+}
+
+// last is the last number of the list, or 0.
+func (t *fullTarget) last() uint64 {
+	if len(t.listed) == 0 {
+		return 0
+	}
+	return t.listed[len(t.listed)-1]
+}
+
+// lists adds a copy that names before as the one before it. Where that is not the last one of the list, others can lie
+// between, and the list begins anew with these two.
+func (t *fullTarget) lists(before, number uint64) {
+	if number <= t.last() {
+		return
+	}
+	if len(t.listed) == 0 || before != t.last() {
+		t.listed = []uint64{before}
+	}
+	if t.listed = append(t.listed, number); len(t.listed) > fullRowNames {
+		t.listed = t.listed[1:]
+	}
 }
 
 // fullOwed is a copy that a session still has to get.
@@ -452,7 +477,13 @@ func (w *fullWriter) takeOver(ctx context.Context, alive, number uint64) (*fullT
 	if err := fullEachLast(ctx, w.js, fullFanout, []string{"fan.s.>", "fan.m.>"}, false, func(msg jetstream.Msg, revision uint64) error {
 		if target := byName[msg.Subject()]; target != nil {
 			target.revision = revision
-			return json.Unmarshal(msg.Data(), &target.newest)
+			var row fullRow
+			if err := json.Unmarshal(msg.Data(), &row); err != nil {
+				return err
+			}
+			target.newest, target.listed = row.fullNumber, row.names()
+			slices.Reverse(target.listed)
+			return nil
 		}
 		slice, err := strconv.Atoi(strings.TrimPrefix(msg.Subject(), "fan.m."))
 		if err != nil || slice >= len(t.slices) {
@@ -628,12 +659,17 @@ func (t *fullTerm) follow(from uint64, step func(string, int, int)) (copies, rai
 		if err != nil {
 			return err
 		}
+		before, err := strconv.ParseUint(msg.Headers().Get(fullBeforeHeader), 10, 64)
+		if err != nil {
+			return err
+		}
 		copies++
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.followed = meta.Sequence.Stream
 		if target := t.targets[index]; meta.Sequence.Stream > target.newest.Number {
 			target.newest = fullNumber{meta.Sequence.Stream, log, message}
+			target.lists(before, meta.Sequence.Stream)
 			target.dirty = !t.forgets(target, message)
 			raised++
 		}
@@ -757,13 +793,14 @@ func (t *fullTerm) write(target *fullTarget) {
 		target.slice.floors[target] = t.acked
 		t.mu.Unlock()
 
-		stored, ok := t.store(target, owed, newest)
+		stored, before, ok := t.store(target, owed, newest)
 
 		t.mu.Lock()
 		if ok {
 			t.acked = max(t.acked, stored.Number)
 			if stored.Number >= target.newest.Number {
 				target.newest = stored
+				target.lists(before, stored.Number)
 				target.dirty = !t.forgets(target, stored.Message)
 			}
 			target.owed = target.owed[1:]
@@ -788,11 +825,12 @@ func fullHeldBack(name string, message uint64, lose int) bool {
 	return lost && second%10 == 0
 }
 
-// store stores the copy owed behind the newest one of the session, and answers the newest one then, or false where the
-// term ends first. The condition holds while the last copy on any name of the session is the one that the writer
-// knows. A refusal names the last copy that the store has. The writer never takes a lower number than its own: where the
-// store's search is wrong the session waits, and where the store's numbers have shifted every session does.
-func (t *fullTerm) store(target *fullTarget, owed fullOwed, newest fullNumber) (fullNumber, bool) {
+// store stores the copy owed behind the newest one of the session, and answers the newest one then with the number that it
+// names before it, or false where the term ends first. The condition holds while the last copy on any name of the session
+// is the one that the writer knows. A refusal names the last copy that the store has. The writer never takes a lower number
+// than its own: where the store's search is wrong the session waits, and where the store's numbers have shifted every
+// session does.
+func (t *fullTerm) store(target *fullTarget, owed fullOwed, newest fullNumber) (stored fullNumber, before uint64, ok bool) {
 	w := t.w
 	var sent time.Time
 	condition := newest.Number
@@ -833,7 +871,7 @@ func (t *fullTerm) store(target *fullTarget, owed fullOwed, newest fullNumber) (
 			w.storedCopy()
 			w.at("stored")
 			w.rows.row("appends", target.name, owed.message, number, newest.Number, owed.read, sent, answered, tries)
-			return fullNumber{number, w.logID, owed.message}, true
+			return fullNumber{number, w.logID, owed.message}, newest.Number, true
 		}
 		switch fullRefusal(err) {
 		case fullWrongLast:
@@ -864,7 +902,7 @@ func (t *fullTerm) store(target *fullTarget, owed fullOwed, newest fullNumber) (
 			newest, condition = learned, named
 			if newest.Log == w.logID && owed.message <= newest.Message {
 				w.rows.row("found", target.name, owed.message, owed.read, time.Now())
-				return newest, true
+				return newest, newest.Number, true
 			}
 			continue
 		}
@@ -925,7 +963,7 @@ func (t *fullTerm) store(target *fullTarget, owed fullOwed, newest fullNumber) (
 			t.shifted(target, newest, named, copied)
 		}
 	}
-	return fullNumber{}, false
+	return fullNumber{}, 0, false
 }
 
 // shifted keeps every copy from the mailbox until the writer's own newest copy of target stands at its number, as it does
@@ -989,6 +1027,9 @@ func (t *fullTerm) learn(target *fullTarget, number uint64) (newest fullNumber, 
 			return fullNumber{}, &found
 		}
 		if err == nil {
+			t.mu.Lock()
+			target.lists(found.before, number)
+			t.mu.Unlock()
 			return fullNumber{number, found.log, found.message}, nil
 		}
 		if errors.Is(err, errPlainNoCopy) {
@@ -1268,10 +1309,13 @@ func (t *fullTerm) bringRow(target *fullTarget, newest fullNumber) {
 // true for the copy that it wrote, so of two rows the one with the higher number stays.
 func (t *fullTerm) keepRow(target *fullTarget, newest fullNumber) {
 	subject := fullNumberSubject(target.name)
+	t.mu.Lock()
+	row := fullRowOf(newest, target.listed)
+	t.mu.Unlock()
 	sent := time.Now()
 	for tries := 1; t.ctx.Err() == nil; tries++ {
 		wait, cancel := t.w.sending(t.ctx)
-		revision, err := t.w.write(wait, fullRecordMessage(subject, newest, subject, target.revision), "row-sent", t.w.c.slice(target.index))
+		revision, err := t.w.write(wait, fullRecordMessage(subject, row, subject, target.revision), "row-sent", t.w.c.slice(target.index))
 		cancel()
 		kept := newest
 		if err != nil {

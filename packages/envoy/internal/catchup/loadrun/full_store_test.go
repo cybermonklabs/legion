@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,11 @@ type fullRun struct {
 	c     fullConfig
 	who   *fullRecipients
 	logID string
+
+	// quiet is how long the sessions of part 3 are connected before they ask, and askAt when those that connect now do.
+	quiet time.Duration
+	askAt time.Time
+	even  time.Duration
 
 	// filled is the last copy before those that the ledger looks at, and logFrom the first message that it
 	// looks at. sessionOf is the session of each copy up to filled.
@@ -103,6 +109,8 @@ type fullRun struct {
 	stopAfter time.Duration
 	// unjudged is how many bounds and conditions the run is too small to judge.
 	unjudged int
+
+	lateJudge fullLateState
 }
 
 // noResult says that a condition of the bounds does not hold, so that the run proves nothing.
@@ -508,20 +516,24 @@ type fullStored struct {
 }
 
 func (c fullConfig) stored(record fullRecord) (fullStored, error) {
-	copied := fullStored{number: record.number, at: record.at}
-	name, rights, ok := strings.Cut(strings.TrimPrefix(string(record.subject), fullMailPrefix), ".")
+	return c.storedAs(record.number, record.at, string(record.subject), func(name string) string { return fullHeaderValue(record.header, name) })
+}
+
+func (c fullConfig) storedAs(number uint64, at int64, subject string, header func(name string) string) (fullStored, error) {
+	copied := fullStored{number: number, at: at}
+	name, rights, ok := strings.Cut(strings.TrimPrefix(subject, fullMailPrefix), ".")
 	if !ok {
-		return copied, fmt.Errorf("copy %d lies on %q", record.number, record.subject)
+		return copied, fmt.Errorf("copy %d lies on %q", number, subject)
 	}
 	session, err := c.index(name)
 	if err != nil {
 		return copied, err
 	}
 	copied.session, copied.rights = int32(session), rights
-	if copied.log, copied.message, err = fullParseFrom(fullHeaderValue(record.header, fullFromHeader)); err != nil {
+	if copied.log, copied.message, err = fullParseFrom(header(fullFromHeader)); err != nil {
 		return copied, err
 	}
-	copied.before, err = strconv.ParseUint(fullHeaderValue(record.header, fullBeforeHeader), 10, 64)
+	copied.before, err = strconv.ParseUint(header(fullBeforeHeader), 10, 64)
 	return copied, err
 }
 
@@ -601,11 +613,12 @@ func (r *fullRun) judgeFilling(info *jetstream.StreamInfo) {
 
 // judgeDistances says how far the last copies lay back for the copies of what.
 func (r *fullRun) judgeDistances(what string, distances fullDistances) {
+	possible := what != "filling" || r.c.Scale == 1 || r.c.Often == 0 || r.c.Often == max(3, int(r.who.groups[fullOften].share*200*r.c.Scale))
 	for i, each := range fullShares {
 		name := fmt.Sprintf("%s: share of %d copies whose session's last copy lies at least %.0f copies back", what, distances.copies, each.back*r.c.Scale)
 		r.report("store", name, 100*distances.share(i), "%")
-		if !distances.held(i) {
-			r.lacks(true, "%s is %.3f%%, and has to be %.3f%% with at most %.3f%% between them", name, 100*distances.share(i), 100*each.share, 100*distances.allowed(i))
+		if !possible || !distances.held(i) {
+			r.lacks(possible, "%s is %.3f%%, and has to be %.3f%% with at most %.3f%% between them", name, 100*distances.share(i), 100*each.share, 100*distances.allowed(i))
 		}
 	}
 	r.report("store", what+": copies of a session that had none before", float64(distances.first), "copies")
@@ -623,6 +636,51 @@ type fullNumber struct {
 	Number  uint64 `json:"number"`
 	Log     string `json:"log"`
 	Message uint64 `json:"message"`
+}
+
+// fullRowNames is how many of a session's newest copies its row names at most.
+const fullRowNames = 256
+
+// fullRow is the row that fan-out keeps for a session. Before is the numbers of the copies before the newest one, each as
+// the step down from the one behind it, so that all of them take about a KiB. Each one is what the copy behind it names as
+// the one before it, and 0 stands for none: so a session knows all of its copies where the last number is not above its
+// place, also when it is new and its place is 0.
+type fullRow struct {
+	fullNumber
+	Before []byte `json:"before,omitempty"`
+}
+
+// fullRowOf is the row for newest. listed is the numbers of the session's copies, the oldest first, and can go on behind it.
+func fullRowOf(newest fullNumber, listed []uint64) fullRow {
+	row, last := fullRow{fullNumber: newest}, newest.Number
+	names := 1
+	for _, number := range slices.Backward(listed) {
+		if number >= last {
+			continue
+		}
+		if names++; names > fullRowNames {
+			break
+		}
+		row.Before = binary.AppendUvarint(row.Before, last-number)
+		last = number
+	}
+	return row
+}
+
+// names is the numbers in the row, the newest first.
+func (r fullRow) names() (listed []uint64) {
+	if r.Number == 0 {
+		return nil
+	}
+	listed = append(listed, r.Number)
+	for before := r.Before; len(before) != 0; {
+		step, n := binary.Uvarint(before)
+		if n <= 0 || step == 0 || step > listed[len(listed)-1] {
+			break
+		}
+		listed, before = append(listed, listed[len(listed)-1]-step), before[n:]
+	}
+	return listed
 }
 
 // fullMark is what fan-out keeps for a slice, its place: the mailbox and the number in it up to which the numbers of
@@ -661,12 +719,13 @@ func (r *fullRun) ageStores() {
 		away:    func(i int) *natsgo.Msg { return place(quiet(i), 0) },
 	})
 	r.requireEven(plainPosition, "places", func(session int) string { return plainMarkSubject(r.c.name(session)) }, agedAt, end)
+	listed := fullNamesOf(r.sessionOf, r.c.sessions())
 	number := func(session int) *natsgo.Msg {
 		name := r.c.name(session)
 		msg := natsgo.NewMsg(fullNumberSubject(name))
 		// The header of a write in the run, so that the aged records have its size.
 		msg.Header.Set("Full-Aged-Last-Subject-Sequence", "12345678")
-		msg.Data = encodePlain(fullNumber{Number: r.newest[session], Log: r.logID, Message: r.newest[session]})
+		msg.Data = encodePlain(fullRowOf(fullNumber{Number: r.newest[session], Log: r.logID, Message: r.newest[session]}, listed[session]))
 		return msg
 	}
 	agedAt, end = r.ageRecords(plainAgeing{
@@ -692,6 +751,24 @@ func (r *fullRun) ageStores() {
 	for _, stream := range []string{plainMail, plainPosition, fullFanout} {
 		r.judgeEachServerOf("store", "prepared", stream, stream)
 	}
+}
+
+// fullNamesOf is the numbers of the newest copies of each session, the oldest first, as many as its row names. sessionOf is
+// the session of each copy, from the first one that the mailbox ever had.
+func fullNamesOf(sessionOf []int32, sessions int) (listed [][]uint64) {
+	listed = make([][]uint64, sessions)
+	for number := len(sessionOf) - 1; number > 0; number-- {
+		if session := sessionOf[number]; len(listed[session]) < fullRowNames {
+			listed[session] = append(listed[session], uint64(number))
+		}
+	}
+	for session, numbers := range listed {
+		if len(numbers) != 0 && len(numbers) < fullRowNames {
+			listed[session] = append(numbers, 0)
+		}
+		slices.Reverse(listed[session])
+	}
+	return listed
 }
 
 // requireEven compares where stream holds the record of each session with where the ageing stored those of
@@ -787,8 +864,12 @@ func fullEachLast(ctx context.Context, js jetstream.JetStream, stream string, fi
 }
 
 // serverState is what server itself says that it holds of stream.
-func (r *fullRun) serverState(server int, stream string) (natsserver.StreamState, error) {
-	response, err := fullMonitor.Get(fmt.Sprintf("http://127.0.0.1:%d/jsz?accounts=true&streams=true", r.cluster.monitor[server]))
+func (r *fullRun) serverState(ctx context.Context, server int, stream string) (natsserver.StreamState, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/jsz?accounts=true&streams=true", r.cluster.monitor[server]), nil)
+	if err != nil {
+		return natsserver.StreamState{}, err
+	}
+	response, err := fullMonitor.Do(request)
 	if err != nil {
 		return natsserver.StreamState{}, err
 	}

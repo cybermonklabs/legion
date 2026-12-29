@@ -83,8 +83,8 @@ func (t *fullTerm) searched(target *fullTarget, finding string, own, before uint
 			}
 		})
 	}
-	// A direct get has no question for the count, but one that asks for a batch says how many more there are.
-	for _, each := range append(questions, fullQuestion{fullCountByName, map[string]any{"next_by_subj": name, "batch": 1}}) {
+	// The count is the leader's alone: a direct get tells it only for a batch, and searches under the lock of the writes.
+	for _, each := range questions {
 		asking.Go(func() { fullDirectFromEach(ctx, w.nc, each, note) })
 	}
 	asking.Wait()
@@ -169,12 +169,6 @@ func fullDirect(ctx context.Context, nc *natsgo.Conn, question fullQuestion) (se
 		answer = "none"
 	case status != "":
 		answer = status + " " + reply.Header.Get("Description")
-	case question.what == fullCountByName:
-		more, err := strconv.ParseUint(reply.Header.Get("Nats-Num-Pending"), 10, 64)
-		if err != nil {
-			return "", "", err
-		}
-		answer = strconv.FormatUint(more+1, 10)
 	default:
 		number, err := strconv.ParseUint(reply.Header.Get("Nats-Sequence"), 10, 64)
 		if err != nil {

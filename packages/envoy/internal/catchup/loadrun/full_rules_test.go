@@ -11,12 +11,11 @@ import (
 	"flag"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -45,6 +44,8 @@ func TestFullFlags(t *testing.T) {
 		"quick cached loads without slow ones":         func(c *fullConfig) { c.DiskOnly = true },
 		"a gate that opens later than it has to":       func(c *fullConfig) { c.GateLeast, c.GateMost = 2*time.Second, time.Second },
 		"a later gate that opens later than it has to": func(c *fullConfig) { c.GateLater, c.GateMost = 2*time.Second, time.Second },
+		"a reader that holds less than nothing":        func(c *fullConfig) { c.OldHeld = -1 },
+		"a reader that holds less than 2 GiB":          func(c *fullConfig) { c.OldHeld = fullOldHeldLeast - 1 },
 		"a gate that queues hold back longer":          func(c *fullConfig) { c.GateQueued, c.GateMost = 2*time.Second, time.Second },
 		"two gates that are always open":               func(c *fullConfig) { c.Gates = 2 },
 		"a third gate":                                 func(c *fullConfig) { c.Gates, c.GateMost = 3, time.Second },
@@ -319,7 +320,7 @@ func TestFullGaps(t *testing.T) {
 	} {
 		r := fullRulesRun(t)
 		for _, session := range row.told {
-			r.currentRows().row("gaps", r.c.name(session), time.Now(), 1, 2)
+			r.currentRows().row("gaps", r.c.name(session), time.Now(), 1, 2, 3)
 		}
 		r.judgeGaps(row.name, time.Now().Add(-time.Minute), row.lost)
 		if broken := r.brokenBounds(); (len(broken) == 0) != row.held {
@@ -381,8 +382,8 @@ func TestFullRows(t *testing.T) {
 	dir := t.TempDir()
 	rows := newFullRows(dir, "a")
 	at := time.Unix(0, 1_234_567_890_123)
-	rows.row("gaps", "present000001", at, 3, uint64(9))
-	rows.row("gaps", "present000002", time.Time{}, 4, uint64(10))
+	rows.row("gaps", "present000001", at, 3, uint64(9), uint64(10))
+	rows.row("gaps", "present000002", time.Time{}, 4, uint64(10), uint64(11))
 	rows.close()
 	name := filepath.Join(dir, "gaps-a.tsv")
 	body, err := os.ReadFile(name)
@@ -395,7 +396,7 @@ func TestFullRows(t *testing.T) {
 	var got []string
 	if err := fullEachRow(dir, "gaps", func(process string, row fullCells) {
 		got = append(got, process+" "+row.text("session"))
-		if row.text("session") == "present000001" && (!row.time("at").Equal(at) || row.number("gone") != 9) {
+		if row.text("session") == "present000001" && (!row.time("at").Equal(at) || row.number("gone") != 9 || row.number("first") != 10) {
 			t.Errorf("the first row is read back as %q", row.values)
 		}
 		if row.text("session") == "present000002" && !row.time("at").IsZero() {
@@ -540,13 +541,13 @@ func TestFullPace(t *testing.T) {
 				back[sessions[i]].caught <- time.Now()
 			}
 		})
-		longest, late := r.awaited("control pace", sessions, back, fullCaught, let, limit, row.look)
+		longest, _, late := r.awaited("control pace", sessions, back, fullCaught, let, limit, row.look)
 		took := time.Since(let)
 		later.Stop()
 		if took < row.least || took > row.most || late != row.late {
 			t.Errorf("%s: over after %s with %d late, want %s to %s with %d", row.name, took, late, row.least, row.most, row.late)
 		}
-		r.atMost(r.question("4"), fmt.Sprintf("control pace the long absent come back: time until each of %d sessions has all of its copies", len(sessions)), longest, 2400, "s")
+		r.atMost(r.question("4"), fmt.Sprintf("control pace the long absent come back: time until each of %d sessions has all of its copies, from its own return on", len(sessions)), longest, 2400, "s")
 		if failed, _ := r.sees("pace", "2m", 0); (len(failed) != 0) != row.seen {
 			t.Errorf("%s: seen by %v, want %t", row.name, failed, row.seen)
 		}
@@ -693,68 +694,6 @@ func TestFullOwnDisk(t *testing.T) {
 	}
 	if got := fullOwnOf("", ""); got != (fullOwn{}) {
 		t.Errorf("a process that is gone: %+v", got)
-	}
-}
-
-// TestFullPasses has 400 made-up sessions return with 116 copies each. Where they come at once, but for the
-// first few after the reader has begun, it goes through the mailbox once for all. Where they come one after the
-// other over the whole pass, the first ones wait for no more than that pass and the blocks for which it goes
-// back, and nobody for more than two.
-func TestFullPasses(t *testing.T) {
-	const copies, stretch, sessions, each, back = 4_000_000, 2_323, 400, 116, 168
-	const once = copies/stretch + 1
-	for _, row := range []struct {
-		name                 string
-		come                 int
-		most, first, longest int
-	}{
-		{"40 with each block", 40, once * 11 / 10, once * 11 / 10, once * 11 / 10},
-		{"one with every fourth block", 0, 3 * once, once + back, 2*once + back},
-	} {
-		random := rand.New(rand.NewPCG(1, 2))
-		numbers, waiting := map[string][]uint64{}, map[string]*fullWaiting{}
-		asked, waited := make([]int, sessions), make([]int, sessions)
-		came, reads := 0, 0
-		ask := func(count int) {
-			for ; count > 0 && came < sessions; count-- {
-				name := fmt.Sprint(came)
-				for range each {
-					numbers[name] = append(numbers[name], 1+random.Uint64N(copies))
-				}
-				slices.Sort(numbers[name])
-				waiting[name] = &fullWaiting{sid: name, next: numbers[name][each-1]}
-				asked[came], came = reads, came+1
-			}
-		}
-		ask(3)
-		pass, got := fullPass{back: back}, 0
-		for from := pass.next(waiting); from != 0; from = pass.next(waiting) {
-			reads++
-			until := max(from, stretch+1) - stretch
-			for name, session := range waiting {
-				left := numbers[name]
-				for session.next <= from && len(left) != 0 && left[len(left)-1] >= until {
-					left, got = left[:len(left)-1], got+1
-				}
-				if numbers[name] = left; len(left) != 0 {
-					session.next = left[len(left)-1]
-					continue
-				}
-				waited[must(strconv.Atoi(name))] = reads - asked[must(strconv.Atoi(name))]
-				delete(waiting, name)
-			}
-			pass.passed(until)
-			if count := row.come; count != 0 {
-				ask(count)
-			} else if reads%4 == 0 {
-				ask(1)
-			}
-		}
-		first, longest := slices.Max(waited[:10]), slices.Max(waited)
-		t.Logf("%s: %d blocks read of a mailbox of %d, the first ten waited for %d, the longest for %d", row.name, reads, once, first, longest)
-		if got != sessions*each || reads > row.most || first > row.first || longest > row.longest {
-			t.Errorf("%s: %d of %d copies after %d blocks, want at most %d; the first ten waited for %d, want %d; the longest %d, want %d", row.name, got, sessions*each, reads, row.most, first, row.first, longest, row.longest)
-		}
 	}
 }
 
@@ -1088,7 +1027,7 @@ func TestFullReadsOn(t *testing.T) {
 	nc := fullRulesConn(t, fullRulesServer(t, false))
 	r := fullRulesRun(t)
 	// Far longer than an answer takes, or a slow machine has the session send a receipt again.
-	r.askWait, r.c.Lose = 5*time.Second, math.MaxInt
+	r.askWait, r.c.Lose, r.c.Receipts = 5*time.Second, math.MaxInt, "copy"
 	const pages = 3
 	var read, confirmed, underWay atomic.Int64
 	last := make(chan struct{})
@@ -1130,6 +1069,68 @@ func TestFullReadsOn(t *testing.T) {
 	// The first receipt can have been answered as soon as the last page was asked for.
 	if had, caught := <-s.had, <-s.caught; caught.Sub(had) < (2*pages-1)*20*time.Millisecond || s.confirmed != 2*pages {
 		t.Errorf("the session is through %s after it had all, with copy %d confirmed", caught.Sub(had), s.confirmed)
+	}
+}
+
+// TestFullCollects keeps the answer to a session's first receipt back until the session has all of its copies. What came
+// meanwhile then has one receipt, and the session is through only after that.
+func TestFullCollects(t *testing.T) {
+	nc := fullRulesConn(t, fullRulesServer(t, false))
+	r := fullRulesRun(t)
+	r.askWait, r.c.Lose, r.c.Receipts = 5*time.Second, math.MaxInt, "collect"
+	s := &fullSession{run: r, name: r.c.name(7), nc: nc, had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	first := make(chan struct{})
+	pages := uint64(0)
+	must(nc.Subscribe(fullReadSubject, func(msg *natsgo.Msg) {
+		pages++
+		n := pages
+		go func() {
+			if n != 1 {
+				select {
+				case <-first:
+				case <-ctx.Done():
+				}
+			}
+			_ = msg.Respond(encodePlain(fullReadAnswer{Texts: []fullText{{Number: 2*n - 1, Before: 2*n - 2}, {Number: 2 * n, Before: 2*n - 1}}, More: n < 3}))
+		}()
+	}))
+	var mu sync.Mutex
+	var receipts []uint64
+	var answered time.Time
+	must(nc.Subscribe(fullReceiptSubject, func(msg *natsgo.Msg) {
+		var request fullReceiptRequest
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		receipts = append(receipts, request.Number)
+		n := len(receipts)
+		mu.Unlock()
+		if n == 1 {
+			close(first)
+		}
+		go func() {
+			for n == 1 && len(s.had) == 0 && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			mu.Lock()
+			answered = time.Now()
+			mu.Unlock()
+			_ = msg.Respond(encodePlain(plainReceiptAnswer{After: plainMark{Seq: request.Number}}))
+		}()
+	}))
+	finish := s.confirming(ctx)
+	s.read(ctx, "connect")
+	finish()
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(receipts, []uint64{2, 6}) || s.confirmed != 6 {
+		t.Fatalf("the receipts name the copies %d, and copy %d is confirmed", receipts, s.confirmed)
+	}
+	if len(s.caught) != 1 || (<-s.caught).Before(answered) {
+		t.Error("the session is not through after the answer to its last receipt")
 	}
 }
 
