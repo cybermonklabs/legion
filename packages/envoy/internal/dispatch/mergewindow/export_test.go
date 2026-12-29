@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -41,7 +43,18 @@ func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
 	return verdicts
 }
 
-var StoreStackLending = (*Evaluator).storeStackLending
+func StoreStackLending(e *Evaluator, lease *pgxpool.Conn, repo string, lending []deliveryrank.StackLending) error {
+	ctx := context.Background()
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := storeStackLending(ctx, tx, e.broker(), repo, lending, e.clock().Now(), false); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 const (
 	PostSendBy  = postSendBy
