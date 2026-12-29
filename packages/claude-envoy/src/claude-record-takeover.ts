@@ -82,6 +82,16 @@ export function personIdentity(
   }
 }
 
+/** What the conversation can say of the messages that an earlier release marked as taken. */
+export interface TakenLines {
+  /** The messages whose own line it holds. */
+  readonly named: ReadonlySet<string>
+  /** The times of the inputs that could be any message. One that cannot be read has no end. */
+  readonly unnamed: readonly number[]
+}
+
+const LINE_BEFORE_MARK_MAX_MS = 5 * 60_000
+
 export type TakeoverRecords = Pick<
   HostFileRecords,
   "read" | "append" | "confirmRows" | "recoverLegacyRecords"
@@ -92,6 +102,7 @@ export type TakeoverRecords = Pick<
     ): Promise<
       HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
     >
+    takenLines(olderPosts: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
     keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
   }
 
@@ -205,10 +216,21 @@ export async function takeOverClaudeRecords(options: {
           ? { kind: "retain" }
           : { kind: "replace", topics: rememberedTopics(topics) }
     }
-    const historical = await records.listLegacyRows(
-      new Map(turns.rows.map(({ row, message_id }) => [row, message_id])),
-    )
+    const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
+    const historical = await records.listLegacyRows(olderPosts)
     if (historical.kind === "unavailable") return historical
+    const lines: HostRead<TakenLines> =
+      takenAt.size === 0 ? { kind: "absent" } : await records.takenLines(olderPosts)
+    if (lines.kind === "unavailable") return lines
+    const hasNoLine = (id: string): boolean => {
+      const at = takenAt.get(id)
+      return (
+        at !== undefined &&
+        lines.kind === "found" &&
+        !lines.value.named.has(id) &&
+        lines.value.unnamed.every((input) => input < at - LINE_BEFORE_MARK_MAX_MS)
+      )
+    }
     const people: { identity: HandledIdentity; evidence?: LegacyEvidence }[] = []
     const commands: CommandPayload[] = []
     const commandStates = new Map(turns.commands)
@@ -245,7 +267,7 @@ export async function takeOverClaudeRecords(options: {
         }
         people.push({
           identity,
-          ...(taken.has(id) && !waiting.has(key)
+          ...(taken.has(id) && !waiting.has(key) && (state !== undefined || !hasNoLine(id))
             ? {
                 evidence: {
                   kind: "take",
