@@ -8,6 +8,7 @@ export function KeptWriteNotice({
   alert = false,
   className,
   message,
+  oneLine = false,
   onDiscard,
   onRetry,
   retrying = false,
@@ -15,16 +16,23 @@ export function KeptWriteNotice({
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
   readonly message: string;
+  readonly oneLine?: boolean;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
   return (
     <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
+      className={`${className === undefined ? "" : `${className} `}flex items-center gap-3 ${oneLine ? "min-w-0" : "flex-wrap"}`}
       {...line}
     >
-      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
+      <QueryError
+        alert={alert}
+        message={message}
+        oneLine={oneLine}
+        onRetry={onRetry}
+        retrying={retrying}
+      />
       <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
         {DISCARD_LABEL}
       </RefusableButton>
@@ -41,12 +49,17 @@ export interface KeptNote {
 
 export function KeptNoteNotice({
   kept,
+  oneLine,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & { readonly kept: KeptNote }): ReactNode {
+}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+  readonly kept: KeptNote;
+  readonly oneLine?: boolean;
+}): ReactNode {
   return (
     <KeptWriteNotice
       alert={kept.alert}
       message={kept.note}
+      oneLine={oneLine}
       onDiscard={kept.discard}
       onRetry={kept.retry}
       {...line}

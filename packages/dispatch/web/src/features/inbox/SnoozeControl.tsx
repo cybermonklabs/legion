@@ -10,13 +10,12 @@ import {
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
-import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
@@ -129,14 +128,17 @@ export function SnoozeControl({
       : "basis-full";
   const notice = write.failed ? (
     <div className={failureClass}>
-      <QueryError
+      <KeptWriteNotice
+        alert
         message={write.error ?? `Could not snooze ${label}.`}
+        oneLine={inHostRow}
+        onDiscard={write.discard}
         onRetry={write.retry}
         retrying={held}
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptNoteNotice className={failureClass} kept={write.kept} />
+    <KeptNoteNotice className={failureClass} kept={write.kept} oneLine={inHostRow} />
   );
   const failure =
     notice === null || !inHostRow || refusalHost === null

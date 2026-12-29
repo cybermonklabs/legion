@@ -65,6 +65,7 @@ export function useAskSnoozeState(
 }
 
 export interface AskSnoozeWrite {
+  discard: () => void;
   error: string | undefined;
   failed: boolean;
   kept: KeptNote | undefined;
@@ -208,6 +209,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       of: (askId: string): AskSnoozeShown => {
         const entry = writes.newest.get(askId);
         return {
+          discard: () => writes.forget(askId),
           error:
             entry?.state !== "failed"
               ? undefined

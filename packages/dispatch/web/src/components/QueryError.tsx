@@ -9,6 +9,7 @@ export interface QueryErrorProps {
   alert?: boolean;
   error?: unknown;
   message: string;
+  oneLine?: boolean;
   onRetry?: () => void;
   retryLabel?: string;
   retrying?: boolean;
@@ -26,6 +27,7 @@ export function QueryError({
   alert = true,
   error,
   message,
+  oneLine = false,
   onRetry,
   retryLabel = "Retry",
   retrying = false,
@@ -35,14 +37,23 @@ export function QueryError({
   useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex items-center gap-3 text-sm ${oneLine ? "min-w-0" : "flex-wrap"} ${refilling ? textSecondaryOnSurface : dangerText}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
-      {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
+      {refilling ? (
+        <AgentListRefilling />
+      ) : (
+        <p
+          className={oneLine ? "min-w-0 truncate" : "whitespace-pre-line"}
+          title={oneLine ? message : undefined}
+        >
+          {message}
+        </p>
+      )}
       {onRetry === undefined ? null : (
         <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+          className="shrink-0 font-medium underline refused:cursor-not-allowed refused:opacity-50"
           {...heldPress(retrying, () => {
             retryPress.current = pressOfWrite();
             onRetry();

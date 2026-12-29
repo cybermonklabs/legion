@@ -857,8 +857,8 @@ export function AskFrameHead({
   );
   const refusalPart = (
     <span
-      // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30), and stand at the head's right edge, sized to their words, so they cover no question and no answer control; main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
-      className={`absolute top-full right-0 z-30 mt-1 w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+      // biome-ignore lint/plugin/literal-style: in the pane's head the note takes its own line under the head's words, at their right edge and sized to its own, so it covers no question and no answer control; elsewhere it keeps main's hanging note on main's page-menu layer (pageMenu, z-30), since main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+      className={`${inPaneHead ? "col-span-full mt-1 ml-auto block" : "absolute top-full right-0 z-30 mt-1"} w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={setRefusalHost}
     />
