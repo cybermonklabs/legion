@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -95,6 +96,87 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 				}
 			}
 		}
+	}
+}
+
+// Two callers read the agents of one stored roster, the one who sees less first: each gets their own
+// roles, and the shared bytes of GET /api/v1/agents stay whole. A role that names a hidden project
+// selects no session of /agents/states, alone or beside another. Only the caller who does not see
+// every row has the projects of the roles read, once a request.
+func TestTwoCallersReadTheirOwnRolesFromOneStoredRoster(t *testing.T) {
+	t.Parallel()
+	const held, other, hiddenRole, nobodysRole = "session-of-SEEN-0001", "session-of-SEEN-0002", "legion-hidden-tester", "legion-hidden-planner"
+	seenRoles, everyRole := []string{"legion-seen-tester"}, []string{hiddenRole, "legion-seen-tester"}
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		seedExec(t, f.rig.database, "place both sessions in SEEN",
+			`insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, held, other, sightSeen)
+	})
+	listenerURL, calls := sessionsListener(t, listenerAnswer(t, []envoy.Session{
+		{SessionID: held, Title: "<held> & shown", MachineID: "box", Roles: everyRole, Capabilities: []string{}, LastSeen: 200, State: envoy.StateLive},
+		{SessionID: other, Title: "beside it", MachineID: "box", Roles: []string{"planner"}, Capabilities: []string{}, LastSeen: 100, State: envoy.StateLive},
+	}))
+	sent := &storetest.SentStatements{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: storetest.SentStore(t, f.rig.database, sent), envoyURL: listenerURL})
+	served.rosters.ttl = pastTheRun
+	rig := recordedRig{handler: handler, database: f.rig.database, sent: sent}
+	read := func(path, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response, statements := rig.serve(t, newDispatchRequest(t, http.MethodGet, path, nil, login))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body)
+		}
+		reads, want := 0, 0
+		for _, statement := range statements {
+			if strings.Contains(statement.SQL, "named(key)") {
+				reads++
+			}
+		}
+		if login == sightOutsider {
+			want = 1
+		}
+		if reads != want {
+			t.Errorf("GET %s as %s read the projects of the roles %d times, want %d", path, login, reads, want)
+		}
+		return response
+	}
+
+	for _, login := range []string{sightOutsider, sightControl, sightOutsider, sightControl} {
+		got := read("/api/v1/agents", login)
+		sessions := slices.Clone(builtRouteRoster(served).sessions)
+		for index := range sessions {
+			if login == sightOutsider && sessions[index].SessionID == held {
+				sessions[index].Roles = seenRoles
+			}
+		}
+		requireAgentsListAnswered(t, got, agentsListBeforeTheListing(sessions, nil), "the stored roster as "+login)
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Errorf("the lists asked the listener %d times, want one stored roster for all", asked)
+	}
+
+	type agent struct {
+		SessionID string   `json:"session_id"`
+		Roles     []string `json:"roles"`
+	}
+	requireAgents := func(path, login string, want ...agent) {
+		t.Helper()
+		got := decodeBody[page[agent]](t, read(path, login)).Items
+		if !slices.EqualFunc(got, want, func(a, b agent) bool { return a.SessionID == b.SessionID && slices.Equal(a.Roles, b.Roles) }) {
+			t.Errorf("GET %s as %s lists %+v, want %+v", path, login, got, want)
+		}
+	}
+	whole, shorter, beside := agent{held, everyRole}, agent{held, seenRoles}, agent{other, []string{"planner"}}
+	requireAgents("/api/v2/agents", sightOutsider, shorter, beside)
+	requireAgents("/api/v2/agents", sightControl, whole, beside)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		states := version + "/agents/states?"
+		requireAgents(states+"id="+held, sightOutsider, shorter)
+		requireAgents(states+"id="+held, sightControl, whole)
+		requireAgents(states+"role=legion-seen-tester", sightOutsider, shorter)
+		requireAgents(states+"role="+hiddenRole, sightOutsider)
+		requireAgents(states+"role="+nobodysRole, sightOutsider)
+		requireAgents(states+"role="+hiddenRole, sightControl, whole)
+		requireAgents(states+"role="+hiddenRole+"&role=planner", sightOutsider, beside)
 	}
 }
 

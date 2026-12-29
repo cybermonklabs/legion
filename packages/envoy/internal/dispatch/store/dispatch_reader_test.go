@@ -16,6 +16,7 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
+	readerReplacedTextsGrantVersion      = 20261228183200
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
 )
 
@@ -35,17 +36,18 @@ var dispatchReaderNeverRead = []string{
 	"workflow_run_launches.binding_id",
 }
 
+var readerColumnsOfReplacedTexts = []string{
+	"server_processes.excerpts_owed_by_document",
+	"server_processes.keyword_spec_vectors",
+}
+
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
-const (
-	readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
-	readerEventHourColumn        = "priority_members.newest_event_hour"
-)
+var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
 	"duty_lease_generations.name",
-	readerColumnBeforeTheCutover,
 	"search_builtin_ranking.since",
 	"search_builtin_ranking.singleton",
 	"workflow_run_launch_seals.issue_key",
@@ -109,6 +111,18 @@ select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.
    and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
  order by 1`
 
+const readerGrantCensus = `
+select g.what || ' ' || x.privilege_type || ' to ' || case x.grantee when 0 then 'PUBLIC' else 'dispatch_reader' end
+  from pg_class c cross join lateral (
+    select c.relname::text as what, c.relacl as acl
+    union all
+    select c.relname || '.' || a.attname, a.attacl from pg_attribute a where a.attrelid = c.oid and not a.attisdropped
+  ) g cross join lateral aclexplode(g.acl) x
+ where c.relnamespace = 'public'::regnamespace
+   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+   and (x.grantee = 0 or x.grantee = 'dispatch_reader'::regrole and x.privilege_type <> 'SELECT')
+ order by 1`
+
 type readerQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
@@ -136,6 +150,19 @@ func readColumnCensus(t *testing.T, q readerQuerier) map[string]bool {
 		t.Fatal("reader census found no Dispatch columns")
 	}
 	return columns
+}
+
+func grantsBeyondTheReadRole(t *testing.T, q readerQuerier) []string {
+	t.Helper()
+	rows, err := q.Query(t.Context(), readerGrantCensus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return grants
 }
 
 func unreadColumns(columns map[string]bool) []string {
@@ -211,7 +238,7 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	want := append(slices.Clone(readerAgentListColumns), readerEventHourColumn, readerColumnBeforeTheCutover)
+	want := slices.Concat(readerAgentListColumns, readerColumnsBeforeTheCutover)
 	slices.Sort(want)
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
 		t.Errorf("reader cannot read %v at the cutover, want %v; name non-secret columns in the grant migration", unread, want)
@@ -244,6 +271,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"read_inputs_digest",
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
+	const everyProcess = "select * from public.server_processes limit 1"
 	for _, history := range []struct {
 		name string
 		open func(*testing.T) *Store
@@ -256,21 +284,20 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Concat(readerRunReportColumns, readerAgentListColumns),
+			wantUnread := slices.Concat(readerRunReportColumns, readerAgentListColumns, readerColumnsBeforeTheCutover, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
 				"issue_folds.project_key",
 				"issue_folds.title_folded",
 				"issues_never_appended.key",
-				readerEventHourColumn,
 				"pull_request_heads.commit_keys",
 				"pull_request_heads.commit_keys_base",
 				"pull_request_heads.commit_keys_head",
 				"pull_request_heads.commit_keys_version",
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
-			)
+			})
 			slices.Sort(wantUnread)
 			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
 				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)
@@ -292,6 +319,10 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
+				alter table server_processes add column keyword_spec_vectors integer not null default 0;
+				alter table server_processes add column excerpts_owed_by_document boolean;
+			`)
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
@@ -308,6 +339,19 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if err := readAs(t, tx, role, headRead); err != nil {
 				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion)); err != nil {
+				t.Fatal(err)
+			}
+			tx = readerTx(t, st)
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, readerColumnsOfReplacedTexts) {
+				t.Errorf("before the grant of the replaced texts' columns the census finds %v unread, want %v", unread, readerColumnsOfReplacedTexts)
+			}
+			if err := readAs(t, tx, readerProbeRole(t, tx), everyProcess); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("before the grant of the replaced texts' columns, %s as a member of dispatch_reader: %v, want permission denied", everyProcess, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -335,6 +379,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := readAs(t, tx, role, headRead); err != nil {
 				t.Errorf("%s as a member of dispatch_reader: %v", headRead, err)
 			}
+			if err := readAs(t, tx, role, everyProcess); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", everyProcess, err)
+			}
 			const reports = "select r.summary, r.state, l.session, l.execution_model from public.workflow_run_reports r join public.workflow_run_launches l using (issue_key, run_id, launch) limit 1"
 			if err := readAs(t, tx, role, reports); err != nil {
 				t.Errorf("%s as a member of dispatch_reader: %v", reports, err)
@@ -342,6 +389,26 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			const binding = "select binding_id from public.workflow_run_launches limit 1"
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
+			}
+			if got := grantsBeyondTheReadRole(t, tx); len(got) > 0 {
+				t.Errorf("the newest schema grants %v, want nothing to PUBLIC and nothing but SELECT to dispatch_reader", got)
+			}
+			for _, control := range []struct{ grant, want string }{
+				{"select (newest_event_hour) on priority_members to public", "priority_members.newest_event_hour SELECT to PUBLIC"},
+				{"update (newest_event_hour) on priority_members to dispatch_reader", "priority_members.newest_event_hour UPDATE to dispatch_reader"},
+				{"insert on priority_members to dispatch_reader", "priority_members INSERT to dispatch_reader"},
+			} {
+				t.Run("grant "+control.grant, func(t *testing.T) {
+					child, err := tx.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+					readerSQL(t, child, "grant "+control.grant)
+					if got := grantsBeyondTheReadRole(t, child); !slices.Equal(got, []string{control.want}) {
+						t.Errorf("control: after grant %s the census finds %v, want %s alone", control.grant, got, control.want)
+					}
+				})
 			}
 			t.Run("missing safe-column grant", func(t *testing.T) {
 				child, err := tx.Begin(t.Context())
