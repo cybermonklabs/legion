@@ -46,8 +46,7 @@ type Store struct {
 }
 
 // RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
-// It holds no copy of how keyword search ranks: s changes that while it serves, once a build of the
-// search indexes ends (EndSearchMove).
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
 func (s *Store) RequestStore(pool *Pool) *Store {
 	return &Store{
 		Pool:                    pool,
