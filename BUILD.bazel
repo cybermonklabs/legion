@@ -195,6 +195,26 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "ci_build_and_test_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_build_and_test_test",
+    ],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+        ".github/scripts/ci_build_and_test_test.py",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
 harness_test(
     name = "ci_disk_guard_test",
     size = "small",
@@ -278,6 +298,7 @@ tool_harness_test(
     data = [
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_cache_test.py",
+        "//bazel:change_base_staging_files",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -659,6 +680,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/release-version-args.json",
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
+    ".github/scripts/release-admission.sh",
     ".github/scripts/release-bump.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
@@ -674,7 +696,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/release-envoy-listener.yaml",
     ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
-]
+] + glob([".github/scripts/testdata/release-admission/**"])
 
 # keep
 [
@@ -686,7 +708,9 @@ _RELEASE_WORKFLOW_DATA = [
             ".github/scripts",
             module + "." + case,
         ],
-        data = _RELEASE_WORKFLOW_DATA + ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]),
+        data = _RELEASE_WORKFLOW_DATA +
+               ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         tags = ["block-network"],
         tools = [
             "git",

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const anotherRepositorysSubject = "notifications.github.elsewhere.other.pr.1"
+
 func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t *testing.T) {
 	t.Parallel()
 	const later = 3

@@ -1,0 +1,24 @@
+-- 20261228153532_issue_stop_actor.up.sql — who made the stop that holds an issue (record.StopActor).
+--
+-- issues.stopped_by holds the key of the issue whose stop holds an issue
+-- (20261228153509_issue_stopped_by). Dispatch decides who may move an issue to backlog, icebox or
+-- triage, and the daemon stops work on each such move that Dispatch accepted, also a session's. So
+-- that a session's stop cannot be undone in a way that a person's or the controller's stop cannot,
+-- issues.stop_actor holds who made the stop that stopped_by names: 'user:<id>' for a person,
+-- 'controller' for the project's controller, 'session:<id>' for a session, and 'dispatch' for a stop
+-- the daemon took from a read of Dispatch whose current facts do not name who moved the status.
+-- Only a person or the controller clears a stop whose actor is not a session; a session clears only
+-- its own stop of a child, the stop it made on that child itself. A later stop by another actor
+-- that reaches an issue a session stopped takes the session's name off it. '' reads as a stop no
+-- session made, which is each stop this migration finds: before it, only a person or the controller
+-- stopped work.
+--
+-- An older release ignores the column, but a stop it writes would keep an actor this release wrote
+-- for an earlier stop. So the way back drops the column: run it with every daemon of the database
+-- stopped and before the older release starts.
+--
+-- begin;
+-- alter table issues drop column if exists stop_actor;
+-- delete from schema_version where version = 20261228153532;
+-- commit;
+alter table issues add column if not exists stop_actor text not null default '';

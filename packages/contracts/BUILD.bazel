@@ -39,6 +39,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
+    "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
