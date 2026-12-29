@@ -158,7 +158,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 			r.put(t, testPR, func(rec *Record) { rec.Owe("main") })
 			r.lose(t, "Scan", streamRead, r.readerPass)
 			r.requireLogged(t, "merge state pass could not list the records")
-			r.requirePass(t, "the reader's pass after the lost read of the stream", r.readerPass, bucketCall{"Scan", AllKeys, nil}, bucketCall{"Get", key, nil})
+			r.requirePass(t, "the reader's pass after the lost read of the stream", r.readerPass, bucketCall{"Scan", "merge.>", nil}, bucketCall{"Get", key, nil})
 			r.requireRead(t)
 		}},
 	} {
