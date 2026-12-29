@@ -48,7 +48,8 @@ const (
 const (
 	conversationPostKinds   = `'ask', 'comment', 'message'`
 	conversationPlacedKinds = conversationPostKinds + `, '` + kindRequirement + `', '` + kindCheck + `'`
-	conversationUnderKinds  = `'` + graphstore.KindIssue + `', ` + conversationPlacedKinds
+	conversationParentKinds = conversationPlacedKinds + `, '` + graphstore.KindConstraint + `'`
+	conversationUnderKinds  = `'` + graphstore.KindIssue + `', ` + conversationParentKinds
 )
 
 func conversationNodeShown(alias string) string {
@@ -126,7 +127,7 @@ func conversationChildren(kind, id string) string {
 		`t.to_kind = `+kind+` and t.to_id = `+id+` and t.kind = '`+graphstore.TuplePartOf+`'
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.from_kind in (`+conversationPlacedKinds+`)`) + `
 		) placed
-		where placed.asserted and ` + kind + ` in (` + conversationPlacedKinds + `)
+		where placed.asserted and ` + kind + ` in (` + conversationParentKinds + `)
 			and exists (select from (` + conversationParent("placed.from_kind", "placed.from_id") + `) above
 				where above.placed and above.kind = ` + kind + ` and above.id = ` + id + `)`
 }
