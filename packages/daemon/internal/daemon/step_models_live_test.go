@@ -1869,16 +1869,18 @@ type stepModelsTaskLaunches struct {
 	} `json:"attempts"`
 }
 
+const stepModelsLaunchWindow = 2*stepModelsProbeInterval + 2*launchBackoffFirst
+
 func (r *stepModelsLive) stopLeftNoLaunch() {
 	r.t.Helper()
 	began := time.Now()
-	until := began.Add(2 * stepModelsProbeInterval)
+	until := began.Add(stepModelsLaunchWindow)
 	for {
 		last := !time.Now().Before(until)
 		for _, stop := range r.stops {
 			var snapshot stepModelsTaskLaunches
 			r.workflowOf(stop.issue, &snapshot)
-			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s, two probe intervals, after the wait for the retirement, ", time.Since(began).Round(time.Second)), last)
+			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
 		}
 		if last {
 			return
