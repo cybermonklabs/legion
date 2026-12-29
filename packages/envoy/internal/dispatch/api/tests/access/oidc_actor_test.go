@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -285,13 +285,13 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 			t.Fatalf("fixture must carry non-empty sub, jti and kubernetes.io.pod.uid; got sub=%q jti=%q pod.uid=%q", wantSub, wantJTI, wantPodUID)
 		}
 		prepare(claims)
-		issuerName, got, extra, err := api.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
+		issuerName, got, extra, err := core.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken: %v", err)
 		}
-		if issuerName != "" || got.Subject != wantSub || extra.JTI != wantJTI || extra.Kubernetes.Pod.UID != wantPodUID || api.ServiceTokenClaimsTokenIDForTest(extra) != wantJTI {
+		if issuerName != "" || got.Subject != wantSub || extra.JTI != wantJTI || extra.Kubernetes.Pod.UID != wantPodUID || core.ServiceTokenClaimsTokenIDForTest(extra) != wantJTI {
 			t.Fatalf("got sub=%q jti=%q pod.uid=%q tokenID=%q; want sub=%q jti=%q pod.uid=%q tokenID=%q",
-				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, api.ServiceTokenClaimsTokenIDForTest(extra), wantSub, wantJTI, wantPodUID, wantJTI)
+				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, core.ServiceTokenClaimsTokenIDForTest(extra), wantSub, wantJTI, wantPodUID, wantJTI)
 		}
 	})
 
@@ -302,30 +302,30 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 		pod, _ := k8s["pod"].(map[string]any)
 		wantPodUID, _ := pod["uid"].(string)
 		prepare(claims)
-		_, _, extra, err := api.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
+		_, _, extra, err := core.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken without jti: %v", err)
 		}
-		if extra.JTI != "" || extra.Kubernetes.Pod.UID != wantPodUID || api.ServiceTokenClaimsTokenIDForTest(extra) != wantPodUID {
+		if extra.JTI != "" || extra.Kubernetes.Pod.UID != wantPodUID || core.ServiceTokenClaimsTokenIDForTest(extra) != wantPodUID {
 			t.Fatalf("got jti=%q pod.uid=%q tokenID=%q; want jti=\"\" pod.uid=%q tokenID=%q",
-				extra.JTI, extra.Kubernetes.Pod.UID, api.ServiceTokenClaimsTokenIDForTest(extra), wantPodUID, wantPodUID)
+				extra.JTI, extra.Kubernetes.Pod.UID, core.ServiceTokenClaimsTokenIDForTest(extra), wantPodUID, wantPodUID)
 		}
 	})
 
 	t.Run("without jti or pod uid gives neither", func(t *testing.T) {
 		claims := issuer.Claims(apitest.ServiceTokenSubject, apitest.ServiceTokenAudience)
-		_, got, extra, err := api.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
+		_, got, extra, err := core.VerifyServiceTokenForTest(t.Context(), verifier, issuer.Mint(t, issuer.Signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken without jti or pod uid: %v", err)
 		}
-		if got.Subject != apitest.ServiceTokenSubject || extra.JTI != "" || extra.Kubernetes.Pod.UID != "" || api.ServiceTokenClaimsTokenIDForTest(extra) != "" {
+		if got.Subject != apitest.ServiceTokenSubject || extra.JTI != "" || extra.Kubernetes.Pod.UID != "" || core.ServiceTokenClaimsTokenIDForTest(extra) != "" {
 			t.Fatalf("got sub=%q jti=%q pod.uid=%q tokenID=%q; want subject %q and empty jti, pod.uid and tokenID",
-				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, api.ServiceTokenClaimsTokenIDForTest(extra), apitest.ServiceTokenSubject)
+				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, core.ServiceTokenClaimsTokenIDForTest(extra), apitest.ServiceTokenSubject)
 		}
 	})
 
 	t.Run("issuerDownVerifier reports ErrIssuerUnavailable", func(t *testing.T) {
-		if _, _, _, err := api.VerifyServiceTokenForTest(t.Context(), issuerDownVerifier{}, "header.payload.signature"); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if _, _, _, err := core.VerifyServiceTokenForTest(t.Context(), issuerDownVerifier{}, "header.payload.signature"); !errors.Is(err, oidc.ErrIssuerUnavailable) {
 			t.Fatalf("issuerDownVerifier.VerifyClaims err = %v, want ErrIssuerUnavailable", err)
 		}
 	})

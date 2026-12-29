@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: callerRule{Kind: callerSessionMoveConsumer}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: core.CallerRule{Kind: core.CallerSessionMoveConsumerForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Record the next Sandbox for a session. Only a verified service-account token whose subject " +
 			"and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's " +
 			"record, not the report's send time. The person must match the recorded owner. Without a reservation or prior " +
@@ -18,13 +19,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"that is neither a person nor a service is a final 403 NOT_AUTHOR, not the service-only 403 SESSION_MOVE_NON_PERSON. " +
 			"A retry of the current assignment returns it unchanged. " +
 			"A different Sandbox requires a strictly later generation.",
-		Handler: s.assignSessionMove, Resource: "assign", Kind: kindCollection,
-		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveAssignInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: sessionMoveConsumed{}},
-		Scope: scopeSession, NoRequestKey: true, NoSession: true,
+		Handler: (&server{Server: s}).assignSessionMove, Resource: "assign", Kind: core.KindCollectionForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: sessionMoveAssignInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: sessionMoveConsumed{}},
+		Scope: core.ScopeSessionForAPI, NoRequestKey: true, NoSession: true,
 		NoCommand: "program-only:session-watch",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, askInvalidRefusal, sessionMoveConsumerRefusal, sessionMoveAssignedRefusal,
+			core.UndeclaredKeyRefusal, core.AskInvalidRefusal, sessionMoveConsumerRefusal, sessionMoveAssignedRefusal,
 			sessionMoveOwnerRefusal, sessionMoveStaleRefusal,
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
 			{Condition: apicode.SessionMoveRegistrationUnsupported, Code: apicode.NotAuthor},

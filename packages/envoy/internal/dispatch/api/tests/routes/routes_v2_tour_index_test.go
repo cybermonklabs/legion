@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
@@ -33,7 +34,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 	}
 	paged := read("/api/v2?limit=2&offset=1")
 	if paged.Total != whole.Total || paged.Limit != 2 || paged.Offset != 1 ||
-		!slices.EqualFunc(paged.Items, whole.Items[1:3], func(left, right api.RouteIndexV2EntryForTest) bool {
+		!slices.EqualFunc(paged.Items, whole.Items[1:3], func(left, right core.RouteIndexV2EntryForTest) bool {
 			return left.Path == right.Path && left.Method == right.Method
 		}) {
 		t.Fatalf("the page at limit 2, offset 1 answered %+v, want routes 2 and 3 of %d", api.RouteIndexV2PageForTest(&paged), whole.Total)
@@ -55,8 +56,8 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	t.Parallel()
-	entries := map[string]api.RouteIndexV2EntryForTest{}
-	for _, entry := range api.RouteIndexV2EntriesForTest(api.ServedAtForTest(api.ApiV2ForTest, api.ServerRoutesForTest((api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}}))))) {
+	entries := map[string]core.RouteIndexV2EntryForTest{}
+	for _, entry := range api.RouteIndexV2EntriesForTest(api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))))) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	asks := entries["GET /api/v2/asks"].List

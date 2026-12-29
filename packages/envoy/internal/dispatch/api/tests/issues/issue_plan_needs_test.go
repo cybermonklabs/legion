@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -128,7 +129,7 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 		t.Fatalf("read the private issue's selected task: %+v, %v", plan, err)
 	}
 	incoming := servedPlanNeed{Issue: private.Issue.Key, Task: plan.Tasks[0].TaskKey(), Reference: reference}
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(private.Issue.Key))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(private.Issue.Key))
 
 	parent := tour.Issue(t)
 	apitest.WantStatus(t, "attach the waiter to its parent", waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
@@ -233,7 +234,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	})
 	t.Run("a caller who cannot see the target is not told of it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(target.Issue.Key))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(target.Issue.Key))
 		for _, path := range []string{"/api/v1/issues/" + waiter.Issue.Key, "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"} {
 			wantPlanNeeds(t, "GET "+path+" plan_needs as alice, who sees "+target.Issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeeds, need)
 			wantPlanNeeds(t, "GET "+path+" plan_needs as bob, who cannot see "+target.Issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeeds)
@@ -242,7 +243,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("a caller who cannot see the waiter is not told of it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
 		neededBy := servedPlanNeed{Issue: waiter.Issue.Key, Task: need.Task, Reference: need.Reference}
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(waiter.Issue.Key))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
 		for _, path := range []string{"/api/v1/issues/" + target.Issue.Key, "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocks"} {
 			wantPlanNeeds(t, "GET "+path+" plan_needed_by as alice, who sees "+waiter.Issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, neededBy)
 			wantPlanNeeds(t, "GET "+path+" plan_needed_by as bob, who cannot see "+waiter.Issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeededBy)
@@ -261,7 +262,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("hidden viewer gets no plan need (waiter side)", func(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := target.Issue.Key
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(hidden))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
 		v1 := "/api/v1/issues/" + waiter.Issue.Key
 		wantPlanNeeds(t, "GET "+v1+" plan_needs as bob, who cannot see "+hidden, readPlanNeeds(t, tour, v1, "bob").PlanNeeds)
 		v2 := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"
@@ -274,7 +275,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("hidden viewer gets no plan_needed_by (target side)", func(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := waiter.Issue.Key
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(hidden))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
 		v1 := "/api/v1/issues/" + target.Issue.Key
 		wantPlanNeeds(t, "GET "+v1+" plan_needed_by as bob, who cannot see "+hidden, readPlanNeeds(t, tour, v1, "bob").PlanNeededBy)
 		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocks"
@@ -290,7 +291,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		apitest.WantStatus(t, "attach the waiter to a parent", waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 			map[string]string{"parent": parent.Key}), http.StatusOK)
 		hidden := target.Issue.Key
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(hidden))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
 		v1 := "/api/v1/issues/" + parent.Key
 		viaV1 := readPlanNeeds(t, tour, v1, "bob")
 		if len(viaV1.Children) != 1 || viaV1.Children[0].Key != waiter.Issue.Key || len(viaV1.Children[0].PlanNeeds) != 0 {
@@ -311,8 +312,8 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		parent := tour.Issue(t)
 		apitest.WantStatus(t, "attach the waiter to a parent", waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 			map[string]string{"parent": parent.Key}), http.StatusOK)
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(target.Issue.Key))
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(waiter.Issue.Key))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(target.Issue.Key))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
 		v1 := "/api/v1/issues/" + waiter.Issue.Key
 		wantPlanNeeds(t, "GET "+v1+" plan_needs as alice, who sees "+target.Issue.Key, readPlanNeeds(t, tour, v1, "alice").PlanNeeds, need)
 		v2 := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"
@@ -344,7 +345,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("blocker_evidence hidden viewer gets no plan-need dependent", func(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := waiter.Issue.Key
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(hidden))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
 		path := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocker_evidence"
 		read, body := readPlanNeedsBody(t, tour, path, "bob")
 		if read.BlockerEvidence == nil || len(read.BlockerEvidence.Dependents) != 0 {
@@ -356,7 +357,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	})
 	t.Run("blocker_evidence seeing viewer gets it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(waiter.Issue.Key))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
 		path := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocker_evidence"
 		read, body := readPlanNeedsBody(t, tour, path, "alice")
 		if read.BlockerEvidence == nil || len(read.BlockerEvidence.Dependents) != 1 {

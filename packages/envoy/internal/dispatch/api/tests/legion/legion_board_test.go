@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -32,7 +32,7 @@ func seedAwaitingChildrenTree(t *testing.T, database *store.Store, now, entered 
 	return parent, openChild
 }
 
-func legionColumnKeys(t *testing.T, board api.LegionBoardResponseForTest, id string) []string {
+func legionColumnKeys(t *testing.T, board core.LegionBoardResponseForTest, id string) []string {
 	t.Helper()
 	for _, column := range board.Columns {
 		if column.ID != id {
@@ -121,7 +121,7 @@ func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	}
 	for _, gone := range []string{"INFRA-7", "INFRA-8", "INFRA-12", "INFRA-14"} {
 		for _, column := range board.Columns {
-			if slices.ContainsFunc(column.Cards, func(card api.LegionBoardCardForTest) bool { return card.Key == gone }) {
+			if slices.ContainsFunc(column.Cards, func(card core.LegionBoardCardForTest) bool { return card.Key == gone }) {
 				t.Errorf("%s has a card of its own, in %s", gone, column.ID)
 			}
 		}
@@ -256,7 +256,7 @@ func TestAnIssueAtAStepIsOnTheStepColumn(t *testing.T) {
 	var in []string
 	for index, column := range board.Columns {
 		ids[index] = column.ID
-		if slices.ContainsFunc(column.Cards, func(card api.LegionBoardCardForTest) bool { return card.Key == key }) {
+		if slices.ContainsFunc(column.Cards, func(card core.LegionBoardCardForTest) bool { return card.Key == key }) {
 			in = append(in, column.ID)
 		}
 	}
@@ -660,7 +660,7 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
 		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
-		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, api.DerefForTest(header.ReadError))
+		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, core.DerefForTest(header.ReadError))
 	}
 	for column, want := range map[string][]string{
 		legion.ColumnImplementing: {"INFRA-1"},
@@ -728,7 +728,7 @@ func TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed(t *testing.T) {
 	header := testserver.LegionBoardOf(t, handler, "INFRA").Header
 	if header.ReadOK || header.ReadError == nil || *header.ReadError != *failed.ReadError {
 		t.Errorf("the header after two batches = %+v (read_error %v), want the failed whole read's %q: the read is still owed",
-			header, api.DerefForTest(header.ReadError), *failed.ReadError)
+			header, core.DerefForTest(header.ReadError), *failed.ReadError)
 	}
 	if header.ReadAt == nil || !header.ReadAt.Equal(behind) {
 		t.Errorf("the header's read_at = %v, want the newest batch Dispatch wrote, at its own %s", header.ReadAt, behind.Format(time.RFC3339Nano))

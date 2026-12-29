@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -96,7 +97,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 			{collaboratorsParityAt(3, 10), "comment.created", collaboratorsParityPerson("bob")},
 			{collaboratorsParityAt(3, 20), "message.created", collaboratorsParityPerson("carol")},
 			{collaboratorsParityAt(3, 30), "message.created", collaboratorsParitySession("ses-tester", "stamped tester title")},
-			{collaboratorsParityAt(3, 40), "message.created", collaboratorsParitySession(api.LegionDaemonSessionOfForTest(collaboratorsParityKey), "")},
+			{collaboratorsParityAt(3, 40), "message.created", collaboratorsParitySession(core.LegionDaemonSessionOfForTest(collaboratorsParityKey), "")},
 			{collaboratorsParityAt(3, 50), "ask.opened", collaboratorsParitySession("ses-asker", "")},
 			{collaboratorsParityAt(4, 0), "ask.answered", collaboratorsParityPerson("alice")},
 			{collaboratorsParityAt(4, 10), "artifact.version", collaboratorsParitySession("ses-editor", "")},
@@ -165,7 +166,7 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 		payload   any
 	}
 	writes := make([]write, 0, len(c.publications)+len(c.events))
-	daemon := model.Actor{Kind: "session", ID: api.LegionDaemonSessionOfForTest(key)}
+	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
 	stored := []api.IssueRoleHolderRecordForTest{}
 	for _, publication := range c.publications {
 		next := make([]api.IssueRoleHolderRecordForTest, 0, len(publication.holders))
@@ -210,7 +211,7 @@ func readCollaboratorsParityBodies(t *testing.T, handler http.Handler, key strin
 	t.Helper()
 	bodies := readGoldenBodies(t, handler, map[string]string{
 		collaboratorsParityV1Route: "/api/v1/issues/" + key + "/collaborators",
-		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(api.MaxListLimitForTest),
+		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(core.MaxListLimitForTest),
 	})
 	var page struct {
 		Items []json.RawMessage `json:"items"`

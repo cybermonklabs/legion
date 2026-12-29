@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -25,7 +26,7 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	person := testserver.TourPerson("alice")
-	project := api.LegionProjectOfForTest(source.Issue.Key)
+	project := core.LegionProjectOfForTest(source.Issue.Key)
 	const repository = "acme/source"
 	testserver.SetDefaultRepository(t, source.Handler, project, repository)
 	parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the source's Legion parent",
@@ -38,7 +39,7 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	parentRig := source
 	parentRig.Issue = parent
 	apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 
 	read := func() api.IssueWorkflowSnapshotForTest {
 		t.Helper()

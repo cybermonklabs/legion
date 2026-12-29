@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -33,7 +34,7 @@ type AtCommitCase struct {
 type AtCommitWorld struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
+	Deps     core.Deps
 	Served   *api.ServerForTest
 }
 

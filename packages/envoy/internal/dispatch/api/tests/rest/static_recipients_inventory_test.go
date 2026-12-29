@@ -13,7 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -132,7 +133,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		"named session subscription.removed": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
 			key, _ := w.Issue(t)
-			event := w.BrokerAppend(t, api.OwnerEventForTest(api.IssueOwnerForTest(key), "subscription.removed",
+			event := w.BrokerAppend(t, core.OwnerEventForTest(core.IssueOwnerForTest(key), "subscription.removed",
 				model.Actor{Kind: "user", ID: "alice"}, map[string]any{"session_id": atCommitNamed}))
 			return w.Of(event, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(atCommitNamed): "author"})
 		},
@@ -448,8 +449,8 @@ func atCommitRepliedMessage(eventType string) func(t *testing.T) testserver.AtCo
 			message := model.Message{
 				ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: &root, CreatedAt: time.Now().UTC(),
 			}
-			event = w.BrokerAppend(t, api.MessageEventForTest(message, eventType, alice,
-				api.MessageReplyThreadPayloadForTest(api.MessageReplyThreadForTest{ReplyBody: api.MessageReplyPreviewForTest("Status: green.")}, message, model.ReferenceChanges{})))
+			event = w.BrokerAppend(t, core.MessageEventForTest(message, eventType, alice,
+				core.MessageReplyThreadPayloadForTest(core.MessageReplyThreadForTest{ReplyBody: core.MessageReplyPreviewForTest("Status: green.")}, message, model.ReferenceChanges{})))
 		case "message.answered":
 			since := w.Since(t)
 			w.Message(t, key, reply, "alice")
@@ -510,7 +511,7 @@ func atCommitAskFollower(eventType string) func(t *testing.T) testserver.AtCommi
 				`select actor, payload from events where id = $1`, resolved).Scan(&actor, &payload); err != nil {
 				t.Fatalf("read comment.resolved event %d: %v", resolved, err)
 			}
-			event = w.BrokerAppend(t, api.OwnerEventForTest(api.IssueOwnerForTest(key), eventType, actor, payload))
+			event = w.BrokerAppend(t, core.OwnerEventForTest(core.IssueOwnerForTest(key), eventType, actor, payload))
 		default:
 			ask := w.Ask(t, key, atCommitAsker)
 			event = w.ActOnComment(t, eventType, func() string {

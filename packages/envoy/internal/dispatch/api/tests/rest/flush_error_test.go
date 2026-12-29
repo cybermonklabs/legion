@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -53,7 +54,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 		{
 			name: "api.pastAnswer",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := api.NewPastAnswerForTest(api.PastAnswerFieldsForTest{ResponseWriter: inner, Route: "GET /test", Cut: asof.Cut{}})
+				w := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: inner, Route: "GET /test", Cut: asof.Cut{}})
 				return http.NewResponseController(w).Flush()
 			},
 		},
@@ -84,7 +85,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				t.Helper()
 				w := &api.CompressingWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "application/json")
-				payload := make([]byte, api.CompressibleMinimumForTest+64)
+				payload := make([]byte, core.CompressibleMinimumForTest+64)
 				for i := range payload {
 					payload[i] = 'a'
 				}

@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +41,7 @@ func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) 
 	}
 	only := func(t *testing.T, target string) map[string]json.RawMessage {
 		t.Helper()
-		listed := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet, target, nil, "alice"))
+		listed := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet, target, nil, "alice"))
 		if listed.Total != 1 || len(listed.Items) != 1 {
 			t.Fatalf("GET %s answered %d of %d rows, want the one document", target, len(listed.Items), listed.Total)
 		}
@@ -113,17 +113,17 @@ func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) 
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusNotFound || code != "ARTIFACT_NOT_FOUND" {
 			t.Fatalf("the /api/v1 project read of an issue's document: %d %s, want 404 ARTIFACT_NOT_FOUND", refused.Code, refused.Body.String())
 		}
-		none := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+		none := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 			"/api/v2/projects/"+owner+"/artifacts?"+url.Values{"issue": {"none"}, "slug": {plan.Slug}}.Encode(), nil, "alice"))
 		if none.Total != 0 || len(none.Items) != 0 {
 			t.Fatalf("issue=none&slug=%s answered %d rows, want none: the document is an issue's", plan.Slug, none.Total)
 		}
-		ofIssue := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+		ofIssue := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 			"/api/v2/projects/"+owner+"/artifacts?"+url.Values{"issue": {key}, "slug": {plan.Slug}}.Encode(), nil, "alice"))
 		if ofIssue.Total != 1 {
 			t.Fatalf("issue=%s&slug=%s answered %d rows, want the issue's plan", key, plan.Slug, ofIssue.Total)
 		}
-		specs := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+		specs := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 			"/api/v2/projects/"+owner+"/artifacts?"+url.Values{"slug": {spec}}.Encode(), nil, "alice"))
 		if specs.Total != 0 {
 			t.Fatalf("slug=%s answered %d rows of the project's list, which leaves out every issue's spec", spec, specs.Total)

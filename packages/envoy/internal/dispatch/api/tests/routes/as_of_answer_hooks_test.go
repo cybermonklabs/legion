@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -143,8 +144,8 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
 			api.ServeAtCutForTest(recorder, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
-				api.LeaveOutForTest(r.Context(), "/route_status", "/title")
-				api.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
+				core.LeaveOutForTest(r.Context(), "/route_status", "/title")
+				core.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
 			return nil
 		}()

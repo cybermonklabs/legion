@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -95,7 +95,7 @@ func TestOnlyPersonApprovalsSupplyGoverningSpecTerms(t *testing.T) {
 	})
 
 	apitest.ApproveFormDocument(t, tree.Handler, child.PrimaryArtifactID)
-	want := api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: child.Key}
+	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: child.Key}
 	testserver.RequireTerms(t, tree.Handler, child.PrimaryArtifactID, want)
 	next := apitest.UploadDocument(t, tree.Handler, "/api/v1/issues/"+child.Key, "spec.md", text+parentTermsContext)
 	if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
@@ -130,11 +130,11 @@ func TestOnlyPersonApprovalsOrderGoverningSpecTerms(t *testing.T) {
 	apitest.ReparentFormIssue(t, tree.Handler, group.Key, tree.Root)
 	t.Run("first person approval governs", func(t *testing.T) {
 		testserver.RequireTerms(t, tree.Handler, child.PrimaryArtifactID,
-			api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: first.Key})
+			core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: first.Key})
 	})
 	apitest.ReparentFormIssue(t, tree.Handler, first.Key, tree.Outside)
 	testserver.RequireTerms(t, tree.Handler, child.PrimaryArtifactID,
-		api.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 2, Issue: child.Key})
+		core.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 2, Issue: child.Key})
 }
 
 // The ledger writes the same review and event as the parent route, including for definitions
@@ -147,10 +147,10 @@ func seedLegacyParentTermReview(t *testing.T, tree testserver.SpecFormTree, chil
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if current, err := api.LockIssueOwnersForTest(ctx, tx, child.Key, parent); err != nil || current == nil || *current != parent {
+	if current, err := core.LockIssueOwnersForTest(ctx, tx, child.Key, parent); err != nil || current == nil || *current != parent {
 		t.Fatalf("lock child %s with parent %s: parent=%v err=%v", child.Key, parent, current, err)
 	}
-	artifact, err := api.LoadArtifactRowByIDForTest(ctx, tx, child.PrimaryArtifactID)
+	artifact, err := core.LoadArtifactRowByIDForTest(ctx, tx, child.PrimaryArtifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

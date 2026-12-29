@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -194,7 +194,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := api.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+				if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 					t.Fatal(err)
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
@@ -475,7 +475,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := api.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+	if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 		t.Fatal(err)
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
@@ -860,7 +860,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(context.Background())
-		managed, err := api.LegionManagedStatusForTest(context.Background(), tx, key)
+		managed, err := apiMoveCore.LegionManagedStatusForTest(context.Background(), tx, key)
 		if err != nil {
 			t.Fatalf("read who owns the status of %s: %v", key, err)
 		}

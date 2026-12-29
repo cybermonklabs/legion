@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -155,7 +156,7 @@ func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *tes
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	producer := testserver.NewDependencyPlanIssue(t, tour, "work", "spare")
 	producer.ServeRepositoryRead(apitest.DispositionRepo)
-	testserver.SetDefaultRepository(t, producer.Handler, api.LegionProjectOfForTest(producer.Issue.Key), apitest.DispositionRepo)
+	testserver.SetDefaultRepository(t, producer.Handler, core.LegionProjectOfForTest(producer.Issue.Key), apitest.DispositionRepo)
 	consumer := testserver.NewDependencyPlanIssue(t, tour, "waiting")
 	apitest.WantStatus(t, "select the consumer with a foreign prerequisite", tour.Serve(consumer.Selection(t, uuid.NewString(), 2,
 		apitest.GraphTask("waiting", producer.Need("work")))), http.StatusOK)
@@ -214,9 +215,9 @@ func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *tes
 func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, apitest.GraphTask("work"))
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	takerProject := api.LegionProjectOfForTest(taker.Issue.Key)
+	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
 	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
 	outsider := source.Project(t)
 	outsiderDaemon := testserver.OutageByItsDaemon(t, source.RouteTour, outsider, nil).As
@@ -278,7 +279,7 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	if needs := before.Plan.Tasks[1].QualifiedNeeds; len(needs) != 2 || needs[0].Reference != hiddenRef || needs[0].Issue != private.Issue.Key || needs[0].TaskKey != "default/"+privateTask || needs[1].Reference != shownRef {
 		t.Fatalf("plan did not bind the two real foreign inputs before the privacy change: %+v", needs)
 	}
-	project := api.LegionProjectOfForTest(private.Issue.Key)
+	project := core.LegionProjectOfForTest(private.Issue.Key)
 	ctx := t.Context()
 	tx, err := tour.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -318,9 +319,9 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, apitest.GraphTask("work"))
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	takerProject := api.LegionProjectOfForTest(taker.Issue.Key)
+	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
 	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
 	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
 	apitest.WantStatus(t, "verify the unrelated daemon cannot read the taking team's issue", taker.Call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
@@ -380,14 +381,14 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 			path := "/api/" + version + "/issues/" + source.Issue.Key + "/events"
 			read := func(caller testserver.TourCaller) (map[string]model.Event, string) {
 				t.Helper()
-				response := apitest.WantStatus(t, "read the source's activity", source.Serve(source.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{
+				response := apitest.WantStatus(t, "read the source's activity", source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 					Method: http.MethodGet, Pattern: path,
 				}}), testserver.TourRequest{As: caller}, "")), http.StatusOK)
 				var rows []model.Event
 				if version == "v1" {
 					rows = apitest.DecodeBody[[]model.Event](t, response)
 				} else {
-					rows = apitest.DecodeBody[api.PageForTest[model.Event]](t, response).Items
+					rows = apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
 				}
 				events := make(map[string]model.Event, len(rows))
 				for _, row := range rows {
@@ -469,13 +470,13 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	}
 	replayAfter := apitest.EventHead(t, tour.Database)
 	original := write(1)
-	makeSightProjectPrivate(t, tour, api.LegionProjectOfForTest(input.Issue.Key))
+	makeSightProjectPrivate(t, tour, core.LegionProjectOfForTest(input.Issue.Key))
 	apitest.WantStatus(t, "the scoped source daemon cannot access the private target", input.Call(t, http.MethodGet, "/workflow", waiter.Daemon, nil), http.StatusNotFound)
 
 	caller := testserver.NewBrokerCaller(t)
 	const token = "late-private-plan-event-reader"
 	tokenAnswer := apitest.LiveNamedToken(caller.Jkt)
-	tokenAnswer.Projects = []string{api.LegionProjectOfForTest(waiter.Issue.Key)}
+	tokenAnswer.Projects = []string{core.LegionProjectOfForTest(waiter.Issue.Key)}
 	tour.BrokerSays(token, tokenAnswer)
 	limited := testserver.TourCaller{Broker: caller, Token: token}
 	approved := testserver.TourPerson("alice")
@@ -590,7 +591,7 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	})
 	read := func(t *testing.T, path string, authorized bool) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.WantStatus(t, path, tour.Serve(tour.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: path}}),
+		return apitest.WantStatus(t, path, tour.Serve(tour.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: path}}),
 			testserver.TourRequest{As: readerFor(authorized)}, "")), http.StatusOK)
 	}
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + waiter.Issue.Key + "/events", "/api/v2/issues/" + waiter.Issue.Key + "/events"} {
@@ -600,7 +601,7 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 					if strings.HasPrefix(path, "/api/v1/") {
 						return apitest.DecodeBody[[]model.Event](t, response)
 					}
-					return apitest.DecodeBody[api.PageForTest[model.Event]](t, response).Items
+					return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
 				}
 				if strings.Contains(path, "/issues/") {
 					// An issue's own feed lists only the events its issue owns, so it lists neither plan record.
@@ -626,7 +627,7 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version+"-finished-plans", func(t *testing.T) {
-			path := "/api/" + version + "/projects/" + api.LegionProjectOfForTest(waiter.Issue.Key) + "/plans"
+			path := "/api/" + version + "/projects/" + core.LegionProjectOfForTest(waiter.Issue.Key) + "/plans"
 			for _, authorized := range []bool{true, false} {
 				response := read(t, path, authorized)
 				listed := apitest.DecodeBody[struct {
@@ -698,7 +699,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 		}
 	}
 	check(parent.Daemon, true)
-	makeSightProjectPrivate(t, tour, api.LegionProjectOfForTest(private.Issue.Key))
+	makeSightProjectPrivate(t, tour, core.LegionProjectOfForTest(private.Issue.Key))
 	apitest.WantStatus(t, "the parent daemon does not see the now-private child directly", private.Call(t, http.MethodGet, "/workflow", parent.Daemon, nil), http.StatusNotFound)
 	check(testserver.TourPerson("alice"), true)
 	check(parent.Daemon, false)
@@ -710,12 +711,12 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	tour := source.RouteTour
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	const repository = "acme/source"
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), repository)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), repository)
 	source.SetPlan(t, apitest.GraphTask("work"))
 	consumer := testserver.DefaultDependencyIssue(t, tour)
 	consumer.SetPlan(t, apitest.GraphTask("waiting", "dispatch://"+source.Issue.Key))
 	holder, team := testserver.ActiveTaskTeam(t, tour)
-	privateProject := api.LegionProjectOfForTest(holder.Issue.Key)
+	privateProject := core.LegionProjectOfForTest(holder.Issue.Key)
 	const architect = "session-private-plan-current-architect"
 	apitest.WantStatus(t, "publish the executing team's current architect through its verified daemon", holder.Call(t, http.MethodPut,
 		"/role-holder-session-set", holder.Daemon, map[string]any{
@@ -726,7 +727,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const publicToken = "source-only-plan-event-reader"
 	const approvedToken = "approved-plan-event-reader"
-	for token, project := range map[string]string{publicToken: api.LegionProjectOfForTest(source.Issue.Key), approvedToken: privateProject} {
+	for token, project := range map[string]string{publicToken: core.LegionProjectOfForTest(source.Issue.Key), approvedToken: privateProject} {
 		answer := apitest.LiveNamedToken(caller.Jkt)
 		answer.Projects = []string{project}
 		tour.BrokerSays(token, answer)
@@ -754,7 +755,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	}
 	grantEvent := testserver.DependencyEventAfter(t, tour, source.Issue.Key, report.TaskChangedEvent, beforeGrant)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), grantEvent, map[string]string{
-		consumer.Issue.Key: api.LegionProjectOfForTest(consumer.Issue.Key),
+		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
 		holder.Issue.Key:   privateProject,
 	})
 
@@ -796,17 +797,17 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	}
 	stored := storedEvents[index]
 	if stored.Record.Issue != source.Issue.Key || !reflect.DeepEqual(stored.Record.PlanRecord, written) ||
-		stored.Actor.ID != api.LegionDaemonSessionOfForTest(holder.Issue.Key) || stored.Actor.Project == nil || *stored.Actor.Project != privateProject || !stored.Actor.Proven {
+		stored.Actor.ID != core.LegionDaemonSessionOfForTest(holder.Issue.Key) || stored.Actor.Project == nil || *stored.Actor.Project != privateProject || !stored.Actor.Proven {
 		t.Fatalf("unexpected canonical foreign plan event: %+v", stored)
 	}
 	// No issue owns the selection, so it wakes the source issue itself as well as the consumer, and
 	// the wake carries no session of the private architect (assertTaskDependencyReceipts).
 	selectionRecipients := map[string]string{
-		consumer.Issue.Key: api.LegionProjectOfForTest(consumer.Issue.Key),
-		source.Issue.Key:   api.LegionProjectOfForTest(source.Issue.Key),
+		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
+		source.Issue.Key:   core.LegionProjectOfForTest(source.Issue.Key),
 	}
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
-	recordSubject := contracts.DispatchRecordSubject(api.LegionProjectOfForTest(source.Issue.Key), source.Issue.Key, model.PlanRecordedEventType)
+	recordSubject := contracts.DispatchRecordSubject(core.LegionProjectOfForTest(source.Issue.Key), source.Issue.Key, model.PlanRecordedEventType)
 	if receipts := apitest.PublishedDestinations(t, tour.Database, selection); !slices.Contains(receipts, recordSubject) {
 		t.Fatalf("plan event %d was published to %v, want the record subject %s of the issue and project its payload names",
 			selection, receipts, recordSubject)
@@ -830,7 +831,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 			// The read keeps the stored row's identity: its id, sequence and owner (no issue owns it).
 			// It names no project but that of the issue its payload names, never the private one.
 			if found || row.Seq != stored.Seq || row.Notify != stored.Notify || row.Type != model.PlanRecordedEventType ||
-				!reflect.DeepEqual(row.IssueKey, stored.IssueKey) || (row.Project != "" && row.Project != api.LegionProjectOfForTest(source.Issue.Key)) {
+				!reflect.DeepEqual(row.IssueKey, stored.IssueKey) || (row.Project != "" && row.Project != core.LegionProjectOfForTest(source.Issue.Key)) {
 				t.Fatalf("the visible source's event identity or order changed: %+v", row)
 			}
 			found = true
@@ -899,7 +900,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 					if strings.HasPrefix(path, "/api/v1/") {
 						return apitest.DecodeBody[[]model.Event](t, response)
 					}
-					return apitest.DecodeBody[api.PageForTest[model.Event]](t, response).Items
+					return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
 				}
 				if strings.Contains(endpoint, "/issues/") {
 					// An issue's own feed lists only the events its issue owns, so it lists no plan record:
@@ -927,7 +928,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	sourceProject := api.LegionProjectOfForTest(source.Issue.Key)
+	sourceProject := core.LegionProjectOfForTest(source.Issue.Key)
 	const repository = "acme/source"
 	testserver.SetDefaultRepository(t, source.Handler, sourceProject, repository)
 	const sourceText = "The source plan."
@@ -940,7 +941,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 		response := source.Serve(writer.Broker.Presenting(t, http.MethodPost, path, writer.Token, map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
 		}))
-		written := apitest.DecodeBody[api.EditArtifactResponseForTest](t, apitest.WantStatus(t, "write a named plan version", response, http.StatusOK))
+		written := apitest.DecodeBody[core.EditArtifactResponseForTest](t, apitest.WantStatus(t, "write a named plan version", response, http.StatusOK))
 		if !written.Changed || written.Version == nil || !written.Version.Named {
 			t.Fatalf("the edit did not produce a named version: %s", response.Body)
 		}
@@ -951,7 +952,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	source.SetPlan(t, apitest.GraphTask("work"))
 
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	privateProject := api.LegionProjectOfForTest(holder.Issue.Key)
+	privateProject := core.LegionProjectOfForTest(holder.Issue.Key)
 	const foreignSession = "session-private-document-writer"
 	apitest.WantStatus(t, "record the foreign team's current architect", holder.Call(t, http.MethodPut, "/role-holder-session-set", holder.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": foreignSession}}}), http.StatusOK)
@@ -971,9 +972,9 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	v1Issue := "/api/v1/issues/" + source.Issue.Key
 	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, v1Issue+"/artifacts", foreignWriter.Token,
 		map[string]string{"name": noteName, "content": noteText}))
-	note := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
+	note := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
 	if note.ID == "" || note.ID == document.ID || note.Name != noteName || note.Kind != "doc" ||
-		note.Project != sourceProject || api.DerefForTest(note.IssueKey) != source.Issue.Key {
+		note.Project != sourceProject || core.DerefForTest(note.IssueKey) != source.Issue.Key {
 		t.Fatalf("the architect's upload did not create a separate document on %s: %+v", source.Issue.Key, note)
 	}
 	for _, repeat := range []bool{false, true} {
@@ -981,7 +982,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			map[string]string{"name": noteName, "content": noteText + "\n\nA new source-project version."})
 		request.Header.Set("Idempotency-Key", "append-public-architect-note")
 		response := apitest.WantStatus(t, "upload or replay the source-project version", source.Serve(request), http.StatusCreated)
-		got := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, response)
+		got := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response)
 		if apitest.Replayed(response) != repeat || got.Artifact.ID != note.ID || got.Version.Number <= 1 ||
 			!slices.ContainsFunc(got.Version.Authors, func(a model.Actor) bool { return a.ID == localWriter.Token }) {
 			t.Fatalf("upload replay=%t did not return the same readable document and the source-project author's version: %+v", repeat, got)
@@ -1057,7 +1058,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			}
 			apitest.WantStatus(t, "confirm reader visibility of the writer's issue", holder.Call(t, http.MethodGet, "", reader.caller, nil), privateStatus)
 			response := apitest.WantStatus(t, "read the public issue's events", source.Call(t, http.MethodGet, "/events", reader.caller, nil), http.StatusOK)
-			events := apitest.DecodeBody[api.PageForTest[versionEvent]](t, response).Items
+			events := apitest.DecodeBody[core.PageForTest[versionEvent]](t, response).Items
 			find := func(number int) versionEvent {
 				t.Helper()
 				i := slices.IndexFunc(events, func(row versionEvent) bool {
@@ -1142,13 +1143,13 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			}
 			checkCreator := func(t *testing.T, got model.Artifact, id string, creator model.Actor) {
 				t.Helper()
-				if got.ID != id || got.Project != sourceProject || api.DerefForTest(got.IssueKey) != source.Issue.Key {
+				if got.ID != id || got.Project != sourceProject || core.DerefForTest(got.IssueKey) != source.Issue.Key {
 					t.Fatalf("got artifact %s on %s/%s, want %s on %s/%s",
-						got.ID, got.Project, api.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
+						got.ID, got.Project, core.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
 				}
 				if !reflect.DeepEqual(got.CreatedBy, creator) {
 					t.Errorf("artifact %s created_by = %+v (project %q), want %+v (project %q)",
-						id, got.CreatedBy, api.DerefForTest(got.CreatedBy.Project), creator, api.DerefForTest(creator.Project))
+						id, got.CreatedBy, core.DerefForTest(got.CreatedBy.Project), creator, core.DerefForTest(creator.Project))
 				}
 			}
 			checkPlanAuthors := func(t *testing.T, path string, versions []model.Version) {
@@ -1186,7 +1187,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 					}
 					got := apitest.DecodeBody[artifactAttributionRead](t, read(t, path))
 					checkCreator(t, got.Artifact, note.ID, wantNoteCreator)
-					if version == "v2" && !strings.Contains(api.DerefForTest(got.Markdown), noteText) {
+					if version == "v2" && !strings.Contains(core.DerefForTest(got.Markdown), noteText) {
 						t.Errorf("%s lost the public document text %q", path, noteText)
 					}
 					path = prefix + "/artifacts/" + document.ID
@@ -1216,7 +1217,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 
 			v1 := "/api/v1/artifacts/" + document.ID
 			v2 := "/api/v2/artifacts/" + document.ID
-			listed := apitest.DecodeBody[api.PageForTest[model.Version]](t, read(t, v2+"/versions"))
+			listed := apitest.DecodeBody[core.PageForTest[model.Version]](t, read(t, v2+"/versions"))
 			checkPlanAuthors(t, v2+"/versions", listed.Items)
 			for _, version := range []struct {
 				written model.Version
@@ -1228,7 +1229,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			} {
 				for _, artifactPath := range []string{v1, v2} {
 					path := fmt.Sprintf("%s/versions/%d", artifactPath, version.written.Number)
-					detail := apitest.DecodeBody[api.ArtifactVersionTextForTest](t, read(t, path))
+					detail := apitest.DecodeBody[core.ArtifactVersionTextForTest](t, read(t, path))
 					if !strings.Contains(detail.Markdown, sourceText) || !strings.Contains(detail.Markdown, version.text) {
 						t.Errorf("%s lost readable text %q or %q: %q", path, sourceText, version.text, detail.Markdown)
 					}
@@ -1246,9 +1247,9 @@ func TestArtifactAttributionProjectsStoredActorsForEachReader(t *testing.T) {
 	approval := model.ArtifactApproval{By: &actor, RequestedBy: &actor}
 	document := model.Artifact{Project: source, CreatedBy: actor, DeletedBy: &actor, Approval: &approval}
 
-	lacksProject := api.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source}})
-	seesProject := api.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source, private}})
-	got := api.VisibleArtifactAttributionForTest(lacksProject, document)
+	lacksProject := core.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source}})
+	seesProject := core.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source, private}})
+	got := core.VisibleArtifactAttributionForTest(lacksProject, document)
 	if got.DeletedBy == nil || got.Approval == nil || got.Approval.By == nil || got.Approval.RequestedBy == nil {
 		t.Fatalf("projection lost the delete or approval record: %+v", got)
 	}
@@ -1257,7 +1258,7 @@ func TestArtifactAttributionProjectsStoredActorsForEachReader(t *testing.T) {
 			t.Errorf("the public reader received private attribution: %+v", visible)
 		}
 	}
-	visible := api.VisibleArtifactAttributionForTest(seesProject, document)
+	visible := core.VisibleArtifactAttributionForTest(seesProject, document)
 	if !reflect.DeepEqual(visible, document) || document.CreatedBy.ID != actor.ID || document.DeletedBy.ID != actor.ID ||
 		document.Approval.By.ID != actor.ID || document.Approval.RequestedBy.ID != actor.ID {
 		t.Fatalf("projection changed the authorized response or stored attribution: %+v", visible)
@@ -1266,7 +1267,7 @@ func TestArtifactAttributionProjectsStoredActorsForEachReader(t *testing.T) {
 
 func TestOutsideTaskGrantRecoveryRefusesRejectedLocalInput(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"), apitest.GraphTask("outside", "work"),
 		map[string]any{"id": "rejection", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}})
 	team := uuid.NewString()
@@ -1326,9 +1327,9 @@ func TestOutsideTaskGrantRecoveryRefusesRejectedLocalInput(t *testing.T) {
 
 func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
-	apitest.PublishGatedSteps(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
+	apitest.PublishGatedSteps(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
 	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source.Issue.Document, "holds": true}},
 	}), http.StatusOK)
@@ -1367,7 +1368,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 	prerequisite := testserver.NewDependencyPlanIssue(t, tour, "seed")
 	producer := testserver.NewDependencyPlanIssue(t, tour, "work")
 	source := testserver.NewDependencyPlanIssue(t, tour, "live", "reported", "retired")
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, tour)
 	producerRun := uuid.NewString()
 	publish := func(rig testserver.DependencyPlanIssue, task, run, session, commit string) string {
@@ -1536,7 +1537,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 
 func TestOutsideLaunchPlacementDoesNotAuthorizeAnotherHolder(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
 	held := testserver.TakeOutsideTaskForRecovery(t, source, "work")
 	other, otherRun := testserver.ActiveTaskTeam(t, source.RouteTour)

@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -35,7 +35,7 @@ func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET app-installation %s: status=%d body=%s", repo, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeStrict[api.AppInstallationResponseForTest](t, response); got.Installed != want {
+		if got := apitest.DecodeStrict[github.AppInstallationResponseForTest](t, response); got.Installed != want {
 			t.Fatalf("app-installation %s = %+v, want installed %v", repo, got, want)
 		}
 	}
@@ -55,7 +55,7 @@ func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET app-installation: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeStrict[api.AppInstallationResponseForTest](t, response); got.Installed {
+	if got := apitest.DecodeStrict[github.AppInstallationResponseForTest](t, response); got.Installed {
 		t.Fatalf("app-installation = %+v, want installed false", got)
 	}
 }

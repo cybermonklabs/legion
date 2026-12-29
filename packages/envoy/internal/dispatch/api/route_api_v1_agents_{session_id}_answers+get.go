@@ -3,15 +3,16 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents/{session_id}/answers",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightUntilPrivate,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightUntilPrivateForAPI,
 	Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived. " +
 		"It reads the ask.answered, comment.created, message.created, message.answered and ask.resolved events a person wrote of which Dispatch recorded the session as a recipient (the issue's route, its claim, a credit on its primary document, the author or a follower of what the event answers, or a party an answer names, which each write records at its commit on a server with DISPATCH_RECIPIENTS_AT_COMMIT=on, and which for any other event the outbox records once its copy reached the session's subject, or the recipients' catch-up pass from the copies an older outbox recorded), from that record, so that a recipient recorded at the commit is read whether or not a copy reached the session; " +
 		"the session's message deliveries the listener took (targeted and broadcast messages, handed to the running session or queued for it) and its comment deliveries (mentions) in those same two states; " +
@@ -34,16 +35,18 @@ var _ = declareRoute(routeDecl{
 		"A cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is also 409 ANSWERS_CURSOR_STALE. " +
 		"After an incompatible-cursor refusal, read the whole list with no after and replace the cached items and cursor rather than merging them. An older server refuses this build's cursor with 400 INVALID_QUERY; requests that alternate between builds during a rollout can require repeated full-list replacements. " +
 		"The agent host's readSessionAnswers requests max_chars and a full list, not an incremental cursor.",
-	Handler:        (*server).listSessionAnswers,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listSessionAnswers(arg0, arg1)
+	},
 	AnswersLatency: true,
-	Successor:      successorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
+	Successor:      core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
+	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
 		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
 		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too. " +
 		"The answer carries no cursor, and an after read answers no change and the cursor it was given."},
-	Shape: routeShape{
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
-		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
 	},
 	AbsentFields: []asof.AbsentField{
 		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},

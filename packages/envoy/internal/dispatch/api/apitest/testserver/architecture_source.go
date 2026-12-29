@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -30,7 +30,7 @@ func ArchitectureAppOptions(t *testing.T, fake *apitest.FakeGitHubApp) TestServe
 
 type ArchitectureSourceWrite struct {
 	apitest.ArchitectureSourceResponse
-	api.WriteRecipientFieldsForTest
+	core.WriteRecipientFieldsForTest
 }
 
 func PutSource(t *testing.T, handler http.Handler, project, repo, branch string) apitest.ArchitectureSourceResponse {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -33,7 +34,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 		err := tx.SendBatch(t.Context(), batch).Close()
 		for _, part := range api.IssueRunPartsForTest(&run) {
 			for _, facts := range part {
-				most = max(most, len(api.IssueFactRowsRowsForTest(&facts)))
+				most = max(most, len(core.IssueFactRowsRowsForTest(&facts)))
 			}
 		}
 		return err

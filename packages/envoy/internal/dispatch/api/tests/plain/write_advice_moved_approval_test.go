@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,14 +44,14 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 	}
 }
 
-func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, api.EditArtifactResponseForTest) {
+func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, core.EditArtifactResponseForTest) {
 	t.Helper()
 	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{apitest.ReplaceOp(find, find)},
 	})
 	advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
-	return advice, apitest.DecodeBody[api.EditArtifactResponseForTest](t, edited)
+	return advice, apitest.DecodeBody[core.EditArtifactResponseForTest](t, edited)
 }
 
 func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
@@ -66,7 +67,7 @@ func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
 	if moved.AskID != state.ask || moved.Issue != state.key || moved.Project != "" {
 		t.Fatalf("moved_approval_request = %#v, want ask %s on issue %s and no project", moved, state.ask, state.key)
 	}
-	want := []api.MovedApprovalDocumentForTest{
+	want := []core.MovedApprovalDocumentForTest{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
 		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
@@ -115,7 +116,7 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	if moved.AskID != state.ask || moved.Issue != state.key || moved.Project != "" {
 		t.Fatalf("moved_approval_request = %#v, want ask %s on issue %s and no project", moved, state.ask, state.key)
 	}
-	want := []api.MovedApprovalDocumentForTest{
+	want := []core.MovedApprovalDocumentForTest{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
 		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
@@ -154,7 +155,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	if moved.AskID != state.ask || moved.Issue != state.key || moved.Project != "" {
 		t.Fatalf("moved_approval_request = %#v, want ask %s on issue %s and no project", moved, state.ask, state.key)
 	}
-	want := []api.MovedApprovalDocumentForTest{
+	want := []core.MovedApprovalDocumentForTest{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
 		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
@@ -199,14 +200,14 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	if !reported {
 		t.Fatalf("project document edit advice = %v, want the approval request the edit moved", envelope.Advice)
 	}
-	var moved api.MovedApprovalRequestForTest
+	var moved core.MovedApprovalRequestForTest
 	if err := json.Unmarshal(raw, &moved); err != nil {
 		t.Fatalf("decode moved_approval_request %s: %v", raw, err)
 	}
 	if moved.AskID != request.ID || moved.Project != "PROJMOVED" || moved.Issue != "" {
 		t.Fatalf("moved_approval_request = %#v, want ask %s on project PROJMOVED and no issue", moved, request.ID)
 	}
-	want := []api.MovedApprovalDocumentForTest{
+	want := []core.MovedApprovalDocumentForTest{
 		{ArtifactID: document.Artifact.ID, Name: "notes.md", RequestedVersion: 1, Version: 2},
 	}
 	if !reflect.DeepEqual(moved.Documents, want) {
@@ -340,7 +341,7 @@ func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	if moved == nil || moved.AskID != request.ID || moved.Issue != issue.Key {
 		t.Fatalf("advice = %#v, want ask %s on issue %s", advice, request.ID, issue.Key)
 	}
-	want := []api.MovedApprovalDocumentForTest{
+	want := []core.MovedApprovalDocumentForTest{
 		{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Primary: true, RequestedVersion: 2, Version: 3},
 		{ArtifactID: verification.Artifact.ID, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}

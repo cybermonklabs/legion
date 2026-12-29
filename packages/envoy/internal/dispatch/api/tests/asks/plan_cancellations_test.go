@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -42,7 +43,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
 				"cancellations": []map[string]string{{"task": "drop", "reason": reason}}}
 			putWithKey := func(body map[string]any, key string) *httptest.ResponseRecorder {
-				route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + plan}})
+				route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + plan}})
 				return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: body, Key: key}, ""))
 			}
 			put := func(body map[string]any) *httptest.ResponseRecorder { return putWithKey(body, "") }
@@ -84,7 +85,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 					changed["cancellations"] = cancellations
 				}
 				answer := put(changed)
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[api.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() {
 					t.Errorf("a replay with cancellations %v answered %d %s, want 400 PLAN_INPUT", cancellations, answer.Code, answer.Body.String())
 				}
 			}
@@ -139,7 +140,7 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	}
 	firstResponse := apitest.WantStatus(t, "select the plan cancelling the reviewer", put(input), http.StatusOK)
 	first := firstResponse.Body.String()
-	metadata := apitest.DecodeBody[api.WriteRecipientFieldsForTest](t, firstResponse)
+	metadata := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, firstResponse)
 	if replay := apitest.WantStatus(t, "replay the accepted cancellation", put(input), http.StatusOK).Body.String(); replay != first {
 		t.Fatalf("cancellation replay = %s, want original %s", replay, first)
 	}
@@ -147,7 +148,7 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		t.Fatalf("the accepted cancellation named %+v, want its plan event and its notice event", metadata.Recipients)
 	}
 	planEvents := f.EventCount(t, f.Issue.Key, model.PlanRecordedEventType)
-	replay := apitest.DecodeBody[api.WriteRecipientFieldsForTest](t, apitest.WantStatus(t, "replay the cancellation for its committed ids", put(input), http.StatusOK))
+	replay := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, apitest.WantStatus(t, "replay the cancellation for its committed ids", put(input), http.StatusOK))
 	if replay.Recipients == nil || !slices.Equal(replay.Recipients.EventIDs, metadata.Recipients.EventIDs) {
 		t.Fatalf("the replay named %+v, want the accepted write's %+v", replay.Recipients, metadata.Recipients)
 	}
@@ -155,7 +156,7 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		`update workflow_plan_cancellation_answers set event_ids = '{}' where plan_id = $1`, plan); err != nil {
 		t.Fatal(err)
 	}
-	single := apitest.DecodeBody[api.WriteRecipientFieldsForTest](t, apitest.WantStatus(t, "replay an answer stored before event_ids", put(input), http.StatusOK))
+	single := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, apitest.WantStatus(t, "replay an answer stored before event_ids", put(input), http.StatusOK))
 	if single.Recipients == nil || !slices.Equal(single.Recipients.EventIDs, metadata.Recipients.EventIDs[:1]) {
 		t.Fatalf("the replay of a single-id answer named %+v, want only the plan event %v", single.Recipients, metadata.Recipients.EventIDs[:1])
 	}
@@ -225,7 +226,7 @@ func TestCancelAllTaskPlanAllowsVerifiedCloseWithAnAgreedPass(t *testing.T) {
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)
 	rig.PassStands(t, "k1", model.PassStandsYes)
 	selectCancelAllPlan(t, rig)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 		t.Fatalf("issue.closed mark = %+v, want verified delivery after cancellation", mark)
 	}
@@ -255,7 +256,7 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	apitest.WantStatus(t, "select the two remaining tasks", rig.PutPlan(t, prior, map[string]any{
 		"tasks": []any{apitest.CloseTask("keep", nil), apitest.CloseTask("drop", nil)},
 	}), http.StatusOK)
-	cancellations := []api.PlanTaskCancellationForTest{
+	cancellations := []core.PlanTaskCancellationForTest{
 		{Task: "keep", Reason: "The protected merge already delivers the change."},
 		{Task: "drop", Reason: "The agreed check still applies without this task."},
 	}
@@ -290,7 +291,7 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	if err != nil || !selected.TaskForm() || selected.ID != plan || selected.Tasks == nil || len(selected.Tasks) != 0 {
 		t.Fatalf("stored selection = %+v (%v), want native plan %s with an empty tasks array", selected, err, plan)
 	}
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
 	snapshot := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected workflow",
 		rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon}, "")), http.StatusOK))
 	if snapshot.Plan == nil || snapshot.Plan.ID != plan || snapshot.Plan.Tasks == nil || len(snapshot.Plan.Tasks) != 0 {
