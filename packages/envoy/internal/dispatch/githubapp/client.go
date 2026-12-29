@@ -1313,7 +1313,7 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 	}
 	evidence := readGraphQLLimitEvidence(status, body)
 	refused := status == http.StatusForbidden || status == http.StatusTooManyRequests
-	if !refused && evidence.kind == githubrate.NoLimit {
+	if !refused && (status/100 != 2 || evidence.kind == githubrate.NoLimit) {
 		return nil, false
 	}
 	return evidence.pacingLimit(status, header, body, c.limitNow())
