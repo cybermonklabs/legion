@@ -560,6 +560,8 @@ func (r *lateCompletionLive) implementerCompletes() {
 	implementer := r.token(claim.RoleImplementer)
 	call := r.implementerCall
 	if r.twoTreeInputs == nil {
+		r.note("legion claims deliver --claim %s:\n%s", implementer,
+			indentOutput(r.legionClaims("deliver", "--claim", string(implementer), "--task", lateRepeatTask(lateImplementerEntry))))
 		r.turnReaches(implementer, call, 35*time.Second)
 	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
